@@ -45,6 +45,7 @@ sys.path.insert(0, str(HERE / "tools"))
 import build as daisy_build  # noqa: E402
 import build_ios  # noqa: E402
 import game_data  # noqa: E402
+import dx12_shaders  # noqa: E402
 import game_kept  # noqa: E402
 import game_place  # noqa: E402
 import movies  # noqa: E402
@@ -1287,9 +1288,18 @@ def build_port(dest, target, folder=None, plan=None):
         command += ["--shader-recipes", str(dest / "shaders")]
         print(f"Shaders from the game and from playing it on this Mac, ready in this app: {shaders}", flush=True)
     library = library_place(shader_home, target) / "shaders.metallib"
-    if prepared and port["bits"] == 64 and library.is_file() and not own_library(shader_home):
-        command += ["--d3d11-shaders", str(library.parent)]
-        print(f"Shaders from the game's files, ready in this app: {len(json.loads((library.parent / 'shaders.json').read_text()))}", flush=True)
+    if prepared and port["bits"] == 64 and not own_library(shader_home):
+        learned = container(name) / "Library/Application Support" / name / "learn/d3d12"
+        shader_sdk = "maccatalyst" if target == "mac" else sdk or "iphoneos"
+        try:
+            dx12_shaders.prepare(Path(folder) / port["exe"], learned, library.parent, shader_sdk,
+                                 lambda line: say("start", 0.018, line))
+        except OSError as e:
+            print(f"Could not prepare Direct3D 12 shaders: {e}", flush=True)
+        if library.is_file() or (library.parent / "sc").is_dir():
+            command += ["--d3d11-shaders", str(library.parent)]
+            if library.is_file():
+                print(f"Shaders from the game's files, ready in this app: {len(json.loads((library.parent / 'shaders.json').read_text()))}", flush=True)
     ipa = zipped = package = None
     make = False
     kind = port["game_files"]

@@ -1,6 +1,7 @@
 #include <mach-o/ldsyms.h>
 #include "w64.h"
 #include "providers.h"
+#include "install_path.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -130,8 +131,8 @@ static int plan_index(const char *name) {
         if (!w64_fullpath) return -2;   /* the small standalone probe has no file services */
         w64_fullpath(name, full, sizeof full);
         for (char *q = full; *q; q++) if (*q == '\\') *q = '/';
-        if (strncasecmp(full, "C:/daisy/", 9)) return -1;
-        name = full + 9;
+        name = w64_install_relative(full);
+        if (!name) return -1;
     }
     const char *leaf = strrchr(name, '/');
     if (snprintf(bare, sizeof bare, "%s%s", name, strchr(leaf ? leaf + 1 : name, '.') ? "" : ".dll") >= sizeof bare) return -2;

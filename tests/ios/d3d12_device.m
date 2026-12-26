@@ -105,7 +105,57 @@ static void check_features(void) {
     assert(!QUERY(51, data, 32) && !memcmp(data, before, 28) && !data[7] && data[8] == before[8]);
     #undef QUERY
 }
+static const void *reader_iid(const char *name) {
+    for (size_t i = 0; i < sizeof iids / sizeof *iids; i++)
+        if (!strcmp(iids[i].name, name)) return iids[i].g;
+    abort();
+}
+
+static void check_roots(void) {
+    // 1.1 descriptor table with two ranges, root constants, root CBV, static sampler.
+    uint32_t ranges[] = {0, 3, 2, 1, 4, 0, 1, 1, 0, 3, 2, ~0u};
+    rs_param params[] = {{.type=0, .table={2, ranges}, .visibility=5},
+                         {.type=1, .words={0, 0, 4}}, {.type=2, .words={2, 3, 8}}};
+    uint32_t sampler[13] = {0, 3, 3, 3, 0, 1, 1, 0, 0, 0, 7, 8, 5};
+    rs_versioned input = {2, {3, params, 1, sampler, 1}};
+    t12 *blob = NULL;
+    assert(!w_d3d12_D3D12SerializeVersionedRootSignature((const uint8_t *)&input, &blob, NULL));
+    const void *ordinary = reader_iid("ID3D12RootSignatureDeserializer");
+    const void *versioned = reader_iid("ID3D12VersionedRootSignatureDeserializer");
+    void *a = NULL, *b = NULL;
+    for (unsigned i = 0; i < blob->blobn; ++i) {
+        assert(w_d3d12_D3D12CreateRootSignatureDeserializer(blob->blob, i, ordinary, &a) == E_INVALIDARG && !a);
+    }
+    assert(w_d3d12_D3D12CreateRootSignatureDeserializer(blob->blob, blob->blobn, versioned, &a) == E_NOINTERFACE && !a);
+    assert(!w_d3d12_D3D12CreateRootSignatureDeserializer(blob->blob, blob->blobn, ordinary, &a));
+    assert(!w_d3d12_D3D12CreateVersionedRootSignatureDeserializer(blob->blob, blob->blobn, versioned, &b));
+    // Reject a bad offset even if it wraps around when added to its size.
+    uint32_t *raw = blob->blob;
+    raw[11+6+2] = 0xfffffffc;
+    void *bad = a;
+    assert(w_d3d12_D3D12CreateRootSignatureDeserializer(blob->blob, blob->blobn, ordinary, &bad) == E_INVALIDARG && !bad);
+    t_release(blob);
+    const rs_desc *d = w_ID3D12RootSignatureDeserializer_GetRootSignatureDesc(a);
+    assert(d->count == 3 && d->flags == 1 && d->sampler_count == 1 && !memcmp(d->samplers, sampler, 52));
+    assert(d->parameters[0].visibility == 5 && d->parameters[0].table.count == 2);
+    assert(d->parameters[0].table.ranges[9] == ~0u && d->parameters[0].table.ranges[5] == 1);
+    assert(d->parameters[1].words[2] == 4 && d->parameters[2].words[1] == 3);
+    const rs_versioned *v = w_ID3D12VersionedRootSignatureDeserializer_GetUnconvertedRootSignatureDesc(b);
+    assert(v->version == 2 && !memcmp(v->desc.parameters[0].table.ranges, ranges, sizeof ranges));
+    assert(v->desc.parameters[2].words[2] == 8);
+    assert(!w_ID3D12VersionedRootSignatureDeserializer_GetRootSignatureDescAtVersion(b, 1, &v));
+    assert(v->version == 1 && !memcmp(v->desc.parameters[0].table.ranges, d->parameters[0].table.ranges, 40));
+    assert(w_ID3D12VersionedRootSignatureDeserializer_GetRootSignatureDescAtVersion(b, 0, &v) == E_INVALIDARG && !v);
+    assert(!w_d3d12_D3D12SerializeRootSignature((const uint8_t *)d, 1, &blob, NULL));
+    assert(!t_release(a) && !t_release(b));
+    assert(!w_d3d12_D3D12CreateVersionedRootSignatureDeserializer(blob->blob, blob->blobn, versioned, &b));
+    assert(!w_ID3D12VersionedRootSignatureDeserializer_GetRootSignatureDescAtVersion(b, 2, &v));
+    assert(v->desc.parameters[0].table.ranges[4] == 3 && v->desc.parameters[2].words[2] == 2);
+    t_release(blob);
+    t_release(b);
+}
 int main(void) { @autoreleasepool {
+    check_roots();
     g_dev = MTLCreateSystemDefaultDevice();
     assert(g_dev);
     g12q[0] = [g_dev newCommandQueue];

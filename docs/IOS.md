@@ -164,6 +164,8 @@ Three things are not made on the device:
 
 Shaders built into the app avoid the waits of the first run. `tools/port_setup.py`, and so the Transplant app, does this in every 64-bit build: `tools/find_d3d11_shaders.py` searches the game's files, and what it finds goes in as `shaders11` in the port folder. It searches again when the game folder changes. It finds bytecode that is stored as it is, in a ZIP file, in a zlib or LZMA stream or in Unity's files. It does not find it in encrypted files or in ones packed another way (Oodle, LZX), and it leaves a game with more than 25,000 shaders to the device. Name a `--d3d11-shaders` folder in the port's `options.args` to use your own instead. Each compiled shader stays in `shaders11-compiled` in the port folder (`shaders11-mac-compiled` for a Mac), by its Metal source, compiler and options. A build that was stopped goes on from there, and a change in the converter compiles only the shaders it changes.
 
+For Direct3D 12, Transplant looks in the executable for DXIL vertex, pixel and compute shaders with an embedded root signature. The Mac Catalyst build records missing shader and root signature pairs in `learn/d3d12` beside the writable data folder. Build again after playing on the Mac to include those pairs in the Mac or device app. The converter in the installed DAISY kit prepares the Metal libraries in `sc/` for the destination SDK. A shader that needs a runtime HLSL compiler or a merged geometry stage can still be missing.
+
 **Precompiled shaders** in the Transplant app's settings, `prepared_shaders` in `port.json` and `--no-prepared-shaders` of `tools/build_ios.py` leave all of them out, to see how a game runs without. What was prepared stays in the port folder. iOS and macOS keep what a game compiled before, so only the first run of a new install shows the whole cost. Geometry and tessellation stages are not made on the device and are missing then.
 
 By hand, and for the geometry and tessellation stages of a Unity game, which need a Mac run:
@@ -591,9 +593,11 @@ the last input may need a first D-pad or stick movement.
   or trackpad always goes to the game there.
 - While a game holds the pointer (hidden, and clipped to a point or put back to one
   place every frame), a drag turns the view and a tap clicks without moving the
-  pointer. `w64/pointer_state.h` decides this for both runtimes. In 64-bit games an
-  iPad's mouse is locked too, if iPadOS allows it, until the game lets go or the
-  settings or the keyboard open.
+  pointer. `w64/pointer_state.h` decides this for both runtimes.
+- A game that hides the cursor and registers for raw mouse input also captures a
+  physical mouse on Mac Catalyst and, when iPadOS allows it, on iPad. This leaves
+  touch gestures unchanged. Showing the cursor or unregistering the mouse ends
+  this form of capture. Opening settings or the keyboard temporarily releases it.
 - The keyboard button next to the gear opens the iOS keyboard. Characters reach the
   game as US-layout keys and as text; accented letters and emoji are text only. The
   bar above it has Esc, Tab, Ctrl, Shift, Alt, arrows and F1 to F12. Ctrl, Shift and
