@@ -42,6 +42,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | One app that holds many games, packages, signing on the device | `docs/IOS.md` (Many games in one app), `tools/build_library.py`, `runtime/game_library.h`, `runtime/arm64/game_library.c`, `runtime/arm64/game_library64.c`, `ios/Engine64.h`, `ios/Library.m`, `ios/GameSign.m`, `tests/ios/library.sh`, `tests/ios/certificate.sh` |
 | A launcher that starts the game | `runtime/process.inc`, `runtime/guest_launch.h`, `ios/GuestHost.h`, `ios/GuestLauncher.m`, `tests/ios/launcher.sh` |
 | Direct3D 11 pipelines kept for the next launch, and draws left out until theirs is ready | `w64/d3d11_pipes.h`, `w64/d3d11.m` (`may_skip`), `tests/ios/test_pipes64.py`, `tests/ios/test_later64.py` |
+| Direct3D 12 pipelines made on other threads, draws left out until theirs is ready, and vertex strides kept for the next launch | `w64/d3d12_pipes.h`, `w64/d3d12.h` (`gfx12`, `draw12`), `tests/ios/test_later12.py` |
 | Depth that a shader reads while it is attached | `w64/d3d11.m` (`depth_state`), `tests/ios/test_read_only_depth64.py` |
 | A 64-bit game in a Mac Catalyst app | `docs/IOS.md` (On a Mac), `w64/mac_pointer.h`, `w64/picture.h`, `tools/port_setup.py` |
 | Addresses a 64-bit game reserves | `w64/k32.c` (`VirtualAlloc`), `w64/vm_free.h`, `tools/unity_regions.py` |

@@ -1,0 +1,110 @@
+/* Pipelines of the Direct3D 12 layer (part of d3d12.h), made away from the program's threads.
+   Metal takes 5 to 50 ms for a new one. A program may ask for it in the middle of play, on the thread that draws, so
+   Create*PipelineState only copies the description and returns. A draw that comes before the pipeline is there is left out
+   where that is safe, as in d3d11.m (may_skip) and runtime/d3d9_draw.m; every other use waits, and makes the pipeline
+   itself if no other thread has started on it, so it is never later than when the program's thread made them all. */
+static pthread_mutex_t g12pm = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g12pc = PTHREAD_COND_INITIALIZER;
+static _Atomic uint32_t g12left; static _Atomic int g12queued;
+enum { P12_QUEUED, P12_MAKING, P12_DONE };   /* pso12.st */
+enum { P12_AHEAD = 256 };                    /* made ahead at most: while a program loads thousands, its own threads make the rest */
+static void free12(t12 *o);
+static void hold12(t12 *o) { __sync_add_and_fetch(&o->P->hold, 1); }
+static void drop12(t12 *o) { if (!__sync_sub_and_fetch(&o->P->hold, 1)) free12(o); }
+/* soon: a draw already asked for it, so it does not queue behind those nobody has drawn with */
+static void work12(int soon, void (^b)(void)) {
+    static NSOperationQueue *q[2]; static dispatch_once_t once;
+    dispatch_once(&once, ^{ for (int i = 0; i < 2; i++) { q[i] = [NSOperationQueue new]; q[i].maxConcurrentOperationCount = i ? 2 : 3; q[i].qualityOfService = NSQualityOfServiceUserInitiated; } });
+    [q[soon] addOperationWithBlock:b]; }
+static void waited12(uint64_t t0, const char *nm) {
+    double ms = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6; static _Atomic int said; if (ms >= 4 && said++ < 200) fprintf(stderr, "d3d12: the program waited %.0f ms for the pipeline %s\n", ms, nm); }
+static void fill12(t12 *o);     /* d3d12.h: makes what o->P->want describes */
+static int build12(t12 *o) {    /* 0: another thread is at it, or was */
+    int queued = P12_QUEUED; if (!atomic_compare_exchange_strong(&o->P->st, &queued, P12_MAKING)) return 0;
+    @autoreleasepool { fill12(o); }
+    pthread_mutex_lock(&g12pm); o->P->st = P12_DONE; pthread_cond_broadcast(&g12pc); pthread_mutex_unlock(&g12pm); return 1; }
+static void strides_ahead(t12 *o);
+static void ahead12(t12 *o) { @autoreleasepool { if (build12(o)) strides_ahead(o); } }
+static void later12(t12 *o) {
+    if (g12queued >= P12_AHEAD) { build12(o); return; }
+    g12queued++; hold12(o); work12(0, ^{ ahead12(o); g12queued--; drop12(o); }); }
+static void await12(t12 *o) {
+    if (o->P->st == P12_DONE) return; uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (!build12(o)) { pthread_mutex_lock(&g12pm); while (o->P->st != P12_DONE) pthread_cond_wait(&g12pc, &g12pm); pthread_mutex_unlock(&g12pm); }
+    waited12(t0, o->P->nm); }
+/* Does this shader write to a buffer or texture of its own choice? Read from the container: what it binds (PSV0) or, in
+   shader model 5, declares. One that takes resources straight from the heap does not say, and counts as one that does. */
+static int writes12(const uint8_t *c, uint64_t n) {
+    if (!c) return 0; if (n < 32 || memcmp(c, "DXBC", 4)) return 1; uint32_t parts = RD32(c, 28); int known = 0; if (parts > 64 || 32 + 4ull * parts > n) return 1;
+    for (uint32_t i = 0; i < parts; i++) {
+        uint64_t at = RD32(c, 32 + 4 * i); if (at + 8 > n) return 1; const uint8_t *p = c + at + 8; uint64_t m = RD32(c, at + 4); if (at + 8 + m > n) return 1;
+        if (!memcmp(p - 8, "SFI0", 4) && m >= 8 && RD32(p, 0) & 0x2000000) return 1;    /* ResourceDescriptorHeap[] */
+        if (!memcmp(p - 8, "PSV0", 4)) {
+            uint64_t q = m >= 4 ? 4 + (uint64_t)RD32(p, 0) : m; if (q + 4 > m) return 1; uint32_t k = RD32(p, q), sz = 0; q += 4; known = 1; if (!k) continue;
+            if (q + 4 > m || (sz = RD32(p, q)) < 16 || q + 4 + (uint64_t)k * sz > m) return 1;
+            for (q += 4; k--; q += sz) if (RD32(p, q) >= 6) return 1; }                /* 6 to 9: the kinds of UAV */
+        if (!memcmp(p - 8, "SHEX", 4) || !memcmp(p - 8, "SHDR", 4)) {
+            known = 1; for (uint64_t q = 8; q + 4 <= m;) { uint32_t t = RD32(p, q), op = t & 0x7ff, len = t >> 24 & 0x7f; if (op == 53) len = q + 8 <= m ? RD32(p, q + 4) : 0; if (!len || (op >= 156 && op <= 158)) return 1; q += 4ull * len; } } }
+    return !known; }
+/* May this draw be left out? The rule of d3d11.m: depth-tested, into targets that are drawn again every frame or two, and
+   nothing written elsewhere. A draw that is counted (an occlusion query) is waited for, or the program would hide the object. */
+static int often12(t12 *t) {
+    if (!t || t->shown) return t != 0;     /* the window's pictures take turns, and each is drawn anew */
+    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; pthread_mutex_lock(&m); long f = g12frame + 1;
+    if (t->drawn != f) { t->run = t->drawn && f - t->drawn <= 2 ? t->run + 1 : 0; t->drawn = f; } int r = t->run >= 3; pthread_mutex_unlock(&m); return r; }
+static void count12(lst *L) {      /* every target, whatever the first one says */
+    if (L->counted) return; L->counted = 1; L->often = L->hasds && L->ds.tex; for (int i = 0; i < L->nrt; i++) if (L->rt[i].tex) L->often &= often12(L->rt[i].res); if (L->often) L->often = often12(L->ds.res); else if (L->hasds) often12(L->ds.res); }
+static int may_skip12(t12 *l) {
+    static int wait = -1; if (wait < 0) wait = getenv("W64_WAIT_SHADERS") && atoi(getenv("W64_WAIT_SHADERS"));
+    lst *L = l->L; count12(L); return !wait && L->often && L->pso->P->tested && !L->pso->P->writes && !(L->vis && L->vismode); }
+static int need12(t12 *l) {        /* 1: the list's pipeline is there. 0: leave the draw out */
+    t12 *o = l->L->pso; struct pso12 *p = o->P; if (p->st == P12_DONE) return 1; if (!may_skip12(l)) { await12(o); return 1; }
+    g12left++; if (p->st == P12_QUEUED && !atomic_exchange(&p->hot, 1)) { hold12(o); work12(1, ^{ ahead12(o); drop12(o); }); } return 0; }
+/* The vertex strides come with the draw and not with the pipeline, so one that differs from the packed layout needs another
+   Metal pipeline. Which strides a pipeline was drawn with is kept in a file, and the next launch makes those with it. */
+typedef struct { uint32_t magic, stride[32], pad; uint64_t key, sum; } stride_rec;
+#define STRIDE_MAGIC 0x32313153u
+#define STRIDE_MAX 8192
+static NSMutableDictionary *g12strides;    /* pipeline key -> set of strides; g12pm */
+static uint32_t g12nstrides;
+static const char *stride_file(void) {
+    static char p[1100]; static dispatch_once_t once; dispatch_once(&once, ^{
+#if TARGET_OS_IOS
+    NSString *dir = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject; if (!dir) return;
+    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]; snprintf(p, sizeof p, "%s/Direct3D 12 strides.cache", dir.fileSystemRepresentation);
+#else
+    const char *dir = getenv("W64_LEARN_DIR"); if (dir) snprintf(p, sizeof p, "%s/strides12.cache", dir);
+#endif
+    }); return p[0] ? p : 0; }
+static uint64_t stride_sum(const stride_rec *r) { return fnv(r, offsetof(stride_rec, sum)); }
+static int stride_know(uint64_t key, const uint32_t *st) {   /* g12pm held; 1: new */
+    NSNumber *k = @(key); NSData *d = [NSData dataWithBytes:st length:128]; NSMutableSet *s = g12strides[k]; if (!s) g12strides[k] = s = [NSMutableSet set]; if ([s containsObject:d]) return 0; [s addObject:d]; g12nstrides++; return 1; }
+static void strides_read(void) {
+    static dispatch_once_t once; dispatch_once(&once, ^{ @autoreleasepool {
+        pthread_mutex_lock(&g12pm); g12strides = [NSMutableDictionary new]; NSString *path = stride_file() ? [NSString stringWithUTF8String:stride_file()] : nil; NSData *f = path ? [NSData dataWithContentsOfFile:path] : nil; NSMutableData *good = [NSMutableData data];
+        for (size_t i = 0; i < f.length / sizeof(stride_rec) && i < STRIDE_MAX; i++) { stride_rec r; memcpy(&r, (const char *)f.bytes + i * sizeof r, sizeof r); if (r.magic == STRIDE_MAGIC && r.sum == stride_sum(&r) && stride_know(r.key, r.stride)) [good appendBytes:&r length:sizeof r]; }
+        if (good.length != f.length) [good writeToFile:path atomically:YES];      /* cut short, damaged or of another version: keep what is whole */
+        pthread_mutex_unlock(&g12pm); if (g12nstrides) fprintf(stderr, "d3d12: %u vertex strides known from earlier runs\n", g12nstrides); } }); }
+static void stride_remember(struct pso12 *p, const uint32_t *st) {
+    if (!p->key) return; strides_read(); stride_rec r = {STRIDE_MAGIC}; memcpy(r.stride, st, 128); r.key = p->key; r.sum = stride_sum(&r);
+    pthread_mutex_lock(&g12pm); if (g12nstrides < STRIDE_MAX && stride_know(p->key, st) && stride_file()) { int fd = open(stride_file(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644); if (fd >= 0) { (void)!write(fd, &r, sizeof r); close(fd); } } pthread_mutex_unlock(&g12pm); }
+static id<MTLRenderPipelineState> vmake12(struct pso12 *p, const uint32_t *stride);     /* d3d12.h; retained */
+static void vstore12(struct pso12 *p, const uint32_t *st, NSData *key) {
+    id<MTLRenderPipelineState> r = vmake12(p, st); pthread_mutex_lock(&g12pm); p->var[key] = r ? r : (id)NSNull.null; pthread_cond_broadcast(&g12pc); pthread_mutex_unlock(&g12pm);
+    if (r && memcmp(st, p->stride0, 128)) stride_remember(p, st); [r release]; }
+/* The pipeline for these strides. skip: when it is not there, have it made and return nil. In p->var it is, until then,
+   @NO: asked for (whoever needs it first may make it), @YES: being made, and NSNull when Metal refuses it. */
+static id<MTLRenderPipelineState> vary12(t12 *o, const uint32_t *stride, int skip) {
+    struct pso12 *p = o->P; if (p->rps && !memcmp(stride, p->stride0, sizeof p->stride0)) return p->rps;
+    NSData *key = [NSData dataWithBytes:stride length:128]; uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); pthread_mutex_lock(&g12pm); id r = p->var[key]; int mine = 0;
+    if (skip) { if (!r) p->var[key] = @NO; }
+    else if (!r || r == (id)@NO) { p->var[key] = @YES; mine = 1; }
+    else while ((r = p->var[key]) == (id)@YES) pthread_cond_wait(&g12pc, &g12pm);
+    pthread_mutex_unlock(&g12pm);
+    if (mine) { vstore12(p, stride, key); pthread_mutex_lock(&g12pm); r = p->var[key]; pthread_mutex_unlock(&g12pm); }
+    if (!skip) waited12(t0, p->nm);
+    else if (!r) { hold12(o); work12(1, ^{ @autoreleasepool { pthread_mutex_lock(&g12pm); int go = p->var[key] == (id)@NO; if (go) p->var[key] = @YES; pthread_mutex_unlock(&g12pm); if (go) vstore12(p, key.bytes, key); drop12(o); } }); }
+    return !r || r == (id)@NO || r == (id)@YES || r == NSNull.null ? nil : r; }
+static id<MTLRenderPipelineState> variant(t12 *o, const uint32_t *stride) { return vary12(o, stride, 0); }
+void strides_ahead(t12 *o) {     /* those an earlier run drew with, on the thread that made the pipeline */
+    struct pso12 *p = o->P; if (!p->key || !p->ok) return; strides_read(); pthread_mutex_lock(&g12pm); NSArray *s = [g12strides[@(p->key)] allObjects]; pthread_mutex_unlock(&g12pm);
+    for (NSUInteger i = 0; i < s.count && i < 8; i++) { pthread_mutex_lock(&g12pm); int go = !p->var[s[i]]; if (go) p->var[s[i]] = @YES; pthread_mutex_unlock(&g12pm); if (go) vstore12(p, [s[i] bytes], s[i]); } }

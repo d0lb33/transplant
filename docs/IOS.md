@@ -187,6 +187,21 @@ The third step is for geometry and tessellation stages, which are merged into on
 
 **Read-only depth.** A Direct3D 11 depth view made with `D3D11_DSV_READ_ONLY_DEPTH` or `_STENCIL` writes nothing, whatever the depth-stencil state says, and a shader may read the same buffer during the pass. Water and soft particles do that. Metal can sample an attached depth buffer only while nothing writes it, so `depth_state()` in `w64/d3d11.m` turns the writes off, and a waiting clear is carried out before such a pass. When this goes wrong, the effect shows in squares the size of the GPU's tiles. A game that copies its depth first, as some do with multisampling, does not show it. `tests/ios/test_read_only_depth64.py` checks it.
 
+### Direct3D 12 pipelines
+
+A Direct3D 12 game describes a whole pipeline and asks for it at once, often in the middle of play. `Create*PipelineState` copies the description and returns, and up to five threads make the Metal pipelines (`w64/d3d12_pipes.h`). A draw that comes before its pipeline is ready is left out until it is, by the same rule as Direct3D 11: only depth-tested draws into targets drawn every frame. These wait instead:
+
+- a compute pass
+- a draw without a depth test, or into a target drawn for the first time or not for a while
+- a draw whose shader also writes to a buffer or texture, or takes its resources straight from the descriptor heap, which does not say if it writes
+- a draw counted by an occlusion query
+
+A draw that waits makes the pipeline itself if no thread has started on it. While a game loads, at most 256 pipelines are queued and its own threads make the rest, so they do not pile up behind the first scene.
+
+Direct3D 12 gives the vertex strides with the draw. A stride other than the packed one needs another Metal pipeline, also made in the background. The strides used are kept in the app's Caches folder (the learn folder in the desktop Mac app), and the next launch makes those pipelines before their first draw.
+
+The log says how long the program waited (`d3d12: the program waited 140 ms for the pipeline …`) and how many draws were left out. `W64_WAIT_SHADERS=1` waits for every pipeline, to compare. Direct3D 12 shaders themselves are not made on the device: they have to be built in.
+
 ### Steam in 64-bit programs
 
 There is no Steam client on iOS. In the original automatic mode, `w64/steam_none.c` answers for `steam_api64.dll` by default and the game's own copy is left out of translation.

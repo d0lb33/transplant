@@ -1,0 +1,88 @@
+// Direct3D 12 pipelines are made on other threads; a draw that comes first is left out when that is safe and waits when it is not (w64/d3d12_pipes.h).
+#include "../../w64/d3d11.m"
+#include "../d3d12/shaders.h"
+#undef NDEBUG
+#include <assert.h>
+#include <objc/runtime.h>
+id<MTLFence> pe2_present_fence; uint64_t w64_memory_limit(void) { return 0; }
+static void unused(void) {}
+void *w64_native_fn(const char *dll, const char *name) { return unused; }
+void *w64_trace_method(const char *i, const char *m, void *f) { return f; }
+enum { N = 16, RGBA = 28, DEPTH = 40, BLACK = 0xff000000, RED = 0xff0000ff, GREEN = 0xff00ff00, BLUE = 0xffff0000 };
+
+/* Metal does not finish a pipeline while its gate is shut */
+static pthread_mutex_t gm = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t gc = PTHREAD_COND_INITIALIZER; static NSMutableSet *shut; static _Atomic int stuck, made;
+static void gate(const char *name, int open) { pthread_mutex_lock(&gm); if (open) [shut removeObject:@(name)]; else [shut addObject:@(name)]; pthread_cond_broadcast(&gc); pthread_mutex_unlock(&gm); }
+static void pass(id<MTLFunction> f) { if (!f) return; pthread_mutex_lock(&gm); stuck++; while ([shut containsObject:f.name]) pthread_cond_wait(&gc, &gm); stuck--; pthread_mutex_unlock(&gm); }
+static id (*real_r)(id, SEL, id, NSError **), (*real_c)(id, SEL, id, NSError **);
+static id slow_r(id s, SEL c, MTLRenderPipelineDescriptor *d, NSError **e) { pass(d.fragmentFunction); made++; return real_r(s, c, d, e); }
+static id slow_c(id s, SEL c, id<MTLFunction> f, NSError **e) { pass(f); return real_c(s, c, f, e); }
+static void swap(SEL s, void *with, void *was) { Method m = class_getInstanceMethod(object_getClass(g_dev), s); assert(m); *(IMP *)was = method_getImplementation(m); class_replaceMethod(object_getClass(g_dev), s, with, method_getTypeEncoding(m)); }
+
+/* a shader as the program has it: a container that names what it binds, converted beforehand to the Metal function of that name */
+typedef struct { uint8_t b[96]; uint64_t n; } code;
+static t12 *rs; static const char *lib;
+static code shader(const char *kind, const char *name, int uav) {
+    code c = {.n = 96}; memcpy(c.b, "DXBC", 4); strlcpy((char *)c.b + 4, name, 16); uint32_t w[] = {96, 1, 36, 0, 52}; memcpy(c.b + 24, w, 20); memcpy(c.b + 36, "PSV0", 4);
+    uint32_t p[] = {4, 0, uav, 16, 7, 0, 0, 0}; memcpy(c.b + 44, p, sizeof p); NSString *at = [g12sc stringByAppendingFormat:@"/%s_%016llx_%016llx", kind, fnv(c.b, c.n), rs->hash];
+    [NSFileManager.defaultManager copyItemAtPath:@(lib) toPath:[at stringByAppendingString:@".metallib"] error:nil];
+    [[NSString stringWithFormat:@"{\"EntryPoint\": \"%s\", \"state\": {\"tg_size\": [1, 1, 1], \"vertex_inputs\": [{\"name\": \"position0\", \"index\": 0}]}}", name] writeToFile:[at stringByAppendingString:@".json"] atomically:YES encoding:4 error:nil]; return c; }
+enum { NODEPTH = 1, ALWAYS = 2, WRITES = 4, INPUT = 8 };
+static t12 *pipeline(const char *ps, int how) {
+    uint8_t d[656] = {0}; code v = shader("vs", how & INPUT ? "vs_in" : "vs_a", 0), p = shader("ps", ps, how & WRITES); void *vp = v.b, *pp = p.b; struct { const char *sem; uint32_t w[6]; } il = {"POSITION", {0, 2, 0, 0, 0, 0}}; void *ip = &il;
+    memcpy(d, &rs, 8); memcpy(d + 8, &vp, 8); memcpy(d + 16, &v.n, 8); memcpy(d + 24, &pp, 8); memcpy(d + 32, &p.n, 8); for (int i = 0; i < 8; i++) d[120 + 8 + 40 * i + 36] = 15;
+    uint32_t r[] = {3, 1, 0, 0, 0, 0, 1}, z[] = {!(how & NODEPTH), 1, how & ALWAYS ? 8 : 2}, il_n = how & INPUT ? 1 : 0, w[] = {3, 1, RGBA}, dsv = DEPTH, one = 1;
+    memcpy(d + 452, r, sizeof r); memcpy(d + 496, z, sizeof z); memcpy(d + 552, &ip, 8); memcpy(d + 560, &il_n, 4); memcpy(d + 572, w, 12); memcpy(d + 612, &dsv, 4); memcpy(d + 616, &one, 4);
+    double t = CACurrentMediaTime(); t12 *o = 0; assert(!w_ID3D12Device_CreateGraphicsPipelineState(0, d, 0, &o) && o); assert(CACurrentMediaTime() - t < .1); memset(d, 0xee, sizeof d); memset(&v, 0xee, sizeof v); memset(&p, 0xee, sizeof p); return o; }   /* what it was made from is the program's again */
+static t12 *tex(uint32_t fmt, uint32_t flags) { uint8_t d[56] = {0}; uint32_t heap[5] = {1}; uint64_t w = N; uint32_t h = N, f[] = {fmt, 1}; d[0] = 3; memcpy(d + 16, &w, 8); memcpy(d + 24, &h, 4); d[28] = d[30] = 1; memcpy(d + 32, f, 8); memcpy(d + 48, &flags, 4); t12 *o = 0; assert(!w_ID3D12Device_CreateCommittedResource(0, heap, 0, d, 0, 0, 0, &o) && o && o->tex); return o; }
+
+static t12 *list, *queue, *color, *vb; static slot rtv, dsv; static uint32_t stride; static int counting; static id<MTLBuffer> seen;
+static void targets(void) { color = tex(RGBA, 1); memset(&rtv, 0, sizeof rtv); memset(&dsv, 0, sizeof dsv); w_ID3D12Device_CreateRenderTargetView(0, color, 0, &rtv); w_ID3D12Device_CreateDepthStencilView(0, tex(DEPTH, 2), 0, &dsv); }
+static uint32_t frame(t12 *p) { @autoreleasepool {
+    float black[4] = {0, 0, 0, 1}, vp[6] = {0, 0, N, N, 0, 1}; int32_t sc[4] = {0, 0, N, N}; slot *rt = &rtv, *ds = &dsv; w_ID3D12GraphicsCommandList_Reset(list, 0, p); w_ID3D12GraphicsCommandList_SetGraphicsRootSignature(list, rs);
+    w_ID3D12GraphicsCommandList_RSSetViewports(list, 1, vp); w_ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, sc); w_ID3D12GraphicsCommandList_IASetPrimitiveTopology(list, 4);
+    w_ID3D12GraphicsCommandList_ClearRenderTargetView(list, &rtv, black, 0, 0); w_ID3D12GraphicsCommandList_ClearDepthStencilView(list, &dsv, 1, 1, 0, 0, 0); w_ID3D12GraphicsCommandList_OMSetRenderTargets(list, 1, &rt, 0, &ds);
+    if (stride) { struct { uint64_t va; uint32_t n, st; } v = {vb->va, 4096, stride}; w_ID3D12GraphicsCommandList_IASetVertexBuffers(list, 0, 1, (void *)&v); }
+    if (counting) { list->L->vis = seen; list->L->vismode = MTLVisibilityResultModeCounting; }
+    w_ID3D12GraphicsCommandList_DrawInstanced(list, 3, 1, 0, 0); w_ID3D12GraphicsCommandList_Close(list); w_ID3D12CommandQueue_ExecuteCommandLists(queue, 1, &list); g12frame++;
+    id<MTLBuffer> b = [[g_dev newBufferWithLength:N * N * 4 options:0] autorelease]; id<MTLCommandBuffer> c = [g12q[0] commandBuffer]; id<MTLBlitCommandEncoder> e = [c blitCommandEncoder]; [e waitForFence:g12f[0]];
+    [e copyFromTexture:color->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(N, N, 1) toBuffer:b destinationOffset:0 destinationBytesPerRow:N * 4 destinationBytesPerImage:N * N * 4]; [e endEncoding]; [c commit]; [c waitUntilCompleted]; return ((uint32_t *)b.contents)[N * N / 2 + N / 2]; } }
+static void often(t12 *p, uint32_t want) { for (int i = 0; i < 5; i++) assert(frame(p) == want); }
+static void soon(t12 *p, uint32_t want) { double t = CACurrentMediaTime(); while (frame(p) != want) { assert(CACurrentMediaTime() - t < 20); usleep(1000); } }
+static void waits(const char *ps, int how, uint32_t want) {    /* its pipeline takes a while: the draw is there all the same */
+    gate(ps, 0); t12 *p = pipeline(ps, how); double t = CACurrentMediaTime(); dispatch_after(dispatch_time(0, 150 * NSEC_PER_MSEC), dispatch_get_global_queue(0, 0), ^{ gate(ps, 1); }); assert(frame(p) == want); assert(CACurrentMediaTime() - t > .1); t_release(p); }
+
+int main(int c, char **v) { @autoreleasepool {
+    assert(!writes12(g_vs, sizeof g_vs) && !writes12(g_ps, sizeof g_ps) && writes12(g_ps, 200) && writes12((uint8_t *)"none", 4));
+    g_dev = MTLCreateSystemDefaultDevice(); if (!g_dev) { puts("no GPU"); return 0; } lib = v[1]; g12sc = [@(v[2]) retain]; shut = [NSMutableSet new]; int again = c > 3;
+    swap(@selector(newRenderPipelineStateWithDescriptor:error:), slow_r, &real_r); swap(@selector(newComputePipelineStateWithFunction:error:), slow_c, &real_c);
+    for (int i = 0; i < 3; i++) { g12q[i] = [g_dev newCommandQueue]; g12f[i] = [g_dev newFence]; } rs = mk12(T_RS, "ID3D12RootSignature", ""); rs->hash = 1;
+    uint32_t qd[4] = {0}; w_ID3D12Device_CreateCommandQueue(0, qd, 0, &queue); w_ID3D12Device_CreateCommandList(0, 0, 0, 0, 0, 0, &list); targets();
+    uint8_t bd[56] = {0}; uint32_t up[5] = {2}; uint64_t bn = 4096; bd[0] = 1; memcpy(bd + 16, &bn, 8); bd[24] = bd[28] = bd[30] = bd[36] = 1; bd[44] = 1; assert(!w_ID3D12Device_CreateCommittedResource(0, up, 0, bd, 0, 0, 0, &vb) && vb->buf);
+    seen = [g_dev newBufferWithLength:4096 options:0];
+    for (int i = 0; i < 3; i++) { float q[4] = {i == 2 ? 3 : -1, i == 1 ? 3 : -1, .5, 1}; memcpy((char *)vb->buf.contents + 32 * i, q, 16); }
+    t12 *red = pipeline("ps_r", 0);
+    if (again) {     /* the next launch: the stride of the first one is made with the pipeline, before any draw */
+        often(red, RED); t12 *p = pipeline("ps_v", INPUT); for (int i = 0; i < 20000 && (p->P->st != P12_DONE || !p->P->var.count); i++) usleep(1000); usleep(100000); stride = 32; g12left = 0; gate("ps_v", 0); assert(frame(p) == GREEN && !g12left); puts("again ok"); return 0; }
+
+    /* nothing is known about targets drawn for the first time: wait */
+    waits("ps_a", 0, RED); often(red, RED); puts("first ok");
+
+    /* drawn every frame: left out at once, with the clear still done, and there once it is made */
+    gate("ps_g", 0); t12 *green = pipeline("ps_g", 0); g12left = 0; often(green, BLACK); assert(g12left == 5); gate("ps_g", 1); soon(green, GREEN); often(green, GREEN); puts("later ok");
+
+    /* a depth test that always passes, none, writes elsewhere, a counted draw, a target not drawn for a while: wait */
+    waits("ps_b", ALWAYS, BLUE); waits("ps_c", NODEPTH, RED); waits("ps_d", WRITES, GREEN); counting = 1; waits("ps_e", 0, BLUE); counting = 0; g12frame += 10; waits("ps_f", 0, RED);
+    gate("cs", 0); code k = shader("cs", "cs", 0); uint64_t cd[3] = {(uint64_t)rs, (uint64_t)k.b, k.n}; t12 *cs = 0; assert(!w_ID3D12Device_CreateComputePipelineState(0, cd, 0, &cs)); double t = CACurrentMediaTime(); dispatch_after(dispatch_time(0, 150 * NSEC_PER_MSEC), dispatch_get_global_queue(0, 0), ^{ gate("cs", 1); });
+    w_ID3D12GraphicsCommandList_Reset(list, 0, cs); w_ID3D12GraphicsCommandList_SetComputeRootSignature(list, rs); w_ID3D12GraphicsCommandList_Dispatch(list, 1, 1, 1); assert(CACurrentMediaTime() - t > .1 && list->L->ndisp == 1); w_ID3D12GraphicsCommandList_Close(list); puts("kept ok");
+
+    /* every maker is busy: a draw that has to wait makes its own pipeline and not after theirs */
+    t12 *busy[4]; const char *bn4[4] = {"ps_1", "ps_2", "ps_3", "ps_4"}; for (int i = 0; i < 4; i++) { gate(bn4[i], 0); busy[i] = pipeline(bn4[i], 0); } while (stuck < 3) usleep(1000);
+    t12 *mine = pipeline("ps_5", ALWAYS); assert(frame(mine) == RED); for (int i = 0; i < 4; i++) assert(!t_release(busy[i])); for (int i = 0; i < 4; i++) gate(bn4[i], 1);     /* and one released while it is made is let go after that */
+    puts("own ok");
+
+    /* a stride other than the packed one is another pipeline */
+    often(red, RED); t12 *p = pipeline("ps_v", INPUT); await12(p); stride = 32; gate("ps_v", 0); g12left = 0; often(p, BLACK); assert(g12left == 5); gate("ps_v", 1); soon(p, GREEN); int n = made; often(p, GREEN); assert(made == n); puts("stride ok");
+
+    /* a program that loads thousands makes the ones past the limit itself, so they do not pile up */
+    stride = 0; g12queued += P12_AHEAD; t12 *full = pipeline("ps_6", 0); assert(full->P->st == P12_DONE); g12queued -= P12_AHEAD; puts("full ok"); return 0; } }
