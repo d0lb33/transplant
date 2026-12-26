@@ -11,11 +11,14 @@
   port_setup.py why <port folder>                       what the Mac app's last run says about how the game ended
   port_setup.py export <port folder> <new.zip>          settings, logs and a summary, to send to someone who can help
   port_setup.py move <port folder> --to <folder> | --back    the game's files to another folder or drive, or back (tools/game_place.py)
-  port_setup.py settle <port folder>                    finishes or undoes a move that was cut off, and says where the files are
+  port_setup.py keep-zip <port folder> | restore <port folder>    remove the game's folder when its zip has all of it, or bring it back
+        (tools/game_kept.py)
+  port_setup.py settle <port folder>                    finishes or undoes what was cut off, and says where the files are
 
 The game folder is only read. The .args files are the ones tools/build_ios.py takes, so a port can move between the app
 and a terminal. Lines that start with "@P " (stage, fraction, words) and "@DONE " (JSON) are for the app."""
 import argparse
+import contextlib
 import fcntl
 import getpass
 import hashlib
@@ -41,6 +44,7 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE / "tools"))
 import build as daisy_build  # noqa: E402
 import build_ios  # noqa: E402
+import game_kept  # noqa: E402
 import game_place  # noqa: E402
 import movies  # noqa: E402
 import ms_runtime  # noqa: E402
@@ -477,9 +481,9 @@ def save(dest, port):
     port, dest = checked(port), Path(dest).expanduser().resolve()
     if (dest / game_place.JOURNAL).exists():
         with game_place.held(dest):                   # not while the files move
-            game_place.settle(dest)
+            game_kept.settle(dest)
     port["folder"] = game_place.current(dest, port["folder"])
-    away = game_place.state(dest, port["folder"])[0] == "away"      # settings can change without the drive
+    away = game_place.state(dest, port["folder"])[0] in ("away", "zip")      # settings can change without the drive or the folder
     folder = Path(port["folder"]) if away else game_folder(port["folder"])
     if dest.is_relative_to(folder):
         raise Problem("Keep the port's files outside the game folder")
@@ -602,6 +606,41 @@ def here(dest, port):
     there, drive = game_place.state(dest, port["folder"])
     if there == "away":
         raise game_place.not_connected(drive)
+    if there == "missing" and (gone := game_kept.missing(dest)):
+        raise gone
+
+
+def as_kept(value, was, now):
+    """What was found in an unzipped copy, with the names in the game's own folder."""
+    if isinstance(value, str):
+        return now + value[len(was):] if value == was or value.startswith(was + "/") else value.replace(was + "/", now + "/")
+    if isinstance(value, dict):
+        return {k: as_kept(v, was, now) for k, v in value.items()}
+    return [as_kept(v, was, now) for v in value] if isinstance(value, list) else value
+
+
+def scan_port(folder, exe, launcher, dest):
+    """scan() for a game that has a port folder. Its files can be on a drive that is away, or only in its zip."""
+    dest = Path(dest).expanduser().resolve()
+    folder = game_place.current(dest, folder)
+    here(dest, {"folder": folder})
+    if game_place.state(dest, folder)[0] != "zip":
+        return scan(folder, exe, launcher, dest)
+    with game_place.held(dest), stoppable(), game_kept.at_hand(dest, folder) as real:
+        return as_kept(scan(real, exe, launcher, dest), str(game_folder(real)), folder)
+
+
+@contextlib.contextmanager
+def stoppable():
+    """A stop ends with the cleaning up done, not at once."""
+    def stopped(*_):
+        raise game_place.Stopped
+    before = [(s, signal.signal(s, stopped)) for s in (signal.SIGTERM, signal.SIGINT)]
+    try:
+        yield
+    finally:
+        for s, was in before:
+            signal.signal(s, was)
 
 
 def provide(dest, source):
@@ -611,7 +650,12 @@ def provide(dest, source):
     here(dest, port)
     if not source.is_file():
         raise Problem(f"{source.name} cannot be read")
-    needs, _, _ = lacking(port["folder"], port["exe"], port["files"], launcher_of(port), port.get("launcher_files", []), dest, dest / "runtime")
+    with contextlib.ExitStack() as after:
+        if game_place.state(dest, port["folder"])[0] == "zip":
+            after.enter_context(game_place.held(dest))
+            after.enter_context(stoppable())
+        folder = after.enter_context(game_kept.at_hand(dest, port["folder"]))
+        needs, _, _ = lacking(folder, port["exe"], port["files"], launcher_of(port), port.get("launcher_files", []), dest, dest / "runtime")
     wanted = {n["name"]: n["product"] for n in needs if not n["path"]}
     if not wanted:
         raise Problem("Nothing is missing any more")
@@ -740,9 +784,19 @@ def build(dest, target):
         raise Problem(f"The port's settings cannot be read: there is no {PORT} in {dest}")
     try:
         with game_place.held(dest):
-            game_place.settle(dest)
-            build_port(dest, target)
+            game_kept.settle(dest)
+            folder = json.loads((dest / PORT).read_text()).get("folder", "")
+            with contextlib.ExitStack() as after:
+                if game_place.state(dest, folder)[0] == "zip":
+                    Status.now = Status(dest / "progress.json", "mac" if target == "desktop" else target)
+                    after.enter_context(stoppable())
+                real = after.enter_context(game_kept.at_hand(dest, folder, lambda v, words: say("start", 0.0, words)))
+                build_port(dest, target, real)
     except BaseException as e:
+        if isinstance(e, game_place.Stopped):
+            Status.now.set(stopped=True)
+            print("Stopped", flush=True)
+            sys.exit(130)
         if Status.now:
             Status.now.set(error=str(e) if isinstance(e, Problem) else f"The build stopped: {e or type(e).__name__}")
         raise
@@ -849,11 +903,11 @@ def build_cache(dest):
     return str(old if old.is_dir() else dest.parent / "build-cache")
 
 
-def build_port_mac64(dest, port, folder, started):
+def build_port_mac64(dest, port, settings, started):
     """Build a 64-bit game as a desktop Mac app with tools/daisy64.py, with the game's own windows and Steam library. It
     makes its shaders as it runs. `build --for mac` makes the Mac Catalyst app, which has them. The same progress.json and log that the
     Transplant app follows are written here, so a build started from a terminal appears in its window."""
-    name = app_name(port["title"])
+    name, folder = app_name(port["title"]), port["folder"]
     out = dest / "mac"
     exe = Path(folder) / port["exe"]
     command = [sys.executable, "-I", "-B", "-u", str(HERE / "tools" / "daisy64.py"),
@@ -870,7 +924,7 @@ def build_port_mac64(dest, port, folder, started):
     print("$ " + shlex.join(command), flush=True)
     print(f"Compile jobs: {jobs}, for the memory that is free now", flush=True)
     note = dest / "built-mac.json"
-    record = {"for": "mac", "started": now(), "transplant": transplant_version(), "settings": port,
+    record = {"for": "mac", "started": now(), "transplant": transplant_version(), "settings": settings,
               "modules": [port["exe"], "--auto"], "options": [], "added": [], "missing": [], "videos": 0,
               "videos_without_copy": 0, "jobs": jobs, "result": "stopped before the end"}
     note.write_text(json.dumps(record, indent=1, ensure_ascii=False))
@@ -910,14 +964,15 @@ def build_port_mac64(dest, port, folder, started):
     print("@DONE " + json.dumps(done), flush=True)
 
 
-def build_port(dest, target):
+def build_port(dest, target, folder=None):
+    """folder: a copy out of the game's zip for this build, if only that is kept."""
     try:
-        port = checked(json.loads((dest / PORT).read_text()))
+        settings = checked(json.loads((dest / PORT).read_text()))
     except (OSError, ValueError) as e:
         raise Problem(f"The port's settings cannot be read: {e}")
-    there, drive = game_place.state(dest, port["folder"])
-    if there == "away":
-        raise game_place.not_connected(drive)
+    here(dest, settings)
+    folder = folder or settings["folder"]
+    port = {**settings, "folder": folder}
     for exe in filter(None, (port["exe"], launcher_of(port))):
         exe_path = Path(port["folder"]) / exe
         stubs, stub_supported, stub_app_id, stub_problem = (
@@ -950,22 +1005,22 @@ def build_port(dest, target):
                 pass
         Status.now.set(stopped=True)
         print("Stopped", flush=True)
+        game_kept.clean(dest)
         os._exit(130)
     signal.signal(signal.SIGTERM, cancel)
     signal.signal(signal.SIGINT, cancel)
     say("start", 0.0, "Reading the game")
     if not (dest / "scan.json").exists():             # what puts a game on the app's list
         try:
-            found = scan(port["folder"], port["exe"], launcher_of(port), dest)
+            found = as_kept(scan(folder, port["exe"], launcher_of(port), dest), folder, settings["folder"])
             (dest / "scan.json").write_text(json.dumps({**found, "port": str(dest)}, ensure_ascii=False))
         except (Problem, OSError) as e:
             print(f"The Transplant app will not list this game: {e}", flush=True)
-    folder = port["folder"]
     if target == "desktop":
         def build_started(p):
             nonlocal child
             child = p
-        return build_port_mac64(dest, port, folder, build_started)
+        return build_port_mac64(dest, port, settings, build_started)
     runtime, without = runtime_files(dest, port)
     added = [os.path.basename(a) for a in runtime]
     videos, silent = videos_for(dest, port)
@@ -1027,7 +1082,7 @@ def build_port(dest, target):
     tail = []
     count = len(modules) + len(added) + (1 + len(port.get("launcher_files", [])) + len(added) if launcher_of(port) else 0)
     progress = Progress(out, count, kind if make else "")
-    record = {"for": target, "started": now(), "transplant": transplant_version(), "settings": port, "modules": modules,
+    record = {"for": target, "started": now(), "transplant": transplant_version(), "settings": settings, "modules": modules,
               "options": (dest / "options.args").read_text().splitlines(), "added": added, "missing": without, "videos": len(videos), "videos_without_copy": silent, "jobs": jobs, "result": "stopped before the end"}
     note = dest / f"built-{target}.json"      # what this build used. The settings may change after it
     note.write_text(json.dumps(record, indent=1, ensure_ascii=False))
@@ -1405,6 +1460,8 @@ def export(dest, out, replace=False):
         add(arc, path)
     notes += more
     try:
+        if game_place.state(dest, port["folder"])[0] == "zip":
+            raise Problem("only its zip is kept, so the hashes of the translated files are not listed")
         folder = game_folder(port["folder"])
         texts["settings/translated-files.txt"] = translated_files(folder, (dest / "modules.args").read_text().splitlines(), beside(port)) if port["bits"] == 32 else ""
         if launcher_of(port):
@@ -1443,27 +1500,24 @@ def export(dest, out, replace=False):
     return out
 
 
-def move(dest, to):
-    """Moves the game's files, and says how far that is."""
-    def stopped(*_):
-        raise game_place.Stopped
-    signal.signal(signal.SIGTERM, stopped)
-    signal.signal(signal.SIGINT, stopped)
-    last, before = -1, (game_place.read(Path(dest) / PORT) or {}).get("folder")
+def files(dest, work, unchanged):
+    """Moves, removes or restores the game's files, and says how far that is. unchanged: what to say after a stop, if nothing was done."""
+    dest, last = Path(dest).expanduser().resolve(), -1
 
     def told(fraction, words):
         nonlocal last
         if fraction - last > 0.001 or fraction in (0, 1):
             last = fraction
             print(f"@P move {fraction:.3f} {words}", flush=True)
+    before = game_place.whereabouts(dest)
     try:
-        done = game_place.move(Path(dest).expanduser().resolve(), to, told)
+        with stoppable():
+            done = work(dest, told)
     except game_place.Stopped:
-        dest = Path(dest).expanduser().resolve()
         with game_place.held(dest):
-            done = game_place.settle(dest)            # it can come just when the copy is done
-        if done["folder"] == before:
-            raise Problem("Stopped. The game's files are where they were")
+            done = game_kept.settle(dest)             # it can come just when the work is done
+        if (done["folder"], done["state"]) == (before["folder"], before["state"]):
+            raise Problem(unchanged)
     print("@DONE " + json.dumps(done, ensure_ascii=False), flush=True)
 
 
@@ -1498,15 +1552,17 @@ def main():
     to = s.add_mutually_exclusive_group(required=True)
     to.add_argument("--to", help="a folder, on this Mac or on a drive")
     to.add_argument("--back", action="store_true", help="where they were first")
+    s = sub.add_parser("keep-zip", help="remove the game's folder, to the Trash, if its compressed zip has every file")
+    s.add_argument("port")
+    s = sub.add_parser("restore", help="unzip the folder that keep-zip removed")
+    s.add_argument("port")
     s = sub.add_parser("settle")
     s.add_argument("port")
     s = sub.add_parser("why")
     s.add_argument("port")
     args = p.parse_args()
     if args.cmd == "scan":
-        if args.port and not os.path.isdir(args.folder):
-            here(Path(args.port), {"folder": args.folder})
-        found = scan(args.folder, args.exe, args.launcher, args.port)
+        found = scan_port(args.folder, args.exe, args.launcher, args.port) if args.port else scan(args.folder, args.exe, args.launcher)
         found["port"] = args.port or str(port_folder(found["folder"], found["title"]))
         print(json.dumps(found, ensure_ascii=False))
     elif args.cmd == "save":
@@ -1518,11 +1574,15 @@ def main():
     elif args.cmd == "add":
         print(json.dumps(provide(args.port, args.file)))
     elif args.cmd == "move":
-        move(args.port, args.to)
+        files(args.port, lambda dest, told: game_place.move(dest, args.to, told), "Stopped. The game's files are where they were")
+    elif args.cmd == "keep-zip":
+        files(args.port, game_kept.keep, "Stopped. The folder was not removed")
+    elif args.cmd == "restore":
+        files(args.port, game_kept.restore, "Stopped. Only the zip is kept, as before")
     elif args.cmd == "settle":
         dest = Path(args.port).expanduser().resolve()
         with game_place.held(dest):
-            print(json.dumps(game_place.settle(dest), ensure_ascii=False))
+            print(json.dumps(game_kept.settle(dest), ensure_ascii=False))
     elif args.cmd == "why":
         print(json.dumps(why(args.port), ensure_ascii=False))
     else:

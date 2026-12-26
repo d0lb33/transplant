@@ -102,10 +102,10 @@ struct AdvancedSettings: View {
                     Text("Launch options")
                     if !port.launcher.isEmpty { Text("The game gets these after the ones its launcher gives it") }
                 }
-                LabeledContent("Folder") {
+                LabeledContent(port.zipOnly ? "Folder, only in the zip" : "Folder") {
                     HStack {
                         Text((port.settings.folder as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
-                        Button("Show") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: port.settings.folder) }
+                        Button("Show") { port.showFiles() }.disabled(port.away != nil)
                     }
                 }
                 if !port.scan.preset.isEmpty {

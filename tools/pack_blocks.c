@@ -2,6 +2,8 @@
  *
  *   pack_blocks pack <in> <out>       out has the file in blocks; prints "raw" and leaves no out when it does not shrink
  *   pack_blocks unpack <in> <out>
+ *   pack_blocks from <zip>            reads "<offset>\t<length>\t<out>" lines from stdin, answers each with the file's SHA-256, and
+ *                                     writes it to <out> unless that is empty (tools/game_kept.py)
  *   pack_blocks speed <in.daisyz>     one core, from memory
  * pack reads "<in>\t<out>" lines from stdin when both names are "-", and answers each with a line. Every block is unpacked
  * again and compared with the file before it is written. */
@@ -83,29 +85,34 @@ static int pack(const char *from, const char *to) {     /* 1 packed, 0 not worth
     return 0;
 }
 
-static daisy_block *open_packed(const char *from, int *fd, daisy_blocks *h, uint64_t **at) {
+/* span: how long the packed file is, which starts at base. 0 for all of from. */
+static daisy_block *open_packed(const char *from, off_t base, uint64_t span, int *fd, daisy_blocks *h, uint64_t **at) {
     struct stat st;
     *fd = open(from, O_RDONLY);
     if (*fd < 0 || fstat(*fd, &st)) die("Could not open", from);
-    if (st.st_size < (off_t)sizeof *h) die("Not a packed file", from);
-    all(0, *fd, h, sizeof *h, 0, from);
-    if (!daisy_blocks_valid(h, NULL, (uint64_t)st.st_size)) die("Not a packed file", from);
+    errno = 0;
+    if (!span) span = (uint64_t)st.st_size;
+    if (span < sizeof *h || base < 0 || (uint64_t)base + span > (uint64_t)st.st_size) die("Not a packed file", from);
+    all(0, *fd, h, sizeof *h, base, from);
+    if (!daisy_blocks_valid(h, NULL, span)) die("Not a packed file", from);
     daisy_block *b = calloc(h->count + 1, sizeof *b);
-    all(0, *fd, b, h->count * sizeof *b, sizeof *h, from);
-    if (!daisy_blocks_valid(h, b, (uint64_t)st.st_size)) die("Damaged", from);
+    all(0, *fd, b, h->count * sizeof *b, base + (off_t)sizeof *h, from);
+    if (!daisy_blocks_valid(h, b, span)) die("Damaged", from);
     *at = calloc(h->count + 1, sizeof **at);
-    (*at)[0] = sizeof *h + h->count * sizeof *b;
+    (*at)[0] = (uint64_t)base + sizeof *h + h->count * sizeof *b;
     for (uint32_t i = 0; i < h->count; i++) (*at)[i + 1] = (*at)[i] + b[i].packed;
     return b;
 }
-static void unpack(const char *from, const char *to) {
+/* to: NULL to only read it. d gets the file's SHA-256. */
+static void unpack(const char *from, off_t base, uint64_t span, const char *to, uint8_t d[32]) {
     daisy_blocks h;
     int in;
     uint64_t *at;
-    daisy_block *b = open_packed(from, &in, &h, &at);
-    int out = open(to, O_RDWR | O_CREAT | O_EXCL, 0644);
-    if (out < 0 || ftruncate(out, (off_t)h.size)) die("Could not create", to);
-    uint8_t *raw = malloc((size_t)AT_ONCE * DAISY_BLOCK), d[32];
+    daisy_block *b = open_packed(from, base, span, &in, &h, &at);
+    if (!to) fcntl(in, F_NOCACHE, 1);
+    int out = to ? open(to, O_RDWR | O_CREAT | O_EXCL, 0644) : -1;
+    if (to && (out < 0 || ftruncate(out, (off_t)h.size))) die("Could not create", to);
+    uint8_t *raw = malloc((size_t)AT_ONCE * DAISY_BLOCK);
     CC_SHA256_CTX sha;
     CC_SHA256_Init(&sha);
     const daisy_blocks *hp = &h;
@@ -120,20 +127,20 @@ static void unpack(const char *from, const char *to) {
         });
         size_t bytes = (size_t)(n - 1) * DAISY_BLOCK + length(&h, first + n - 1);
         CC_SHA256_Update(&sha, raw, (CC_LONG)bytes);
-        all(1, out, raw, bytes, (off_t)first * DAISY_BLOCK, to);
+        if (to) all(1, out, raw, bytes, (off_t)first * DAISY_BLOCK, to);
     }
     CC_SHA256_Final(d, &sha);
     errno = 0;
-    if (memcmp(d, h.sha256, 32)) { unlink(to); die("Damaged", from); }
+    if (memcmp(d, h.sha256, 32)) { if (to) unlink(to); die("Damaged", from); }
     free(raw); free(b); free(at);
     close(in);
-    if (close(out)) die("Could not write", to);
+    if (to && close(out)) die("Could not write", to);
 }
 static void speed(const char *from) {
     daisy_blocks h;
     int in;
     uint64_t *at;
-    daisy_block *b = open_packed(from, &in, &h, &at);
+    daisy_block *b = open_packed(from, 0, 0, &in, &h, &at);
     daisy_block_room *r = daisy_block_room_new();
     uint8_t *out = malloc(DAISY_BLOCK);
     double bytes[256] = {0}, spent[256] = {0}, kept[256] = {0}, worst = 0, sum = 0, time = 0;
@@ -163,7 +170,22 @@ int main(int argc, char **argv) {
             puts(pack(line, tab + 1) ? "packed" : "raw");
             fflush(stdout);
         }
-    } else if (argc == 4 && !strcmp(argv[1], "unpack")) unpack(argv[2], argv[3]);
+    } else if (argc == 4 && !strcmp(argv[1], "unpack")) { uint8_t d[32]; unpack(argv[2], 0, 0, argv[3], d); }
+    else if (argc == 3 && !strcmp(argv[1], "from")) {
+        char *line = NULL, *to;
+        size_t cap = 0;
+        for (ssize_t n; (n = getline(&line, &cap, stdin)) > 0;) {
+            line[n - 1] = 0;
+            uint8_t d[32];
+            off_t at = strtoll(line, &to, 10);
+            uint64_t span = *to == '\t' ? strtoull(to + 1, &to, 10) : 0;
+            if (*to++ != '\t' || !span) return 2;
+            unpack(argv[2], at, span, *to ? to : NULL, d);
+            for (int i = 0; i < 32; i++) printf("%02x", d[i]);
+            puts("");
+            fflush(stdout);
+        }
+    }
     else if (argc == 3 && !strcmp(argv[1], "speed")) speed(argv[2]);
     else return 2;
     return 0;

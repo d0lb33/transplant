@@ -181,8 +181,9 @@ struct Progress: Decodable {
     @ObservationIgnored private var coverDate: Date?
     private(set) var placeNote: PlaceNote?      // where the files were moved to (Place.swift)
     private(set) var away: String?              // the drive with them, while it is not connected
+    private(set) var zipOnly = false            // the person had the folder removed, and the compressed zip has the game
     var moveEnded: MoveEnd?
-    private var made = [String: Finished]()         // the last finished build for each target, while its app or IPA is there
+    private(set) var made = [String: Finished]()         // the last finished build for each target, while its app or IPA is there
     private var saving: Task<Void, Never>?
 
     nonisolated static func == (a: Port, b: Port) -> Bool { a === b }
@@ -229,12 +230,15 @@ struct Progress: Decodable {
         if Demo.on { return }
         let note = (try? Data(contentsOf: place.appending(path: "files.json"))).flatMap { try? JSONDecoder().decode(PlaceNote.self, from: $0) }
         if note != placeNote { placeNote = note }
-        let name = Disk.away(settings.folder, note)
+        let only = !FileManager.default.fileExists(atPath: settings.folder) && FileManager.default.fileExists(atPath: place.appending(path: "kept.json").path)
+        if only != zipOnly { zipOnly = only }
+        let name = Disk.away(only ? blocksZip ?? settings.folder : settings.folder, note)
         if name != away { away = name }
     }
     func showAway(_ name: String) { away = name }        // Demo.swift
+    func showZipOnly(_ on: Bool) { zipOnly = on }
     /// A move that was cut off, or a drive that may have another name now.
-    var unsettled: Bool { ["moving.json", "leftovers.json"].contains { FileManager.default.fileExists(atPath: place.appending(path: $0).path) } }
+    var unsettled: Bool { ["moving.json", "leftovers.json", "unzipped"].contains { FileManager.default.fileExists(atPath: place.appending(path: $0).path) } }
     func settle() async {
         guard !building, !moving, !Demo.on else { return }
         _ = try? await Tool.run(["settle", place.path])

@@ -162,6 +162,8 @@ import Network
         mover.add([port], to: URL(fileURLWithPath: to)); say("begun"); await done(); say("moved")
         port.settings.launch = "-after"; try? await Task.sleep(for: .seconds(1.5)); say("changed")
         mover.add([port], to: nil); await done(); say("back")
+        mover.add([port], .keepZip); await done(); say("only the zip \(port.zipOnly)")
+        mover.add([port], .restore); await done(); say("restored, only the zip \(port.zipOnly)")
         mover.add([port], to: URL(fileURLWithPath: to)); while mover.fraction < 0.05 && mover.busy { try? await Task.sleep(for: .milliseconds(2)) }; mover.stop(port); await done(); say("canceled")
         print("kept: \(Port(saved: port.place)?.settings.launch ?? "none")")
         exit(0)
@@ -289,7 +291,9 @@ import Network
                 }
                 library.renaming = nil; library.rename(old, ""); try? await Task.sleep(for: .milliseconds(600))
                 let far = game("Copper Canyon"); library.selected = far; Mover.shared.add([far, game("Harbor Lights")], to: URL(fileURLWithPath: "/Volumes/Game Drive")); try? await Task.sleep(for: .seconds(1)); await shot("moving" + end)
-                library.selected = nil; library.locating = true; await shot("location" + end); library.locating = false; Mover.shared.stop(); try? await Task.sleep(for: .milliseconds(600)); far.moveEnded = .init(good: true, text: "They are in /Volumes/Game Drive/Copper Canyon now."); library.selected = far; await shot("moved" + end); far.moveEnded = nil
+                library.selected = nil; library.locating = true; await shot("location" + end); library.locating = false; Mover.shared.stop(); try? await Task.sleep(for: .milliseconds(600)); far.moveEnded = .init(good: true, title: "The game's files were moved", text: "They are in /Volumes/Game Drive/Copper Canyon now."); library.selected = far; await shot("moved" + end); far.moveEnded = nil
+                far.chooseKeepZip(); while Mover.shared.busy { try? await Task.sleep(for: .milliseconds(200)) }; await shot("zip-only" + end)
+                far.showZipOnly(false); far.moveEnded = nil
                 library.gettingApp = true; await shot("phone-app" + end)
                 let making = Task { await PhoneApp.shared.make() }; await shot("phone-app-making" + end); await making.value; await shot("phone-app-made" + end)
                 library.gettingApp = false; try? await Task.sleep(for: .milliseconds(600))

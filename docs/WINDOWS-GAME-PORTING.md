@@ -337,11 +337,12 @@ Store data, profiles, generated files and DerivedData separately for each title.
 
 `app/transplant/build.sh` builds `build/Transplant.app`, a window for the steps above. It runs `tools/port_setup.py` from this checkout with the Python in the installed DAISY app. Add the folder of an installed game, check what it found, and press Build.
 
-- The game folder is only read.
+- The game folder is only read. It moves or goes to the Trash only when you ask for that.
 - **Files the game lacks** lists libraries that the game expects Windows to have. Microsoft's C++ files come from DAISY or from the installer that most games have in a `Redist` folder, and go in the app, not in the game folder or the zip. If one is nowhere to be found, the app says which Microsoft download has it, and **Add file** takes it out of that installer. The section also names files that should be in the game folder, and parts of Windows that Transplant does not have. None of this stops a build.
 - **Find out why** appears when a game that you opened from the app has closed. **Check last run** does the same later. It reads the game's log and says in plain words what happened and what to try, with the game's own error message if it left one. macOS can ask first, because the log belongs to another app. In a terminal: `tools/port_setup.py why <port folder>`.
 - Settings are in `private/games/<title>/work/app`: `modules.args`, `options.args` and `port.json`. You can use the `.args` files in a terminal. A change in the app writes them again. The zip and the IPAs go to `zips/` and `ipas/` of the same title, and nothing there is replaced.
 - **Move Game Files** in the game's menu, or **Location** in its settings, moves the game folder and its zips to another folder or a drive. **File > Library Location** does it for the whole library. [Moving a game's files](#move-a-games-files).
+- **Keep Only the Zip** moves the unzipped folder to the Trash when the compressed zip has every file. [Keep only the compressed zip](#keep-only-the-compressed-zip).
 - Files are in groups. Every file starts switched on, because a game can need any of them to start. The app warns when a file is off and another one needs it. Settings tested in `games/` leave out the browser and tool files they were tested without. When Transplant has its own version of a library and uses that first, the file says that too.
 - **Starts with** picks a program that runs before the game, for a game that starts through a launcher, and **Then runs** is the game. The app offers a program whose name says it is a launcher, and fills in the game from the names it finds inside that program. Nothing changes until you choose. The launcher has files of its own to translate. Those that only lie beside it and belong to the game start switched off, as they would be translated twice. The game gets the launch options its launcher gives it, then yours.
 - **Skip the launcher** starts the game directly, with only your launch options. Use it when the launcher draws nothing, waits for the game or needs a web page. A .NET launcher, a 64-bit one, or a launcher of a 64-bit game cannot run, and the app says so. [What a launcher can do](IOS.md#games-that-start-through-a-launcher).
@@ -349,7 +350,7 @@ Store data, profiles, generated files and DerivedData separately for each title.
 - A build that a terminal or an agent starts with `tools/port_setup.py build <port folder> --for mac` (or `library`, or `iphone` for a separate app) shows in the app too, with its progress, log and result, also after you quit the app and open it again. **Stop** asks first. A game that was set up outside the app joins the list by itself. The app reads `progress.json` in the port folder. `tools/build_ios.py` and `tools/rebuild_ios.py` do not write it, so a build made with those alone does not show.
 - **Launch options** can be changed later in the built app too: the gear on its launch screen has them. See [launch options](IOS.md#launch-options).
 - **Export** saves one zip with the settings now and those the last build used, the build logs, the Mac app's own logs and crash reports, the hashes of the translated files and a summary. It has no game files, saves or Steam sign-in. It takes out your name, home folder, email and Steam IDs where it recognizes them, so read it before you share it. `tools/port_setup.py export <port folder> <new.zip>` does the same.
-- Removing a game takes it off the list. Its settings and builds stay, or go to the Trash if you choose that. The game folder, zips and IPAs are never touched.
+- Removing a game takes it off the list. Its settings and builds stay, or go to the Trash if you choose that. The game folder, zips and IPAs are never touched. If you kept only a game's zip, restore its folder first if you want to add the game again later.
 - The number of compile jobs depends on the memory that is free. `DAISY_JOBS` sets it by hand.
 - For a 32-bit Direct3D 9 game, the first build takes the shaders out of the game's files and puts them in the app ready to use. A game with thousands of them takes about a minute longer that once. The Mac app also records what a game loads while you play, for shaders the files do not show, and the next build has those too. They are kept in `shaders` in the port folder. [What it finds](IOS.md#bundling-direct3d-9-shaders-for-pe32-on-device-and-simulator).
 - For a 64-bit Direct3D 11 game, Unity's included, the first build does the same. A game with thousands of shaders takes several minutes longer that once. The app makes a shader the files do not show while the game runs, which can pause it the first time. [What it finds](IOS.md#direct3d-11-shaders).
@@ -373,6 +374,22 @@ While the drive is away the game shows **Not connected** and names it. It can st
 A Mac game that plays from its zip can ask once for the zip after a move, because it holds its own permission for the file.
 
 In a terminal: `tools/port_setup.py move <port folder> --to <folder>`, or `--back`. `tools/port_setup.py settle <port folder>` finishes one that was cut off. `tests/ios/test_game_place.py` checks this with disk images.
+
+#### Keep only the compressed zip
+
+**Keep Only the Zip**, in the game's menu and under **Location** in its settings, removes the unzipped game folder when the game has a compressed zip. It is your choice for each game, and Transplant never does it by itself.
+
+1. Right before the folder goes, every file in it is read and compared with the zip by SHA-256, in both directions. The compressed blocks are really unpacked for that. If a file is missing or different, the folder stays and the app names it. The folder also stays if another game uses it, if it holds a build, or if a built Mac app reads the game from it.
+2. The folder moves to the Trash. Nothing is deleted. The space is free once you empty the Trash. Until then you can also put the folder back from there.
+3. `kept.json` in the port folder lists each file with its size, exact date and SHA-256.
+
+When a build, a new look at the game or **Add File** needs the folder, the game is unzipped to `unzipped/` in the port folder and removed afterward, also after an error or **Stop**. What a crash leaves goes at the next start. Free space is checked first: it needs as much as the whole game. The files get their exact dates back, so the zip, the prepared shaders and the translated code are not made again.
+
+**Restore Game Folder** unzips the whole folder to where it was, reads it back and compares it. The zip stays.
+
+The Mac app you built does not need the folder. An app with the game inside has a copy of its own, and so does an older 64-bit desktop build. Any other gets the files from the zip the first time you open it, or plays from the zip, so keep the zip. Transplant has no other copy of the game after this, so keep a backup of it. A file that a game or a mod wrote into the game folder is not in the zip, so the folder is not removed while there is one. Saves of a built app are in its container and are not touched.
+
+`tools/rebuild_ios.py` and an Xcode project opened by hand read the game folder themselves. Restore it before you use those. In a terminal: `tools/port_setup.py keep-zip <port folder>` and `tools/port_setup.py restore <port folder>`. `tests/ios/test_game_kept.py` checks this.
 
 **Steam** has three choices. They are `--steam none`, `account` and `game` of `tools/build_ios.py`.
 

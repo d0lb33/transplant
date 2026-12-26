@@ -1,9 +1,10 @@
-// Where a game's files are: moving them to another folder or drive and back, and a drive that is away. tools/game_place.py does the work.
+// Where a game's files are: moving them to another folder or drive and back, a drive that is away, and keeping only the compressed zip.
+// tools/game_place.py and tools/game_kept.py do the work.
 import AppKit
 import SwiftUI
 
 /// What tools/port_setup.py says after a move, and files.json as far as the app needs it.
-struct Whereabouts: Decodable { var state: String, folder: String, drive: String, moved: Bool, home: String, left: [String]? }
+struct Whereabouts: Decodable { var state: String, folder: String, drive: String, moved: Bool, home: String, left: [String]?, freed: Int64? }
 struct PlaceNote: Decodable, Equatable {
     struct Drive: Decodable, Equatable { var name: String, uuid: String, mount: String }
     struct Home: Decodable, Equatable { var folder: String }
@@ -33,10 +34,22 @@ enum Disk {
     }
 }
 
-/// Moves games one after another. Only one runs at a time, because they would slow each other down on the same drive.
+/// What can be done with a game's files. Each copies or compares all of them.
+enum FileWork: Equatable {
+    case move(URL?)         // nil: back where they were first
+    case keepZip, restore
+    var arguments: [String] {
+        switch self { case .move(let to): ["move"] + (to.map { ["--to", $0.path] } ?? ["--back"]); case .keepZip: ["keep-zip"]; case .restore: ["restore"] }
+    }
+    var title: String { switch self { case .move: "Moving the game's files"; case .keepZip: "Comparing the folder with the zip"; case .restore: "Restoring the game's folder" } }
+    var good: String { switch self { case .move: "The game's files were moved"; case .keepZip: "Only the zip is kept now"; case .restore: "The game's folder is back" } }
+    var bad: String { switch self { case .move: "The game's files were not moved"; case .keepZip: "The game's folder was not removed"; case .restore: "The game's folder was not restored" } }
+}
+
+/// Works on games one after another. Only one runs at a time, because they would slow each other down on the same drive.
 @MainActor @Observable final class Mover {
     static let shared = Mover()
-    struct Job: Identifiable { let port: Port, to: URL?; var id: ObjectIdentifier { ObjectIdentifier(port) } }
+    struct Job: Identifiable { let port: Port, work: FileWork; var id: ObjectIdentifier { ObjectIdentifier(port) } }
     private(set) var waiting = [Job]()
     private(set) var now: Job?
     private(set) var fraction = 0.0
@@ -47,11 +60,13 @@ enum Disk {
     var busy: Bool { now != nil || !waiting.isEmpty }
 
     func moves(_ port: Port) -> Bool { now?.port === port || waiting.contains { $0.port === port } }
-    func add(_ ports: [Port], to: URL?) {
+    func work(on port: Port) -> FileWork? { now?.port === port ? now?.work : waiting.first { $0.port === port }?.work }
+    func add(_ ports: [Port], to: URL?) { add(ports, .move(to)) }
+    func add(_ ports: [Port], _ work: FileWork) {
         if !busy { fraction = 0 }
         let new = ports.filter { !moves($0) }
         new.forEach { $0.moveEnded = nil }
-        waiting += new.map { Job(port: $0, to: to) }
+        waiting += new.map { Job(port: $0, work: work) }
         if !running { running = true; Task { await run(); running = false } }
     }
     func stop(_ port: Port? = nil) {
@@ -64,35 +79,42 @@ enum Disk {
             let job = waiting.removeFirst()
             now = job; fraction = 0; words = "Looking at the game's files"; stopping = false
             job.port.moveEnded = nil
-            job.port.moveEnded = await move(job)
+            job.port.moveEnded = await run(job)
         }
         now = nil
     }
 
-    private func move(_ job: Job) async -> MoveEnd? {
-        let port = job.port
+    private func run(_ job: Job) async -> MoveEnd? {
+        let port = job.port, work = job.work
+        func end(_ good: Bool, _ text: String) -> MoveEnd { .init(good: good, title: good ? work.good : work.bad, text: text) }
         if Demo.on {
             for i in 0...40 { if stopping { return nil }; fraction = Double(i) / 40; words = i < 20 ? "Copying level\(i).pak" : "Checking level\(i - 20).pak"; try? await Task.sleep(for: .milliseconds(100)) }
-            return .init(good: true, text: job.to.map { "They are in \($0.path) now." } ?? "They are where they were first.")
+            switch work {
+            case .move(let to): return end(true, to.map { "They are in \($0.path) now." } ?? "They are where they were first.")
+            case .keepZip: port.showZipOnly(true); return end(true, port.trashed(port.scan.bytes))
+            case .restore: port.showZipOnly(false); return end(true, "It is in \(port.settings.folder).")
+            }
         }
-        guard !port.building else { return .init(good: false, text: "The game is being built. Move it when that is done.") }
-        guard await port.save() else { return .init(good: false, text: port.problem) }
+        guard !port.building else { return end(false, "The game is being built. Try again when that is done.") }
+        guard await port.save() else { return end(false, port.problem) }
         if stopping { return nil }
-        let (done, failure) = await Tool.follow(["move", port.place.path] + (job.to.map { ["--to", $0.path] } ?? ["--back"]), as: Whereabouts.self) { p in
+        let (done, failure) = await Tool.follow([work.arguments[0], port.place.path] + work.arguments.dropFirst(), as: Whereabouts.self) { p in
             self.process = p
             if self.stopping { p.terminate() }
         } told: { fraction, words in self.fraction = fraction; self.words = words }
         process = nil
         port.filesMoved()
         if let done {
+            if work == .keepZip { return end(true, port.trashed(done.freed ?? port.scan.bytes)) }
+            if work == .restore { return end(true, "It is in \((done.folder as NSString).abbreviatingWithTildeInPath). The zip is kept too.") }
             let left = done.left ?? []
-            return .init(good: true, text: "They are in \((done.folder as NSString).abbreviatingWithTildeInPath) now."
+            return end(true, "They are in \((done.folder as NSString).abbreviatingWithTildeInPath) now."
                          + (left.isEmpty ? "" : " \(left.count == 1 ? "One file at the old place" : "\(left.count) files at the old place") changed meanwhile or could not be removed, and stayed there: \(left.prefix(3).map { ($0 as NSString).lastPathComponent }.formatted())."))
         }
-        return stopping ? nil : .init(good: false, text: failure)
+        return stopping ? nil : end(false, failure)
     }
 }
-struct MoveEnd: Equatable { var good: Bool, text: String }
+struct MoveEnd: Equatable { var good: Bool, title: String, text: String }
 
 extension Tool {
     /// Runs a tool that tells how far it is (@P) and what came of it (@DONE). Returns that, or the last line, which says why not.
@@ -120,8 +142,15 @@ extension Port {
     /// What a move takes along.
     var movable: Int64 {
         let zips = zipFiles.compactMap { (try? FileManager.default.attributesOfItem(atPath: $0))?[.size] as? Int64 }.reduce(0, +)
-        return scan.bytes + zips
+        return (zipOnly ? 0 : scan.bytes) + zips
     }
+    func trashed(_ bytes: Int64) -> String { "Every file was the same in the zip, so the folder is in the Trash. Empty the Trash to free \(bytes.formatted(.byteCount(style: .file)))." }
+    /// The compressed zip made from this game, which can stand in for its folder.
+    var blocksZip: String? {
+        guard let d = try? Data(contentsOf: place.appending(path: "zip.json")), let all = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
+        return (all["zip"] ?? (all["blocks"] as? [String: Any])?["zip"]) as? String
+    }
+    var canKeepZip: Bool { canMove && !zipOnly && (Demo.on ? !made.isEmpty : blocksZip.map(FileManager.default.fileExists) ?? false) }
     /// The zips made from this game that are known (zip.json).
     var zipFiles: [String] {
         guard let d = try? Data(contentsOf: place.appending(path: "zip.json")), let all = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [] }
@@ -136,6 +165,21 @@ extension Port {
         p.message = "Choose a folder or drive for the files of \(title). They go in a folder of their own there"; p.prompt = "Choose"
         guard p.runModal() == .OK, let url = p.url, Mover.ask([self], to: url) else { return }
         Mover.shared.add([self], to: url)
+    }
+    func chooseKeepZip() {
+        let size = scan.bytes.formatted(.byteCount(style: .file)), ask = NSAlert()
+        ask.messageText = "Keep only the compressed zip of \(title)?"
+        var text = "This moves the game's folder to the Trash. Emptying the Trash then frees \(size)."
+        text += "\n\nFirst every file in the folder is compared with the zip by checksum. If anything is missing or different, the folder stays and you see why."
+        text += "\n\nThe zip is then the only copy of the game that Transplant has, so keep a backup of it. A build unzips the game for a while and needs \(size) of free space for that. You can restore the folder at any time."
+        if macApp != nil { text += "\n\nThe Mac app you built does not need the folder. If you have not opened it yet and it asks for the game's files, give it the zip." }
+        ask.informativeText = text
+        ask.addButton(withTitle: "Keep Only the Zip"); ask.addButton(withTitle: "Cancel")
+        if Demo.on || ask.runModal() == .alertFirstButtonReturn { Mover.shared.add([self], .keepZip) }
+    }
+    func restoreFolder() { Mover.shared.add([self], .restore) }
+    func showFiles() {
+        if zipOnly, let zip = blocksZip { NSWorkspace.shared.selectFile(zip, inFileViewerRootedAtPath: "") } else { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: settings.folder) }
     }
     func moveBack() { if Mover.ask([self], to: nil) { Mover.shared.add([self], to: nil) } }
 }
@@ -166,7 +210,7 @@ struct PlaceNotices: View {
         }
         if let end = port.moveEnded, !port.moving {
             Notice(symbol: end.good ? "checkmark.circle.fill" : "exclamationmark.triangle.fill", color: end.good ? .green : .orange,
-                   title: end.good ? "The game's files were moved" : "The game's files were not moved", text: end.text) { Button("OK") { port.moveEnded = nil } }
+                   title: end.title, text: end.text) { Button("OK") { port.moveEnded = nil } }
         }
     }
 }
@@ -178,8 +222,8 @@ struct MoveProgress: View {
         HStack(spacing: 12) {
             Image(systemName: "externaldrive").font(.title3).foregroundStyle(.secondary).frame(width: 22).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
-                HStack { Text("Moving the game's files").fontWeight(.semibold); Spacer(); if mine { Text("\(Int(mover.fraction * 100))%").monospacedDigit().foregroundStyle(.secondary) } }
-                ProgressView(value: mine ? mover.fraction : 0).accessibilityLabel("Moving")
+                HStack { Text((mover.work(on: port) ?? .move(nil)).title).fontWeight(.semibold); Spacer(); if mine { Text("\(Int(mover.fraction * 100))%").monospacedDigit().foregroundStyle(.secondary) } }
+                ProgressView(value: mine ? mover.fraction : 0).accessibilityLabel((mover.work(on: port) ?? .move(nil)).title)
                 Text(mine ? mover.words : "Waiting for another game").font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
             Button("Cancel") { mover.stop(port) }.disabled(mine && mover.stopping)
@@ -194,13 +238,21 @@ struct LocationSection: View {
         Section {
             LabeledContent {
                 HStack {
-                    if port.away == nil { Button("Show") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: port.settings.folder) } }
+                    if port.away == nil { Button("Show") { port.showFiles() } }
                     if port.placeNote?.home != nil { Button("Move Back…") { port.moveBack() }.disabled(!port.canMove) }
                     Button("Move…") { port.chooseMove() }.disabled(!port.canMove)
                 }
             } label: {
                 Label(port.away ?? Disk.name(of: port.settings.folder) ?? "This Mac", systemImage: port.away != nil ? "externaldrive.badge.questionmark" : Disk.name(of: port.settings.folder) == nil ? "macbook" : "externaldrive")
                 Text((port.away != nil ? "Not connected. " : "") + (port.settings.folder as NSString).abbreviatingWithTildeInPath).lineLimit(2).truncationMode(.middle)
+            }
+            LabeledContent {
+                if port.zipOnly { Button("Restore Folder…") { port.restoreFolder() }.disabled(!port.canMove) }
+                else { Button("Keep Only the Zip…") { port.chooseKeepZip() }.disabled(!port.canKeepZip) }
+            } label: {
+                Text(port.zipOnly ? "Only the compressed zip is kept" : "Game folder")
+                Text(port.zipOnly ? "A build unzips the game and cleans up after it. The folder takes \(port.scan.bytes.formatted(.byteCount(style: .file)))."
+                     : port.blocksZip == nil && !Demo.on ? "It can go once a build has made a compressed zip." : "It can go to the Trash if the compressed zip has every file. That frees \(port.scan.bytes.formatted(.byteCount(style: .file))).")
             }
         } header: { Text("Location") } footer: {
             Text("The game's folder and its zips can be in another folder or on a drive. Builds and saves stay on this Mac.").foregroundStyle(.secondary)

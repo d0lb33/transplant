@@ -74,7 +74,7 @@ struct Main: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { port in
-            Text("The game's folder, zips, IPAs and .transplant files stay where they are.\(port.hasBuild ? " Its settings, cover and builds, with any Mac app made here, stay too unless you move them to the Trash." : "")")
+            Text("The game's folder, zips, IPAs and .transplant files stay where they are.\(port.hasBuild ? " Its settings, cover and builds, with any Mac app made here, stay too unless you move them to the Trash." : "")\(port.zipOnly ? " Only the zip of this game is kept. Restore its folder first if you want to add the game again later." : "")")
         }
         .confirmationDialog("Forget \(library.forgetting?.name ?? "")?", isPresented: Binding { library.forgetting != nil } set: { if !$0 { library.forgetting = nil } }, presenting: library.forgetting) { d in
             Button("Forget Device", role: .destructive) { if library.device == .one(d.id) { library.selected = nil }; Nearby.shared.forget(d) }
@@ -117,8 +117,10 @@ struct GameMenu: View {
         Button("Rename…") { library.renaming = port }
         CoverCommands(port: port)
         Divider()
-        Button("Show Game Folder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: port.settings.folder) }.disabled(port.away != nil)
+        Button(port.zipOnly ? "Show Game Zip" : "Show Game Folder") { port.showFiles() }.disabled(port.away != nil)
         Button("Move Game Files…") { port.chooseMove() }.disabled(!port.canMove)
+        if port.zipOnly { Button("Restore Game Folder") { port.restoreFolder() }.disabled(!port.canMove) }
+        else { Button("Keep Only the Zip…") { port.chooseKeepZip() }.disabled(!port.canKeepZip) }
         Button("Export Settings and Logs…") { Task { await port.export() } }.disabled(port.exporting)
         Divider()
         Button("Remove…", role: .destructive) { library.removing = port }.disabled(port.building || port.moving)

@@ -23,11 +23,11 @@ final class Delegate: NSObject, NSApplicationDelegate {
             ask.addButton(withTitle: "Keep Sending"); ask.addButton(withTitle: "Quit")
             guard ask.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
         }
-        if let port = Mover.shared.now?.port, !Demo.on {
+        if let job = Mover.shared.now, !Demo.on {
             let ask = NSAlert()
-            ask.messageText = "Stop moving the files of \(port.title)?"
-            ask.informativeText = "The game stays whole where it is, and the unfinished copy is removed."
-            ask.addButton(withTitle: "Keep Moving"); ask.addButton(withTitle: "Stop and Quit")
+            if case .move = job.work { ask.messageText = "Stop moving the files of \(job.port.title)?" } else { ask.messageText = "Quit while Transplant works on the files of \(job.port.title)?" }
+            ask.informativeText = "The game stays whole as it is, and anything unfinished is removed."
+            ask.addButton(withTitle: "Go On"); ask.addButton(withTitle: "Stop and Quit")
             guard ask.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
             Mover.shared.stop()
         }
@@ -86,6 +86,8 @@ struct GameCommands: View {
             Divider()
             Button("Move Game Files…") { port.chooseMove() }.disabled(!port.canMove)
             Button("Move Game Files Back…") { port.moveBack() }.disabled(!port.canMove || port.placeNote?.home == nil)
+            if port.zipOnly { Button("Restore Game Folder") { port.restoreFolder() }.disabled(!port.canMove) }
+            else { Button("Keep Only the Zip…") { port.chooseKeepZip() }.disabled(!port.canKeepZip) }
             Divider()
             Button("Show Log") { library.sheet = .init(kind: .log, port: port) }.keyboardShortcut("l")
             Button("Send to iPhone or iPad…") { library.sheet = .init(kind: .send, port: port) }

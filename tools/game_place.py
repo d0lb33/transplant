@@ -31,6 +31,7 @@ import unicodedata
 NOTE = "files.json"
 JOURNAL = "moving.json"
 LEFT = "leftovers.json"
+KEPT = "kept.json"        # the game's files, when only their zip was kept (tools/game_kept.py)
 LOCK = "build.lock"       # the one a build holds
 SPARE = 200 << 20         # left free on the disk
 CHUNK = 4 << 20
@@ -219,10 +220,20 @@ def note_of(dest):
     return read(Path(dest) / NOTE, {}) or {}
 
 
+def kept_note(dest):
+    note = read(Path(dest) / KEPT)
+    return note if isinstance(note, dict) and note.get("files") else None
+
+
 def state(dest, folder):
-    """("here" | "away" | "missing", the drive's name). A drive that is away is not a game that is gone."""
+    """("here" | "zip" | "away" | "missing", the drive's name). A drive that is away is not a game that is gone. zip: the person had
+    the folder removed, and the zip has the game."""
     if os.path.isdir(folder):
         return "here", ""
+    if kept_note(dest):
+        folder = zips_of(dest).get("blocks", folder)
+        if os.path.isfile(folder):
+            return "zip", ""
     name = drive_away(folder, note_of(dest))
     return ("away", name) if name else ("missing", "")
 
@@ -455,7 +466,7 @@ def carry(dest, folder, items, place, say):
     lists = {a: contents(a) for a, _ in real}
     total = sum(size for files, _ in lists.values() for size, _ in files.values())
     tops = {a: os.path.join(os.path.dirname(place) if place else dir_above(b), name) for a, b in real}
-    disk, source = drive_of(place or items[0][1]), drive_of(folder)
+    disk, source = drive_of(place or items[0][1]), drive_of(real[0][0])
     room(tops, lists)
     was = marks(folder) if folder in lists else []
     by_contents(dest, folder)

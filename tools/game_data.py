@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unicodedata
 import zipfile
 
@@ -165,11 +166,13 @@ def unzip(source, dest):
     with tempfile.TemporaryDirectory(dir=dest) as tmp, zipfile.ZipFile(source) as z:
         tool = packer(tmp)
         for i in z.infolist():
-            out = Path(z.extract(i, dest))
+            out, date = Path(z.extract(i, dest)), time.mktime((*i.date_time, 0, 0, -1))
             if i.filename.endswith(BLOCKS):
                 blocks = out.rename(Path(tmp) / "blocks")
-                subprocess.run([str(tool), "unpack", str(blocks), str(out.with_name(out.name[:-len(BLOCKS)]))], check=True)
+                subprocess.run([str(tool), "unpack", str(blocks), str(out := out.with_name(out.name[:-len(BLOCKS)]))], check=True)
                 blocks.unlink()
+            if not i.is_dir():
+                os.utime(out, (date, date))            # a zip keeps two seconds. tools/game_kept.py knows them exactly
 
 
 def main():

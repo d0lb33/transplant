@@ -264,8 +264,9 @@ vertices, textures and tables, and keeps the one that LZFSE packs smallest. A bl
 is. The format is in `ios/zip_blocks.h`, and it needs only Apple's own `libcompression`.
 
 A compressed file is a stored entry named `<file>.daisyz`. Apps built before this format cannot read those, but newer apps
-still take older zips. `tools/game_data.py unzip <game.zip> <newdir>` turns such a zip back into the game folder. Do not
-unzip and zip it again with another tool.
+still take older zips. `tools/game_data.py unzip <game.zip> <newdir>` turns such a zip back into the game folder, with
+the dates that a zip keeps, to two seconds. Do not unzip and zip it again with another tool. The Transplant app can
+[keep only the zip](WINDOWS-GAME-PORTING.md#keep-only-the-compressed-zip) and unzip it with the exact dates.
 
 `--plain-zip`, or `tools/game_data.py zip --plain`, stores the large files as they are. That zip is quicker to write and any zip
 program opens it, but it can be as large as the game. The app plays from it in the same way.
