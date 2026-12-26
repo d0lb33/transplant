@@ -45,6 +45,7 @@ sys.path.insert(0, str(HERE / "tools"))
 import build as daisy_build  # noqa: E402
 import build_ios  # noqa: E402
 import game_data  # noqa: E402
+import dx12_shaders  # noqa: E402
 import game_kept  # noqa: E402
 import game_place  # noqa: E402
 import movies  # noqa: E402
@@ -751,12 +752,18 @@ def zips_made(dest):
         return {}
 
 
+def zip_key(kind, variant=""):
+    return f"{kind}-{variant}" if variant else kind
+
+
 def game_zip(dest, port, folder, variant=""):
-    """(zip, True if the build must write it). Kept from build to build while the game folder and the kind of zip stay the same."""
+    """(zip, True if the build must write it). Kept from build to build while the game folder and the kind of zip stay the same.
+    variant: a file set's ID. port["overlay"] has the hashes of its imported files, and the zip must hold the same ones."""
     home = dest.parent.parent if dest.parent.name == "work" else dest
     home = Path(game_place.note_of(dest).get("place") or home)      # with the rest of the game's files, if they were moved
-    last = zips_made(dest).get(port["game_files"], {})
-    if not variant and last.get("game") in game_place.marks(folder) and Path(last["zip"]).is_file():
+    last = zips_made(dest).get(zip_key(port["game_files"], variant), {})
+    same = last.get("files") == port.get("overlay", {}) if variant else True
+    if same and last.get("game") in game_place.marks(folder) and Path(last["zip"]).is_file():
         return Path(last["zip"]), False
     name, n = app_name(port["title"]) + ("-plain" if port["game_files"] == "plain" else ""), 1
     if variant:
@@ -1242,9 +1249,18 @@ def build_port(dest, target, folder=None, plan=None):
         command += ["--shader-recipes", str(dest / "shaders")]
         print(f"Shaders from the game and from playing it on this Mac, ready in this app: {shaders}", flush=True)
     library = library_place(shader_home, target) / "shaders.metallib"
-    if prepared and port["bits"] == 64 and library.is_file() and not own_library(shader_home):
-        command += ["--d3d11-shaders", str(library.parent)]
-        print(f"Shaders from the game's files, ready in this app: {len(json.loads((library.parent / 'shaders.json').read_text()))}", flush=True)
+    if prepared and port["bits"] == 64 and not own_library(shader_home):
+        learned = container(name) / "Library/Application Support" / name / "learn/d3d12"
+        shader_sdk = "maccatalyst" if target == "mac" else sdk or "iphoneos"
+        try:
+            dx12_shaders.prepare(Path(folder) / port["exe"], learned, library.parent, shader_sdk,
+                                 lambda line: say("start", 0.018, line))
+        except OSError as e:
+            print(f"Could not prepare Direct3D 12 shaders: {e}", flush=True)
+        if library.is_file() or (library.parent / "sc").is_dir():
+            command += ["--d3d11-shaders", str(library.parent)]
+            if library.is_file():
+                print(f"Shaders from the game's files, ready in this app: {len(json.loads((library.parent / 'shaders.json').read_text()))}", flush=True)
     ipa = zipped = package = None
     make = False
     kind = port["game_files"]
@@ -1308,8 +1324,8 @@ def build_port(dest, target, folder=None, plan=None):
     if failed:
         raise Problem(explain(tail))
     if make:
-        zip_key = kind if not plan else kind + "-" + variant_id(plan["name"])
-        game_place.write(dest / "zip.json", {**zips_made(dest), zip_key: {"zip": str(zipped), "game": mark}})
+        made = {"zip": str(zipped), "game": mark, **({"files": plan["files"]} if plan else {})}
+        game_place.write(dest / "zip.json", {**zips_made(dest), zip_key(kind, variant_id(plan["name"]) if plan else ""): made})
     app = out / "Derived" / "Build" / "Products" / "Release-maccatalyst" / f"{name}.app"
     done = {"for": target, "app": str(app) if target == "mac" else "", "ipa": str(ipa or ""), "package": str(package or ""),
             "package_bytes": package.stat().st_size if package else 0, "zip": str(zipped or ""),

@@ -1,5 +1,6 @@
 #include "w64.h"
 #include "providers.h"
+#include "install_path.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -121,7 +122,7 @@ static pthread_mutex_t g_sl = PTHREAD_MUTEX_INITIALIZER;
 K(InterlockedPushEntrySList, void *, void **h, void **e) { pthread_mutex_lock(&g_sl); void *o = h[1]; *e = o; h[1] = e; pthread_mutex_unlock(&g_sl); return o; }
 K(InterlockedFlushSList, void *, void **h) { pthread_mutex_lock(&g_sl); void *o = h[1]; h[1] = 0; pthread_mutex_unlock(&g_sl); return o; }
 K(InitializeSListHead, void, void **h) { h[0] = h[1] = 0; }
-/* the program's own folder (W64_SUB below C:\\daisy), the current folder, and full names with . and .. taken out */
+/* the program's own folder (W64_SUB below the install directory), the current folder, and full names with . and .. taken out */
 /* a system DLL's file name: a .NET program reads the file's version (RichTextBox reads MsftEdit.dll's) through its own
    file functions, so in DAISY_MANAGED it names a file that exists, the program's own */
 #define W64_PATHFMT "%s\\%s"
@@ -131,14 +132,20 @@ K(InitializeSListHead, void, void **h) { h[0] = h[1] = 0; }
 #define W64_NATNAME(h) ((const char *)(h))
 #endif
 const char *w64_exedir(void) { static char b[512];
-    if (!b[0]) { const char *s = getenv("W64_SUB"); snprintf(b, 512, "C:\\daisy%s%s", s && *s ? "\\" : "", s ? s : ""); for (char *q = b; *q; q++) if (*q == '/') *q = '\\'; } return b; }
-const char *w64_cwdwin(void) { static __thread char b[1100]; char c[1024], r[1024]; const char *e = getenv("W64_ROOT"); if (!getcwd(c, 1024)) return "C:\\daisy"; if (e && realpath(e, r)) { size_t n = strlen(r); if (!strncmp(c, r, n) && (!c[n] || c[n] == '/')) snprintf(b, 1100, "C:\\daisy%s", c + n); else snprintf(b, 1100, "C:%s", c); } else snprintf(b, 1100, "C:\\daisy"); for (char *q = b; *q; q++) if (*q == '/') *q = '\\'; return b; }
+    if (!b[0]) { const char *s = getenv("W64_SUB"); snprintf(b, 512, "%s%s%s", w64_install_dir(), s && *s ? "\\" : "", s ? s : ""); for (char *q = b; *q; q++) if (*q == '/') *q = '\\'; } return b; }
+const char *w64_cwdwin(void) { static __thread char b[1100]; char c[1024], r[1024]; const char *e = getenv("W64_ROOT"); if (!getcwd(c, 1024)) return w64_install_dir(); if (e && realpath(e, r)) { size_t n = strlen(r); if (!strncmp(c, r, n) && (!c[n] || c[n] == '/')) snprintf(b, 1100, "%s%s", w64_install_dir(), c + n); else snprintf(b, 1100, "C:%s", c); } else snprintf(b, 1100, "%s", w64_install_dir()); for (char *q = b; *q; q++) if (*q == '/') *q = '\\'; return b; }
 int w64_fullpath(const char *n, char *o, int c) { char t[2300]; if (!strncmp(n, "\\\\", 2) || !strncmp(n, "//", 2)) { int k = snprintf(o, c, "%s", n); return k; } if (n[0] && n[1] == ':') snprintf(t, sizeof t, "%s", n); else if (n[0] == '\\' || n[0] == '/') snprintf(t, sizeof t, "C:%s", n); else snprintf(t, sizeof t, "%s\\%s", w64_cwdwin(), n); int slash = 0, k = 0; for (char *q = t; *q; q++) if (*q == '/') *q = '\\'; size_t tl = strlen(t); slash = tl > 3 && t[tl - 1] == '\\';
     o[0] = t[0]; o[1] = ':'; k = 2; char *p = t + 2, *seg; while ((seg = strsep(&p, "\\"))) { if (!*seg || !strcmp(seg, ".")) continue; if (!strcmp(seg, "..")) { while (k > 2 && o[--k] != '\\') ; if (k < 2) k = 2; continue; } if (k + (int)strlen(seg) + 2 >= c) break; o[k++] = '\\'; strcpy(o + k, seg); k += strlen(seg); } if (k == 2 || slash) o[k++] = '\\'; o[k] = 0; return k; }
 static void nar(const uint16_t *w, char *b, int n) { int i = 0; for (; w[i] && i < n - 1; i++) b[i] = (char)w[i]; b[i] = 0; }
 K(GetModuleHandleW, void *, const uint16_t *n) { if (!n) return (void *)(w64_main ? w64_main->base : 0); char b[128]; nar(n, b, 128); return w64_module(b); }
-K(LoadLibraryExW, void *, const uint16_t *n, void *f, uint32_t fl) { char b[1024]; nar(n, b, 1024); void *h = w64_module(b); if (!h && !w64_has_providers()) err(126); return h; }
-K(LoadLibraryExA, void *, const char *n, void *f, uint32_t fl) { void *h = w64_module(n); if (!h && !w64_has_providers()) err(126); return h; }
+/* LOAD_LIBRARY_SEARCH_SYSTEM32 alone leaves the game's folder out, so a proxy gets the library it stands in for */
+static void *load_from(const char *n, uint32_t fl) {
+    char s[1100];
+    if (w64_has_providers() && (fl & 0x1f00) == 0x800 && !strpbrk(n, "/\\")) { snprintf(s, sizeof s, "C:\\Windows\\System32\\%s", n); n = s; }
+    return w64_module(n);
+}
+K(LoadLibraryExW, void *, const uint16_t *n, void *f, uint32_t fl) { char b[1024]; nar(n, b, 1024); void *h = load_from(b, fl); if (!h && !w64_has_providers()) err(126); return h; }
+K(LoadLibraryExA, void *, const char *n, void *f, uint32_t fl) { void *h = load_from(n, fl); if (!h && !w64_has_providers()) err(126); return h; }
 K(FreeLibrary, int, void *h) { return 1; }
 /* a module's file name with the case it has on disk. Module names are kept in lower case (Windows finds a DLL
    whatever its case), but a program builds paths from its own file name: Unity takes "<exe>_Data" from it, and a
@@ -180,7 +187,7 @@ static int module_path(const w64_mod *m, const char *name, char s[512]) {
     extern const char *w64_planned_path(const w64_mod *);
     const char *p = m ? w64_planned_path(m) : NULL;
     if (!p) return snprintf(s, 512, W64_PATHFMT, w64_exedir(), mod_realcase(name));
-    int n = snprintf(s, 512, "C:\\daisy\\%s", p);
+    int n = snprintf(s, 512, W64_PATHFMT, w64_install_dir(), p);
     for (char *q = s; *q; q++) if (*q == '/') *q = '\\';
     return n;
 }
@@ -313,7 +320,7 @@ K(lstrcmpiA, int, const char *a, const char *b) { return strcasecmp(a, b); }
 /* the registry: w64/reg.c */
 K(GetFullPathNameA, uint32_t, const char *n, uint32_t c, char *b, char **fp) { char t[1100]; int k = w64_fullpath(n, t, 1100); if (!b || c <= (uint32_t)k) return k + 1; strcpy(b, t); if (fp) { char *r = strrchr(b, '\\'); *fp = r ? r + 1 : b; } return k; }
 K(LCMapStringW, int, uint32_t l, uint32_t f, const uint16_t *s, int n, uint16_t *o, int c) { if (n < 0) { n = 0; while (s[n]) n++; n++; } if (!c) return n; if (c < n) { err(122); return 0; } for (int i = 0; i < n && i < c; i++) o[i] = s[i] < 128 ? (f & 0x100 ? tolower(s[i]) : f & 0x200 ? toupper(s[i]) : s[i]) : s[i]; return n; }
-/* files: C:\daisy is the program's folder (W64_ROOT, default the current directory); handles are 0x100 + descriptor */
+/* Both install paths refer to W64_ROOT, default the current directory. Handles are 0x100 + descriptor. */
 #include "../runtime/ModFS.h"
 static int hpath(const char *w, char *o, int n) { const char *r = getenv("W64_ROOT"); int k; if (!strncmp(w, "\\\\?\\", 4)) w += 4; if (!strncmp(w, "\\\\.\\", 4)) w += 4;
     /* "<the game folder or the current folder>/C:/daisy/..." - a Mac folder with a Windows path joined on (the .NET class
@@ -324,7 +331,10 @@ static int hpath(const char *w, char *o, int n) { const char *r = getenv("W64_RO
             if (m > 1 && !strncmp(w, pre[i], m) && w[m] == '/' && isalpha((unsigned char)w[m + 1]) && w[m + 2] == ':' && (w[m + 3] == '/' || w[m + 3] == '\\')) { w += m + 1; break; } } }
     /* the NUL device (Luanti opens io.input("NUL") unprotected: a failed open is an uncaught Lua error) */
     if (!strcasecmp(w, "NUL") || !strcasecmp(w, "NUL:")) { if (n < 10) { err(206); return 0; } strcpy(o, "/dev/null"); return 1; }
-    if ((!strncasecmp(w, "C:\\daisy", 8) || !strncasecmp(w, "C:/daisy", 8)) && !w[8]) k = snprintf(o, n, "%s", r ? r : "."); else if (!strncasecmp(w, "C:\\daisy\\", 9) || !strncasecmp(w, "C:/daisy/", 9)) k = snprintf(o, n, "%s/%s", r ? r : ".", w + 9); else k = snprintf(o, n, "%s", w[0] && w[1] == ':' ? w + 2 : w); if (k < 0 || k >= n) { err(206); return 0; } for (char *q = o; *q; q++) if (*q == '\\') *q = '/';
+    const char *rel = w64_install_relative(w);
+    if (rel) k = snprintf(o, n, "%s%s%s", r ? r : ".", *rel ? "/" : "", rel);
+    else k = snprintf(o, n, "%s", w[0] && w[1] == ':' ? w + 2 : w);
+    if (k < 0 || k >= n) { err(206); return 0; } for (char *q = o; *q; q++) if (*q == '\\') *q = '/';
 #ifdef DAISY_MODS
     char *to = daisy_mod_path(o);
     if (to) {

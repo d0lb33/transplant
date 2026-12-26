@@ -122,7 +122,7 @@ For standalone VA-ceiling and signal PC-redirect testing without your own 64-bit
 
 The [file set editor](WINDOWS-GAME-PORTING.md#choose-a-file-set-for-a-64-bit-game) is opt-in. For a custom set, `tools/variants64.py` resolves the program, its imports and delay imports, PE forwarders and selected plug-ins. The builders verify the materialized files before translation. The private build record and packaged `Providers64.json` describe the selection. The loader uses a table compiled into the game. Files in the game's data, including Windows images retained for reading or integrity checks, cannot add executable code at launch.
 
-A path-qualified load must match the selected path in the game. A bare name prefers the selected file beside the executable, then a unique selected match. An ambiguous name fails. A selected DLL supplies its own exports. A PE forwarder can name another module or explicitly forward to the host implementation of the same eligible Windows DLL. A missing guest export or a failed attach never triggers a host fallback. The current Windows proxy list is `version.dll`, `winmm.dll`, `xinput1_3.dll`, `xinput1_4.dll` and `xinput9_1_0.dll`. Translated images stay loaded until the game exits.
+A path-qualified load must match the selected path in the game. A bare name prefers the selected file beside the executable, then a unique selected match. An ambiguous name fails. A selected DLL supplies its own exports. A PE forwarder can name another module or explicitly forward to the host implementation of the same eligible Windows DLL. A proxy that opens the library it replaces from `C:\Windows\System32`, or with `LOAD_LIBRARY_SEARCH_SYSTEM32`, gets the host implementation, unless that name is absent. A missing guest export or a failed attach never triggers a host fallback. The current Windows proxy list is `version.dll`, `winmm.dll`, `xinput1_3.dll`, `xinput1_4.dll` and `xinput9_1_0.dll`. Translated images stay loaded until the game exits.
 
 Use a library app built with file set support for custom packages. The extended game entry carries the provider table. An older host rejects it. The new host also accepts the original entry and existing packages. The process restart between 64-bit games clears module state. To exercise two different selections on a fresh booted simulator, run `bash tests/ios/variants64.sh <UDID>` with clang, llvm-dlltool and lld-link available.
 
@@ -161,6 +161,8 @@ Three things are not made on the device:
 - Direct3D 12 shaders.
 
 Shaders built into the app avoid the waits of the first run. `tools/port_setup.py`, and so the Transplant app, does this in every 64-bit build: `tools/find_d3d11_shaders.py` searches the game's files, and what it finds goes in as `shaders11` in the port folder. It searches again when the game folder changes. It finds bytecode that is stored as it is, in a ZIP file, in a zlib or LZMA stream or in Unity's files. It does not find it in encrypted files or in ones packed another way (Oodle, LZX), and it leaves a game with more than 25,000 shaders to the device. Name a `--d3d11-shaders` folder in the port's `options.args` to use your own instead. Each compiled shader stays in `shaders11-compiled` in the port folder (`shaders11-mac-compiled` for a Mac), by its Metal source, compiler and options. A build that was stopped goes on from there, and a change in the converter compiles only the shaders it changes.
+
+For Direct3D 12, Transplant looks in the executable for DXIL vertex, pixel and compute shaders with an embedded root signature. The Mac Catalyst build records missing shader and root signature pairs in `learn/d3d12` beside the writable data folder. Build again after playing on the Mac to include those pairs in the Mac or device app. The converter in the installed DAISY kit prepares the Metal libraries in `sc/` for the destination SDK. A shader that needs a runtime HLSL compiler or a merged geometry stage can still be missing.
 
 **Precompiled shaders** in the Transplant app's settings, `prepared_shaders` in `port.json` and `--no-prepared-shaders` of `tools/build_ios.py` leave all of them out, to see how a game runs without. What was prepared stays in the port folder. iOS and macOS keep what a game compiled before, so only the first run of a new install shows the whole cost. Geometry and tessellation stages are not made on the device and are missing then.
 
@@ -589,9 +591,11 @@ the last input may need a first D-pad or stick movement.
   or trackpad always goes to the game there.
 - While a game holds the pointer (hidden, and clipped to a point or put back to one
   place every frame), a drag turns the view and a tap clicks without moving the
-  pointer. `w64/pointer_state.h` decides this for both runtimes. In 64-bit games an
-  iPad's mouse is locked too, if iPadOS allows it, until the game lets go or the
-  settings or the keyboard open.
+  pointer. `w64/pointer_state.h` decides this for both runtimes.
+- A game that hides the cursor and registers for raw mouse input also captures a
+  physical mouse on Mac Catalyst and, when iPadOS allows it, on iPad. This leaves
+  touch gestures unchanged. Showing the cursor or unregistering the mouse ends
+  this form of capture. Opening settings or the keyboard temporarily releases it.
 - The keyboard button next to the gear opens the iOS keyboard. Characters reach the
   game as US-layout keys and as text; accented letters and emoji are text only. The
   bar above it has Esc, Tab, Ctrl, Shift, Alt, arrows and F1 to F12. Ctrl, Shift and

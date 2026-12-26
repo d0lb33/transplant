@@ -19,6 +19,10 @@ static inline int pointer_point(const PointerSeen *s) { return s->clipped && poi
 static inline int pointer_mode(const PointerSeen *s) {
     if (s->hidden && (pointer_point(s) || s->count >= 4)) return PointerLocked;
     return s->clipped ? PointerConfined : PointerFree; }
+/* A game can switch to raw mouse deltas and hide the cursor without ever moving it back.
+   A raw registration alone is common in menus. Keep taps independent of hardware capture. */
+static inline int pointer_mouse_lock(const PointerSeen *s, int raw_mouse) {
+    return pointer_mode(s) == PointerLocked || (s->hidden && raw_mouse); }
 static inline void pointer_set(PointerSeen *s, int x, int y, double now) {
     int same = s->count && abs(x - s->x) <= 2 && abs(y - s->y) <= 2 && (s->count >= 4 || now - s->last < .5);
     s->count = same ? s->count + (s->count < 4) : 1; s->x = x; s->y = y; s->last = now; s->moved = 0; }

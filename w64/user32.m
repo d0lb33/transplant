@@ -28,7 +28,7 @@ typedef struct w64win { uint32_t magic; W64HostWin *win; wndproc proc; int lcw, 
 #include <ctype.h>
 void *w64_native_fn(const char *, const char *); extern const w64_mod *w64_main; static const uint8_t *w_base(void) { return (const uint8_t *)(w64_main ? w64_main->base : 0); }
 static w64win *g_w[NWIN]; static int g_nw; static msg64 g_q[4096]; static uint32_t g_qr, g_qw; static pthread_mutex_t g_m = PTHREAD_MUTEX_INITIALIZER; static int g_quit = -1; static uint8_t g_key[256]; static double g_mx, g_my; static int g_ox, g_oy;   /* the pointer in its window, and that window's place on the screen (iOS) */
- static int g_hide, g_nocurs, g_raw; static w64win *g_focus;   /* g_nocurs: SetCursor(NULL), which hides the pointer as ShowCursor does */
+static int g_hide, g_nocurs; static _Atomic int g_raw; static w64win *g_focus;   /* g_nocurs: SetCursor(NULL), which hides the pointer as ShowCursor does */
 static struct { int32_t dx, dy; uint32_t btn, wheel, vk, scan, up, kind; } g_rawq[256]; static uint32_t g_rawn;
 #define U(n, r, ...) W64(user32, n, r, __VA_ARGS__)
 #define BOTH(n, r, args, body) W64(user32, n##A, r, args) body W64(user32, n##W, r, args) body
@@ -201,7 +201,7 @@ CGRect w64_ios_rect(int x, int y, int w, int h) { CGSize g = w64_ios_guest(); ui
 /* ---- what the program's cursor calls ask of a finger and of an iPad's mouse (w64/pointer_state.h) */
 #include "pointer_state.h"
 #import <GameController/GameController.h>
-static pthread_mutex_t g_seen_lock = PTHREAD_MUTEX_INITIALIZER; static PointerSeen g_seen; static _Atomic int g_mode; static int g_gcdown;
+static pthread_mutex_t g_seen_lock = PTHREAD_MUTEX_INITIALIZER; static PointerSeen g_seen; static _Atomic int g_mode, g_mouse_lock; static int g_gcdown;
 #ifdef DAISY_LIBRARY_HOST
 int daisy_covered(void);
 #else
@@ -209,8 +209,14 @@ __attribute__((weak)) int daisy_covered(void) { return 0; }   /* the settings sh
 #endif
 static void pointer_update(void) {
     static int was;
-    pthread_mutex_lock(&g_seen_lock); g_seen.hidden = g_hide || g_nocurs; int m = pointer_mode(&g_seen), now = m * 2 + (g_seen.hidden != 0), new = now != was; was = now; g_mode = m; pthread_mutex_unlock(&g_seen_lock);
-    if (new) dispatch_async(dispatch_get_main_queue(), ^{ pointer_apply(); }); }
+    pthread_mutex_lock(&g_seen_lock);
+    g_seen.hidden = g_hide || g_nocurs;
+    g_mode = pointer_mode(&g_seen);
+    int lock = pointer_mouse_lock(&g_seen, g_raw & 1);
+    int changed = lock != g_mouse_lock || g_seen.hidden != was;
+    g_mouse_lock = lock; was = g_seen.hidden;
+    pthread_mutex_unlock(&g_seen_lock);
+    if (changed) dispatch_async(dispatch_get_main_queue(), ^{ pointer_apply(); }); }
 static int pointer_held(void) { pthread_mutex_lock(&g_seen_lock); int p = pointer_point(&g_seen); pthread_mutex_unlock(&g_seen_lock); return p; }
 /* movement without a place: a finger's drag or a locked mouse while the program holds the pointer */
 static void pointer_turn(double dx, double dy) {
@@ -222,7 +228,7 @@ static void pointer_turn(double dx, double dy) {
 static void pointer_button(w64win *w, int b, int down, int twice) {
     static const uint32_t m[] = {0x201, 0x204, 0x207}, raw[] = {1, 4, 0x10}, vk[] = {1, 2, 4};
     mouse(w, m[b] + (down ? twice ? 2 : 0 : 1), (int)vk[b], down, raw[b] << !down, 0); }
-int w64_ios_wants_lock(void) { return g_mode == PointerLocked && !daisy_covered(); }
+int w64_ios_wants_lock(void) { return g_mouse_lock && !daisy_covered(); }
 #if TARGET_OS_MACCATALYST
 #include "mac_pointer.h"
 static void pointer_apply(void) { mac_start(); mac_hold(); for (UIView *v in w64_ios_host_view().subviews) for (id<UIInteraction> i in v.interactions) if ([i isKindOfClass:UIPointerInteraction.class]) [(UIPointerInteraction *)i invalidate]; }
@@ -240,7 +246,7 @@ static void mouse_found(GCMouse *found) {
     in.middleButton.pressedChangedHandler = ^(GCControllerButtonInput *i, float v, BOOL down) { press(2, down); }; }
 static void pointer_apply(void) {   /* main thread */
     UIView *host = w64_ios_host_view(); static int once;
-    if (g_mode == PointerLocked && !once++) {
+    if (g_mouse_lock && !once++) {
         for (GCMouse *m in GCMouse.mice) mouse_found(m);
         [NSNotificationCenter.defaultCenter addObserverForName:GCMouseDidConnectNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) { mouse_found(n.object); }];
         [NSNotificationCenter.defaultCenter addObserverForName:@"DaisyCovered" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) { pointer_apply(); }]; }
@@ -253,7 +259,11 @@ static void pointer_apply(void) {   /* main thread */
 @end
 @implementation W64View
 /* a program that hides its cursor hides the iPad's arrow too; any other keeps the system's */
-- (UIPointerStyle *)pointerInteraction:(UIPointerInteraction *)i styleForRegion:(UIPointerRegion *)r { return g_hide || g_nocurs ? UIPointerStyle.hiddenPointerStyle : nil; }
+- (UIPointerStyle *)pointerInteraction:(UIPointerInteraction *)i styleForRegion:(UIPointerRegion *)r {
+#if TARGET_OS_MACCATALYST
+    if (g_freed) return nil;
+#endif
+    return g_hide || g_nocurs ? UIPointerStyle.hiddenPointerStyle : nil; }
 - (void)setupGestures {
     UIPointerInteraction *pi = [[UIPointerInteraction alloc] initWithDelegate:self]; [self addInteraction:pi]; [pi release];
     UIHoverGestureRecognizer *hv = [[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(onHover:)];
@@ -734,7 +744,19 @@ U(GetSystemMetrics, int, int i) {
     default: return 0;
     }
 }
-U(RegisterRawInputDevices, int, const uint8_t *d, uint32_t n, uint32_t sz) { for (uint32_t i = 0; i < n; i++, d += sz) { uint16_t u = *(uint16_t *)(d + 2); uint32_t rm = *(uint32_t *)(d + 4) & 1; int b = u == 2 ? 1 : u == 6 ? 2 : 0; if (rm) g_raw &= ~b; else g_raw |= b; } return 1; }
+U(RegisterRawInputDevices, int, const uint8_t *d, uint32_t n, uint32_t sz) {
+    if (!d || !n || sz < 8) { u32err(87); return 0; }
+    for (uint32_t i = 0; i < n; i++, d += sz) {
+        uint32_t usage, flags; memcpy(&usage, d, 4); memcpy(&flags, d + 4, 4);
+        /* Generic Desktop page, Mouse or Keyboard. Other pages reuse these usage IDs. */
+        int b = usage == 0x00020001 ? 1 : usage == 0x00060001 ? 2 : 0;
+        if (flags & 1) g_raw &= ~b; else g_raw |= b;
+    }
+#if TARGET_OS_IOS
+    pointer_update();
+#endif
+    return 1;
+}
 U(GetRawInputData, uint32_t, uint64_t h, uint32_t cmd, uint8_t *o, uint32_t *n, uint32_t hs) { uint32_t i = (uint32_t)(h - 0x1000) & 255, k = g_rawq[i].kind, need = cmd == 0x10000005 ? 24 : k ? 40 : 48; if (!o) { *n = need; return 0; } if (*n < need) return ~0u; memset(o, 0, need); uint32_t hd[2] = {k ? 1 : 0, k ? 40 : 48}; memcpy(o, hd, 8); o[8] = 1; if (need == 24) return 24;
     if (k) { uint16_t v[4] = {g_rawq[i].scan & 0xff, (g_rawq[i].up ? 1 : 0) | (g_rawq[i].scan >> 8 ? 2 : 0), 0, g_rawq[i].vk}; memcpy(o + 24, v, 8); uint32_t m = g_rawq[i].up ? 0x101 : 0x100; memcpy(o + 32, &m, 4); } else { uint16_t f[2] = {g_rawq[i].btn, g_rawq[i].wheel}; memcpy(o + 28, f, 4); memcpy(o + 36, &g_rawq[i].dx, 4); memcpy(o + 40, &g_rawq[i].dy, 4); } return need; }
 /* ---- second group: displays, properties, cursors, clipboard, timers */

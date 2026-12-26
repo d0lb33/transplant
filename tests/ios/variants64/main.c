@@ -1,6 +1,7 @@
 /* Standalone probe. No SDK, store, or third-party DLL needed. */
 #define API(t) __declspec(dllimport) t
 API(void *) LoadLibraryA(const char *);
+API(void *) LoadLibraryExA(const char *, void *, unsigned);
 API(void *) GetProcAddress(void *, const char *);
 API(unsigned) GetModuleFileNameA(void *, char *, unsigned);
 API(unsigned) GetLastError(void);
@@ -21,6 +22,13 @@ static int check(void) {
     void *proxy = LoadLibraryA("VERSION");
     if (!proxy || !GetProcAddress(proxy, "GetFileVersionInfoSizeA")) return 2;
     if (GetProcAddress(proxy, "GetFileVersionInfoSizeW") || GetLastError() != 127) return 3;
+    /* How a proxy reaches the library it replaces. The replacement lacks the W function. */
+    void *own = LoadLibraryA("C:\\Windows\\System32\\version.dll");
+    if (!own || own == proxy || !GetProcAddress(own, "GetFileVersionInfoSizeW") || GetProcAddress(own, "answer")) return 3;
+    if (LoadLibraryExA("version.dll", 0, 0x800) != own || LoadLibraryExA("version.dll", 0, 0) != proxy ||
+        LoadLibraryA("version.dll") != proxy) return 3;
+    if (LoadLibraryA("C:\\Windows\\System32\\broken.dll") || GetLastError() != 126 ||
+        LoadLibraryA("C:\\Elsewhere\\version.dll")) return 3;
     void *a = LoadLibraryA("One\\plugin.dll"), *b = LoadLibraryA("two/plugin.DLL");
     if (!a || !b || a == b || LoadLibraryA("ONE/plugin.dll") != a) return 4;
     if (LoadLibraryA("absent\\plugin.dll") || GetLastError() != 126) return 5;

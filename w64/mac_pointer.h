@@ -7,7 +7,7 @@ static BOOL g_held, g_freed, g_warped;
 static id mac_app(void) { return [NSClassFromString(@"NSApplication") valueForKey:@"sharedApplication"]; }
 static int pointer_locked(void) { return g_held; }
 static void mac_hold(void) {
-    if (g_mode != PointerLocked) g_freed = NO;      /* the program let go of it too */
+    if (!g_mouse_lock) g_freed = NO;      /* the program let go of it too */
     BOOL want = w64_ios_wants_lock() && !g_freed && [[mac_app() valueForKey:@"isActive"] boolValue] && w64_ios_host_view().window.isKeyWindow;
     if (want == g_held) return;
     if (want) {
@@ -16,11 +16,13 @@ static void mac_hold(void) {
             if ([w[(id)kCGWindowOwnerPID] intValue] != getpid() || [w[(id)kCGWindowLayer] intValue] || !CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)w[(id)kCGWindowBounds], &r)) continue;
             if (r.size.width * r.size.height > mine.size.width * mine.size.height) mine = r; }
         if (CGRectIsEmpty(mine)) return;
-        g_warped = YES; CGWarpMouseCursorPosition(CGPointMake(CGRectGetMidX(mine), CGRectGetMidY(mine))); }
-    g_held = want; CGAssociateMouseAndMouseCursorPosition(!want);
+        if (CGWarpMouseCursorPosition(CGPointMake(CGRectGetMidX(mine), CGRectGetMidY(mine))) != kCGErrorSuccess) return; }
+    if (CGAssociateMouseAndMouseCursorPosition(!want) != kCGErrorSuccess && want) return;
+    g_held = g_warped = want;
+    if (getenv("PE2_TRACE_MOUSE")) fprintf(stderr, "mouse: held=%d raw=%d hidden=%d freed=%d\n", g_held, g_raw & 1, g_hide || g_nocurs, g_freed);
     ((void (*)(id, SEL))objc_msgSend)(NSClassFromString(@"NSCursor"), NSSelectorFromString(want ? @"hide" : @"unhide"));   /* AppKit counts these, so one for one */
     if (!want) for (int b = 0; b < 3; b++) if (g_gcdown & 1 << b) { g_gcdown ^= 1 << b; w64win *w = input_window(); if (w) pointer_button(w, b, 0, 0); } }
-static void mac_free(BOOL on) { if (g_freed == on || (on && !g_held)) return; g_freed = on; mac_hold(); if (on) [NSNotificationCenter.defaultCenter postNotificationName:@"DaisyMouseFreed" object:nil]; }
+static void mac_free(BOOL on) { if (g_freed == on || (on && !g_held)) return; g_freed = on; pointer_apply(); if (on) [NSNotificationCenter.defaultCenter postNotificationName:@"DaisyMouseFreed" object:nil]; }
 /* Control and Command together, let go with no other key between */
 static void mac_chord(BOOL both, BOOL other) { static BOOL held, alone; if (other) { alone = NO; return; } if (both) { if (!held) held = alone = YES; return; } BOOL now = alone; held = alone = NO; if (now) mac_free(!g_freed); }
 static id mac_event(id e) {

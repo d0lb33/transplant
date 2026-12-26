@@ -3,7 +3,8 @@
    tools/msc12 with Apple's shader converter. What is not there is written to W64_LEARN_DIR for the next build.
    Bindings follow that converter: root arguments in one block at buffer 2, descriptor heaps at 0 and 1, 24-byte descriptors. */
 #include <pthread.h>
-enum { T_DEV = 100, T_QUEUE, T_ALLOC, T_LIST, T_FENCE, T_RES, T_HEAP, T_DHEAP, T_RS, T_PSO, T_QH, T_SIG, T_BLOB, T_LIB };
+#include "root_signature.h"
+enum { T_DEV = 100, T_QUEUE, T_ALLOC, T_LIST, T_FENCE, T_RES, T_HEAP, T_DHEAP, T_RS, T_PSO, T_QH, T_SIG, T_BLOB, T_LIB, T_READER };
 /* one descriptor: its handle (CPU and GPU alike) is the address of this record */
 typedef struct slot { uint64_t e[3]; uint64_t *gpu; uint64_t gva; id<MTLTexture> tex; struct t12 *res; uint32_t level, slice, count, fmt, kind, pad; } slot;
 _Static_assert(sizeof(slot) == 80, "slot");
@@ -50,7 +51,8 @@ static WINAPI64 uint32_t t_qi(t12 *o, const uint8_t *iid, void **out) {
         if (strstr(pad, w)) { t_addref(o); if (out) *out = o; return 0; } }
     if (out) *out = 0; return E_NOINTERFACE; }
 static WINAPI64 uint32_t t_dev(t12 *o, const void *iid, t12 **d) { *d = g12; t_addref(g12); return 0; }
-#define UNK12(I) W64ADDR(I, QueryInterface, t_qi) W64ADDR(I, AddRef, t_addref) W64ADDR(I, Release, t_release) W64ADDR(I, SetName, c_zero) W64ADDR(I, GetPrivateData, c_getpriv) W64ADDR(I, SetPrivateData, c_zero) W64ADDR(I, SetPrivateDataInterface, c_zero)
+#define IUNKNOWN12(I) W64ADDR(I, QueryInterface, t_qi) W64ADDR(I, AddRef, t_addref) W64ADDR(I, Release, t_release)
+#define UNK12(I) IUNKNOWN12(I) W64ADDR(I, SetName, c_zero) W64ADDR(I, GetPrivateData, c_getpriv) W64ADDR(I, SetPrivateData, c_zero) W64ADDR(I, SetPrivateDataInterface, c_zero)
 #define CH12(I) UNK12(I) W64ADDR(I, GetDevice, t_dev)
 UNK12(ID3D12Device) CH12(ID3D12CommandQueue) CH12(ID3D12CommandAllocator) CH12(ID3D12GraphicsCommandList) CH12(ID3D12Fence) CH12(ID3D12Resource) CH12(ID3D12Heap) CH12(ID3D12DescriptorHeap) CH12(ID3D12RootSignature) CH12(ID3D12PipelineState) CH12(ID3D12QueryHeap) CH12(ID3D12CommandSignature) CH12(ID3D12PipelineLibrary)
 /* ---- blobs */
@@ -82,8 +84,33 @@ W64(d3d12, D3D12SerializeVersionedRootSignature, uint32_t, const uint8_t *d, t12
 W64(d3d12, D3D12GetDebugInterface, uint32_t, const void *i, void **o) { if (o) *o = 0; return E_NOINTERFACE; }
 W64(d3d12, D3D12GetInterface, uint32_t, const void *c, const void *i, void **o) { if (o) *o = 0; return E_NOINTERFACE; }
 W64(d3d12, D3D12EnableExperimentalFeatures, uint32_t, uint32_t n, void *a, void *b, void *c) { return E_NOINTERFACE; }
-W64(d3d12, D3D12CreateRootSignatureDeserializer, uint32_t, void *p, uint64_t n, const void *i, void **o) { *o = 0; once12("root signature reader not handled"); return E_FAIL; }
-W64(d3d12, D3D12CreateVersionedRootSignatureDeserializer, uint32_t, void *p, uint64_t n, const void *i, void **o) { *o = 0; once12("root signature reader not handled"); return E_FAIL; }
+static uint32_t reader12(const uint8_t *p, uint64_t n, const void *iid, void **out, int versioned) {
+    if (!out) return E_INVALIDARG;
+    *out = NULL;
+    rs_part part;
+    if (!iid || !rs_parse(p, n, &part)) return E_INVALIDARG;
+    t12 *o = mk12(T_READER, versioned ? "ID3D12VersionedRootSignatureDeserializer" : "ID3D12RootSignatureDeserializer", NULL);
+    o->blob = rs_decode(part, versioned ? 3 : 1);
+    o->blobn = part.version;
+    uint32_t result = o->blob ? t_qi(o, iid, out) : 0x8007000eu;
+    t_release(o);
+    return result;
+}
+W64(d3d12, D3D12CreateRootSignatureDeserializer, uint32_t, void *p, uint64_t n, const void *i, void **o) { return reader12(p, n, i, o, 0); }
+W64(d3d12, D3D12CreateVersionedRootSignatureDeserializer, uint32_t, void *p, uint64_t n, const void *i, void **o) { return reader12(p, n, i, o, 1); }
+IUNKNOWN12(ID3D12RootSignatureDeserializer)
+IUNKNOWN12(ID3D12VersionedRootSignatureDeserializer)
+M(ID3D12RootSignatureDeserializer, GetRootSignatureDesc, const rs_desc *, t12 *o) {
+    return &((rs_versioned *)o->blob)->desc;
+}
+M(ID3D12VersionedRootSignatureDeserializer, GetRootSignatureDescAtVersion, uint32_t, t12 *o, uint32_t v, const rs_versioned **out) {
+    if (!out) return E_INVALIDARG;
+    *out = v >= 1 && v <= 3 ? (rs_versioned *)o->blob + (v-1) : NULL;
+    return *out ? 0 : E_INVALIDARG;
+}
+M(ID3D12VersionedRootSignatureDeserializer, GetUnconvertedRootSignatureDesc, const rs_versioned *, t12 *o) {
+    return (rs_versioned *)o->blob + (o->blobn-1);
+}
 static id<MTLSamplerState> samp12(uint32_t filt, uint32_t u, uint32_t v, uint32_t w, uint32_t an, uint32_t cmp, float b0, float b3, float lo, float hi) {
     uint32_t k[10] = {filt, u, v, w, an, cmp}; memcpy(k + 6, &b0, 4); memcpy(k + 7, &b3, 4); memcpy(k + 8, &lo, 4); memcpy(k + 9, &hi, 4);
     static __thread struct { uint32_t k[10]; id<MTLSamplerState> s; } seen[32]; uint32_t h = 0; for (int i = 0; i < 10; i++) h = (h ^ k[i]) * 16777619u; h = h >> 27; if (seen[h].s && !memcmp(seen[h].k, k, 40)) return seen[h].s;   /* samplers are never freed */
@@ -93,18 +120,34 @@ static id<MTLSamplerState> samp12(uint32_t filt, uint32_t u, uint32_t v, uint32_
         if (filt & 0x80) d.compareFunction = (MTLCompareFunction)(cmp ? cmp - 1 : 0); d.borderColor = b3 < 0.5f ? MTLSamplerBorderColorTransparentBlack : b0 < 0.5f ? MTLSamplerBorderColorOpaqueBlack : MTLSamplerBorderColorOpaqueWhite; d.lodMinClamp = lo < 0 ? 0 : lo; d.lodMaxClamp = hi < d.lodMinClamp ? d.lodMinClamp : hi; s = [g_dev newSamplerStateWithDescriptor:d]; [d release]; if (s) { D[key] = s; [s release]; } }
     if (s) { memcpy(seen[h].k, k, 40); seen[h].s = s; } pthread_mutex_unlock(&m); return s; }
 M(ID3D12Device, CreateRootSignature, uint32_t, t12 *t, uint32_t node, const uint8_t *p, uint64_t n, const void *iid, t12 **out) { @autoreleasepool {
-    const uint8_t *r = 0; if (n > 36 && !memcmp(p, "DXBC", 4)) { uint32_t c = *(uint32_t *)(p + 28); for (uint32_t i = 0; i < c && 36 + 4 * i <= n; i++) { uint32_t o = *(uint32_t *)(p + 32 + 4 * i); if (o + 8 <= n && !memcmp(p + o, "RTS0", 4)) r = p + o + 8; } } if (!r) return E_INVALIDARG;
-    t12 *o = mk12(T_RS, "ID3D12RootSignature", "ID3D12Object ID3D12DeviceChild"); const uint32_t *h = (uint32_t *)r; uint32_t np = h[1], ns = h[3]; if (np > 64) return E_INVALIDARG; uint32_t off = 0; const uint32_t *q = (uint32_t *)(r + h[2]);
+    rs_part part;
+    if (!out) return E_INVALIDARG;
+    *out = NULL;
+    if (!rs_parse(p, n, &part)) return E_INVALIDARG;
+    const uint8_t *r = part.data;
+    t12 *o = mk12(T_RS, "ID3D12RootSignature", "ID3D12Object ID3D12DeviceChild"); const uint32_t *h = (uint32_t *)r; uint32_t np = h[1], ns = h[3]; uint32_t off = 0; const uint32_t *q = (uint32_t *)(r + h[2]);
     for (uint32_t i = 0; i < np; i++, q += 3) { rparam *x = &o->rp[i]; x->type = q[0]; if (q[0] == 1) { x->n = ((uint32_t *)(r + q[2]))[2]; off = (off + 3) & ~3u; x->off = off; off += 4 * x->n; } else { off = (off + 7) & ~7u; x->off = off; off += 8; } }
     o->nrp = np; o->sampoff = ~0u; const uint32_t *s = (uint32_t *)(r + h[4]);
     if (ns) { off = (off + 7) & ~7u; o->sampoff = off; off += 8; o->samp = [g_dev newBufferWithLength:24 * ns options:MTLResourceStorageModeShared]; uint64_t *e = o->samp.contents; resident(o->samp, 1);
-        for (uint32_t i = 0; i < ns; i++, s += 13) { uint32_t bc = s[7]; float lo, hi; memcpy(&lo, s + 8, 4); memcpy(&hi, s + 9, 4); id<MTLSamplerState> ss = samp12(s[0], s[1], s[2], s[3], s[5], s[6], bc == 2, bc >= 1, lo, hi); MTLResourceID id_ = ss.gpuResourceID; memcpy(e + 3 * i, &id_, 8); e[3 * i + 1] = 0; e[3 * i + 2] = s[4]; } }
+        for (uint32_t i = 0; i < ns; i++, s += (part.version == 3 ? 14 : 13)) { uint32_t bc = s[7]; float lo, hi; memcpy(&lo, s + 8, 4); memcpy(&hi, s + 9, 4); id<MTLSamplerState> ss = samp12(s[0], s[1], s[2], s[3], s[5], s[6], bc == 2, bc >= 1, lo, hi); MTLResourceID id_ = ss.gpuResourceID; memcpy(e + 3 * i, &id_, 8); e[3 * i + 1] = 0; e[3 * i + 2] = s[4]; } }
     o->rsize = off; if (off > 768) once12("root signature too large"); o->hash = fnv(p, n); o->blob = malloc(n); memcpy(o->blob, p, n); o->blobn = n; *out = o; return 0; } }
 /* ---- device */
 static void init12(void) {
     if (g12) return; init(); g12 = mk12(T_DEV, "ID3D12Device9", "ID3D12Object ID3D12Device ID3D12Device1 ID3D12Device2 ID3D12Device3 ID3D12Device4 ID3D12Device5 ID3D12Device6 ID3D12Device7 ID3D12Device8"); g12trace = getenv("W64_D3D12") != 0;
     for (int i = 0; i < 3; i++) { g12q[i] = [g_dev newCommandQueueWithMaxCommandBufferCount:1024]; g12f[i] = [g_dev newFence]; }
     if (@available(macOS 15, *)) { MTLResidencySetDescriptor *d = [MTLResidencySetDescriptor new]; d.initialCapacity = 4096; NSError *e = nil; g12set = [g_dev newResidencySetWithDescriptor:d error:&e]; [d release]; if (g12set) for (int i = 0; i < 3; i++) [g12q[i] addResidencySet:g12set]; else fprintf(stderr, "d3d12: no residency set: %s\n", e.localizedDescription.UTF8String); }
+#if TARGET_OS_MACCATALYST
+    /* Capture the original bytecode and root pairs for the next build.
+       The writable data tree itself belongs to the game. */
+    if (!getenv("W64_LEARN_DIR") && getenv("W64_ROOT")) {
+        NSString *base = [NSString stringWithUTF8String:getenv("W64_ROOT")];
+        NSString *learn = [base.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"learn/d3d12"];
+        NSError *error = nil;
+        if ([NSFileManager.defaultManager createDirectoryAtPath:learn withIntermediateDirectories:YES attributes:nil error:&error])
+            setenv("W64_LEARN_DIR", learn.fileSystemRepresentation, 0);
+        else fprintf(stderr, "d3d12: cannot record shaders: %s\n", error.localizedDescription.UTF8String);
+    }
+#endif
     const char *sc = getenv("W64_SC"); g12sc = [(sc ? [NSString stringWithUTF8String:sc] : [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"sc"]) retain];
     for (int k = 0; k < 6; k++) { static const MTLTextureType ty[6] = {MTLTextureType2D, MTLTextureType2DArray, MTLTextureType3D, MTLTextureTypeCube, MTLTextureTypeCubeArray, MTLTextureType2D}; MTLTextureDescriptor *d = [MTLTextureDescriptor new]; d.textureType = ty[k]; d.pixelFormat = k == 5 ? MTLPixelFormatR32Uint : MTLPixelFormatRGBA8Unorm; d.width = d.height = 4; d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite; d.storageMode = MTLStorageModePrivate; g12null[k] = [g_dev newTextureWithDescriptor:d]; [d release]; resident(g12null[k], 1); }
     fprintf(stderr, "d3d12: %s, converted shaders in %s\n", g_dev.name.UTF8String, g12sc.UTF8String); }

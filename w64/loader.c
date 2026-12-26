@@ -1,6 +1,7 @@
 #include <mach-o/ldsyms.h>
 #include "w64.h"
 #include "providers.h"
+#include "install_path.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -130,8 +131,8 @@ static int plan_index(const char *name) {
         if (!w64_fullpath) return -2;   /* the small standalone probe has no file services */
         w64_fullpath(name, full, sizeof full);
         for (char *q = full; *q; q++) if (*q == '\\') *q = '/';
-        if (strncasecmp(full, "C:/daisy/", 9)) return -1;
-        name = full + 9;
+        name = w64_install_relative(full);
+        if (!name) return -1;
     }
     const char *leaf = strrchr(name, '/');
     if (snprintf(bare, sizeof bare, "%s%s", name, strchr(leaf ? leaf + 1 : name, '.') ? "" : ".dll") >= sizeof bare) return -2;
@@ -154,6 +155,19 @@ static int plan_index(const char *name) {
 const char *w64_planned_path(const w64_mod *m) {
     for (int i = 0; i < planned_count; i++) if (app_mods[i] == m) return plan->paths[i];
     return NULL;
+}
+/* A proxy opens the Windows library whose place it took by the system folder's path. Only an
+   eligible one goes to the host here, never an absent name or another selected library. */
+static int system_copy(const char *name, const char *dll) {
+    extern int w64_fullpath(const char *, char *, int) __attribute__((weak_import));
+    static const char dir[] = "C:\\Windows\\System32\\";
+    char full[2048];
+    if (!plan || !strpbrk(name, "/\\") || !w64_fullpath) return 0;
+    w64_fullpath(name, full, sizeof full);
+    if (strncasecmp(full, dir, sizeof dir - 1) || strchr(full + sizeof dir - 1, '\\')) return 0;
+    for (int i = 0; plan->absent[i]; i++) if (!strcasecmp(plan->absent[i], dll)) return 0;
+    for (int i = 0; i < planned_count; i++) if (plan->proxy[i] && !strcasecmp(app_mods[i]->name, dll)) return 1;
+    return 0;
 }
 static const w64_mod *planned_load(int i);
 static void *find_native(const char *dll, const char *fn) {
@@ -530,8 +544,15 @@ static void *w64_module_(const char *name) {
             return m ? (void *)m->base : NULL;
         }
     }
+    const char *asked = name;
     for (const char *q = name; *q; q++) if (*q == '\\' || *q == '/') name = q + 1; char b[256]; snprintf(b, sizeof b, "%s%s", name, strchr(name, '.') ? "" : ".dll"); if (b[0] && b[strlen(b) - 1] == '.') b[strlen(b) - 1] = 0;
-    if (plan && plan_index(b) != -1) return NULL;
+    if (plan && plan_index(b) != -1) {
+        if (!system_copy(asked, b)) return NULL;
+        unsigned long size;
+        const w64_native *own = (void *)getsectiondata((void *)&_mh_execute_header, "__DATA", "w64nat", &size);
+        for (unsigned long i = 0; i < size / sizeof *own; i++) if (!strcasecmp(own[i].dll, b)) return (void *)own[i].dll;
+        return NULL;
+    }
     { const char *q = standin(b); if (q) return (void *)q; }
     /* Unity opens its Mono runtime by path (MonoBleedingEdge\EmbedRuntime\mono-2.0-bdwgc.dll; Mono\mono.dll before
        2017.2) and takes every mono_* function with GetProcAddress. A Unity Mono build links the Mac build of the same

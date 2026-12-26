@@ -234,6 +234,57 @@ class Variants(unittest.TestCase):
         self.assertEqual(game_data.sha256(path), digest)
         self.assertFalse(self.game.exists())
 
+    @unittest.skipUnless(capstone, "needs capstone")
+    def test_zip_is_kept_until_the_files_change(self):
+        """Through build_port, with a builder that only writes the zip and the package it was asked for."""
+        (self.port / "scan.json").write_text("{}")
+        self.settings["prepared_shaders"] = False
+        port_setup.save(self.port, self.settings)
+        wrote, popen = [], subprocess.Popen
+
+        def builder(command, **kwargs):
+            if "--game-zip" in command:
+                path = Path(command[command.index("--game-zip") + 1])
+                self.assertFalse(path.exists())
+                game_data.write_zip(command[5], path)
+                wrote.append(path)
+            if any(str(c).endswith("build_ios.py") for c in command):
+                command = [sys.executable, "-c", "pass"]
+            return popen(command, **kwargs)
+
+        def build():
+            before = len(wrote)
+            with mock.patch.object(subprocess, "Popen", builder), \
+                    mock.patch.object(port_setup, "intake", return_value=(0, "", "")), \
+                    self.assertRaisesRegex(game_place.Problem, "without making the app"):
+                port_setup.build(self.port, "iphone")
+            return wrote[before:]
+
+        data = self.base / "extra.ini"
+        data.write_text("one")
+        self.edit("new", "A")
+        self.edit("import", data)
+        self.assertEqual(len(build()), 1)
+        self.assertEqual(build(), [])
+        # Same length and an older date: only the contents tell these apart.
+        old = variants64.given(self.port, self.edit("show")["files"]["extra.ini"])
+        data.write_text("two")
+        self.edit("import", data)
+        os.utime(variants64.given(self.port, self.edit("show")["files"]["extra.ini"]), ns=(old.stat().st_mtime_ns,) * 2)
+        changed, = build()
+        with zipfile.ZipFile(changed) as z:
+            self.assertEqual(z.read("extra.ini"), b"two")
+        self.assertEqual(build(), [])
+        self.edit("new", "B")
+        self.assertEqual(len(build()), 1)
+        self.edit("use", "A")
+        self.assertEqual(build(), [])
+        (self.game / "more.txt").write_text("new in the game")
+        self.assertEqual(len(build()), 1)
+        self.edit("use")
+        self.assertEqual(len(build()), 1)
+        self.assertEqual(build(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

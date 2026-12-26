@@ -9,6 +9,54 @@ HERE = Path(__file__).resolve().parents[2]
 
 
 class MouseLock(unittest.TestCase):
+    def test_raw_mouse_without_warps(self):
+        """Exercise the UIKit handlers in both orders, including an unregister while still hidden."""
+        user = (HERE / "w64/user32.m").read_text()
+        menu = (HERE / "w64/menu.h").read_text()
+        update = user[user.index("static void pointer_update(void) {"):user.index("static int pointer_held(")]
+        register = user[user.index("U(RegisterRawInputDevices,"):user.index("U(GetRawInputData,")]
+        cursor = re.search(r"^U\(SetCursor,.*$", menu, re.M)[0]
+        wants = re.search(r"^int w64_ios_wants_lock\(void\) .*", user, re.M)[0]
+        with tempfile.TemporaryDirectory() as t:
+            Path(t, "raw.c").write_text("""
+#include <assert.h>
+#include <pthread.h>
+#include "pointer_state.h"
+#undef TARGET_OS_IOS
+#define TARGET_OS_IOS 1
+#define U(n,r,...) static r n(__VA_ARGS__)
+#define dispatch_async(queue,block) (block)()
+static PointerSeen g_seen;
+static pthread_mutex_t g_seen_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic int g_mode, g_mouse_lock, g_raw;
+static int g_hide, g_nocurs, covered, applies;
+static void *g_curs = (void *)32512;
+static void u32err(int e) { assert(e == 87); }
+static int daisy_covered(void) { return covered; }
+static void pointer_apply(void) { applies++; }
+""" + update + wants + "\n" + register + cursor + """
+int main(void) {
+    uint32_t dev[][4] = {{0x60001}, {0x2000c}, {0x20001}};
+    SetCursor(NULL);
+    RegisterRawInputDevices((void *)dev, 2, 16);
+    assert(!w64_ios_wants_lock() && applies == 1 && g_raw == 2);
+    RegisterRawInputDevices((void *)dev, 3, 16);
+    assert(w64_ios_wants_lock() && applies == 2 && g_mode == PointerFree);
+    covered = 1; assert(!w64_ios_wants_lock()); covered = 0;
+    dev[2][1] = 1;
+    RegisterRawInputDevices((void *)dev[2], 1, 16);
+    assert(!w64_ios_wants_lock() && applies == 3 && g_raw == 2);
+    SetCursor((void *)32512);
+    dev[2][1] = 0;
+    RegisterRawInputDevices((void *)dev[2], 1, 16);
+    assert(!w64_ios_wants_lock());
+    SetCursor(NULL); assert(w64_ios_wants_lock());
+    SetCursor((void *)32512); assert(!w64_ios_wants_lock());
+}
+""")
+            subprocess.run(["clang", "-fblocks", "-I", HERE / "w64", f"{t}/raw.c", "-o", f"{t}/raw"], check=True)
+            subprocess.run([f"{t}/raw"], check=True)
+
     def test_sdl_relative_mouse(self):
         user, menu = (HERE / "w64/user32.m").read_text(), (HERE / "w64/menu.h").read_text()
         a = user.index("static void mouse_apply(void) {   /* main thread */")

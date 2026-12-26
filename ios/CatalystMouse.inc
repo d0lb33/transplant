@@ -21,9 +21,13 @@ static BOOL appInFront(void) {
 static BOOL mouseIsLocked(void) {
     return g_root_view.window.windowScene.pointerLockState.isLocked;
 }
-/* A real mouse only. A finger keeps to pointerLocked: it still points at things while DirectInput has the mouse. */
+/* A finger can still point at things while DirectInput or raw input has the mouse. */
 static bool relativeMouse(void) {
-    return pe2_mouse_captured || pointerLocked();
+    pthread_mutex_lock(&g_qlock);
+    g_seen.hidden = cursorHidden(g_cursor_show_count);
+    bool locked = pointer_mouse_lock(&g_seen, raw_enabled);
+    pthread_mutex_unlock(&g_qlock);
+    return pe2_mouse_captured || locked;
 }
 BOOL pe2_ios_wants_mouse_lock(void) { return mouseLock; }
 /* macOS does not lock the pointer for an app in a window. There the app holds it itself: in the middle of its window, so
