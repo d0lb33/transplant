@@ -373,7 +373,11 @@ iOS does not let an app start a second process, and the runtime cannot be emptie
 
 ### Libraries that a 32-bit game lacks
 
-A Windows installer often adds Microsoft's C++ libraries, which a copied game folder does not have. Pass each with `--runtime-dll /path/to/msvcp90.dll`. It is translated with the game and goes in the `Runtime` folder of the app, so the game folder and the zip stay as they are. The game's own copy wins when it has one. For `msvcr*.dll` the runtime has its own functions, and takes casts and C++ exceptions from `vcruntime140.dll`: add that one for a game that imports any `msvcr*.dll` it does not ship. `--auto` does so by itself when it finds DAISY's copy. `tools/ms_runtime.py` works out what a game lacks and opens Microsoft's installers. The Transplant app uses it.
+A Windows installer often adds Microsoft's C++ libraries, which a copied game folder does not have. Pass each with `--runtime-dll /path/to/msvcp90.dll`. It is translated with the game and goes in the `Runtime` folder of the app, so the game folder and the zip stay as they are. The game's own copy wins when it has one. For `msvcr*.dll` the runtime has its own functions, and takes casts and C++ exceptions from `vcruntime140.dll`: add that one for a game that imports any `msvcr*.dll` it does not ship. `--auto` does so by itself when it finds DAISY's copy.
+
+A game that imports `d3dx9_NN.dll` or `D3DCompiler_NN.dll` functions which `runtime/d3dx9.m` and `runtime/d3dx9_load.c` do not have needs Microsoft's own library, from the DirectX End-User Runtimes (June 2010). Without it, L.A. Noire crashes right after `D3DXCompileShader`. `d3dx9_43.dll` loads `D3DCompiler_43.dll` while it runs, so add both. A copy in the app or the game wins over the built-in functions.
+
+`tools/ms_runtime.py` works out what a game lacks and opens Microsoft's installers. The Transplant app uses it.
 
 ### Windows Media videos
 

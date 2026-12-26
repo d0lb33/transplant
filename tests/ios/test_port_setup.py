@@ -320,6 +320,37 @@ class RuntimeTest(Case):
         with self.assertRaisesRegex(port_setup.Problem, "Nothing is missing"):
             port_setup.provide(dest, self.lib / "msvcp100.dll")
 
+    def test_direct3d_helpers_that_transplant_has_only_a_part_of(self):
+        def ask(function):
+            tiny(self.game / "a.dll", "d3dx9_43.dll:" + function)
+            return self.needs(port_setup.scan(self.game, dest=self.dest if self.dest.exists() else None))
+        self.assertEqual(ask("D3DXCreateFontA"), {})                # runtime/d3dx9.m has it
+        self.assertEqual(ask("D3DXCompileShader"), {"d3dx9_43.dll": ""})
+        dest = port_setup.save(self.dest, self.port)
+        self.assertEqual(port_setup.runtime_files(dest, self.port), ([], ["d3dx9_43.dll"]))
+        for name in ("d3dx9_43.dll", "d3dcompiler_43.dll"):
+            tiny(self.lib / name)
+        with open(self.lib / "d3dx9_43.dll", "ab") as f:            # it loads the other one while it runs
+            f.write(b"D3DCompiler_43.dll\0")
+        with self.assertRaisesRegex(port_setup.Problem, "June 2010"):
+            port_setup.provide(dest, self.lib / "msvcp90.dll")
+        self.assertEqual(port_setup.provide(dest, self.lib / "d3dx9_43.dll"), ["d3dx9_43.dll"])
+        self.assertEqual(ask("D3DXCompileShader"), {"d3dx9_43.dll": "d3dx9_43.dll", "d3dcompiler_43.dll": ""})
+        port_setup.provide(dest, self.lib / "d3dcompiler_43.dll")
+        paths, without = port_setup.runtime_files(dest, self.port)
+        self.assertEqual(([Path(p).name for p in paths], without), (["d3dx9_43.dll", "d3dcompiler_43.dll"], []))
+        shutil.copy(self.lib / "d3dx9_43.dll", self.game)           # the game's own copy wins
+        port_setup.daisy_build.lib_index.cache_clear()
+        self.assertNotIn("d3dx9_43.dll", ask("D3DXCompileShader"))
+
+    @unittest.skipUnless(ms_runtime.unpacker(), "needs 7zz")
+    def test_direct3d_helper_from_the_games_own_cabinet(self):
+        tiny(self.game / "a.dll", "d3dx9_43.dll:D3DXCompileShader")
+        tiny(self.lib / "d3dx9_43.dll")
+        (self.game / "DirectX").mkdir()
+        (self.game / "DirectX" / "Jun2010_d3dx9_43_x86.cab").write_bytes(cabinet("d3dx9_43.dll", (self.lib / "d3dx9_43.dll").read_bytes()))
+        self.assertEqual(self.needs(port_setup.scan(self.game)), {"d3dx9_43.dll": "DirectX/Jun2010_d3dx9_43_x86.cab"})
+
     def test_added_modules_are_not_the_games(self):
         tiny(self.game / "a.dll")
         jobs, regs = build_ios.guest_modules(str(self.game), "/out", str(self.game / "loader-test.exe"), ["a.dll"], ("maccatalyst", ""), "18.0", "",
@@ -355,6 +386,12 @@ class EndingTest(unittest.TestCase):
         self.assertIn("missing", self.ending("pe2: cannot read /a/b/bink.dll")["title"])
         self.assertIn("bink.dll", self.ending("pe2: cannot read /a/b/bink.dll")["detail"])
         self.assertIn("does not say", self.ending("DAISY +10.0s running")["title"])
+
+    def test_a_crash_without_microsofts_direct3d_helper(self):
+        log = ("pe2: d3dx9_43.dll!D3DXCompileShader is not implemented yet (returned 0x80004001, the program goes on)", "pe2: signal 10 pc=0x1 addr=0x2")
+        self.assertIn("DirectX", self.ending(*log)["title"])
+        self.assertIn("d3dx9_43.dll", self.ending(*log)["advice"])
+        self.assertEqual(self.ending(*log, build={"added": ["d3dx9_43.dll"]})["title"], "The game crashed")
 
     def test_code_that_was_not_translated(self):
         for line in ("pe2: callback to 0x407a30 has no rewritten code",

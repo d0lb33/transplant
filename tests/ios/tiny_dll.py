@@ -1,5 +1,5 @@
 """Writes a minimal DLL: one export, `answer`, which returns 42, and an import of `answer` from another such DLL.
-   tiny_dll.py [--32] <out.dll> [needed.dll]"""
+   tiny_dll.py [--32] <out.dll> [needed.dll[:another function of it]]"""
 from pathlib import Path
 import struct
 import sys
@@ -7,6 +7,7 @@ import sys
 wide = "--32" not in sys.argv
 out, need = (sys.argv[1 if wide else 2:] + [None])[:2]
 out = Path(out)
+need, _, function = (need or "").partition(":")
 RVA = 0x1000
 code = (b"\xb8\x01\0\0\0" + (b"\xc3" if wide else b"\xc2\x0c\0")).ljust(16, b"\xcc") + b"\xb8\x2a\0\0\0\xc3".ljust(16, b"\xcc")   # DllMain: 1; answer: 42
 sec = bytearray(code.ljust(0x400, b"\0"))
@@ -22,7 +23,7 @@ put(0x150, struct.pack("<I", RVA + 0x10) + struct.pack("<I", RVA + 0x140) + stru
 put(0x180, struct.pack("<IIHHIIIIIII", 0, 0, 0, 0, RVA + 0x100, 1, 1, 1, RVA + 0x150, RVA + 0x154, RVA + 0x158))
 if need:
     put(0x200, need.encode() + b"\0")
-    put(0x240, struct.pack("<H", 0) + b"answer\0")
+    put(0x240, struct.pack("<H", 0) + (function or "answer").encode() + b"\0")
     put(0x260, struct.pack("<QQ" if wide else "<II", RVA + 0x240, 0))
     put(0x280, struct.pack("<QQ" if wide else "<II", RVA + 0x240, 0))
     put(0x2A0, struct.pack("<IIIII", RVA + 0x260, 0, 0, RVA + 0x200, RVA + 0x280))

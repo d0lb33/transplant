@@ -3,7 +3,11 @@ where they can come from. Nothing in the game folder is changed.
 
 A game's own files import msvcr90.dll, msvcp90.dll or mfc90.dll, and its folder has only the installer (vcredist_x86.exe).
 runtime/crt32.c answers for the C runtime, but C++ exceptions, casts between classes and the C++ library are Microsoft's own
-code. vcruntime140.dll, which comes with DAISY, has the first two for every version. The rest is taken out of the installer."""
+code. vcruntime140.dll, which comes with DAISY, has the first two for every version. The rest is taken out of the installer.
+
+D3DX is the same: runtime/d3dx9.m answers for text and a few pictures. A game that asks it for more, such as compiling a shader,
+crashes without Microsoft's d3dx9_43.dll. That one loads D3DCompiler_43.dll while it runs."""
+import functools
 import gzip
 import json
 import os
@@ -24,11 +28,15 @@ INSTALLER = re.compile(r"vc_?redist|vcredist|vc_red", re.I)
 WIDE = re.compile(r"x64|amd64|ia64|arm64", re.I)
 SHARED = "vcruntime140.dll"
 SOURCES = "sources.json"
+D3DX = re.compile(r"^(?:d3dx9|d3dcompiler)_\d+\.dll$")       # where a game has these, runtime/loader.c uses them before its own
+COMPILER = re.compile(rb"d3dcompiler_\d+\.dll", re.I)
 DIRECTX = re.compile(r"d3dx|xapofx|xaudio|xactengine|x3daudio|d3dcompiler|xinput")
 
 
 def product(name):
     """The Microsoft download a library belongs to, or ''."""
+    if D3DX.match(name):
+        return "DirectX End-User Runtimes (June 2010)"
     m = CXX.match(name)
     return f"Microsoft Visual C++ {YEARS[m[1]]} (x86)" if m and m[1] in YEARS else ""
 
@@ -108,8 +116,9 @@ def take_out(source, wanted, dest):
     return got
 
 
-def installers(folder):
-    """Microsoft's own installers of these libraries in a game folder, most of which have one."""
+def installers(folder, wanted=()):
+    """Microsoft's own installers of these libraries in a game folder, most of which have one. DirectX has a cabinet for each
+    library, which is only of use for the wanted ones."""
     out = []
     for root, dirs, names in os.walk(folder):
         dirs.sort()
@@ -117,7 +126,16 @@ def installers(folder):
             path = os.path.join(root, n)
             if n.lower().endswith((".exe", ".msi")) and INSTALLER.search(n) and not WIDE.search(n) and os.path.getsize(path) < 100 << 20:
                 out.append(Path(path))
+            elif n.lower().endswith("_x86.cab") and any(w[:-4] in n.lower() for w in wanted if D3DX.match(w)):
+                out.append(Path(path))
     return out
+
+
+@functools.lru_cache(maxsize=None)
+def d3dx_functions():
+    """What runtime/d3dx9*.m and .c have of D3DX."""
+    return frozenset(f for path, _ in build_ios.host32(False)
+                     for f in re.findall(r"\bNATIVE\(\w+, *(D3D\w+)", Path(path).read_text("utf-8", "replace")))
 
 
 def answered():
@@ -164,18 +182,24 @@ def survey(files, own, sources=()):
       one that is in none of the places.
     missing: {name, asked_by} that should have been in the game folder.
     absent: {name, asked_by} of libraries of Windows that Transplant has nothing of."""
-    names, asked = {Path(f).name.lower() for f in files}, {}
+    names, asked, beyond = {Path(f).name.lower() for f in files}, {}, set()
 
     def read(path, who):
-        for dll in daisy_build.imported_libraries(path):
+        for dll, functions in daisy_build.imported_functions(path).items():
             asked.setdefault(dll, []).append(who)
+            if D3DX.match(dll) and not d3dx_functions().issuperset(functions):
+                beyond.add(dll)
+        if D3DX.match(who):       # it names its compiler, and loads it when it needs it
+            for dll in {m.decode().lower() for m in COMPILER.findall(Path(path).read_bytes())} - {who}:
+                asked.setdefault(dll, []).append(who)
+                beyond.add(dll)
     for f in files:
         read(f, Path(f).name.lower())
     needs, found, queue = [], set(), list(asked)
     places = [*map(Path, sources), kit()]
     while queue:
         dll = queue.pop(0)
-        want = SHARED if daisy_build.crt_family(dll) and dll not in names else dll if CXX.match(dll) and dll not in own else ""
+        want = SHARED if daisy_build.crt_family(dll) and dll not in names else dll if (CXX.match(dll) or dll in beyond) and dll not in own else ""
         if dll == "msvcrt.dll" or want in found or want in own or not want:      # msvcrt is Windows's own, and Transplant's
             continue
         found.add(want)
@@ -209,7 +233,7 @@ def look(folder, files, own, given, dest):
         if not lacking:
             return found
         done |= lacking       # one that is found can ask for another
-        for source in installers(folder):
+        for source in installers(folder, lacking):
             got = take_out(source, lacking, dest)
             note_origin(dest, got, source.relative_to(folder).as_posix())
             lacking -= set(got)

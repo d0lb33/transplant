@@ -1202,6 +1202,10 @@ def reason(lines, port, build, words=""):
         return answer("The game closed after it asked for something Transplant does not have", f"The last thing was {function} from {dll}. "
                       + ("The game cannot go on without it." if stopped else "That may be why it closed."), advice)
     crash = next((m for m in map(SIGNAL.search, reversed(lines)) if m), None)
+    helper = next(((dll, f) for dll, f in reversed(lacks) if ms_runtime.D3DX.match(dll.lower())), None) if crash else None
+    if helper and helper[0].lower() not in build.get("added", []):
+        return answer("The game needs Microsoft's DirectX files, which this build does not have", f"It asked for {helper[1]} from {helper[0]}, then crashed.",
+                      f"Add {helper[0]} on the game's page and build it again. It is part of {ms_runtime.product(helper[0].lower())}, a free download from Microsoft")
     if crash or any("unhandled exception" in t or "terminate() - an exception" in t for t in lines):
         inside = next((m for m in map(INSIDE.search, reversed(lines)) if m), None) if crash else None
         if inside:

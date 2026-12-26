@@ -201,7 +201,7 @@ struct LackingSection: View {
                 HStack(alignment: .firstTextBaseline) {
                     Label {
                         Text("\(f.name) is missing")
-                        Text("\(f.askedBy.prefix(3).formatted()) needs it to start. "
+                        Text("\(f.askedBy.prefix(3).formatted()) \(f.product.hasPrefix("DirectX") ? "asks for it, and may crash without it" : "needs it to start"). "
                              + (f.product.isEmpty ? "It is not in this folder, so the game may not be complete." : "It is part of \(f.product), a free download from Microsoft."))
                             .font(.callout).foregroundStyle(.secondary)
                     } icon: { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange) }

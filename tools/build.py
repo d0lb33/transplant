@@ -96,7 +96,8 @@ def one(job):
     return r.stdout.strip()
 
 @functools.lru_cache(maxsize=None)
-def libraries_of(path, _changed):
+def imports_of(path, _changed):
+    """((library, its functions), ...) of a 32-bit module. A function that is asked for by number is '#1'."""
     found = []
     try:
         with open(path, "rb") as f:
@@ -114,8 +115,17 @@ def libraries_of(path, _changed):
             name = struct.unpack_from("<I", b, off(row) + 12)[0]
             if not name:
                 break
+            functions, table = [], struct.unpack_from("<I", b, off(row))[0] or struct.unpack_from("<I", b, off(row) + 16)[0]
+            try:
+                at = off(table) if table else len(b)
+                while at + 4 <= len(b) and (entry := struct.unpack_from("<I", b, at)[0]):
+                    text = 0 if entry >> 31 else off(entry) + 2
+                    functions.append(b[text:b.index(b"\0", text)].decode("latin1") if text else f"#{entry & 0xFFFF}")
+                    at += 4
+            except (ValueError, StopIteration):      # a packed module may have no names: its libraries still count
+                pass
             at, row = off(name), row + 20
-            found.append(b[at:b.index(b"\0", at)].decode("latin1").lower())
+            found.append((b[at:b.index(b"\0", at)].decode("latin1").lower(), tuple(functions)))
     except (OSError, ValueError, struct.error, StopIteration):
         pass
     return tuple(found)
@@ -124,7 +134,15 @@ def libraries_of(path, _changed):
 def imported_libraries(path):
     """The libraries that a 32-bit module asks for when it starts. Reads only the import table: a whole PE with its relocations
     takes seconds for a large module, and auto_modules asks again and again."""
-    return list(libraries_of(str(path), os.stat(path).st_mtime_ns))
+    return [name for name, _ in imports_of(str(path), os.stat(path).st_mtime_ns)]
+
+
+def imported_functions(path):
+    """{library: the functions that a 32-bit module asks it for when it starts}."""
+    found = {}
+    for name, functions in imports_of(str(path), os.stat(path).st_mtime_ns):
+        found.setdefault(name, []).extend(functions)
+    return found
 
 
 def auto_modules(gamedir, exe, near=None, beside=True):
