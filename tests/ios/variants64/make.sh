@@ -8,6 +8,8 @@ cp ../../ipados64/data/probe64.exe "$work/Game/"
 echo adjacent > "$work/Overlay/near.txt"
 printf '%s\n' 'LIBRARY kernel32.dll' EXPORTS GetLastError LoadLibraryA GetProcAddress GetModuleFileNameA GetFileAttributesA GetStdHandle WriteFile ExitProcess > "$work/kernel32.def"
 "${LLVM_WIN:-/opt/homebrew/opt/llvm/bin}/llvm-dlltool" -m i386:x86-64 -d "$work/kernel32.def" -l "$work/kernel32.lib"
+printf '%s\n' 'LIBRARY normaliz.dll' EXPORTS IdnToAscii > "$work/normaliz.def"
+"${LLVM_WIN:-/opt/homebrew/opt/llvm/bin}/llvm-dlltool" -m i386:x86-64 -d "$work/normaliz.def" -l "$work/normaliz.lib"
 printf '%s\n' 'LIBRARY version.dll' EXPORTS 'GetFileVersionInfoSizeA=VERSION.GetFileVersionInfoSizeA' > "$work/version.def"
 compile() { clang -target x86_64-pc-windows-msvc -O1 -fno-stack-protector -c "$@" -o "$work/t.obj"; }
 link() { "${LLD_LINK:-lld-link}" /nodefaultlib /subsystem:windows /dynamicbase "$work/t.obj" "$@"; }
@@ -25,4 +27,4 @@ if [[ "${2:-}" = own ]]; then
 else
     compile main.c
 fi
-link /entry:entry /out:"$work/Overlay/alternate.exe" "$work/kernel32.lib" "$work/42.lib"
+link /entry:entry /out:"$work/Overlay/alternate.exe" "$work/kernel32.lib" "$work/normaliz.lib" "$work/42.lib"

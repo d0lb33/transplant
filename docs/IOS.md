@@ -196,6 +196,12 @@ A 64-bit program protected with SteamStub v3 needs `--steam account`. Transplant
 
 For a named 64-bit set, `{"op":"steam","value":"game"}` selects the game's own Steam files. Only selected guest libraries answer those names. They receive no host account, callbacks or tickets. A DLL requiring a Windows Steam client may fail. Other preset values are `off` (no provider), `none` (stand-in), `account` (verified offline profile) and `bridge` (guest API with the Mac client bridge). Only the native ARM64 desktop builder, `port_setup.py build <port> --for desktop`, supports the bridge. Use Catalyst, iPhone/iPad or a library package for the stand-in or account. SteamStub preparation still requires verified ownership.
 
+### International domain names in 64-bit games
+
+Transplant supplies `normaliz.dll!IdnToAscii` through `w64/normaliz.c` on Mac, iPhone and iPad. The game can ask for a buffer size first. Counts include the final UTF-16 zero only when the input includes it. The implementation uses the system ICU for Unicode domain names and supports the default mode, `IDN_USE_STD3_ASCII_RULES` and `IDN_ALLOW_UNASSIGNED`. Email-address fallback and raw Punycode flags return `ERROR_INVALID_FLAGS`.
+
+For a game package, update the Transplant library app as well. The host supplies the function. Run `python3 -B tests/ios/test_normaliz64.py` for conversion and error cases and `bash tests/ios/variants64.sh <booted simulator UDID>` for a translated Windows import.
+
 ## Scope & License
 
 - **32-bit Windows (`x86` → `arm64`):** Supported end-to-end via `pe2mac/lift_a64.py`, `ios/`, and `tools/build_ios.py` (including Keychain-backed `--provision-steam` and `--prepare-wifi`).

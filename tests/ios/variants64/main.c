@@ -9,7 +9,14 @@ API(void *) GetStdHandle(unsigned);
 API(int) WriteFile(void *, const void *, unsigned, unsigned *, void *);
 API(void) ExitProcess(unsigned);
 API(int) answer(void);
+API(int) IdnToAscii(unsigned, const unsigned short *, int, unsigned short *, int);
 static int check(void) {
+    /* Real PE import and the fifth argument on the Windows stack. */
+    unsigned short ascii[14];
+    if (IdnToAscii(0, L"b\u00fccher", -1, 0, 0) != 14 ||
+        IdnToAscii(0, L"b\u00fccher", -1, ascii, 13) || GetLastError() != 122 ||
+        IdnToAscii(0, L"b\u00fccher", -1, ascii, 14) != 14) return 1;
+    for (int i = 0; i < 14; i++) if (ascii[i] != L"xn--bcher-kva"[i]) return 1;
     if (answer() != 42) return 1;
     void *proxy = LoadLibraryA("VERSION");
     if (!proxy || !GetProcAddress(proxy, "GetFileVersionInfoSizeA")) return 2;

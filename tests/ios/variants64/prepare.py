@@ -19,10 +19,10 @@ def change(op, value, path=""):
 change("new", "Fixture")
 change("import", str(where / "Overlay"))
 change("exe", "alternate.exe")
-if (where / "Overlay/steam_api64.dll").exists():
-    change("steam", "game")
+change("steam", "game" if (where / "Overlay/steam_api64.dll").exists() else "off")
 for dll in ["One/plugin.dll", "Two/plugin.dll", "broken.dll", "version.dll"]:
     state = change("provider", "guest", dll)
 if state["problem"]:
     sys.exit(state["problem"])
+assert "normaliz.dll" in state["plan"]["host"]
 print(state["plan"])
