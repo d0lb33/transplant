@@ -616,12 +616,13 @@ int main(void) {
         assert(fps.text.intValue > 20 && fps.text.intValue <= 120);
         [[hud valueForKey:@"_counter"] setOn:NO]; [hud changed];
         assert(fps.hidden);
-        // The monitor measures what the program shows: frames at least 20 ms apart, one of them late. A busy Mac adds to that
+        // The 99th percentile includes the 60 counter frames above. It can discard the two
+        // longest intervals, so put three late frames before the second sample.
         UIView *details = [hud valueForKey:@"_details"];
         assert(details.hidden && CGRectContainsRect(hud.bounds, details.frame));
         [[hud valueForKey:@"_stats"] setOn:YES]; [hud changed];
         for (int i=0; i<130; i++) {
-            usleep(i == 100 ? 90000 : 20000);
+            usleep(i == 30 || i == 40 || i == 50 ? 90000 : 20000);
             double now = CACurrentMediaTime();
             daisy_gpu_ran(now-.012, now-.002);
             daisy_gpu_ran(now-.008, now-.002);           // overlaps the first: counted once

@@ -59,7 +59,8 @@ static void only_the_viewport(uint32_t fmt) {                       /* four shad
     if (st) assert(z_at(z, 7, 7) == .875f && z_at(z, 8, 8) == 0 && z_at(z, 63, 63) == .875f && z_at(z, 59, 63) == .75f && s_at(z, 7, 7) == 10);
 }
 static void triangle(uint32_t c) {                                  /* fixed function, over the whole target */
-    static const float at_[3][2] = {{0, 0}, {200, 0}, {0, 200}};
+    // XYZRHW is in pixels. Cover even the 2048-square target in slowest_pass_first.
+    static const float at_[3][2] = {{0, 0}, {4096, 0}, {0, 4096}};
     for (int i = 0; i < 3; i++) { float *v = (float *)mem + 5 * i; v[0] = at_[i][0]; v[1] = at_[i][1]; v[2] = 0; v[3] = 1; memcpy(v + 4, &c, 4); }
     DEVICE(SetFVF, 0x44); DEVICE(SetRenderState, 22, 1); DEVICE(SetRenderState, 7, 0);
     DEVICE(SetTextureStageState, 0, 5, 0);                          /* alpha from the vertex colour */
