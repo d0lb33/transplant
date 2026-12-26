@@ -1,6 +1,6 @@
 # Games
 
-Build presets and test results for [Transplant](../README.md). Each entry identifies where it ran. Bring your own installed game files and build on a Mac with Xcode.
+Build presets and test results for [Transplant](../README.md). All nine games below have started and run on an iPhone (A20 Pro). Each entry identifies where it ran. Bring your own installed game files and build on a Mac with Xcode.
 
 | Game | Settings | On a device | Known limits |
 |---|---|---|---|
@@ -10,6 +10,9 @@ Build presets and test results for [Transplant](../README.md). Each entry identi
 | Portal 2 (32-bit, Source, Direct3D 9) | [portal-2.args](portal-2.args) | Plays on iPhone (A20 Pro) at 54 to 60 fps at 1024x768, in one session of under three minutes, with a modified copy. See [Portal 2](#portal-2) | A clean Steam copy is expected to stop at Single Player |
 | Left 4 Dead (32-bit, Source, Direct3D 9) | [left-4-dead.args](left-4-dead.args) | Plays on iPhone (A20 Pro) at 38 to 54 fps at 1024x768 after loading, in one session of two minutes, with a modified copy. The controller works. See [Left 4 Dead](#left-4-dead) | An unmodified Steam copy is untested and expected to stop before the menu. Pauses while shaders were made, up to 1.8 seconds, in the build that was measured |
 | Dead Island (32-bit, Chrome Engine 5, Direct3D 9) | [dead-island.args](dead-island.args) | Runs on iPhone (A20 Pro) at 1024x768: about 60 fps in the menu and videos, 36 to 40 in heavy scenes, then an even 30 set by Frame Rate Auto. One session of two minutes, with a modified copy. Also plays in the Mac Catalyst build. See [Dead Island](#dead-island) | The controller does nothing in play and prompts show keys until it is chosen in the game's options. That fix is untested. An unmodified Steam copy is untested |
+| Left 4 Dead 2 (32-bit, Source, Direct3D 9) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Plays on iPhone (A20 Pro), from the library of the Transplant app. The Mac Catalyst build plays a level. See [Left 4 Dead 2](#left-4-dead-2) | Frame rate not measured. Later levels, saves and online play are untested |
+| Farming Simulator 19 (64-bit, GIANTS Engine, Direct3D 11) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Plays on iPhone (A20 Pro) and in the Mac Catalyst build. See [Farming Simulator 19](#farming-simulator-19) | Frame rate not measured. An early iPhone build drew water in blocks; newer builds have a fix that has not been confirmed on a phone. Shadows can jump back and forth when time runs fast in the game |
+| Farming Simulator 22 (64-bit, GIANTS Engine, Direct3D 12) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Starts on iPhone (A20 Pro) and shows its main menu at 60 fps, with a modified copy. The first Direct3D 12 game to run on a device. See [Farming Simulator 22](#farming-simulator-22) | An unmodified Steam copy is untested. No frame rate from a farm yet |
 
 ## Build one
 
@@ -84,6 +87,20 @@ On an iPhone (A20 Pro) it ran for two minutes at 1024x768, without a crash and w
 **Before you build:** the game's videos are Windows Media files, so install ffmpeg on the Mac to have them ([why](../docs/IOS.md#windows-media-videos)). The game also needs Microsoft's Visual C++ files, which the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) finds and adds. Its first build takes 4,257 shaders out of the game's files, which adds about a minute that once. The first time a level loads, the game can stop for about four seconds. An object can also appear a moment late.
 
 That build used a modified copy with its own Steam library, which is not part of these settings. **[These settings](dead-island.args), for an unmodified Steam copy, are untested.** The rest of the DLL list is the one that ran.
+
+### Left 4 Dead 2
+
+Set it up in the Transplant app with **Transplant's Steam**, with Steam open and signed in on the Mac. The launch options are those of Portal 2: `-noip -nomaster -processheap`. The screen starts with a trackpad and keys. For a gamepad add `+exec 360controller.cfg`, as for [Left 4 Dead](#left-4-dead).
+
+### Farming Simulator 19
+
+Set it up in the Transplant app with `x64/FarmingSimulator2019Game.exe` as its program and **Transplant's Steam**, with Steam open and signed in on the Mac. It played on an iPhone without noticeable pauses, also with **Precompiled shaders** off.
+
+### Farming Simulator 22
+
+Its program is `x64/FarmingSimulator2022Game.exe`. The game draws with Direct3D 12, so leave **Precompiled shaders** on: iOS cannot make those shaders while you play. The first build takes about 14,800 of them out of the game's files. On an iPhone the game reached its main menu at 60 fps, with the touch controller on the screen. How a farm runs, saves and longer play have not been recorded yet.
+
+That build used a modified copy with its own Steam library, which is not part of these instructions. The game with Transplant's Steam support is untested.
 
 ## Add or update a game
 
