@@ -408,7 +408,7 @@ W64(libgcc_s_seh_1, __emutls_get_address, void *, uint64_t *c) { static pthread_
 
 /* ---- the newer C runtime (ucrt) */
 C(_set_app_type, void, int t) {}
-C(_initterm_e, int, WINAPI64 int (**a)(void), WINAPI64 int (**e)(void)) { for (; a < e; a++) if (*a) { int r = (*a)(); if (r) return r; } return 0; }
+C(_initterm_e, int, WINAPI64 int (**a)(void), WINAPI64 int (**e)(void)) { for (; a < e; a++) if (*a) { int r = A64_FN(*a)(); if (r) return r; } return 0; }
 static void *g_atx[1 << 18]; static int g_natx; static pthread_mutex_t g_atm = PTHREAD_MUTEX_INITIALIZER;
 static void run_atx(void) { for (;;) { pthread_mutex_lock(&g_atm); void *f = g_natx ? g_atx[--g_natx] : 0; pthread_mutex_unlock(&g_atm); if (!f) break; ((WINAPI64 void (*)(void))A64_FN(f))(); } }
 static int addatx(void *f) { pthread_mutex_lock(&g_atm); int ok = g_natx < 1 << 18; if (ok) g_atx[g_natx++] = f; pthread_mutex_unlock(&g_atm); return ok ? 0 : -1; }

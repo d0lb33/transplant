@@ -11,6 +11,7 @@ convention) then call each callback through:
 Each must give the value the arguments define; the direct entries must take no fault, and the fallback exactly one.
 Controls: the integer-only mapping (the old behaviour) must come out wrong, and the lifter's argument table must
 list what the code reads.
+The two CRT initializer walkers must also call a translated function without a fault.
 Run on an Apple silicon Mac with capstone:  cbcall.py <work dir>"""
 import os
 import subprocess
@@ -39,6 +40,7 @@ CALLBACKS = [
     ('double ( * f ) ( double a , int b , double c , int d , double e , int g )',
      ['cvtsi2sd xmm1, edx', 'subsd xmm0, xmm1', 'cvtsi2sd xmm3, r9d', 'mulsd xmm2, xmm3', 'addsd xmm0, xmm2',
       'movsd xmm1, qword ptr [rsp + 40]', 'cvtsi2sd xmm2, dword ptr [rsp + 48]', 'mulsd xmm1, xmm2', 'addsd xmm0, xmm1', 'ret']),
+    ('int ( * f ) ( void )', ['mov eax, 17', 'ret']),
 ]
 
 NATIVES = r'''
@@ -72,6 +74,7 @@ uint64_t a64_cbtgt[A64_CBN];
 void a64_cbslots(void);
 static uint8_t a64_end[16];
 static __thread xmm_t t_x0;
+static int initializers;
 static cpu_t *g_cpu;
 static int a64_prog(uint64_t a) { return a - CB_BASE < CB_SIZE; }
 static const a64_mod64 *a64_code_at(uint64_t a) { return a64_prog(a) ? &cb_mod : 0; }
@@ -95,6 +98,7 @@ void a64_cpuid(cpu_t *c) { a64_unimpl(c, 0, "cpuid"); }
 uint64_t a64_rdtsc(void) { return 0; }
 void a64_fx(cpu_t *c, int op) { a64_unimpl(c, 0, "x87"); }
 static uint64_t run(uint64_t fn, int n, const uint64_t *args, const uint8_t *marker) {
+    if (fn == CB_BASE + 192) initializers++;
     cpu_t *c = g_cpu; cpu_t save = *c;
     a64_frame(c, fn, n, args, (uint64_t)(uintptr_t)marker);   /* the frame a64glue.c's run builds */
     a64_go(c);
@@ -103,6 +107,7 @@ static uint64_t run(uint64_t fn, int n, const uint64_t *args, const uint8_t *mar
     return rax;
 }
 #include "a64entry.h"
+#include "initializers.h"
 
 static void on_fault(int s, siginfo_t *si, void *uc) {
     if (a64_entry_fault(si, uc)) return;
@@ -131,6 +136,12 @@ int main(void) {
         a64_sig_fp(F2) == MASK2, b);
 
     unsigned long f0 = t_fault_calls;
+    void (*ctors[])(void) = {0, (void *)(CB_BASE + 192), 0};
+    int (*checks[])(void) = {0, (void *)(CB_BASE + 192), (void *)(CB_BASE + 192)};
+    _initterm(ctors, ctors + 3);
+    int err = _initterm_e(checks, checks + 3);
+    snprintf(b, sizeof b, "%d calls, error %d, %lu faults", initializers, err, t_fault_calls - f0);
+    arm("CRT skips null entries and stops at the first error", initializers == 2 && err == 17 && t_fault_calls == f0, b);
     void *e0 = a64_cbm((void *)(uintptr_t)F0, MASK0), *e1 = a64_cbm((void *)(uintptr_t)F1, MASK1), *e2 = a64_cbm((void *)(uintptr_t)F2, MASK2);
     double r0 = call0(e0); int64_t r1 = call1(e1); double r2 = call2(e2);
     arm("typed entry: double f(int 3, double 2.5, int 7, double 0.25) = 14.25", r0 == 14.25, fmt("%.17g", r0));
@@ -201,6 +212,11 @@ def main():
         f.write(f'#define CB_BASE {BASE:#x}ull\n#define CB_SIZE {max(0x4000, len(code)):#x}ull\n')
         f.write(''.join(f'#define MASK{k} {m:#x}u\n' for k, m in enumerate(masks)))
         f.write('static const uint8_t cb_code[] = {' + ', '.join(str(x) for x in code) + '};\n')
+    with open(os.path.join(out, 'initializers.h'), 'w') as f:
+        f.write('#define W64(dll, name, ret, ...) static ret name(__VA_ARGS__)\n#define C(...) W64(msvcrt, __VA_ARGS__)\n')
+        for file, prefix in [('natives.c', 'W64(msvcrt, _initterm,'), ('crt.c', 'C(_initterm_e,')]:
+            with open(os.path.join(R, 'w64', file)) as src:
+                f.write(next(line for line in src if line.startswith(prefix)))
     open(os.path.join(work, 'harness.c'), 'w').write(HARNESS)
     open(os.path.join(work, 'natives.c'), 'w').write(NATIVES)
     exe = os.path.join(work, 'cbcall')
