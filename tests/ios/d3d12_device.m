@@ -103,6 +103,16 @@ static void check_features(void) {
     assert(request.levels == levels && request.count == 3);
     memset(data, 0xa5, sizeof data);
     assert(!QUERY(51, data, 32) && !memcmp(data, before, 28) && !data[7] && data[8] == before[8]);
+    uint32_t bc4[] = {80, ~0u, ~0u};
+    assert(!QUERY(3, bc4, sizeof bc4) && !!bc4[1] == g_dev.supportsBCTextureCompression);
+    id<MTLDevice> device = g_dev;
+    g_dev = nil;  // no BC support, as on Simulator
+    assert(!QUERY(3, bc4, sizeof bc4) && bc4[0] == 80 && !bc4[1] && !bc4[2]);
+    uint32_t desc[14] = {[0] = 3, [4] = 4, [6] = 4, [7] = 0x10001, [8] = 80, [9] = 1};
+    uint64_t size, alignment;
+    allocinfo((const uint8_t *)desc, &size, &alignment);
+    assert(size == UINT64_MAX && alignment == 65536);
+    g_dev = device;
     #undef QUERY
 }
 static const void *reader_iid(const char *name) {
@@ -120,6 +130,14 @@ static void check_roots(void) {
     rs_versioned input = {2, {3, params, 1, sampler, 1}};
     t12 *blob = NULL;
     assert(!w_d3d12_D3D12SerializeVersionedRootSignature((const uint8_t *)&input, &blob, NULL));
+    // Two different DXBC containers can supply the very same root signature.
+    uint8_t other[blob->blobn];
+    memcpy(other, blob->blob, sizeof other);
+    other[4] ^= 1;
+    assert(rs_same(other, sizeof other, blob->blob, blob->blobn));
+    assert(!rs_same(other, sizeof other-1, blob->blob, blob->blobn));
+    other[44+20] ^= 1;  // flags inside RTS0
+    assert(!rs_same(other, sizeof other, blob->blob, blob->blobn));
     const void *ordinary = reader_iid("ID3D12RootSignatureDeserializer");
     const void *versioned = reader_iid("ID3D12VersionedRootSignatureDeserializer");
     void *a = NULL, *b = NULL;

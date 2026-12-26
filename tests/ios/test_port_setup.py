@@ -434,7 +434,8 @@ class SaveTest(Case):
         self.assertEqual(options[-1], "--args=-w,1")      # after the launcher's own
         self.assertIn("steam_api.dll", self.files(settings(self.game, steam="game", **with_one))[1])
         modules, options = self.files(settings(self.game, skip_launcher=True, **with_one))
-        self.assertEqual((modules[0], options), ("Game.exe", plain[1]))
+        self.assertEqual(modules[0], "Game.exe")
+        self.assertEqual(port_setup.own_lines("\n".join(options)), port_setup.own_lines("\n".join(plain[1])))      # but for the program's name
         self.assertEqual(json.loads((self.tmp / "port" / "port.json").read_text())["launcher"], "Fun Launcher.exe")
         for bad in (dict(launcher="loader-test.exe"), dict(launcher="../x.exe"), dict(launcher="-x.exe"), dict(launcher=1),
                     dict(launcher="x.exe", launcher_files=["../a.dll"]), dict(launcher="x.exe", bits=64), dict(launcher="x.exe", skip_launcher="no")):
@@ -463,6 +464,37 @@ class SaveTest(Case):
 
 
 class BuildTest(Case):
+    def test_games_with_the_same_title_are_apart(self):
+        def name(title, exe):
+            return port_setup.name_of({"title": title, "exe": exe})
+        self.assertEqual(name("GIANTS Engine", "x64/FarmingSimulator2019Game.exe"), "GIANTSEngineFarmingSimulator2019Game")
+        self.assertEqual(name("GIANTS Engine", "x64\\FarmingSimulator2022Game.exe"), "GIANTSEngineFarmingSimulator2022Game")
+        self.assertEqual(name("L.A. Noire", "LANoire.exe"), "LANoire")              # as it was
+        self.assertEqual(name("Left 4 Dead 2", "left4dead2.exe"), "Left4Dead2")
+        long = [name("A Very Long Name of a Game Engine From the Year 2024", f"Game{n}.exe") for n in (1, 2)]
+        self.assertEqual([len(n) for n in long], [40, 40])
+        self.assertNotEqual(*long)
+        self.assertTrue(name("\u6e38\u620f", "a.exe").isalnum())
+        self.assertEqual(port_setup.name_of({"title": "A", "exe": "other.exe", "app_name": "AB"}), "AB")
+
+    def test_a_build_folder_from_before_a_new_name(self):
+        for made in ("Old.xcodeproj", "New.xcodeproj"):
+            (self.tmp / "out" / made).mkdir(parents=True)
+        for made in ("libOldGuest64.a", "libOldGuest.a", "libNewGuest64.a", "libNewGuest64-iphoneos.a", "libother.a"):
+            (self.tmp / "out" / made).touch()
+        port_setup.renamed(self.tmp / "out", "New")
+        self.assertEqual(sorted(p.name for p in (self.tmp / "out").iterdir()),
+                         ["New.xcodeproj", "libNewGuest64-iphoneos.a", "libNewGuest64.a", "libother.a"])
+        port = {"title": "New", "exe": "new.exe"}
+        self.assertEqual(port_setup.ran_as(self.tmp, port), "New")
+        (self.tmp / "done-mac.json").write_text(json.dumps({"app": "/x/Old.app"}))
+        self.assertEqual(port_setup.ran_as(self.tmp, port), "Old")                 # until it is built again
+
+    def test_another_name_is_no_change_by_hand(self):
+        lines = port_setup.own_lines
+        self.assertEqual(lines("--name\nA\n--steam\nnone\n"), lines("--name\nB\n--steam\nnone\n"))
+        self.assertNotEqual(lines("--name\nA\n--steam\nnone\n"), lines("--name\nA\n--steam\ngame\n"))
+
     def test_jobs_fit_in_memory(self):
         gb = 1 << 30
         self.assertEqual(port_setup.free_jobs(18, 100 * gb), 9)
@@ -473,13 +505,13 @@ class BuildTest(Case):
         dest = port_setup.save(self.tmp / "title" / "work" / "app", settings(self.game))
         port = settings(self.game)
         path, make = port_setup.game_zip(dest, port, self.game)
-        self.assertEqual((path, make), (self.tmp / "title" / "zips" / "ProbeOne-files.zip", True))
+        self.assertEqual((path, make), (self.tmp / "title" / "zips" / "ProbeOneloadertest-files.zip", True))
         path.write_bytes(b"zip")
         (dest / "zip.json").write_text(json.dumps({"zip": str(path), "game": port_setup.fingerprint(self.game)}))
         self.assertEqual(port_setup.game_zip(dest, port, self.game), (path, False))
         (self.game / "new.txt").write_text("x")
         path, make = port_setup.game_zip(dest, port, self.game)
-        self.assertEqual((path.name, make), ("ProbeOne-files-2.zip", True))
+        self.assertEqual((path.name, make), ("ProbeOneloadertest-files-2.zip", True))
 
     def test_each_kind_of_zip_is_kept(self):
         dest = port_setup.save(self.tmp / "title" / "work" / "app", settings(self.game))
@@ -488,7 +520,7 @@ class BuildTest(Case):
         (zips / "a.zip").touch()
         (dest / "zip.json").write_text(json.dumps({"blocks": {"zip": str(zips / "a.zip"), "game": mark}}))
         self.assertEqual(port_setup.game_zip(dest, settings(self.game), self.game), (zips / "a.zip", False))
-        self.assertEqual(port_setup.game_zip(dest, settings(self.game, game_files="plain"), self.game), (zips / "ProbeOne-plain-files.zip", True))
+        self.assertEqual(port_setup.game_zip(dest, settings(self.game, game_files="plain"), self.game), (zips / "ProbeOneloadertest-plain-files.zip", True))
 
     def test_the_zip_to_take_unchanged_files_from(self):
         made = {}
@@ -526,7 +558,7 @@ class BuildTest(Case):
         self.assertLess(small.stat().st_size, plain.stat().st_size)
 
     def test_shaders_met_on_the_mac_are_kept(self):
-        port = {"title": "My Game", "bits": 32}
+        port = {"title": "My Game", "exe": "mygame.exe", "bits": 32}
         met = self.tmp / "data/Library/Application Support/MyGame/learn/d3d9"
         with mock.patch.object(port_setup, "container", lambda name: self.tmp / "data"):
             self.assertEqual(port_setup.kept_shaders(self.tmp, port), 0)
@@ -541,7 +573,7 @@ class BuildTest(Case):
             self.assertEqual(port_setup.kept_shaders(self.tmp, {**port, "bits": 64}), 0)
 
     def test_the_game_is_searched_for_shaders_once(self):
-        port = {"title": "My Game", "bits": 32, "folder": str(self.game)}
+        port = {"title": "My Game", "exe": "mygame.exe", "bits": 32, "folder": str(self.game)}
         with mock.patch.object(port_setup.subprocess, "Popen") as run, mock.patch.object(port_setup, "say"):
             run.return_value.wait.return_value = 1
             port_setup.game_shaders(self.tmp, port)             # a failure does not end the build, and is tried again
@@ -554,7 +586,7 @@ class BuildTest(Case):
             self.assertEqual(run.call_count, 3)
 
     def test_a_64_bit_game_gets_a_direct3d_11_library(self):
-        port, ran, found, fails = {"title": "My Game", "bits": 64, "folder": str(self.game)}, [], ["ps_1"], []
+        port, ran, found, fails = {"title": "My Game", "exe": "mygame.exe", "bits": 64, "folder": str(self.game)}, [], ["ps_1"], []
 
         def tool(command, **_):
             name, args = Path(command[3]).name, command[4:]
@@ -604,7 +636,7 @@ class BuildTest(Case):
     def test_ipa_numbers_go_up(self):
         dest = self.tmp / "title" / "work" / "app"
         (self.tmp / "title" / "ipas").mkdir(parents=True)
-        (self.tmp / "title" / "ipas" / "ProbeOne-7.ipa").touch()
+        (self.tmp / "title" / "ipas" / "ProbeOneloadertest-7.ipa").touch()
         self.assertEqual(port_setup.next_ipa(dest, settings(self.game))[1], 8)
 
     def test_explains_a_failure(self):

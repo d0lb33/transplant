@@ -36,50 +36,93 @@ def embedded(data):
                 yield kind, data[pos:pos+size]
 
 
+def pairs(folder):
+    for request in folder.glob("*.req"):
+        pair = re.fullmatch(r"(?:vs|ps|cs)_([0-9a-f]{16})_([0-9a-f]{16})", request.stem)
+        if not pair or request.is_symlink() or not request.is_file():
+            continue
+        files = (folder / (pair[1] + ".dxc"), folder / (pair[2] + ".rts"))
+        if all(not p.is_symlink() and p.is_file() and 0 < p.stat().st_size <= 64 << 20 for p in files):
+            yield request, files
+
+
+def keep(learned, kept):
+    """Save complete requests outside both the Mac sandbox and the SDK-specific build outputs."""
+    for request, files in pairs(learned):
+        for path in files:
+            dst = kept / path.name
+            if not dst.is_symlink() and dst.is_file() and dst.stat().st_size == path.stat().st_size:
+                continue
+            data = path.read_bytes()
+            if fnv(data) != int(path.stem, 16):   # a capture interrupted while the game was writing it
+                break
+            kept.mkdir(exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=kept, delete=False) as part:
+                part.write(data)
+            Path(part.name).replace(dst)
+        else:
+            marker = kept / request.name
+            if not marker.exists() and not marker.is_symlink():
+                marker.touch(exist_ok=False)
+
+
 def prepare(program, learned, library, sdk, report=print):
     """Keep the SDK's already converted pairs. Only pass complete new requests to the converter."""
     stages = library / "sc"
-    with tempfile.TemporaryDirectory(dir=library.parent) as folder:
-        source = Path(folder) / "inputs"
-        source.mkdir()
 
-        def wanted(name):
-            return not all((stages / (name + ext)).is_file() for ext in (".metallib", ".json"))
+    def wanted(name):
+        return not all((stages / (name + ext)).is_file() for ext in (".metallib", ".json"))
 
-        if program.is_file() and program.stat().st_size:
-            with program.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                for kind, code in embedded(data):
-                    key = f"{fnv(code):016x}"
-                    name = f"{kind}_{key}_{key}"
-                    if wanted(name):
-                        for ext in (".rts", ".dxc"):
-                            (source / (key + ext)).write_bytes(code)
-                        (source / (name + ".req")).touch()
+    pending = {}
+    for path in (library / "dxil").glob("*.dxc"):
+        match = re.fullmatch(r"(vs|ps|cs)_([0-9a-f]{16})", path.stem)
+        if match and not path.is_symlink() and path.is_file():
+            name = f"{path.stem}_{match[2]}"
+            if wanted(name):
+                pending[name] = (path, path)
 
-        for request in learned.glob("*.req"):
-            pair = re.fullmatch(r"(?:vs|ps|cs)_([0-9a-f]{16})_([0-9a-f]{16})", request.stem)
-            if not pair or not wanted(request.stem):
+    # Also handle a standalone EXE when the full scan was skipped or failed.
+    if program.is_file() and program.stat().st_size:
+        with program.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            for kind, code in embedded(data):
+                key = f"{fnv(code):016x}"
+                name = f"{kind}_{key}_{key}"
+                if wanted(name):
+                    pending[name] = (code, code)
+
+    for request, files in pairs(learned):
+        if wanted(request.stem):
+            pending.setdefault(request.stem, files)
+
+    # Keep completed batches if a build stops. Bound the converter's working set
+    # even when the game ships thousands of variants for different settings.
+    names = sorted(pending)
+    batch_size = 1024
+    for start in range(0, len(names), batch_size):
+        batch = names[start:start+batch_size]
+        report(f"Preparing Direct3D 12 shaders {start+1}–{start+len(batch)} of {len(names)}")
+        with tempfile.TemporaryDirectory(dir=library.parent) as folder:
+            source = Path(folder) / "inputs"
+            source.mkdir()
+            for name in batch:
+                _, shader, root = name.split("_")
+                for path, filename in zip(pending[name], (shader + ".dxc", root + ".rts")):
+                    dst = source / filename
+                    if not dst.exists():
+                        if isinstance(path, bytes):
+                            dst.write_bytes(path)
+                        else:
+                            shutil.copyfile(path, dst)
+                (source / (name + ".req")).touch()
+            output = source.parent / "converted"
+            try:
+                convert(source, output, Path("/Applications/DAISY.app/Contents/Resources/kit"), sdk)
+            except (SystemExit, subprocess.CalledProcessError) as e:
+                report(f"Direct3D 12 shader conversion failed: {e}")
                 continue
-            files = (learned / (pair[1] + ".dxc"), learned / (pair[2] + ".rts"))
-            if any(p.is_symlink() or not p.is_file() or not 0 < p.stat().st_size <= 64 << 20 for p in files):
-                continue
-            for path in files:
-                if not (source / path.name).exists():
-                    shutil.copyfile(path, source / path.name)
-            (source / request.name).touch()
-        count = len(list(source.glob("*.req")))
-        if not count:
-            return
-        report(f"Preparing {count} Direct3D 12 shaders")
-        output = source.parent / "converted"
-        try:
-            convert(source, output, Path("/Applications/DAISY.app/Contents/Resources/kit"), sdk)
-        except (SystemExit, subprocess.CalledProcessError) as e:
-            report(f"Direct3D 12 shader conversion failed: {e}")
-            return
-        stages.mkdir(parents=True, exist_ok=True)
-        for path in output.iterdir():
-            path.replace(stages / path.name)
-        missing = sum(wanted(p.stem) for p in source.glob("*.req"))
-        if missing:
-            report(f"{missing} Direct3D 12 shaders could not be converted")
+            stages.mkdir(parents=True, exist_ok=True)
+            for path in output.iterdir():
+                path.replace(stages / path.name)
+    missing = sum(wanted(name) for name in names)
+    if missing:
+        report(f"{missing} Direct3D 12 shaders could not be converted")

@@ -201,7 +201,7 @@ def bundle(b):
         yield b"".join(x for _, x in part)[start - part[0][0]:][:size]
 
 
-def read(path):
+def read(path, scan=programs):
     """({bytecode: kind}, Shader and ComputeShader objects, unreadable objects or blocks, groups with more stages)"""
     found, shaders, bad, groups = {}, 0, 0, []
     with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
@@ -219,7 +219,7 @@ def read(path):
                 if block is None:
                     bad += 1
                     continue
-                for kind, code in programs(block):
+                for kind, code in scan(block):
                     found[code] = group[code] = kind
             if {"gs", "hs"} & set(group.values()):
                 groups.append(group)

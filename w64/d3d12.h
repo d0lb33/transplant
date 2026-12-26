@@ -153,7 +153,13 @@ static void init12(void) {
     }
 #endif
     const char *sc = getenv("W64_SC"); g12sc = [(sc ? [NSString stringWithUTF8String:sc] : [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"sc"]) retain];
-    for (int k = 0; k < 6; k++) { static const MTLTextureType ty[6] = {MTLTextureType2D, MTLTextureType2DArray, MTLTextureType3D, MTLTextureTypeCube, MTLTextureTypeCubeArray, MTLTextureType2D}; MTLTextureDescriptor *d = [MTLTextureDescriptor new]; d.textureType = ty[k]; d.pixelFormat = k == 5 ? MTLPixelFormatR32Uint : MTLPixelFormatRGBA8Unorm; d.width = d.height = 4; d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite; d.storageMode = MTLStorageModePrivate; g12null[k] = [g_dev newTextureWithDescriptor:d]; [d release]; resident(g12null[k], 1); }
+    static const MTLTextureType ty[6] = {MTLTextureType2D, MTLTextureType2DArray, MTLTextureType3D, MTLTextureTypeCube, MTLTextureTypeCubeArray, MTLTextureType2D};
+    for (int k = 0; k < 6; k++) {
+#if TARGET_OS_SIMULATOR
+        /* Simulator Metal aborts on cube arrays, even for an unused null descriptor. */
+        if (ty[k] == MTLTextureTypeCubeArray) continue;
+#endif
+        MTLTextureDescriptor *d = [MTLTextureDescriptor new]; d.textureType = ty[k]; d.pixelFormat = k == 5 ? MTLPixelFormatR32Uint : MTLPixelFormatRGBA8Unorm; d.width = d.height = 4; d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite; d.storageMode = MTLStorageModePrivate; g12null[k] = [g_dev newTextureWithDescriptor:d]; [d release]; resident(g12null[k], 1); }
     fprintf(stderr, "d3d12: %s, converted shaders in %s\n", g_dev.name.UTF8String, g12sc.UTF8String); }
 W64(d3d12, D3D12CreateDevice, uint32_t, void *ad, uint32_t lv, const void *iid, t12 **o) { @autoreleasepool { if (lv > 0xc100) { if (o) *o = 0; return 0x887a0004u; } init12(); if (!o) return 1; *o = g12; t_addref(g12); return 0; } }
 #define ORD12(n, f) __attribute__((used, section("__DATA,w64nat"))) static const w64_native ord12_##n = {"d3d12.dll", "#" #n, (void *)f};
@@ -209,7 +215,9 @@ M(ID3D12Device, CheckFeatureSupport, uint32_t, t12 *t, uint32_t f, uint32_t *d, 
         d[4] = best;
         return best ? 0 : E_INVALIDARG;
     }
-    case 3: { fmtinfo q = fi(d[0], 0), z = fi(d[0], 1); if (q.pf == MTLPixelFormatInvalid && z.pf == MTLPixelFormatInvalid && d[0] != 0) { d[1] = d[2] = 0; return E_FAIL; } d[1] = q.blk == 4 ? 0x00c3c7f0 & 0x7f0 : 0xfffff7ff; d[2] = q.blk == 4 ? 0 : 0x3ff; if (z.pf == q.pf || !z.pf) ; if (d[0] == 0) d[1] = 1; return 0; }
+    case 3: { fmtinfo q = fi(d[0], 0), z = fi(d[0], 1);
+        if (q.blk == 4 && !g_dev.supportsBCTextureCompression) { d[1] = d[2] = 0; return 0; }
+        if (q.pf == MTLPixelFormatInvalid && z.pf == MTLPixelFormatInvalid && d[0] != 0) { d[1] = d[2] = 0; return E_FAIL; } d[1] = q.blk == 4 ? 0x00c3c7f0 & 0x7f0 : 0xfffff7ff; d[2] = q.blk == 4 ? 0 : 0x3ff; if (d[0] == 0) d[1] = 1; return 0; }
     case 4: d[3] = [g_dev supportsTextureSampleCount:d[1]] ? 1 : 0; return 0;
     case 5: ((uint8_t *)d)[4] = d[0] == 44 || d[0] == 45 || d[0] == 19 || d[0] == 20 ? 2 : 1; return 0;
     case 6: d[0] = d[1] = 40; return 0;
@@ -230,6 +238,8 @@ M(ID3D12Device, CheckFeatureSupport, uint32_t, t12 *t, uint32_t f, uint32_t *d, 
 #define RD16(d, o) (*(const uint16_t *)((const uint8_t *)(d) + (o)))
 static uint32_t mips12(const uint8_t *d) { uint32_t m = RD16(d, 30); if (m) return m; uint32_t w = RD64(d, 16), h = RD32(d, 24), z = RD32(d, 0) == 4 ? RD16(d, 28) : 1, x = w > h ? w : h; if (z > x) x = z; return 32 - __builtin_clz(x ? x : 1); }
 static MTLTextureDescriptor *tdesc(const uint8_t *d) { uint32_t dim = RD32(d, 0), w = RD64(d, 16), h = RD32(d, 24), dz = RD16(d, 28), sm = RD32(d, 36), fl = RD32(d, 48), fm = RD32(d, 32); fmtinfo f = fi(fm, fl & 2); if (f.pf == MTLPixelFormatInvalid) f = fi(fm, 1); if (f.pf == MTLPixelFormatInvalid) return nil;
+    /* Even a heap size query with an unsupported BC format aborts in Metal. */
+    if (f.blk == 4 && !g_dev.supportsBCTextureCompression) { once12("BC textures are unavailable on this GPU"); return nil; }
     MTLTextureDescriptor *t = [[MTLTextureDescriptor new] autorelease]; t.pixelFormat = f.pf; t.width = w; t.height = dim == 2 ? 1 : h; t.mipmapLevelCount = sm > 1 ? 1 : mips12(d); t.storageMode = MTLStorageModePrivate; t.hazardTrackingMode = MTLHazardTrackingModeUntracked; t.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView | (fl & 3 ? MTLTextureUsageRenderTarget : 0) | (fl & 4 ? MTLTextureUsageShaderWrite : 0);
     if (@available(macOS 14, *)) if (fl & 4 && (f.pf == MTLPixelFormatR32Uint || f.pf == MTLPixelFormatR32Sint || f.pf == MTLPixelFormatRG32Uint)) t.usage |= MTLTextureUsageShaderAtomic;
     if (dim == 4) { t.textureType = MTLTextureType3D; t.depth = dz; } else if (sm > 1) { t.textureType = dz > 1 ? MTLTextureType2DMultisampleArray : MTLTextureType2DMultisample; t.sampleCount = sm; t.arrayLength = dz; } else { t.textureType = dz > 1 ? MTLTextureType2DArray : MTLTextureType2D; t.arrayLength = dz; } return t; }
@@ -406,6 +416,11 @@ static NSDictionary *lib12(const char *k, const void *code, uint64_t n, t12 *rs,
     NSDictionary *r0 = load12([g12sc stringByAppendingPathComponent:N], fn); if (r0) return r0;
     const char *dir = getenv("W64_LEARN_DIR"); NSString *lo = dir ? [[NSString stringWithUTF8String:dir] stringByAppendingPathComponent:@"out"] : nil;
     if (lo && (r0 = load12([lo stringByAppendingPathComponent:N], fn))) return r0;   /* converted on an earlier run */
+    /* The file scan converts a self-contained stage once, with its own root. */
+    if (!g12fold && !emu && h0 != rs->hash && rs_same(code, n, rs->blob, rs->blobn)) {
+        NSString *own = [NSString stringWithFormat:@"%s_%016llx_%016llx", k, h0, h0];
+        if ((r0 = load12([g12sc stringByAppendingPathComponent:own], fn))) return r0;
+    }
     static int said; if (said++ < 20) fprintf(stderr, "d3d12: MISSING SHADER %s (%.4s, %llu bytes)\n%s", nm, (char *)code, n, g12x ? g12xt : "");
     if (dir && g12fold && !g12x) { char p[1200]; FILE *f; uint64_t gh = fnv(g12gs, g12gsn); snprintf(p, 1200, "%s/%016llx.dxc", dir, gh); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(g12gs, 1, g12gsn, f); fclose(f); } snprintf(p, 1200, "%s/%016llx_%016llx_%016llx_%016llx.reqm", dir, h, h0, gh, rs->hash); if ((f = fopen(p, "wb"))) fclose(f); }
     if (dir) { char p[1200]; FILE *f; snprintf(p, 1200, "%s/%016llx.dxc", dir, h0); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(code, 1, n, f); fclose(f); } snprintf(p, 1200, "%s/%016llx.rts", dir, rs->hash); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(rs->blob, 1, rs->blobn, f); fclose(f); } if (!g12fold || g12x) { if (g12x) snprintf(p, 1200, "%s/%016llx_%016llx.reqx", dir, g12fold, rs->hash); else snprintf(p, 1200, "%s/%s_%016llx_%016llx.%s", dir, k, h, rs->hash, emu ? "reqg" : "req"); if ((f = fopen(p, "wb"))) { if (g12x) fputs(g12xt, f); fclose(f); } } }

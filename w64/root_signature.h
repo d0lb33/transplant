@@ -75,6 +75,14 @@ static int rs_parse(const uint8_t *p, uint64_t n, rs_part *part) {
     return 0;
 }
 
+/* Games may pass the pixel shader as the root signature for both stages.
+   Compare the serialized signatures, since the two enclosing shaders differ. */
+static int rs_same(const void *a, uint64_t an, const void *b, uint64_t bn) {
+    rs_part x, y;
+    return rs_parse(a, an, &x) && rs_parse(b, bn, &y) &&
+           x.bytes == y.bytes && !memcmp(x.data, y.data, x.bytes);
+}
+
 /* Keep all requested versions in one allocation. Converting a 1.0 signature
    to 1.1 makes data and descriptors volatile, as required by 1.0 semantics. */
 static rs_versioned *rs_decode(rs_part r, unsigned versions) {
