@@ -56,7 +56,7 @@ struct SendSheet: View {
                 if f.zipBytes > 0, port.parcels.count > 1 {
                     row("doc.zipper", (f.zip as NSString).lastPathComponent, "Game files, \(size(f.zipBytes)). Sent once, and again only when they change") { file(URL(fileURLWithPath: f.zip)) }
                 } else if f.gameFiles != "inside" {
-                    row("doc.zipper", chosen?.lastPathComponent ?? "Game files", chosen == nil ? "This build made no zip. The game needs one to play" : "Sent with the game") { Button("Choose…") { chooseZip() } }
+                    row("doc.zipper", chosen?.lastPathComponent ?? "Game files", chosen != nil ? "Sent with the game" : port.away.map { "They are on \($0), which is not connected" } ?? "This build made no zip. The game needs one to play") { Button("Choose…") { chooseZip() } }
                 }
             } else {
                 row("shippingbox", "Transplant game", "One .transplant file for the library on your iPhone or iPad") {
@@ -86,7 +86,7 @@ struct SendSheet: View {
             ForEach(nearby.devices) { d in
                 row(d.symbol, d.name, words(d), about: AnyView(nearby.stocks[d.id].map { AfterText(stock: $0, parcels: parcels) })) {
                     if let job = nearby.job, job.device == d, !job.over { SendingButtons(job: job) }
-                    else { Button("Send") { if Demo.on { Demo.nearby(sending: true); return }; Task { await nearby.send(parcels, title: port.title, to: d) } }.disabled(nearby.sending || nearby.here[d.id] == nil || parcels.isEmpty) }
+                    else { Button("Send") { if Demo.on { Demo.nearby(sending: true); return }; Task { await nearby.send(parcels, title: port.title, to: d) } }.disabled(nearby.sending || nearby.here[d.id] == nil || parcels.isEmpty || port.moving) }
                     Menu { Button("Forget Device…") { forgetting = d } } label: { Image(systemName: "ellipsis") }.menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden).fixedSize().accessibilityLabel("More for \(d.name)")
                 }
                 if let job = nearby.job, job.device == d { SendingBar(job: job) }

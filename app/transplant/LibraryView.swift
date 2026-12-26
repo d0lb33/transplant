@@ -66,6 +66,7 @@ struct Main: View {
         .modifier(RenameAlert(library: library))
         .sheet(item: $library.choosing) { SavesSheet(choice: $0) }
         .sheet(isPresented: $library.gettingApp) { PhoneAppSheet() }
+        .sheet(isPresented: $library.locating) { LocationSheet(library: library) }
         .confirmationDialog("Remove \(library.removing?.title ?? "")?", isPresented: Binding { library.removing != nil } set: { if !$0 { library.removing = nil } }, presenting: library.removing) { port in
             Button("Remove from Library") { Task { await library.remove(port, trash: false) } }
             if port.hasBuild {
@@ -98,7 +99,7 @@ struct SidebarRow: View {
                 if port.building { ProgressView(value: port.fraction).controlSize(.mini) }
             }
             Spacer(minLength: 0)
-            if port.status == .attention { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityLabel("Needs attention") }
+            if port.status == .attention || port.status == .away { Image(systemName: port.status.symbol).foregroundStyle(.orange).accessibilityLabel(port.status.rawValue) }
         }
         .help(port.title)
     }
@@ -116,10 +117,11 @@ struct GameMenu: View {
         Button("Rename…") { library.renaming = port }
         CoverCommands(port: port)
         Divider()
-        Button("Show Game Folder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: port.settings.folder) }
+        Button("Show Game Folder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: port.settings.folder) }.disabled(port.away != nil)
+        Button("Move Game Files…") { port.chooseMove() }.disabled(!port.canMove)
         Button("Export Settings and Logs…") { Task { await port.export() } }.disabled(port.exporting)
         Divider()
-        Button("Remove…", role: .destructive) { library.removing = port }.disabled(port.building)
+        Button("Remove…", role: .destructive) { library.removing = port }.disabled(port.building || port.moving)
     }
 }
 
@@ -219,6 +221,12 @@ struct StatusLine: View {
                 Text("\(Int(port.fraction * 100))%").monospacedDigit()
             }
             .font(.subheadline).foregroundStyle(.secondary).frame(height: 16)
+        } else if Mover.shared.now?.port === port {
+            HStack(spacing: 6) {
+                ProgressView(value: Mover.shared.fraction).controlSize(.small)
+                Text("\(Int(Mover.shared.fraction * 100))%").monospacedDigit()
+            }
+            .font(.subheadline).foregroundStyle(.secondary).frame(height: 16).help("Moving the game's files")
         } else {
             Label(port.status.rawValue, systemImage: port.status.symbol).labelStyle(Tight(color: port.status.color))
                 .font(.subheadline).foregroundStyle(.secondary).frame(height: 16)
@@ -238,12 +246,14 @@ extension Port.Status {
         case .building: "hammer"
         case .ready: "checkmark.circle.fill"
         case .attention: "exclamationmark.triangle.fill"
+        case .away: "externaldrive.badge.questionmark"
+        case .moving: "externaldrive"
         }
     }
     var color: Color {
         switch self {
         case .ready: .green
-        case .attention: .orange
+        case .attention, .away: .orange
         default: .secondary
         }
     }

@@ -232,6 +232,27 @@ With the zip on a drive, the launcher waits for the drive and names it. If the d
 its next read under a **Reconnect** screen and goes on when the drive is back. In LiveContainer, where the system picker may
 not work, put the zip in the game's own `Documents` folder.
 
+#### Moving game files on the device
+
+**Game Files** on a game's page in the Transplant app has **Move to a Folder or Drive**, and **Move Back to This iPhone** after that. The
+game's code, its saves, its settings and everything it changed stay in the app. Only the large files move.
+
+- A game that plays from a zip has that zip copied. For an unpacked game, the files above 1 MB that are as they were installed go in a new
+  plain zip at the new place, and the game plays from it. Files that the game or a mod changed, programs and small files stay on the
+  device. An unpacked game without large files has nothing to move.
+- The copy is written under another name, read back from the disk past the cache and compared by SHA-256. Only then does the game use it,
+  and only then does the old copy go. A zip that another game plays from too stays where it is.
+- Free space is checked first. **Cancel** works until the switch. The screen stays on, because iOS stops the copy when the app is in the background for long.
+- After a crash or an unplugged drive the original is still in use. `.daisy-move.plist` in the game's folder says how far a move was, and
+  the app finishes it or takes away the unfinished copy when the drive is back.
+- While the drive is away the game says **Not connected** and names it. Saves, backups and save sync go on without it, because they are in the app.
+- A folder in iCloud Drive is refused: iOS can take files away from there to save space.
+- The game only reads from the zip. What it writes goes to the app.
+
+The app keeps a bookmark of the folder, so it finds the zip again after a restart. A zip chosen by itself with **Choose a Zip** can be read
+but may not be deletable for the app after a move. The app then names it, so you can delete it in Files. In LiveContainer the system's
+folder picker may not work, and moving needs it. The code is `ios/GameMove.m`, and `tests/ios/test_game_move.py` checks it with disk images.
+
 #### Compression
 
 `--game-zip` and `tools/game_data.py zip` compress each large file in blocks of 256 KB that can be read on their own, so the game

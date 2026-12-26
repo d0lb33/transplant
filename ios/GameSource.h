@@ -10,5 +10,13 @@
 - (NSURL *)open;
 - (BOOL)remember:(NSURL *)zip error:(NSError **)error;    /* zip is one the player just chose, with access already begun */
 - (void)forget;
+/* For ios/GameMove.m, which has a zip put into a folder that the player chose. A folder's bookmark finds the zip there and lets it
+ * be removed again. place: {local: YES} for Documents, or {folder: bookmark}. moved tells one move from another. */
+- (BOOL)remember:(NSURL *)zip in:(NSDictionary *)place moved:(NSString *)moved error:(NSError **)error;
+@property(nonatomic, readonly) NSString *moved;
+@property(nonatomic, readonly) NSDictionary *saved, *folderNote;       /* folderNote: nil for a zip that was picked by itself */
+- (instancetype)initWithSaved:(NSDictionary *)saved;
++ (NSData *)bookmarkOfFolder:(NSURL *)folder error:(NSError **)error;
++ (NSURL *)folderOfBookmark:(NSData *)bookmark scoped:(BOOL *)scoped;  /* nil while it is not there. The caller ends the access */
 - (unsigned long long)size;                               /* what the zip takes on its disk, or 0 while it is away */
 @end

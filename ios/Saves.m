@@ -109,7 +109,15 @@ NSDictionary *daisy_save_info(NSURL *zip) {
 
 // ---------------------------------------------------------------- a game
 
-@implementation DaisySaves { NSURL *_root; NSString *_ident, *_title; NSMutableDictionary<NSString *, NSNumber *> *_came; }     /* _came: path as it is -> size, of files that came apart from the package */
+/* iOS takes names apart into letters and accents when it makes files. Lists from the PC have them together. */
+static NSString *whole(NSString *path) { return path.precomposedStringWithCanonicalMapping; }
+static NSDictionary *byName(NSDictionary *d) {
+    NSMutableDictionary *all = [NSMutableDictionary dictionaryWithCapacity:d.count];
+    for (NSString *path in d) all[whole(path)] = d[path];
+    return all;
+}
+
+@implementation DaisySaves { NSURL *_root; NSString *_ident, *_title; NSMutableDictionary<NSString *, NSNumber *> *_came; }     /* _came: path, whole() -> size, of files that came apart from the package */
 - (instancetype)initWithRoot:(NSURL *)root manifest:(NSURL *)manifest game:(NSString *)ident title:(NSString *)title {
     self = [super init];
     _root = root;
@@ -117,7 +125,7 @@ NSDictionary *daisy_save_info(NSURL *zip) {
     _title = title;
     NSDictionary *m = manifest ? [NSDictionary dictionaryWithContentsOfURL:manifest error:nil] : nil;
     _came = [NSMutableDictionary dictionary];
-    for (NSDictionary *f in m[@"files"]) _came[[@"data/" stringByAppendingString:f[@"path"]]] = f[@"size"];
+    for (NSDictionary *f in m[@"files"]) _came[whole([@"data/" stringByAppendingString:f[@"path"]])] = f[@"size"];
     return self;
 }
 - (NSString *)under:(NSString *)rel { return [_root.path stringByAppendingPathComponent:rel]; }
@@ -125,7 +133,7 @@ NSDictionary *daisy_save_info(NSURL *zip) {
 - (NSURL *)own:(NSString *)name { return [_root URLByAppendingPathComponent:name]; }
 
 - (NSDictionary<NSString *, NSArray *> *)files {
-    NSDictionary *seed = [NSDictionary dictionaryWithContentsOfURL:[self own:@".daisy-seed.plist"]], *record = [NSDictionary dictionaryWithContentsOfURL:[self own:@".daisy-import.plist"]];
+    NSDictionary *seed = byName([NSDictionary dictionaryWithContentsOfURL:[self own:@".daisy-seed.plist"]]), *record = byName([NSDictionary dictionaryWithContentsOfURL:[self own:@".daisy-import.plist"]]);
     NSMutableDictionary *found = [NSMutableDictionary dictionary], *spelled = [NSMutableDictionary dictionary];
     const char *top = _root.fileSystemRepresentation;
     char *tops[] = {(char *)top, NULL};
@@ -145,10 +153,10 @@ NSDictionary *daisy_save_info(NSURL *zip) {
         const struct stat *st = e->fts_statp;
         NSArray *is = @[@((long long)st->st_size), @((long long)st->st_mtimespec.tv_sec), @((long long)st->st_mtimespec.tv_nsec)];
         if ([path hasPrefix:@"data/"]) {
-            NSString *inside = [path substringFromIndex:5];
+            NSString *name = whole(path), *inside = [name substringFromIndex:5];
             NSArray *put = record[inside], *copied = seed[inside];
             if ([is isEqual:copied] || (put.count == 4 && [is isEqual:[put subarrayWithRange:NSMakeRange(1, 3)]])) continue;
-            if (_came[path] && ((!put && !copied && [_came[path] isEqual:is[0]]) || daisy_zip_placeholder(e->fts_path, NULL))) continue;
+            if (_came[name] && ((!put && !copied && [_came[name] isEqual:is[0]]) || daisy_zip_placeholder(e->fts_path, NULL))) continue;
         }
         NSString *key = fold(path), *other = spelled[key];      // two spellings of one Windows name: the game reads one, most likely the later
         if (!daisy_zip_name(path)) { fprintf(stderr, "Transplant saves: left out %s, a name that Windows does not have\n", rel); continue; }
@@ -330,9 +338,9 @@ static BOOL folders(NSString *path) {
     NSMutableDictionary *record = originals ? [NSMutableDictionary dictionaryWithContentsOfURL:[self own:@".daisy-import.plist"]] : nil;
     NSMutableSet *folders = [NSMutableSet set];
     for (NSString *path in [self files]) @autoreleasepool {
-        if ([stay containsObject:path] || (_came[path] && !originals)) continue;
+        if ([stay containsObject:path] || (_came[whole(path)] && !originals)) continue;
         if (unlink([self under:path].fileSystemRepresentation) && errno != ENOENT) { *error = fail(@"%@ could not be removed: %s", path.lastPathComponent, strerror(errno)); return NO; }
-        if (_came[path]) [record removeObjectForKey:[path substringFromIndex:5]];
+        if (_came[whole(path)]) for (NSString *key in record.allKeys) if ([whole(key) isEqual:whole([path substringFromIndex:5])]) [record removeObjectForKey:key];
         for (NSString *up = path.stringByDeletingLastPathComponent; up.length && ![up isEqual:@"data"]; up = up.stringByDeletingLastPathComponent) [folders addObject:up];
     }
     /* Longest first, and only empty ones go. */

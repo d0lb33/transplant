@@ -22,7 +22,7 @@ struct GamePage: View {
                     .frame(maxWidth: 706).padding(.horizontal, 20).padding(.top, 4)
                     Group { if advanced { AdvancedSettings(port: port) } else { EverydaySettings(port: port) } }
                         .formStyle(.grouped).scrollDisabled(true).fixedSize(horizontal: false, vertical: true)
-                        .disabled(port.building || port.looking)
+                        .disabled(port.building || port.looking || port.moving)
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -262,6 +262,7 @@ struct UnderSidebar: ViewModifier {
 struct Notices: View {
     var port: Port, library: Library
     var body: some View {
+        PlaceNotices(port: port)
         if !port.scan.stop.isEmpty { Notice(symbol: "xmark.octagon.fill", color: .red, title: "This game cannot be built", text: port.scan.stop) }
         if !port.problem.isEmpty { Notice(symbol: "exclamationmark.triangle.fill", color: .orange, title: "Something needs a change", text: port.problem) { Button("OK") { port.problem = "" } } }
         if case .failed(let why) = port.phase, why != port.problem {

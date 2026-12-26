@@ -37,6 +37,7 @@ typedef NS_ENUM(int, DaisyGameState) { GameReady, GameNeedsFiles, GameDriveAway,
 @property(nonatomic) BOOL external;                 /* its files come separately */
 @property(nonatomic) DaisyGameState state;
 @property(nonatomic) NSString *zip, *place;         /* the file it is played from, and the drive that is on, if any */
+@property(nonatomic) BOOL moved;                    /* the zip is in a folder that the player had it moved to, not in Documents */
 @property(nonatomic) NSDate *played;
 @property(nonatomic, readonly) NSURL *root;
 @property(nonatomic, readonly) NSUserDefaults *settings;
@@ -63,6 +64,11 @@ typedef BOOL (^DaisyProgress)(NSString *step, unsigned long long done, unsigned 
 /* Installs the game's files from a zip or a folder that the player chose, with access already begun. streaming: the large ones
  * stay in the zip and are read from there. *unpacked: the zip could not be played from, so they are here after all. */
 BOOL daisy_game_import(DaisyGame *game, NSURL *from, BOOL streaming, BOOL *unpacked, DaisyProgress progress, NSError **error);
+/* Moves the game's files to a folder that the player chose, with access already begun, or into Documents (nil), and has the game
+ * play from there (ios/GameMove.h). *stayed: the old zip, if it could not be removed. */
+BOOL daisy_game_move(DaisyGame *game, NSURL *folder, NSString **stayed, DaisyProgress progress, NSError **error);
+void daisy_game_settle(DaisyGame *game);                            /* finishes a move that was cut off; not on the main queue */
+unsigned long long daisy_game_movable(DaisyGame *game);             /* not on the main queue */
 /* Before daisy_game_load: opens the zip the game is played from and looks for files that are missing. */
 BOOL daisy_game_ready(DaisyGame *game, DaisyProgress progress, NSError **error);
 BOOL daisy_files_busy(void);                                        /* the game that waits reads from its zip, and no other can be opened */

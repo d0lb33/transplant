@@ -181,7 +181,7 @@ struct DevicePage: View {
                         }
                         Spacer(minLength: 8)
                         Button("Send") { if Demo.on { Demo.nearby(sending: true) } else { Task { await nearby.send(port.parcels, title: port.title, to: device) } } }
-                            .disabled(!here || nearby.sending).accessibilityLabel("Send \(port.title)")
+                            .disabled(!here || nearby.sending || port.moving).accessibilityLabel("Send \(port.title)")
                     }
                 }
                 if all.isEmpty { Text("Nothing to send yet").foregroundStyle(.secondary) }

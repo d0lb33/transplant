@@ -70,6 +70,7 @@ struct EverydaySettings: View {
                 Choice(picked: $port.settings.gameFiles, id: "none", title: "No zip", detail: "For when you have one already. The app also takes the game's folder.")
                 Choice(picked: $port.settings.gameFiles, id: "inside", title: "Inside the app", detail: "Nothing to add later, but the app holds all \(size), and so does every new build.")
             }
+            LocationSection(port: port)
         }
     }
 }

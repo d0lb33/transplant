@@ -4,6 +4,7 @@
 //   TRANSPLANT_DEMO=1 SNAPSHOT_DIR=<folder> SNAPSHOT_TOUR=1      every view with made-up games, light and dark, small and large
 //   With SNAPSHOT_TOUR, SNAPSHOT_ONLY=library,ready: only these pictures
 //   With SNAPSHOT_GAME, SNAPSHOT_COVER=<picture>: only checks when a cover was chosen, which decides whose a device and the Mac keep
+//   TRANSPLANT_GAMES=<folder with a made-up game> SNAPSHOT_MOVE=<folder>: moves its files there and back
 //   TRANSPLANT_GAMES=<folder> TRANSPLANT_DEVICES=<file> TRANSPLANT_SYNC=<folder> TRANSPLANT_CONTAINERS=<folder> SNAPSHOT_SYNC=<file>
 //       with made-up games: does what each new line of the file says, and says what syncing shows for the first game
 import AppKit
@@ -13,6 +14,7 @@ import Network
     static func run(_ library: Library) async {
         let env = ProcessInfo.processInfo.environment
         if let dir = env["SNAPSHOT_DIR"], env["SNAPSHOT_TOUR"] != nil, Demo.on { await tour(library, dir) }
+        if let to = env["SNAPSHOT_MOVE"] { await move(library, to) }
         if let file = env["SNAPSHOT_SYNC"] { await sync(library, file) }
         guard let dir = env["SNAPSHOT_DIR"], let game = env["SNAPSHOT_GAME"] ?? env["SNAPSHOT_OUTSIDE"] else { return }
         func shot(_ name: String) async {
@@ -151,6 +153,20 @@ import Network
         exit(0)
     }
 
+    /// The first game, which is made up, to this folder and back, as the page's buttons do it. Then one that is canceled.
+    private static func move(_ library: Library, _ to: String) async -> Never {
+        let port = library.ports[0], mover = Mover.shared, disk = FileManager.default
+        func say(_ what: String) { print("\(what): \(port.status.rawValue), folder \(port.settings.folder), there \(disk.fileExists(atPath: port.settings.folder)), scan \(port.scan.folder == port.settings.folder), zips \(port.zipFiles.filter(disk.fileExists).count), away \(port.away ?? "no"), \(port.moveEnded.map { "\($0.good) \($0.text)" } ?? "no end") \(port.problem)"); fflush(stdout) }
+        func done() async { var most = 0.0; while mover.busy { most = max(most, mover.fraction); try? await Task.sleep(for: .milliseconds(20)) }; print("progress to \(most)") }
+        say("first")
+        mover.add([port], to: URL(fileURLWithPath: to)); say("begun"); await done(); say("moved")
+        port.settings.launch = "-after"; try? await Task.sleep(for: .seconds(1.5)); say("changed")
+        mover.add([port], to: nil); await done(); say("back")
+        mover.add([port], to: URL(fileURLWithPath: to)); while mover.fraction < 0.05 && mover.busy { try? await Task.sleep(for: .milliseconds(2)) }; mover.stop(port); await done(); say("canceled")
+        print("kept: \(Port(saved: port.place)?.settings.launch ?? "none")")
+        exit(0)
+    }
+
     static var port: NWEndpoint.Port?        // where a device on this Mac waits, for a test without a look at the network
     private static func sync(_ library: Library, _ file: String) async -> Never {
         let near = Nearby.shared, sync = SaveSync.shared
@@ -252,7 +268,7 @@ import Network
                 if ProcessInfo.processInfo.environment["SNAPSHOT_TOUR"] == "devices" { await devices(); continue }
                 library.ports = []; await shot("empty" + end)
                 library.ports = all
-                for (name, title) in [("ready", "Harbor Lights"), ("building", "Moth & Lantern"), ("yellow", "The Long Orchard"), ("failed", "Rally Dust 98"), ("missing", "Tidebreaker"), ("iphone", "Station Nine")] {
+                for (name, title) in [("ready", "Harbor Lights"), ("building", "Moth & Lantern"), ("yellow", "The Long Orchard"), ("failed", "Rally Dust 98"), ("away", "Tidebreaker"), ("iphone", "Station Nine")] {
                     library.selected = game(title); await shot(name + end)
                 }
                 library.selected = game("The Long Orchard"); try? await Task.sleep(for: .milliseconds(500))
@@ -272,6 +288,8 @@ import Network
                     try? await Task.sleep(for: .milliseconds(600)); print("original name: \(old.title), over: \(library.renaming == nil)")
                 }
                 library.renaming = nil; library.rename(old, ""); try? await Task.sleep(for: .milliseconds(600))
+                let far = game("Copper Canyon"); library.selected = far; Mover.shared.add([far, game("Harbor Lights")], to: URL(fileURLWithPath: "/Volumes/Game Drive")); try? await Task.sleep(for: .seconds(1)); await shot("moving" + end)
+                library.selected = nil; library.locating = true; await shot("location" + end); library.locating = false; Mover.shared.stop(); try? await Task.sleep(for: .milliseconds(600)); far.moveEnded = .init(good: true, text: "They are in /Volumes/Game Drive/Copper Canyon now."); library.selected = far; await shot("moved" + end); far.moveEnded = nil
                 library.gettingApp = true; await shot("phone-app" + end)
                 let making = Task { await PhoneApp.shared.make() }; await shot("phone-app-making" + end); await making.value; await shot("phone-app-made" + end)
                 library.gettingApp = false; try? await Task.sleep(for: .milliseconds(600))

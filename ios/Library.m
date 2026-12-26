@@ -4,6 +4,7 @@
 #import "daisy_ios.h"
 #import "game_import.h"
 #import "GameSource.h"
+#import "GameMove.h"
 #import "Launcher.h"
 #import "Saves.h"
 #import "ControlsUI.h"
@@ -375,6 +376,7 @@ DaisyGameState daisy_game_state(DaisyGame *g) {
     if (![files usesZip]) return GameReady;
     g.zip = source.name;
     g.place = source.place;
+    g.moved = source.moved && !source.saved[@"local"];
     return [source open] ? GameReady : GameDriveAway;
 }
 unsigned long long daisy_game_size(NSURL *folder) {
@@ -443,6 +445,7 @@ BOOL daisy_game_add(NSURL *package, NSString **added, NSError **error) {
     return NO;
 }
 
+static BOOL apart(DaisyGame *g, BOOL (^work)(void), NSError **error);
 static NSString *const sentKey = @"DaisySentZip";            // {name, sum} of the zip that came from a Mac
 NSDictionary *daisy_library_stock(void) {
     NSMutableDictionary *games = [NSMutableDictionary dictionary];
@@ -504,9 +507,34 @@ BOOL daisy_game_import(DaisyGame *g, NSURL *from, BOOL streaming, BOOL *unpacked
     fprintf(stderr, "Transplant library: files for %s: %s\n", g.ident.UTF8String, ok ? plays ? "played from the zip" : "unpacked" : (*error).localizedDescription.UTF8String);
     return ok;
 }
+static NSURL *listOf(DaisyGame *g) { return [g.folder URLByAppendingPathComponent:@"GameFiles.plist"]; }
+static BOOL isOpen(DaisyGame *g) { return daisy_files_busy() || ([running isEqual:g.ident] && !ended); }
+void daisy_game_settle(DaisyGame *g) { if (g.external && !g.sample && !isOpen(g)) daisy_files_settle(g.root, listOf(g)); }
+unsigned long long daisy_game_movable(DaisyGame *g) { return g.external && !g.sample ? daisy_files_movable(g.root, listOf(g)) : 0; }
+/* Another game that reads from the same zip. */
+static BOOL sharesZip(DaisyGame *g) {
+    NSString *mine = [[[[DaisyGameSource alloc] initWithRoot:g.root] open].URLByResolvingSymlinksInPath path];
+    for (DaisyGame *o in mine ? daisy_games(NO) : @[])
+        if (![o.ident isEqual:g.ident] && [[[[[DaisyGameSource alloc] initWithRoot:o.root] open].URLByResolvingSymlinksInPath path] isEqual:mine]) return YES;
+    return NO;
+}
+BOOL daisy_game_move(DaisyGame *g, NSURL *folder, NSString **stayed, DaisyProgress progress, NSError **error) {
+    if (isOpen(g)) { *error = fail(@"Close %@ first. A game's files cannot move while it is open.", daisy_running() && ![daisy_running() isEqual:g.ident] ? @"the game that is waiting" : g.name); return NO; }
+    return apart(g, ^BOOL {
+        BOOL ok = daisy_files_move(g.root, listOf(g), g.name, folder, sharesZip(g), stayed, progress, error);
+        if (ok) {
+            [g.settings setBool:YES forKey:@"DaisyPlayFromZip"];
+            NSDictionary *sent = [g.settings dictionaryForKey:sentKey];       // its name is of a file in Documents
+            if (sent) [g.settings setObject:@{@"name": folder ? @"" : [[DaisyGameSource alloc] initWithRoot:g.root].name ?: @"", @"sum": sent[@"sum"] ?: @""} forKey:sentKey];
+        }
+        fprintf(stderr, "Transplant library: files for %s: %s\n", g.ident.UTF8String, ok ? folder ? "moved to another folder" : "moved back" : (*error).localizedDescription.UTF8String);
+        return ok;
+    }, error);
+}
 BOOL daisy_game_ready(DaisyGame *g, DaisyProgress progress, NSError **error) {
     daisy_play_from(nil, nil);
     if (!g.external) return YES;
+    daisy_game_settle(g);
     DaisyGameFiles *files = filesOf(g);
     DaisyGameSource *source = [[DaisyGameSource alloc] initWithRoot:g.root];
     if (!files) { *error = fail(@"The list of this game's files cannot be read. Add the game again."); return NO; }

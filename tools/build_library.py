@@ -124,7 +124,7 @@ def build_app(args):
     (catalog / "Launch.colorset/Contents.json").write_text(json.dumps(mark | {"colors": [{"idiom": "universal", "color": {
         "color-space": "srgb", "components": {"red": "0.035", "green": "0.035", "blue": "0.047", "alpha": "1.000"}}}]}))
     ios = HERE / "ios"
-    sources = build_ios.host32(False) + [(str(ios / f), "-O2") for f in ("Library.m", "LibraryUI.m", "Saves.m", "GameSign.m", "Nearby.m", "NearbyOut.m", "SaveSync.m", "SyncLink.m")]
+    sources = build_ios.host32(False) + [(str(ios / f), "-O2") for f in ("Library.m", "LibraryUI.m", "GameMove.m", "Saves.m", "GameSign.m", "Nearby.m", "NearbyOut.m", "SaveSync.m", "SyncLink.m")]
     defines = ["DAISY_LIBRARY_HOST=1", f"DAISY_ABI=0x{abi()}ull"]
     wide = [] if args.sdk == "maccatalyst" else [f"$(SRCROOT)/{engine64(out, args.sdk, args.min_ios, defines).name}"]    # a Mac has tools/daisy64.py
     build_ios.write_xcodeproj(

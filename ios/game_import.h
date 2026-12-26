@@ -32,6 +32,8 @@ BOOL daisy_zip_name(NSString *path);
 - (BOOL)reconnect:(NSURL *)zip;
 /* What the mounted zip keeps to itself. */
 @property(nonatomic, readonly) unsigned long long streamedBytes;
+/* Entries of the manifest whose files could be in a zip instead: large, not code, and as they were installed. */
+@property(nonatomic, readonly) NSArray<NSDictionary *> *movable;
 /* Whether any installed file is only a placeholder. */
 - (BOOL)usesZip;
 

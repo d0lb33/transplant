@@ -1171,7 +1171,7 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
 @interface DaisyFilesPage : DaisyRows <UIDocumentPickerDelegate>
 @property(nonatomic) DaisyGame *game;
 @end
-@implementation DaisyFilesPage { UISwitch *_stream; BOOL _streaming; NSTimer *_poll; NSArray<NSURL *> *_zips; }
+@implementation DaisyFilesPage { UISwitch *_stream; BOOL _streaming, _moving; NSTimer *_poll; NSArray<NSURL *> *_zips; unsigned long long _movable; }
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"Game Files";
@@ -1194,9 +1194,12 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
     __weak typeof(self) weak = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         g.zip = g.place = nil;
+        g.moved = NO;
+        daisy_game_settle(g);
         DaisyGameState state = daisy_game_state(g);
         NSArray *zips = daisy_zips_of(0);
-        dispatch_async(dispatch_get_main_queue(), ^{ typeof(self) me = weak; if (me && (g.state != state || ![zips isEqual:me->_zips])) { g.state = state; me->_zips = zips; [me look]; } });
+        unsigned long long movable = state == GameReady ? daisy_game_movable(g) : 0;
+        dispatch_async(dispatch_get_main_queue(), ^{ typeof(self) me = weak; if (me && (g.state != state || movable != me->_movable || ![zips isEqual:me->_zips])) { g.state = state; me->_zips = zips; me->_movable = movable; [me look]; } });
     });
 }
 - (BOOL)wants { return [_game.settings objectForKey:@"DaisyPlayFromZip"] ? [_game.settings boolForKey:@"DaisyPlayFromZip"] : YES; }
@@ -1215,11 +1218,18 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
              *mac = [DaisyRow named:@"Get from Another Device" detail:nil symbol:@"macbook.and.iphone" does:^{ [weak.navigationController pushViewController:[DaisyFromMac new] animated:YES]; }];
     zip.more = folder.more = mac.more = YES;
     if (here || away) {
-        NSString *where = zipped ? g.place ? [@"On " stringByAppendingString:g.place] : [@"On this " stringByAppendingString:device()] : nil;
+        NSString *where = zipped ? g.place ? [@"On " stringByAppendingString:g.place] : g.moved ? @"In another folder" : [@"On this " stringByAppendingString:device()] : nil;
         DaisyRow *now = [DaisyRow named:zipped ? g.zip : @"Installed" detail:away ? @"Not connected" : where ?: [@"On this " stringByAppendingString:device()] symbol:away ? @"externaldrive.badge.xmark" : zipped && g.place ? @"externaldrive.fill" : @"checkmark.circle.fill" does:nil];
         [groups addObject:@[@"In use", @[now, play], away ? g.place ? [NSString stringWithFormat:@"Connect %@. The game can be played as soon as it is there.", g.place] : @"The zip is no longer where it was. Put it back, or choose where it is now." :
             zipped ? @"The game reads its large files from the zip, so there is no second copy. Keep the zip where it is." : @"All files are unpacked, and the game needs no zip."]];
-        [groups addObject:@[@"Somewhere else", @[zip, mac]]];
+        DaisyRow *move = [DaisyRow named:@"Move to a Folder or Drive" detail:_movable ? sizeText(_movable) : nil symbol:@"externaldrive.badge.plus" does:^{ [weak askToMove]; }],
+                 *back = [DaisyRow named:[NSString stringWithFormat:@"Move Back to This %@", device()] detail:_movable ? sizeText(_movable) : nil symbol:@"iphone.gen3" does:^{ [weak askToMoveBack]; }];
+        move.more = YES;
+        NSMutableArray *moves = [NSMutableArray array];
+        if (here && _movable) [moves addObject:move];
+        if (here && _movable && (g.moved || g.place)) [moves addObject:back];
+        if (moves.count) [groups addObject:@[@"Move Game Files", moves, [NSString stringWithFormat:@"The large files are copied and checked before the old ones are removed. The game itself, its saves and your changes stay on this %@.", device()]]];
+        [groups addObject:@[away ? @"Find or replace it" : @"Use another zip", @[zip, mac]]];
     } else {
         NSMutableArray *found = [NSMutableArray array];
         for (NSURL *u in _zips) {
@@ -1250,7 +1260,47 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
     daisy_ask(self, on ? @"Play from the zip?" : @"Unpack the game?", on ? @"The unpacked copy of the large files is removed, and the game reads them from the zip instead. Your saves stay." :
         [NSString stringWithFormat:@"The large files are copied out of the zip to this %@. The game then no longer needs the zip.", device()], answers);
 }
+- (void)askToMove {
+    if (nearby().what) { daisy_tell(self, @"One moment", @"A file is coming in from another device. Try again when it is here."); return; }
+    _moving = YES;
+    UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder] asCopy:NO];
+    p.delegate = self;
+    [self presentViewController:p animated:YES completion:nil];
+}
+- (void)askToMoveBack {
+    __weak typeof(self) weak = self;
+    daisy_ask(self, [NSString stringWithFormat:@"Move back to this %@?", device()], [NSString stringWithFormat:@"%@ are copied here and checked. The copy at the old place is then removed.", sizeText(_movable)], @[
+        [DaisyAnswer named:@"Move Back" kind:AnswerPlain does:^{ [weak moveTo:nil]; }], [DaisyAnswer named:@"Cancel" kind:AnswerCancel does:nil]]);
+}
+- (void)moveTo:(NSURL *)folder {
+    __weak typeof(self) weak = self;
+    DaisyGame *g = _game;
+    __block NSString *stayed = nil, *drive = nil;
+    BOOL idle = UIApplication.sharedApplication.idleTimerDisabled;
+    UIApplication.sharedApplication.idleTimerDisabled = YES;                // many GB take longer than the screen stays on
+    steps(self, @"Moving the game files", ^NSError *(DaisyProgress p) {
+        NSError *e = nil;
+        NSString *old = nil;
+        BOOL scoped = [folder startAccessingSecurityScopedResource], ok = daisy_game_move(g, folder, &old, p, &e);
+        if (scoped) [folder stopAccessingSecurityScopedResource];
+        stayed = old;
+        drive = [[DaisyGameSource alloc] initWithRoot:g.root].place;
+        return ok ? nil : e;
+    }, ^(NSError *e) {
+        UIApplication.sharedApplication.idleTimerDisabled = idle;
+        typeof(self) me = weak;
+        if (!me) return;
+        me->_zips = nil;
+        [me look];
+        [me again];
+        if (e) { if (!stopped(e)) daisy_tell(me, @"The files were not moved", e.localizedDescription); }
+        else daisy_tell(me, @"Game files moved", [NSString stringWithFormat:@"The game reads them from %@ now.%@%@", !folder ? [@"this " stringByAppendingString:device()] : [folder.lastPathComponent isEqual:@"File Provider Storage"] ? [@"On My " stringByAppendingString:device()] : folder.lastPathComponent,
+            drive ? [NSString stringWithFormat:@" Connect %@ before you play.", drive] : @"", stayed ? [NSString stringWithFormat:@" The old copy, %@, could not be removed. You can delete it in Files.", stayed] : @""]);
+    });
+}
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)picker { (void)picker; _moving = NO; }
 - (void)pick:(UTType *)type {
+    _moving = NO;
     _streaming = type == UTTypeZIP && (_game.state != GameNeedsFiles || self.wants);
     UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[type] asCopy:NO];
     p.delegate = self;
@@ -1259,7 +1309,9 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
 - (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     (void)picker;
     NSURL *u = urls.firstObject;
-    if (u) dispatch_async(dispatch_get_main_queue(), ^{ [self take:u streaming:self->_streaming]; });
+    BOOL move = _moving;
+    _moving = NO;
+    if (u) dispatch_async(dispatch_get_main_queue(), ^{ if (move) [self moveTo:u]; else [self take:u streaming:self->_streaming]; });
 }
 - (void)take:(NSURL *)from streaming:(BOOL)streaming {
     __weak typeof(self) weak = self;

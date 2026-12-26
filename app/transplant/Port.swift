@@ -179,6 +179,9 @@ struct Progress: Decodable {
     private var removed = false
     private(set) var cover: Cover?          // the picture in the port folder. Without one, a cover is drawn from the title
     @ObservationIgnored private var coverDate: Date?
+    private(set) var placeNote: PlaceNote?      // where the files were moved to (Place.swift)
+    private(set) var away: String?              // the drive with them, while it is not connected
+    var moveEnded: MoveEnd?
     private var made = [String: Finished]()         // the last finished build for each target, while its app or IPA is there
     private var saving: Task<Void, Never>?
 
@@ -208,13 +211,45 @@ struct Progress: Decodable {
         else { return nil }
         self.scan = scan; settings = kept; place = saved
         target = scan.bits == 64 ? "library" : "mac"
-        for t in ["library", "iphone"] {
-            if let d = try? Data(contentsOf: saved.appending(path: "done-\(t).json")), let f = try? JSONDecoder().decode(Finished.self, from: d), f.isThere { made[t] = f }
-        }
+        lookForBuilds()
+        lookForFiles()
         if scan.bits == 64, made["library"] == nil, made["iphone"] != nil { target = "iphone" }      // built before the library took these
         else if scan.bits == 64, made["library"] == nil, macApp != nil { target = "mac" }
         lookForCover()
         lookForName()
+    }
+
+    private func lookForBuilds() {
+        for t in ["library", "iphone"] {
+            if let d = try? Data(contentsOf: place.appending(path: "done-\(t).json")), let f = try? JSONDecoder().decode(Finished.self, from: d), f.isThere { made[t] = f }
+        }
+    }
+    /// Library asks every few seconds, so a drive that comes or goes is seen without looking through it.
+    func lookForFiles() {
+        if Demo.on { return }
+        let note = (try? Data(contentsOf: place.appending(path: "files.json"))).flatMap { try? JSONDecoder().decode(PlaceNote.self, from: $0) }
+        if note != placeNote { placeNote = note }
+        let name = Disk.away(settings.folder, note)
+        if name != away { away = name }
+    }
+    func showAway(_ name: String) { away = name }        // Demo.swift
+    /// A move that was cut off, or a drive that may have another name now.
+    var unsettled: Bool { ["moving.json", "leftovers.json"].contains { FileManager.default.fileExists(atPath: place.appending(path: $0).path) } }
+    func settle() async {
+        guard !building, !moving, !Demo.on else { return }
+        _ = try? await Tool.run(["settle", place.path])
+        filesMoved()
+    }
+    /// The tools changed where the settings and the finished builds say the files are.
+    func filesMoved() {
+        saving?.cancel()
+        reading = true
+        if let kept = Port.kept(place) { settings = kept }
+        if let a = try? Data(contentsOf: place.appending(path: "scan.json")), let new = try? JSONDecoder().decode(Scan.self, from: a) { scan = new }
+        reading = false
+        lookForBuilds()
+        if case .done(let f) = phase, let now = made[f.target] { phase = .done(now) }
+        lookForFiles()
     }
 
     /// The settings in a port folder. They stay there when a game leaves the list.
@@ -250,15 +285,17 @@ struct Progress: Decodable {
         return (guess, settings.exe)
     }
 
-    enum Status: String { case notBuilt = "Not built", building = "Building", ready = "Ready", attention = "Needs attention" }
+    enum Status: String { case notBuilt = "Not built", building = "Building", ready = "Ready", attention = "Needs attention", away = "Not connected", moving = "Moving" }
     var status: Status {
         if building { return .building }
+        if moving { return .moving }
+        if away != nil { return .away }
         if !problem.isEmpty || !scan.stop.isEmpty { return .attention }
         if case .failed = phase { return .attention }
         if !made.isEmpty || macApp != nil { return .ready }
         return missing.isEmpty ? .notBuilt : .attention
     }
-    var canBuild: Bool { !building && !looking && scan.stop.isEmpty }
+    var canBuild: Bool { !building && !looking && !moving && away == nil && scan.stop.isEmpty }
     /// What a game can be built for.
     let targets = ["mac", "library", "iphone"]
     /// What the picker calls each target.
@@ -318,7 +355,7 @@ struct Progress: Decodable {
         return note.at > 0 ? (note.own == true ? nil : note.line, note.at) : nil
     }
     func takeLaunch(_ line: String?, at: Int64) {
-        guard launchNote != nil, at > launchNote!.at, !building else { return }        // it comes again
+        guard launchNote != nil, at > launchNote!.at, !building, !moving else { return }        // it comes again
         if let line { settings.launch = line }
         typed = nil
         keep(LaunchNote(line: settings.launch, at: at, own: line == nil ? true : nil))
@@ -637,7 +674,7 @@ struct Progress: Decodable {
     }
 
     func build() async {
-        guard !building else { return }
+        guard !building, !moving else { return }
         saving?.cancel()
         phase = .building; fraction = 0; words = "Reading the game"; log = []; stopped = false; ending = nil; closed = false
         guard await save() else { phase = .failed(problem); return }
@@ -734,8 +771,8 @@ struct Progress: Decodable {
             switch self {
             case .all: true
             case .ready: p.status == .ready
-            case .notBuilt: p.status == .notBuilt || p.status == .building
-            case .attention: p.status == .attention
+            case .notBuilt: p.status == .notBuilt || p.status == .building || p.status == .moving
+            case .attention: p.status == .attention || p.status == .away
             }
         }
     }
@@ -753,6 +790,7 @@ struct Progress: Decodable {
     var removing: Port?      // the one being asked about
     var sheet: Sheet?
     var choosing: SaveSync.Choice?       // the saves that the person is asked about
+    var locating = false     // the sheet with where the games' files are
     var gettingApp = false   // the sheet with the app for iPhone and iPad
     var adding: String?      // the folder being looked through
     var problem: String?
@@ -776,8 +814,12 @@ struct Progress: Decodable {
                 SaveSync.shared.tick()
                 try? await Task.sleep(for: .seconds(1))
                 count += 1
-                if count % 3 == 0 { self.look(); self.ports.forEach { $0.lookForCover() } }
+                if count % 3 == 0 { self.look(); self.ports.forEach { $0.lookForCover(); $0.lookForFiles() } }
             }
+        }
+        Task { for p in ports where p.unsettled { await p.settle() } }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didMountNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in for p in self?.ports ?? [] { p.lookForFiles(); if p.away != nil || p.unsettled { await p.settle() } } }
         }
     }
 
@@ -817,7 +859,7 @@ struct Progress: Decodable {
     }
 
     func remove(_ port: Port, trash: Bool) async {
-        guard !port.building, ports.contains(port) else { return }
+        guard !port.building, !port.moving, ports.contains(port) else { return }
         do {
             try await port.remove(trash: trash)
             ports.removeAll { $0 == port }

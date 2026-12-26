@@ -380,6 +380,17 @@ static NSData *endingOf(int zip) {
     return NO;
 }
 
+- (NSArray<NSDictionary *> *)movable {
+    NSMutableArray *all = [NSMutableArray array];
+    for (NSDictionary *f in _files) @autoreleasepool {
+        if ([f[@"code"] boolValue] || [f[@"size"] unsignedLongLongValue] <= DAISY_STREAM_ABOVE) continue;
+        const char *path = [self pathFor:f].fileSystemRepresentation;
+        NSArray *attrs = attrsOf(path), *rec = _record[f[@"path"]];
+        if (attrs && rec && [attrs[0] isEqual:f[@"size"]] && [rec[0] isEqual:f[@"sha256"]] && !daisy_zip_placeholder(path, NULL) &&
+            [attrs isEqualToArray:[rec subarrayWithRange:NSMakeRange(1, 3)]]) [all addObject:f];
+    }
+    return all;
+}
 - (NSUInteger)fileCount { return _files.count; }
 - (NSString *)pathFor:(NSDictionary *)f { return [_data.path stringByAppendingPathComponent:f[@"path"]]; }
 

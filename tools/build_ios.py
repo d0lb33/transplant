@@ -94,7 +94,7 @@ RUNTIME_SKIP = {
     "main.c", "plughost.c", "steam32.c", "user32.m", "gl32.m",
     "gui32.m", "gui32_font.m", "gui32_more.m", "gui32_wapi.m", "w32glue.m",
 }
-IOS32_SKIP = {"AppHost64.m", "GuestLauncher.m", "Library.m", "LibraryUI.m", "GameSign.m", "Nearby.m", "NearbyOut.m", "SaveSync.m", "Saves.m", "SyncLink.m"}     # from Library.m on: tools/build_library.py
+IOS32_SKIP = {"AppHost64.m", "GuestLauncher.m", "Library.m", "LibraryUI.m", "GameMove.m", "GameSign.m", "Nearby.m", "NearbyOut.m", "SaveSync.m", "Saves.m", "SyncLink.m"}     # from Library.m on: tools/build_library.py
 # ios/ files that a launcher has a copy of its own of (ios/GuestHost.h), and names for their classes that differ from the app's
 LAUNCHER_IOS = ("GuestLauncher.m", "GuestRun.m", "gdi_uikit.m", "movies_uikit.m", "user32_uikit.m")
 LAUNCHER_CLASSES = ("DaisyGuestCanvas", "DaisyGuestPanel", "DaisyGdiPresenter")
@@ -224,6 +224,18 @@ def _ios_cc(sdk, min_ios):
     return ["xcrun", "--sdk", xcrun_sdk(name), "clang", "-target", triple(name, min_ios), "-isysroot", path]
 
 
+def stamp_by_contents(note, folder=None):
+    """Whether note (a module's .ios.base) can tell the module by its contents. One from before notes had its hash names its
+    path: it gets the hash if that file is in folder, if one is given, and not newer than what was made from it."""
+    try:
+        said, made = Path(note).read_text(), os.path.getmtime(str(note)[:-len(".a64.ios.base")] + ".ios.o")
+    except OSError:
+        return
+    head, colon, path = said.partition("):")
+    if colon and os.path.isabs(path) and (folder is None or Path(folder) in Path(path).parents) and os.path.isfile(path) and os.path.getmtime(path) < made:
+        Path(note).write_text(head + colon + game_data.sha256(path))
+
+
 def _lift32(job):
     """Lift one 32-bit module to C shards. Returns (job, shards to compile or None if up to date, message)."""
     path, pfx, base, out, sdk, min_ios, dev_dir = job
@@ -233,10 +245,11 @@ def _lift32(job):
         os.path.getmtime(lf),
         os.path.getmtime(os.path.join(HERE, "pe2mac", "rewrite.py")),
         *(os.path.getmtime(os.path.join(HERE, "runtime", "arm64", h)) for h in ("x86cpu.h", "pinned.h")),
-        os.path.getmtime(path),
     )
-    stamp = d + ".ios.base"
-    if os.path.exists(o) and os.path.exists(stamp) and open(stamp).read() == f"{hex(base)}:{min_ios}:{sdk}:{path}" and os.path.getmtime(o) > newest:
+    # by its contents: a game that was moved to a drive, or unzipped for a build, is the same game
+    stamp, same = d + ".ios.base", f"{hex(base)}:{min_ios}:{sdk}:{game_data.sha256(path)}"
+    stamp_by_contents(stamp)
+    if os.path.exists(o) and os.path.exists(stamp) and open(stamp).read() == same and os.path.getmtime(o) > newest:
         return job, None, f"{os.path.basename(path)}: up to date ({sdk[0]}-arm64)"
     for stale in (o, stamp):
         if os.path.exists(stale):
@@ -298,7 +311,7 @@ def lift_and_compile_all_32(jobs):
             print(f"COMBINE FAILED {path}\n{k.stderr[:3000]}", flush=True)
             continue
         with open(out + ".a64.ios.base", "w") as f:
-            f.write(f"{hex(base)}:{min_ios}:{sdk}:{path}")
+            f.write(f"{hex(base)}:{min_ios}:{sdk}:{game_data.sha256(path)}")
 
 
 def detect_steam_appid(gamedir):

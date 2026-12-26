@@ -10,6 +10,8 @@
   port_setup.py add <port folder> <file>                take a Microsoft library the game lacks out of its installer
   port_setup.py why <port folder>                       what the Mac app's last run says about how the game ended
   port_setup.py export <port folder> <new.zip>          settings, logs and a summary, to send to someone who can help
+  port_setup.py move <port folder> --to <folder> | --back    the game's files to another folder or drive, or back (tools/game_place.py)
+  port_setup.py settle <port folder>                    finishes or undoes a move that was cut off, and says where the files are
 
 The game folder is only read. The .args files are the ones tools/build_ios.py takes, so a port can move between the app
 and a terminal. Lines that start with "@P " (stage, fraction, words) and "@DONE " (JSON) are for the app."""
@@ -39,6 +41,7 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE / "tools"))
 import build as daisy_build  # noqa: E402
 import build_ios  # noqa: E402
+import game_place  # noqa: E402
 import movies  # noqa: E402
 import ms_runtime  # noqa: E402
 import steamstub  # noqa: E402
@@ -64,8 +67,7 @@ LAUNCHER = re.compile(r"launch|^(start|play|run)(?![a-z])|^autorun", re.I)      
 SOURCE_ARGS = ["-noip", "-nomaster", "-processheap"]   # off the network and one heap: how Portal 2 was tested
 
 
-class Problem(SystemExit):
-    """A message for the person, without a traceback."""
+Problem = game_place.Problem                           # a message for the person, without a traceback
 
 
 def game_folder(path):
@@ -473,7 +475,12 @@ def checked(port):
 def save(dest, port):
     """Write the three files and return the port folder. It must be outside the game folder, which stays as it is."""
     port, dest = checked(port), Path(dest).expanduser().resolve()
-    folder = game_folder(port["folder"])
+    if (dest / game_place.JOURNAL).exists():
+        with game_place.held(dest):                   # not while the files move
+            game_place.settle(dest)
+    port["folder"] = game_place.current(dest, port["folder"])
+    away = game_place.state(dest, port["folder"])[0] == "away"      # settings can change without the drive
+    folder = Path(port["folder"]) if away else game_folder(port["folder"])
     if dest.is_relative_to(folder):
         raise Problem("Keep the port's files outside the game folder")
     dest.mkdir(parents=True, exist_ok=True)
@@ -590,10 +597,18 @@ def videos_for(dest, port):
     return sorted({str(c) for c in copies.values()}), len(failed)
 
 
+def here(dest, port):
+    """Refuses what needs the game's folder while that is on a drive that is not connected."""
+    there, drive = game_place.state(dest, port["folder"])
+    if there == "away":
+        raise game_place.not_connected(drive)
+
+
 def provide(dest, source):
     """Take what the game lacks out of a file the person has: Microsoft's installer, a cabinet or the DLL itself."""
     dest, source = Path(dest).expanduser().resolve(), Path(source).expanduser().resolve()
     port = checked(json.loads((dest / PORT).read_text()))
+    here(dest, port)
     if not source.is_file():
         raise Problem(f"{source.name} cannot be read")
     needs, _, _ = lacking(port["folder"], port["exe"], port["files"], launcher_of(port), port.get("launcher_files", []), dest, dest / "runtime")
@@ -607,15 +622,7 @@ def provide(dest, source):
     return got
 
 
-def fingerprint(folder):
-    """Changes when a file of the game does, so a zip that no longer matches is not offered."""
-    count = size = newest = 0
-    for root, _, names in os.walk(folder):
-        for n in names:
-            if n != ".DS_Store":
-                st = os.stat(os.path.join(root, n))
-                count, size, newest = count + 1, size + st.st_size, max(newest, st.st_mtime_ns)
-    return [count, size, newest]
+fingerprint = game_place.fingerprint
 
 
 def zips_made(dest):
@@ -630,8 +637,9 @@ def zips_made(dest):
 def game_zip(dest, port, folder):
     """(zip, True if the build must write it). Kept from build to build while the game folder and the kind of zip stay the same."""
     home = dest.parent.parent if dest.parent.name == "work" else dest
+    home = Path(game_place.note_of(dest).get("place") or home)      # with the rest of the game's files, if they were moved
     last = zips_made(dest).get(port["game_files"], {})
-    if last.get("game") == fingerprint(folder) and Path(last["zip"]).is_file():
+    if last.get("game") in game_place.marks(folder) and Path(last["zip"]).is_file():
         return Path(last["zip"]), False
     name, n = app_name(port["title"]) + ("-plain" if port["game_files"] == "plain" else ""), 1
     while True:
@@ -727,8 +735,13 @@ def explain(lines):
 
 
 def build(dest, target):
+    dest = Path(dest).expanduser().resolve()
+    if not (dest / PORT).is_file():
+        raise Problem(f"The port's settings cannot be read: there is no {PORT} in {dest}")
     try:
-        build_port(Path(dest).expanduser().resolve(), target)
+        with game_place.held(dest):
+            game_place.settle(dest)
+            build_port(dest, target)
     except BaseException as e:
         if Status.now:
             Status.now.set(error=str(e) if isinstance(e, Problem) else f"The build stopped: {e or type(e).__name__}")
@@ -753,7 +766,7 @@ def game_shaders(dest, port, started=lambda p: None, target="iphone"):
         used += [tools / "find_d3d11_shaders.py", tools / "unity_shaders.py", tools / "build_dx11lib.py", HERE / "pe2mac" / "dxbc.py"]
     mark = [fingerprint(port["folder"]), hashlib.sha256(b"".join(f.read_bytes() for f in used)).hexdigest()]
     try:
-        if json.loads(note.read_text()) == mark:
+        if json.loads(note.read_text()) in [[m, mark[1]] for m in game_place.marks(port["folder"])]:
             return
     except (OSError, ValueError):
         pass
@@ -902,6 +915,9 @@ def build_port(dest, target):
         port = checked(json.loads((dest / PORT).read_text()))
     except (OSError, ValueError) as e:
         raise Problem(f"The port's settings cannot be read: {e}")
+    there, drive = game_place.state(dest, port["folder"])
+    if there == "away":
+        raise game_place.not_connected(drive)
     for exe in filter(None, (port["exe"], launcher_of(port))):
         exe_path = Path(port["folder"]) / exe
         stubs, stub_supported, stub_app_id, stub_problem = (
@@ -923,11 +939,6 @@ def build_port(dest, target):
             raise Problem(stop or "The check for packed or protected programs failed")
     if target == "desktop" and port["bits"] != 64:
         raise Problem("The desktop build is for 64-bit games")
-    lock = open(dest / "build.lock", "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        raise Problem("This game is already being built")
     Status.now = Status(dest / "progress.json", "mac" if target == "desktop" else target)
     child = None
 
@@ -1432,6 +1443,30 @@ def export(dest, out, replace=False):
     return out
 
 
+def move(dest, to):
+    """Moves the game's files, and says how far that is."""
+    def stopped(*_):
+        raise game_place.Stopped
+    signal.signal(signal.SIGTERM, stopped)
+    signal.signal(signal.SIGINT, stopped)
+    last, before = -1, (game_place.read(Path(dest) / PORT) or {}).get("folder")
+
+    def told(fraction, words):
+        nonlocal last
+        if fraction - last > 0.001 or fraction in (0, 1):
+            last = fraction
+            print(f"@P move {fraction:.3f} {words}", flush=True)
+    try:
+        done = game_place.move(Path(dest).expanduser().resolve(), to, told)
+    except game_place.Stopped:
+        dest = Path(dest).expanduser().resolve()
+        with game_place.held(dest):
+            done = game_place.settle(dest)            # it can come just when the copy is done
+        if done["folder"] == before:
+            raise Problem("Stopped. The game's files are where they were")
+    print("@DONE " + json.dumps(done, ensure_ascii=False), flush=True)
+
+
 def tail_of(path):
     return Path(path).read_text(errors="replace").splitlines()
 
@@ -1458,10 +1493,19 @@ def main():
     s = sub.add_parser("add")
     s.add_argument("port")
     s.add_argument("file")
+    s = sub.add_parser("move")
+    s.add_argument("port")
+    to = s.add_mutually_exclusive_group(required=True)
+    to.add_argument("--to", help="a folder, on this Mac or on a drive")
+    to.add_argument("--back", action="store_true", help="where they were first")
+    s = sub.add_parser("settle")
+    s.add_argument("port")
     s = sub.add_parser("why")
     s.add_argument("port")
     args = p.parse_args()
     if args.cmd == "scan":
+        if args.port and not os.path.isdir(args.folder):
+            here(Path(args.port), {"folder": args.folder})
         found = scan(args.folder, args.exe, args.launcher, args.port)
         found["port"] = args.port or str(port_folder(found["folder"], found["title"]))
         print(json.dumps(found, ensure_ascii=False))
@@ -1473,6 +1517,12 @@ def main():
         print(json.dumps(phone_state())) if args.check else phone_app()
     elif args.cmd == "add":
         print(json.dumps(provide(args.port, args.file)))
+    elif args.cmd == "move":
+        move(args.port, args.to)
+    elif args.cmd == "settle":
+        dest = Path(args.port).expanduser().resolve()
+        with game_place.held(dest):
+            print(json.dumps(game_place.settle(dest), ensure_ascii=False))
     elif args.cmd == "why":
         print(json.dumps(why(args.port), ensure_ascii=False))
     else:

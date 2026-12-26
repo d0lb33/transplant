@@ -15,7 +15,7 @@ for f in SyncLink.m SaveSync.m Saves.m game_import.m zip_stream.m zip_blocks.c; 
 done
 for p in "${made[@]}"; do wait "$p"; done
 xcrun --sdk macosx swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macos14.0 \
-    "$here"/{App,LibraryView,GamePage,SendSheet,Nearby,Devices,GameSettings,Cover,Port,PhoneApp,SaveSync,Demo}.swift ${test[@]+"${test[@]}"} \
+    "$here"/{App,LibraryView,GamePage,SendSheet,Nearby,Devices,GameSettings,Cover,Port,PhoneApp,SaveSync,Place,Demo}.swift ${test[@]+"${test[@]}"} \
     -import-objc-header "$here/Engine.h" "$parts"/*.o -lz -lcompression -o "$app/Contents/MacOS/Transplant"
 plist="$app/Contents/Info.plist"
 plutil -create xml1 "$plist"

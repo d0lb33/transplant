@@ -23,6 +23,14 @@ final class Delegate: NSObject, NSApplicationDelegate {
             ask.addButton(withTitle: "Keep Sending"); ask.addButton(withTitle: "Quit")
             guard ask.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
         }
+        if let port = Mover.shared.now?.port, !Demo.on {
+            let ask = NSAlert()
+            ask.messageText = "Stop moving the files of \(port.title)?"
+            ask.informativeText = "The game stays whole where it is, and the unfinished copy is removed."
+            ask.addButton(withTitle: "Keep Moving"); ask.addButton(withTitle: "Stop and Quit")
+            guard ask.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+            Mover.shared.stop()
+        }
         guard phone || !busy.isEmpty else { return .terminateNow }
         let ask = NSAlert()
         ask.messageText = "Stop building \(busy.first?.title ?? "Transplant for iPhone and iPad")?"
@@ -44,6 +52,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 CommandGroup(replacing: .newItem) {
                     Button("Add Game…") { Delegate.library.choose() }.keyboardShortcut("o")
                     Divider()
+                    Button("Library Location…") { Delegate.library.locating = true }
                     Button("Get Transplant for iPhone and iPad…") { Delegate.library.gettingApp = true }
                 }
                 CommandGroup(after: .textEditing) {
@@ -75,11 +84,14 @@ struct GameCommands: View {
             Button("Rename…") { library.renaming = port }
             CoverCommands(port: port)
             Divider()
+            Button("Move Game Files…") { port.chooseMove() }.disabled(!port.canMove)
+            Button("Move Game Files Back…") { port.moveBack() }.disabled(!port.canMove || port.placeNote?.home == nil)
+            Divider()
             Button("Show Log") { library.sheet = .init(kind: .log, port: port) }.keyboardShortcut("l")
             Button("Send to iPhone or iPad…") { library.sheet = .init(kind: .send, port: port) }
             Button("Export Settings and Logs…") { Task { await port.export() } }.disabled(port.exporting)
             Divider()
-            Button("Remove…") { library.removing = port }.keyboardShortcut(.delete).disabled(port.building)
+            Button("Remove…") { library.removing = port }.keyboardShortcut(.delete).disabled(port.building || port.moving)
         } else {
             Text("Open a game to use this menu")
         }

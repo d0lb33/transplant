@@ -341,6 +341,7 @@ Store data, profiles, generated files and DerivedData separately for each title.
 - **Files the game lacks** lists libraries that the game expects Windows to have. Microsoft's C++ files come from DAISY or from the installer that most games have in a `Redist` folder, and go in the app, not in the game folder or the zip. If one is nowhere to be found, the app says which Microsoft download has it, and **Add file** takes it out of that installer. The section also names files that should be in the game folder, and parts of Windows that Transplant does not have. None of this stops a build.
 - **Find out why** appears when a game that you opened from the app has closed. **Check last run** does the same later. It reads the game's log and says in plain words what happened and what to try, with the game's own error message if it left one. macOS can ask first, because the log belongs to another app. In a terminal: `tools/port_setup.py why <port folder>`.
 - Settings are in `private/games/<title>/work/app`: `modules.args`, `options.args` and `port.json`. You can use the `.args` files in a terminal. A change in the app writes them again. The zip and the IPAs go to `zips/` and `ipas/` of the same title, and nothing there is replaced.
+- **Move Game Files** in the game's menu, or **Location** in its settings, moves the game folder and its zips to another folder or a drive. **File > Library Location** does it for the whole library. [Moving a game's files](#move-a-games-files).
 - Files are in groups. Every file starts switched on, because a game can need any of them to start. The app warns when a file is off and another one needs it. Settings tested in `games/` leave out the browser and tool files they were tested without. When Transplant has its own version of a library and uses that first, the file says that too.
 - **Starts with** picks a program that runs before the game, for a game that starts through a launcher, and **Then runs** is the game. The app offers a program whose name says it is a launcher, and fills in the game from the names it finds inside that program. Nothing changes until you choose. The launcher has files of its own to translate. Those that only lie beside it and belong to the game start switched off, as they would be translated twice. The game gets the launch options its launcher gives it, then yours.
 - **Skip the launcher** starts the game directly, with only your launch options. Use it when the launcher draws nothing, waits for the game or needs a web page. A .NET launcher, a 64-bit one, or a launcher of a 64-bit game cannot run, and the app says so. [What a launcher can do](IOS.md#games-that-start-through-a-launcher).
@@ -356,6 +357,22 @@ Store data, profiles, generated files and DerivedData separately for each title.
 - **This Mac**, **iPhone and iPad** and **Separate App** choose what is built. iPhone and iPad makes a `.transplant` file for [the Transplant app of many games](IOS.md#many-games-in-one-app), in `packages/` of the same title, and a new build replaces it. **Send** then sends it with its zip [over the air to a paired device](IOS.md#sending-games-from-the-mac), or shares it with AirDrop. Separate App makes an IPA of only this game. The Transplant app takes 64-bit games, games with a 32-bit launcher, and the same Steam settings as a separate app. This Mac makes a Mac Catalyst app of a 32-bit or 64-bit game.
 - **Devices**, at the bottom of the sidebar, lists the paired iPhones and iPads. A device's page sends it games and new versions of Transplant, and shows [its log while you play](IOS.md#sending-games-from-the-mac).
 - The d3d8to9 bridge and Unity's geometry and tessellation shaders still need the commands in this guide.
+
+#### Move a game's files
+
+A game's folder and the zips made from it can be on an external drive. The port folder with settings and builds stays where it is, and so do saves: they are in the Mac app's container, or beside an older 64-bit desktop build, which is never moved or deleted.
+
+1. The files are copied into a folder of the game's own at the new place, read back from the disk and compared by SHA-256.
+2. Every record then names the new place: `port.json`, `scan.json`, `zip.json`, the shader notes, the last builds and `mac.args`.
+3. Only then are the old files removed, and only those that were copied and have not changed since.
+
+`moving.json` in the port folder says how far that is. If the Mac stops or a drive is pulled out before step 2, the original is still in use and the copy is taken away. After it, the copy is in use and the rest of the original goes when its drive is there. Free space is checked first, and **Cancel** works until step 2. `files.json` remembers the drive by its volume ID and where the files were first, for **Move Game Files Back**.
+
+While the drive is away the game shows **Not connected** and names it. It can still be opened, renamed and set up. Building and sending wait for the drive. A move does not make the zip, the shaders or the translated code again: dates are kept, and where a drive keeps them less exactly the records are updated.
+
+A Mac game that plays from its zip can ask once for the zip after a move, because it holds its own permission for the file.
+
+In a terminal: `tools/port_setup.py move <port folder> --to <folder>`, or `--back`. `tools/port_setup.py settle <port folder>` finishes one that was cut off. `tests/ios/test_game_place.py` checks this with disk images.
 
 **Steam** has three choices. They are `--steam none`, `account` and `game` of `tools/build_ios.py`.
 
