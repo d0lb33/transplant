@@ -359,6 +359,32 @@ Store data, profiles, generated files and DerivedData separately for each title.
 - **Devices**, at the bottom of the sidebar, lists the paired iPhones and iPads. A device's page sends it games and new versions of Transplant, and shows [its log while you play](IOS.md#sending-games-from-the-mac).
 - The d3d8to9 bridge and Unity's geometry and tessellation shaders still need the commands in this guide.
 
+#### Choose a file set for a 64-bit game
+
+**Original** keeps the existing automatic build and Steam settings. PE32 games keep their existing module lists and launcher settings. For a PE32+ game, open **Manage File Sets…**, name a set and choose **Create**. This selects it for the next build. Choose **Original** to switch back.
+
+1. Use **Import Folder…** for a tree of replacements or **Add File…** for one file. Leave the destination empty for the root of the game. Otherwise enter a game-relative directory for a folder or the complete destination name for one file, such as `Bin/plug.dll`. Import only files you trust and have the right to run.
+2. Choose the program and Steam setting. A new set has **No provider** for Steam. **Transplant stand-in** and **My Steam account** are separate choices. See [Steam in 64-bit programs](IOS.md#steam-in-64-bit-programs).
+3. **Automatic** follows required imports. Choose **Translate** for a plug-in loaded by name or an eligible Windows proxy. **Transplant** selects an available Windows service. **Data only** leaves a file in the tree without selecting its code. **Absent** blocks that library name. **Remove** drops the imported copy from this set and exposes any original at that path. A manual Steam row changes the preset to **Custom**.
+4. Choose **Check Files**. Review the module paths, inclusion reasons, explicit forwards, host services and missing dependencies. A name found in a string is only a suggestion. The preview cannot predict every runtime load or guarantee that a Windows function is implemented. A custom set can stop on a missing import that an automatic build tolerated.
+5. Build in the usual way. For supplied files choose **Inside the app** or produce a zip and use the matching zip with the build. Each set has separate build output. The game's identity and save location stay the same. Installing a different build of the same game can replace the installed one. Use a separate test port with a distinct app identity for isolated testing.
+
+The port keeps `variants64.json` and private copies in `supplied64/`. Moving or deleting the source of an import has no effect. To update a file, import it again at the same destination. A missing or damaged managed copy blocks the build. While the game's drive is away you can edit the set using the last list of files. Reconnect to check it. For a zip-only game, checking and building temporarily extract the kept zip. A build overlays a temporary clone or copy, so allow space for it and for any new zip. The original folder and kept zip stay unchanged.
+
+The same editor operations are available from the checkout. Each command reads one JSON request on standard input. For example, with `port` set to the private port folder and `py` set to the Python interpreter above, run the following commands.
+
+```bash
+printf '%s\n' '{"op":"new","value":"Test"}' | "$py" -I -B tools/port_setup.py variant "$port"
+printf '%s\n' '{"op":"import","value":"/path/to/overlay"}' | "$py" -I -B tools/port_setup.py variant "$port"
+printf '%s\n' '{"op":"exe","value":"Bin/Game.exe"}' | "$py" -I -B tools/port_setup.py variant "$port"
+printf '%s\n' '{"op":"provider","path":"Bin/plug.dll","value":"guest"}' | "$py" -I -B tools/port_setup.py variant "$port"
+printf '%s\n' '{"op":"check"}' | "$py" -I -B tools/port_setup.py variant "$port"
+"$py" -I -B tools/port_setup.py build "$port" --for mac
+printf '%s\n' '{"op":"use","value":""}' | "$py" -I -B tools/port_setup.py variant "$port"
+```
+
+Check the returned `problem` and `plan` after each edit. The build checks again. For a Mac Catalyst run use **Read Loader Log** to compare the last run with the build. On a phone or tablet check the game's own log for `w64: provider` and `w64: missing`. Keep the logs and manifests private.
+
 #### Move a game's files
 
 A game's folder and the zips made from it can be on an external drive. The port folder with settings and builds stays where it is, and so do saves: they are in the Mac app's container, or beside an older 64-bit desktop build, which is never moved or deleted.

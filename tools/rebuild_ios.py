@@ -526,6 +526,22 @@ def main():
         raise SystemExit(f"{out} is not a build of tools/build_ios.py" + (f"; there is one in: {', '.join(built)}" if built else ""))
     if a.what == "record":
         return (record if wide else record32)(out)
+    if wide and (out / build_ios.variants64.MANIFEST).exists():
+        if a.what != "build":
+            raise SystemExit("Change the file set in Transplant first. Replacing just one object would leave its provider plan stale")
+        if (out / "variant-build.json").exists():
+            import port_setup
+            # The derived view was removed after packaging. Resolve the current selection and use
+            # the shared lift and compilation caches, including for a moved or zip-only game.
+            dest = out.parents[4]
+            note = json.loads((out / "variant-build.json").read_text())
+            if (a.ipa or a.build_number or a.launcher_art or out.parents[3].name != "builds64"
+                    or note["name"] != build_ios.variants64.active(dest)[0]):
+                raise SystemExit("Select this file set and build it from its port in Transplant")
+            if note["target"] == "library" and note["sdk"]:
+                os.environ["TRANSPLANT_LIBRARY_SDK"] = note["sdk"]
+            return port_setup.build(dest, note["target"])
+        raise SystemExit("Regenerate the file set with tools/build_ios.py --providers64 and its current input folder")
     if a.ipa and any(os.path.lexists(str(a.ipa) + e) for e in ("", ".sha256", ".symbols")):
         raise SystemExit("Archive or sidecar already exists. Choose a new --ipa name")
     state = load(out, wide)

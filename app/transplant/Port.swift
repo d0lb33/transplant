@@ -69,10 +69,11 @@ struct Finished: Codable {
     var app: String, ipa: String, zip: String, steam: String, added: [String]
     var zipBytes: Int64, gameFiles: String
     // Optional: only in a build for the Transplant app
+    var variant: String?
     var package: String?, packageBytes: Int64?, packageID: String?, packageVersion: String?
     enum CodingKeys: String, CodingKey {
         case app, ipa, zip, steam, added, zipBytes = "zip_bytes", gameFiles = "game_files"
-        case package, packageBytes = "package_bytes", packageID = "package_id", packageVersion = "package_version"
+        case variant, package, packageBytes = "package_bytes", packageID = "package_id", packageVersion = "package_version"
     }
     var target: String { !(package ?? "").isEmpty ? "library" : app.isEmpty ? "iphone" : "mac" }
     /// What was made.
@@ -161,6 +162,15 @@ struct Progress: Decodable {
     enum Phase { case idle, building, done(Finished), failed(String) }
 
     var scan: Scan
+    var activeSet = ""
+    var setError = ""
+    var editingSet = false
+    var fileSet: FileSet?
+    private func readActiveSet() {
+        struct Selection: Decodable { let active: String }
+        guard scan.bits == 64, let data = try? Data(contentsOf: place.appending(path: "variants64.json")) else { return }
+        activeSet = (try? JSONDecoder().decode(Selection.self, from: data))?.active ?? ""
+    }
     var settings: Settings { didSet { if settings != oldValue, !reading { saveSoon() } } }
     var target = "mac"
     var phase = Phase.idle
@@ -195,6 +205,7 @@ struct Progress: Decodable {
         let old = Port.kept(place)
         settings = old?.folder == scan.folder && old?.exe == scan.exe ? old! : Port.first(scan)
         target = scan.bits == 64 ? "library" : "mac"
+        readActiveSet()
         lookForCover()
         lookForName()
         saveSoon()
@@ -212,6 +223,7 @@ struct Progress: Decodable {
         else { return nil }
         self.scan = scan; settings = kept; place = saved
         target = scan.bits == 64 ? "library" : "mac"
+        readActiveSet()
         lookForBuilds()
         lookForFiles()
         if scan.bits == 64, made["library"] == nil, made["iphone"] != nil { target = "iphone" }      // built before the library took these
@@ -221,7 +233,7 @@ struct Progress: Decodable {
     }
 
     private func lookForBuilds() {
-        for t in ["library", "iphone"] {
+        for t in (scan.bits == 64 ? ["library", "iphone", "mac"] : ["library", "iphone"]) {
             if let d = try? Data(contentsOf: place.appending(path: "done-\(t).json")), let f = try? JSONDecoder().decode(Finished.self, from: d), f.isThere { made[t] = f }
         }
     }
@@ -294,12 +306,22 @@ struct Progress: Decodable {
         if building { return .building }
         if moving { return .moving }
         if away != nil { return .away }
-        if !problem.isEmpty || !scan.stop.isEmpty { return .attention }
+        if !problem.isEmpty || !buildProblem.isEmpty { return .attention }
         if case .failed = phase { return .attention }
-        if !made.isEmpty || macApp != nil { return .ready }
+        if made.values.contains(where: { ($0.variant ?? "") == activeSet }) || macApp != nil { return .ready }
         return missing.isEmpty ? .notBuilt : .attention
     }
-    var canBuild: Bool { !building && !looking && !moving && away == nil && scan.stop.isEmpty }
+    var buildProblem: String {
+        if activeSet.isEmpty { return scan.stop }
+        if fileSet?.steam == "bridge" { return "This file set needs the desktop Mac builder (--for desktop)." }
+        if let set = fileSet, set.active == activeSet {
+            if set.steam == "account" && (set.appID ?? 0) <= 0 { return "Enter the Steam App ID in Manage File Sets." }
+            if set.deferred != true && !set.problem.isEmpty { return set.problem }
+        }
+        if settings.gameFiles == "none", fileSet?.files?.isEmpty == false { return "Choose a zip or Inside the app to include imported files." }
+        return ""
+    }
+    var canBuild: Bool { !editingSet && !building && !looking && !moving && away == nil && buildProblem.isEmpty }
     /// What a game can be built for.
     let targets = ["mac", "library", "iphone"]
     /// What the picker calls each target.
@@ -313,7 +335,10 @@ struct Progress: Decodable {
     }
     /// The game's name in the Transplant app on a device.
     var appID: String? { made["library"]?.packageID }
-    func finished(_ target: String) -> Finished? { made[target] }
+    func finished(_ target: String) -> Finished? {
+        guard let result = made[target], (result.variant ?? "") == activeSet else { return nil }
+        return result
+    }
     /// Whether there is something to open or show for the target that is picked.
     var hasResult: Bool { target == "mac" ? macApp != nil : finished(target) != nil }
     func finish(_ f: Finished) {
@@ -506,6 +531,10 @@ struct Progress: Decodable {
 
     /// The app that the last Mac build made.
     var macApp: URL? {
+        if !activeSet.isEmpty {
+            guard let done = finished("mac"), done.isThere else { return nil }
+            return URL(fileURLWithPath: done.app)
+        }
         if Demo.on { return finished("mac").map { URL(fileURLWithPath: $0.app) } }
         // tools/port_setup.py keeps the older desktop app of a 64-bit game in mac/
         let products = place.appending(path: (scan.bits == 64 ? "catalyst" : "mac") + "/Derived/Build/Products/Release-maccatalyst")

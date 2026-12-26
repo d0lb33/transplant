@@ -1,0 +1,239 @@
+"""Build plans and private copies, without a game, an account, or Xcode."""
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import game_data
+import game_place
+import port_setup
+import variants64
+
+try:
+    import capstone
+except ImportError:
+    capstone = None
+
+
+class Variants(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name).resolve()
+        self.port = self.base / "port"
+        self.game = self.base / "game"
+        self.game.mkdir()
+        self.program = self.game / "probe64.exe"
+        shutil.copyfile(ROOT / "tests/ipados64/data/probe64.exe", self.program)
+        self.settings = dict(folder=str(self.game), exe=self.program.name, bits=64, title="Fixture", files=[],
+                             steam="none", steam_app_id=0, launch="", touch="xinput", menu_escape=False, game_files="blocks")
+        port_setup.save(self.port, self.settings)
+
+    def edit(self, op, value="", path=""):
+        return port_setup.variant(self.port, dict(op=op, value=str(value), path=path))
+
+    def dll(self, name, needs=None, wide=True):
+        subprocess.run([sys.executable, "-B", str(ROOT / "tests/ios/tiny_dll.py"),
+                        *([] if wide else ["--32"]), str(self.game / name), *([needs] if needs else [])], check=True)
+
+    def test_paths(self):
+        self.assertEqual(variants64.logical(r"Core\A.dll"), "Core/A.dll")
+        for bad in ("", ".", "C:/outside", "/root", "file:stream", "..", "a/../../b", "d//p", "d/.", "b. ", "@a"):
+            with self.subTest(bad), self.assertRaises(game_place.Problem):
+                variants64.logical(bad)
+
+    def test_32_bit_stays_out(self):
+        for steam, launcher in [("game", ""), ("game", "Launcher.exe"), ("account", "")]:
+            port_setup.save(self.port, {**self.settings, "bits": 32, "steam": steam, "steam_app_id": 550,
+                                        "files": ["first.dll", "second.dll"], "launcher": launcher})
+            before = (self.port / "modules.args").read_bytes()
+            with self.assertRaisesRegex(game_place.Problem, "64-bit"):
+                self.edit("new", "Separate")
+            self.assertEqual((self.port / "modules.args").read_bytes(), before)
+            self.assertEqual(b"steam_api.dll" in before, steam == "game")
+            self.assertFalse((self.port / variants64.SETTINGS).exists())
+
+    def test_away_and_untrusted_inputs(self):
+        self.game.rename(self.base / "unplugged")
+        self.edit("new", "Test")
+        source = self.base / "user.ini"
+        source.write_text("test")
+        self.assertIn("Reconnect", self.edit("import", source)["problem"])
+        with self.assertRaises(game_place.Problem):
+            self.edit("import", source, "../outside")
+        link = self.base / "link"
+        link.symlink_to(source)
+        with self.assertRaises(game_place.Problem):
+            self.edit("import", link)
+
+    @unittest.skipUnless(capstone, "needs capstone")
+    def test_delay_import_and_packed_image(self):
+        self.dll("entry.dll", "later.dll")
+        entry = self.game / "entry.dll"
+        image = bytearray(entry.read_bytes())
+        # Move tiny_dll.py's import to the PE32+ delay directory using the same thunks.
+        dirs = 0x40 + 24 + 112
+        struct.pack_into("<II", image, dirs + 8, 0, 0)
+        struct.pack_into("<II", image, dirs + 13 * 8, 0x12a0, 64)
+        struct.pack_into("<8I", image, 0x4a0, 1, 0x1200, 0, 0x1280, 0x1260, 0, 0, 0)
+        entry.write_bytes(image)
+        self.edit("new", "Delay")
+        self.assertIn("later.dll!answer", self.edit("provider", "guest", "entry.dll")["problem"])
+        self.dll("later.dll")
+        plan = self.edit("check")["plan"]
+        self.assertEqual(plan["modules"][0]["reason"], "delay")
+        image[2:6] = b"UPX!"
+        entry.write_bytes(image)
+        self.assertIn("UPX", self.edit("check")["problem"])
+
+    @unittest.skipUnless(capstone, "needs capstone")
+    def test_cancel_in_builder_cleans_view(self):
+        self.edit("new", "Cancel")
+        (self.port / "scan.json").write_text("{}")
+
+        def cancel(*args):
+            self.assertTrue(list(self.port.glob("view64-*")))
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+
+        with mock.patch.object(port_setup, "intake", return_value=(0, "", "")), \
+                mock.patch.object(port_setup, "runtime_files", cancel), \
+                mock.patch.object(os, "_exit", side_effect=AssertionError("skipped cleanup")), \
+                self.assertRaises(SystemExit) as result:
+            port_setup.build(self.port, "mac")
+        self.assertEqual(result.exception.code, 130)
+        self.assertFalse(list(self.port.glob("view64-*")))
+
+    @unittest.skipUnless(capstone, "needs capstone")
+    def test_translation_tracks_image_and_address(self):
+        import build_ios
+        self.dll("one.dll")
+        self.dll("two.dll")
+        out = self.base / "out"
+
+        def lift(index, address=0x10000000000):
+            path = self.game / ("one.dll" if index == 0 else "two.dll")
+            return "reused translation" in build_ios._lift64((str(path), f"m{index}", address, str(out), True))[1]
+
+        with mock.patch.dict(os.environ, DAISY_BUILD_CACHE=str(self.base / "cache")):
+            self.assertFalse(lift(0))
+            self.assertFalse(lift(1))
+            self.game = self.game.rename(self.base / "elsewhere")
+            (self.game / "near.txt").write_text("different data")
+            self.assertTrue(lift(0))
+            self.assertTrue(lift(1))
+            changed = self.game / "two.dll"
+            changed.write_bytes(changed.read_bytes().replace(b"\xb8\x2a\0\0\0", b"\xb8\x2b\0\0\0"))
+            self.assertFalse(lift(1))
+            self.assertTrue(lift(0))
+            self.assertFalse(lift(0, 0x10010000000))
+
+    @unittest.skipUnless(capstone, "needs capstone")
+    def test_immutable_and_movable(self):
+        original = (self.port / "modules.args").read_bytes()
+        overlay = self.base / "replacement"
+        (overlay / "Bin").mkdir(parents=True)
+        shutil.copyfile(self.program, overlay / "Bin/other.exe")
+        (overlay / "Bin/test.ini").write_bytes(b"hello")
+        self.edit("new", "A")
+        self.edit("import", overlay)
+        plan = self.edit("exe", "bin/OTHER.exe")["plan"]
+        self.assertEqual(plan["exe"], "Bin/other.exe")
+        self.assertNotIn(str(self.base), json.dumps(plan))
+        shutil.rmtree(overlay)
+        moved = self.game.rename(self.base / "moved")
+        port_setup.save(self.port, {**self.settings, "folder": str(moved)})
+        self.assertEqual(self.edit("check")["plan"], plan)
+        self.assertEqual(self.edit("new", "B")["files"], {})
+        self.assertEqual(self.edit("use", "A")["plan"], plan)
+        with self.assertRaises(game_place.Stopped):
+            with variants64.materialize(self.port, moved, variants64.active(self.port)[1]) as temp:
+                self.assertEqual((Path(temp) / "Bin/test.ini").read_bytes(), b"hello")
+                (Path(temp) / self.program.name).write_bytes(b"changed")
+                raise game_place.Stopped
+        self.assertFalse(Path(temp).exists())
+        self.assertEqual(self.edit("check")["plan"], plan)
+        self.assertEqual(self.edit("use")["active"], "")
+        self.assertEqual(original, (self.port / "modules.args").read_bytes())
+        self.assertEqual([p.name for p in moved.iterdir()], [self.program.name])
+
+    @unittest.skipUnless(capstone, "needs capstone")
+    def test_required_missing_wrong_and_protected_names(self):
+        self.dll("entry.dll", "inner.dll")
+        self.edit("new", "Test")
+        self.assertIn("inner.dll", self.edit("provider", "guest", "entry.dll")["problem"])
+        self.dll("inner.dll", wide=False)
+        self.assertIn("x86-64", self.edit("check")["problem"])
+        self.dll("inner.dll")
+        self.assertEqual([m["path"] for m in self.edit("check")["plan"]["modules"]],
+                         ["inner.dll", "entry.dll", self.program.name])
+        self.dll("entry.dll", "inner.dll:missing")
+        self.assertIn("missing export", self.edit("check")["problem"])
+        self.assertIn("absent", self.edit("provider", "absent", "inner.dll")["problem"])
+        self.dll("kernel32.dll")
+        self.assertIn("route", self.edit("provider", "guest", "kernel32.dll")["problem"])
+
+    @unittest.skipUnless(capstone, "needs capstone")
+    def test_supplied_copy_never_falls_back(self):
+        self.dll("steam_api64.dll")
+        replacement = self.base / "Steam_API64.dll"
+        shutil.copyfile(self.game / "steam_api64.dll", replacement)
+        self.edit("new", "Test")
+        self.edit("import", replacement)
+        plan = self.edit("steam", "game")["plan"]
+        self.assertNotIn("steam_api64.dll", plan["host"] + plan["absent"])
+        self.assertTrue(plan["modules"][0]["supplied"])
+        self.assertIn("steamclient64.dll", self.edit("steam", "bridge")["plan"]["host"])
+        self.assertIn("steam_api64.dll", self.edit("steam", "account")["plan"]["host"])
+        self.assertEqual(self.edit("appid", "550")["appID"], 550)
+        self.assertEqual(json.loads((self.port / "port.json").read_text())["steam_app_id"], 0)
+        stored = variants64.given(self.port, plan["files"][replacement.name])
+        stored.write_bytes(b"changed")
+        self.assertIn("changed", self.edit("check")["problem"])
+        stored.unlink()
+        self.assertIn("missing", self.edit("check")["problem"])
+        self.assertEqual(self.edit("check")["files"], plan["files"])
+
+    @unittest.skipUnless(capstone, "needs capstone")
+    def test_only_zip(self):
+        path = self.base / "original.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            z.write(self.program, self.program.name)
+        digest = game_data.sha256(path)
+        st = self.program.stat()
+        game_place.write(self.port / "kept.json", {"files": {self.program.name: [
+            st.st_size, st.st_mtime_ns, 0o644, game_data.sha256(self.program)]}, "dirs": []})
+        game_place.write(self.port / "zip.json", {"blocks": {"zip": str(path), "game": game_place.fingerprint(self.game)}})
+        self.game.rename(self.base / "elsewhere")
+        self.edit("new", "Test")
+        data = self.base / "extra.ini"
+        data.write_text("only in the variant")
+        self.edit("import", data)
+        self.assertIn("plan", self.edit("check"))
+
+        def check(dest, target, real, plan):
+            self.assertEqual((Path(real) / "extra.ini").read_text(), data.read_text())
+            new, make = port_setup.game_zip(dest, self.settings, real, "variant")
+            self.assertTrue(make)
+            self.assertNotEqual(path, new)
+            raise game_place.Problem("fixture stopped")
+
+        with mock.patch.object(port_setup, "build_port", check), self.assertRaisesRegex(game_place.Problem, "fixture stopped"):
+            port_setup.build(self.port, "library")
+        self.assertFalse((self.port / "unzipped").exists())
+        self.assertFalse(list(self.port.glob("view64-*")))
+        self.assertEqual(game_data.sha256(path), digest)
+        self.assertFalse(self.game.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

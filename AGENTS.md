@@ -24,6 +24,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Intake, dependency discovery and Mac baseline | `tools/intake.py`, `tools/build.py`, `tools/daisy64.py` |
 | Guest translation, imports and memory layout | `pe2mac/`, `tools/sign_masks.py`, `runtime/arm64/glue.c`, `runtime/k32_core.c`, `w64/` |
 | The Mac app that sets up and builds a game | `app/transplant/` (`LibraryView.swift`, `GamePage.swift`, `PhoneApp.swift`, `Cover.swift`), `tools/port_setup.py`, `tests/ios/test_port_setup.py` |
+| Named 64-bit file sets, supplied files and DLL providers | `app/transplant/FileSets.swift`, `tools/variants64.py`, `tools/port_setup.py` (`variant`), `w64/providers.h`, `w64/loader.c`, `tests/ios/test_variants64.py`, `tests/ios/variants64.sh` |
 | Microsoft libraries a game lacks, and why a game closed | `tools/ms_runtime.py`, `tools/port_setup.py` (`why`), `docs/IOS.md` |
 | Xcode projects, SDK selection, build identity and export | `tools/build_ios.py`, `tools/rebuild_ios.py`, `tools/ios_shaderlib.py`, `tools/package_ios.py` |
 | Backups of saves, restoring and deleting them | `ios/Saves.m`, `ios/LibraryUI.m` (`DaisySavesPage`), `tests/ios/test_saves.py`, `docs/IOS.md` (Saves) |

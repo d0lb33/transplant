@@ -17,7 +17,8 @@ from capstone.x86 import X86_OP_REG, X86_OP_MEM, X86_REG_GS, X86_REG_INVALID
 GSVER = 3
 class PE64:
     def __init__(s, path):
-        s.b = b = open(path, 'rb').read(); s.path = path
+        with open(path, 'rb') as source: s.b = b = source.read()
+        s.path = path
         if b[:2] != b'MZ': raise SystemExit(f'{path}: not a Windows program')
         pe = struct.unpack_from('<I', b, 0x3c)[0]
         if b[pe:pe+4] != b'PE\0\0': raise SystemExit(f'{path}: not a PE file')

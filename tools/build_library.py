@@ -167,6 +167,8 @@ def link(build, game, to):
     if len(archives) != 1:
         raise SystemExit(f"Expected one archive of translated code in {build}")
     cc = build_ios._ios_cc((game.sdk, sdk), game.min_ios)
+    if wide and (build / build_ios.variants64.MANIFEST).is_file():
+        cc += ["-DDAISY_PROVIDERS64=1"]
     r = subprocess.run(cc + [
         "-O2", "-w", "-fvisibility=hidden", f"-DDAISY_ABI=0x{abi()}ull", f"-I{HERE / 'runtime/arm64'}", f"-I{HERE / 'runtime'}", f"-I{HERE}", f"-I{HERE / 'w64'}",
         "-dynamiclib", "-o", str(to), "-install_name", "@rpath/game.dylib", *map(str, own),
@@ -200,6 +202,8 @@ def resources(build, game):
     if not (build / "GameFiles.plist").exists():
         found.append(("data", (build / "data").resolve()))
     found += [(p.name, p) for p in sorted(build.glob("LauncherArt.*"))]
+    if isinstance(game, Guest64) and (build / build_ios.variants64.MANIFEST).is_file():
+        found.append((build_ios.variants64.MANIFEST, build / build_ios.variants64.MANIFEST))
     if game.steam:      # --steam account: what Steam on this Mac confirmed. The game's own app has it too
         profile = build / "helper" / "SteamProfile.plist"
         if not profile.is_file():

@@ -1,3 +1,4 @@
+#include "../runtime/game_variant64.h"
 #import "Library.h"
 #import "GameSign.h"
 #import "LaunchOptions.h"
@@ -735,7 +736,7 @@ BOOL daisy_game_load(DaisyGame *game, NSError **error) {
     daisy_game_entry_fn entry = (daisy_game_entry_fn)dlsym(image, DAISY_GAME_ENTRY);
     daisy_game64_entry_fn entry64 = (daisy_game64_entry_fn)dlsym(image, DAISY_GAME64_ENTRY);
     const daisy_game64 *w = entry64 ? entry64(&daisy_engine64.calls, sizeof engine) : NULL;
-    if (w && w->magic == DAISY_GAME64_MAGIC && w->size == sizeof *w && w->abi == DAISY_ABI) {
+    if (w && w->magic == DAISY_GAME64_MAGIC && (w->size == sizeof *w || w->size == sizeof(daisy_variant64)) && w->abi == DAISY_ABI) {
         daisy_engine64.use(w);
         daisy_app_name_at = w->app_name;
         daisy_steam_appid_at = w->steam_appid;

@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "w64/w64.h"
+#include "w64/providers.h"
 #import "seed_data.h"
 #import "LaunchOptions.h"
 #import "Launcher.h"
@@ -34,6 +35,7 @@ extern int w64_ios_wants_lock(void);
 
 #ifdef DAISY_LIBRARY_HOST
 #import "Engine64.h"
+#include "../runtime/game_variant64.h"
 #undef exit
 #undef _exit
 // ---------------------------------------------------------------- what the loaded game says of itself (runtime/game_library.h)
@@ -197,6 +199,9 @@ static NSString *runProgram(NSURL *root) {
                           mapErr[0] ? mapErr : "unable to map 64-bit Windows image", hint];
         }
 
+#ifdef DAISY_PROVIDERS64
+        w64_use_providers(&daisy_providers64);
+#endif
         w64_init();
         w64_prepare(app_mods[last], ac, av);
         for (int i = 0; i < last; i++) {
@@ -247,6 +252,7 @@ static void *firstThread(void *root) {
     return NULL;
 }
 static void use(const daisy_game64 *g) {
+    w64_use_providers(g->size == sizeof(daisy_variant64) ? ((const daisy_variant64 *)g)->providers : NULL);
     daisy64_mods_at = g->mods;
     daisy64_a64_at = g->a64;
     daisy64_standins_at = g->standins;

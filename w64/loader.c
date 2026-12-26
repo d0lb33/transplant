@@ -1,5 +1,6 @@
 #include <mach-o/ldsyms.h>
 #include "w64.h"
+#include "providers.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -106,6 +107,55 @@ void w64_init(void) {
     if (v != (uint64_t)w64_teb()) { fprintf(stderr, "w64: thread slot is not at gs:[key*8]\n"); abort(); }
 #endif
 }
+/* A library host restarts the process before the next 64-bit launch. Never cache a
+   selection in a shared service or infer it from files in writable game data. */
+static const w64_providers *plan;
+extern const w64_mod *const app_mods[];
+static int planned_count;
+int w64_has_providers(void) { return plan != NULL; }
+void w64_use_providers(const w64_providers *p) {
+    plan = p;
+    planned_count = 0;
+    if (plan) {
+        while (plan->paths[planned_count]) planned_count++;
+        if (!planned_count || planned_count > W64_MAXMODS) abort();
+    }
+}
+static int plan_index(const char *name) {
+    if (!plan) return -1;
+    int path = strpbrk(name, "/\\") != NULL;
+    char full[2048], bare[512];
+    if (path) {
+        extern int w64_fullpath(const char *, char *, int) __attribute__((weak_import));
+        if (!w64_fullpath) return -2;   /* the small standalone probe has no file services */
+        w64_fullpath(name, full, sizeof full);
+        for (char *q = full; *q; q++) if (*q == '\\') *q = '/';
+        if (strncasecmp(full, "C:/daisy/", 9)) return -1;
+        name = full + 9;
+    }
+    const char *leaf = strrchr(name, '/');
+    if (snprintf(bare, sizeof bare, "%s%s", name, strchr(leaf ? leaf + 1 : name, '.') ? "" : ".dll") >= sizeof bare) return -2;
+    leaf = strrchr(bare, '/');
+    for (int i = 0; plan->absent[i]; i++) if (!strcasecmp(plan->absent[i], leaf ? leaf + 1 : bare)) return -2;
+    int found = -1;
+    const char *exe = plan->paths[planned_count - 1], *slash = strrchr(exe, '/');
+    size_t prefix = slash ? slash - exe + 1 : 0;
+    for (int i = 0; i < planned_count; i++) {
+        const char *p = plan->paths[i];
+        if (path) {
+            if (!strcasecmp(p, bare)) return i;
+        } else if (!strcasecmp(app_mods[i]->name, bare)) {
+            if (!strncasecmp(p, exe, prefix) && !strcasecmp(p + prefix, bare)) return i;
+            found = found == -1 ? i : -2;
+        }
+    }
+    return path ? -2 : found;
+}
+const char *w64_planned_path(const w64_mod *m) {
+    for (int i = 0; i < planned_count; i++) if (app_mods[i] == m) return plan->paths[i];
+    return NULL;
+}
+static const w64_mod *planned_load(int i);
 static void *find_native(const char *dll, const char *fn) {
     if (!fn) return 0;
     unsigned long n; const w64_native *r = (void *)getsectiondata((void *)&_mh_execute_header, "__DATA", "w64nat", &n);
@@ -125,7 +175,7 @@ static void *find_native(const char *dll, const char *fn) {
     if (!strcasecmp(want, "ws2_32.dll")) return find_native("wsock32.dll", fn);
     /* an api-ms-win-* set can be any DLL's door (Audacity: api-ms-win-shcore-obsolete -> shell32 CommandLineToArgvW):
        the name alone is unique enough across our table */
-    if (!crt && !strncasecmp(dll, "api-ms-win-", 11)) for (unsigned long i = 0; i < n / sizeof *r; i++) if (!strcmp(r[i].name, fn)) return r[i].fn;
+    if (!crt && !strncasecmp(dll, "api-ms-win-", 11)) for (unsigned long i = 0; i < n / sizeof *r; i++) if (!strcmp(r[i].name, fn) && plan_index(r[i].dll) == -1) return r[i].fn;
     /* combase.dll holds WinRT activation and COM: ours live under KERNEL32 (Ro*, Windows*String) and ole32/oleaut32.
        C++/WinRT (Qt 6's Windows plug-in) loads combase.dll by name and asks GetProcAddress for RoGetActivationFactory;
        with no combase it fell back to a stub returning CLASS_E_CLASSNOTAVAILABLE, thrown as hresult_class_not_available
@@ -136,20 +186,34 @@ static void *find_native(const char *dll, const char *fn) {
     return 0;
 }
 static const w64_mod *load_deferred(const char *dll);
-void *w64_export(const w64_mod *m, const char *name) {
+static void *export_at(const w64_mod *m, const char *name, int depth) {
+    if (depth > 32) return 0;
     uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t), *d = AT(m, nt[(24 + 112) / 4], uint32_t);
     if (!nt[(24 + 112) / 4]) return 0;
     uint32_t *fn = AT(m, d[7], uint32_t), *nm = AT(m, d[8], uint32_t); uint16_t *od = AT(m, d[9], uint16_t);
     /* by ordinal ("#108": Teeworlds imports FreeType's functions by number): the number less the table's base indexes it */
     uint32_t oi = 0xffffffffu; if (name[0] == '#') { uint32_t o = (uint32_t)atoi(name + 1); if (o >= d[4] && o - d[4] < d[5]) oi = o - d[4]; else return 0; }
     for (uint32_t i = 0; i < (oi != 0xffffffffu ? 1 : d[6]); i++) if (oi != 0xffffffffu || !strcmp(AT(m, nm[i], char), name)) {
-        uint32_t r = fn[oi != 0xffffffffu ? oi : od[i]], dr = nt[(24 + 112) / 4], dn = nt[(24 + 116) / 4]; if (r - dr >= dn) return AT(m, r, void);
+        uint32_t r = fn[oi != 0xffffffffu ? oi : od[i]], dr = nt[(24 + 112) / 4], dn = nt[(24 + 116) / 4]; if (!r) return 0; if (r - dr >= dn) return AT(m, r, void);
         char b[256]; snprintf(b, sizeof b, "%s", AT(m, r, char)); char *q = strrchr(b, '.'); if (!q) return 0; *q = 0; char d[270]; snprintf(d, sizeof d, "%s.dll", b);   /* the name lives in another library */
-        for (int k = 0; k < g_nmods; k++) if (g_mods[k] != m && !strcasecmp(g_mods[k]->name, d)) return w64_export(g_mods[k], q + 1);
-        { const w64_mod *dm = load_deferred(d); if (dm) return w64_export(dm, q + 1); }
+        if (plan) {
+            if (strlen(b) > 4 && !strcasecmp(b + strlen(b) - 4, ".dll")) snprintf(d, sizeof d, "%s", b);
+            int i = plan_index(d);
+            if (i == -2) return 0;
+            if (i >= 0 && (app_mods[i] != m || !plan->proxy[i])) {
+                const w64_mod *to = planned_load(i);
+                return to ? export_at(to, q + 1, depth + 1) : NULL;
+            }
+            void *f = find_native(d, q + 1);
+            if (!f) fprintf(stderr, "w64: missing forward %s!%s to %s!%s\n", m->name, name, d, q + 1);
+            return f;
+        }
+        for (int k = 0; k < g_nmods; k++) if (g_mods[k] != m && !strcasecmp(g_mods[k]->name, d)) return export_at(g_mods[k], q + 1, depth + 1);
+        { const w64_mod *dm = load_deferred(d); if (dm) return export_at(dm, q + 1, depth + 1); }
         return find_native(d, q + 1); }
     return 0;
 }
+void *w64_export(const w64_mod *m, const char *name) { return export_at(m, name, 0); }
 /* a missing function stops with its name when it is called, never silently; the stubs are part of the binary (seh.s) */
 static const char *g_miss[4096]; static int g_nmiss; extern uint8_t w64_missing_tab[];
 /* A function DAISY does not have yet answers 0 and the program goes on (as in 32-bit programs), logged once each.
@@ -254,7 +318,7 @@ const w64_mod *w64_mod_at(uint64_t);
 __attribute__((weak)) const w64_mod *const app_mods[] = {0};
 static uint8_t g_need[W64_MAXMODS], g_needok; static const w64_mod *g_defer[W64_MAXMODS]; static int g_ndefer;
 static pthread_mutex_t g_ldm = PTHREAD_RECURSIVE_MUTEX_INITIALIZER; static __thread int t_force;
-static int app_index(const char *dll) { for (int i = 0; i < W64_MAXMODS && app_mods[i]; i++) if (!strcasecmp(app_mods[i]->name, dll)) return i; return -1; }
+static int app_index(const char *dll) { if (plan) return plan_index(dll); for (int i = 0; i < W64_MAXMODS && app_mods[i]; i++) if (!strcasecmp(app_mods[i]->name, dll)) return i; return -1; }
 static void need_of(const w64_mod *m) {   /* mark every library m links to, normally or delay-loaded, and theirs */
     uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t); if (nt[0] != 0x4550) return; uint32_t imp = nt[(24 + 112 + 8) / 4], dly = nt[(24 + 112 + 104) / 4];
     uint64_t pref = *(uint64_t *)((uint8_t *)nt + 24 + 24);
@@ -263,7 +327,9 @@ static void need_of(const w64_mod *m) {   /* mark every library m links to, norm
 }
 static int defer_load(const w64_mod *m) {
     extern const w64_mod *w64_main; if (t_force || !w64_main || m == w64_main || getenv("W64_EAGER")) return 0;
-    int i = app_index(m->name); if (i < 0) return 0;
+    int i = app_index(m->name);
+    if (plan) for (int j = 0; j < planned_count; j++) if (app_mods[j] == m) i = j;
+    if (i < 0) return 0;
     pthread_mutex_lock(&g_ldm);
     if (!g_needok) {
         int k = app_index(w64_main->name);
@@ -274,7 +340,7 @@ static int defer_load(const w64_mod *m) {
            consumed by load_deferred must not be queued again by the startup loop. */
         for (int j = 0; j < W64_MAXMODS && app_mods[j]; j++) {
             if (!strncasecmp(app_mods[j]->name, "vcruntime", 9)) g_need[j] = 1;
-            if (!g_need[j]) g_defer[g_ndefer++] = app_mods[j];
+            if (!plan && !g_need[j]) g_defer[g_ndefer++] = app_mods[j];
         }
         g_needok = 1;
     }
@@ -292,8 +358,48 @@ static void missing_names(const char *module, uint32_t from, uint32_t to) {
     for (uint32_t i = from; i < to; i++) fprintf(stderr, "w64: missing %s in %s\n", g_miss[i], module);
 }
 
+static int bind_module(const w64_mod *m);
+static const w64_mod *planned_load(int i) {
+    enum { waiting, binding, ready, failed };
+    static uint8_t state[W64_MAXMODS];
+    if (i < 0 || i >= planned_count) return NULL;
+    pthread_mutex_lock(&g_ldm);
+    const w64_mod *m = app_mods[i];
+    if (state[i] == waiting) {
+        state[i] = binding;  /* recursive imports can resolve exports without re-entering DllMain */
+        state[i] = bind_module(m) ? failed : ready;
+        fprintf(stderr, "w64: provider %s %s\n", plan->paths[i], state[i] == ready ? "loaded" : "failed");
+    }
+    if (state[i] == failed) m = NULL;
+    pthread_mutex_unlock(&g_ldm);
+    return m;
+}
 int w64_load(const w64_mod *m) {
     if (defer_load(m)) return 0;
+    if (plan) {
+        for (int i = 0; i < planned_count; i++) if (app_mods[i] == m) return !planned_load(i);
+        return 1;
+    }
+    return bind_module(m);
+}
+/* A successful lookup with no guest means the host. Delay and direct imports must agree. */
+static int import_module(const char *dll, const w64_mod **from) {
+    *from = NULL;
+    if (plan) {
+        int i = plan_index(dll);
+        if (i == -1) {
+            fprintf(stderr, "w64: provider %s host import\n", dll);
+            return 1;
+        }
+        *from = planned_load(i);
+        if (!*from) fprintf(stderr, "w64: cannot load selected provider for %s\n", dll);
+        return *from != NULL;
+    }
+    for (int i = 0; i < g_nmods; i++) if (!strcasecmp(g_mods[i]->name, dll)) *from = g_mods[i];
+    if (!*from) *from = load_deferred(dll);
+    return 1;
+}
+static int bind_module(const w64_mod *m) {
     uint32_t miss0 = g_nmiss;
     uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t), imp = nt[(24 + 112 + 8) / 4], tls = nt[(24 + 112 + 72) / 4], dly = nt[(24 + 112 + 104) / 4], miss = 0, n = 0;
     if (nt[0] != 0x4550) { fprintf(stderr, "w64: %s is not mapped at %#llx\n", m->name, m->base); return 1; }
@@ -301,13 +407,17 @@ int w64_load(const w64_mod *m) {
     if (!g_calls && getenv("W64_CALLS") && !A64_BUILD) { int fd = open(getenv("W64_CALLS"), O_RDWR | O_CREAT | O_TRUNC, 0644); ftruncate(fd, 256 << 20); g_calls = mmap(0, 256 << 20, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); }
     for (uint32_t *d = AT(m, imp, uint32_t); imp && d[3]; d += 5) {
         const char *dll = AT(m, d[3], char); uint64_t *t = AT(m, d[0] ? d[0] : d[4], uint64_t), *iat = AT(m, d[4], uint64_t);
-        const w64_mod *from = 0; for (int i = 0; i < g_nmods; i++) if (!strcasecmp(g_mods[i]->name, dll)) from = g_mods[i];
-        if (!from) from = load_deferred(dll);
+        const w64_mod *from;
+        if (!import_module(dll, &from)) return 1;
         for (; *t; t++, iat++, n++) {
             char ord[16]; const char *fn = ord; if (*t >> 63) snprintf(ord, 16, "#%d", (int)(*t & 0xffff)); else fn = AT(m, (uint32_t)*t + 2, char);
             void *f = from ? w64_export(from, fn) : find_native(dll, fn);
-            for (int i = 0; !f && !from && fn[0] != '#' && i < g_nmods; i++) if (!strncasecmp(g_mods[i]->name, "vcruntime", 9)) f = w64_export(g_mods[i], fn);   /* by name only: SHLWAPI #12 bound to vcruntime's 12th export */
-            if (!f && !from && !strcmp(fn, "__CxxFrameHandler")) for (int i = 0; !f && i < g_nmods; i++) f = w64_export(g_mods[i], "__CxxFrameHandler3");
+            if (plan && !f && (from || !strncasecmp(dll, "steam", 5))) {
+                fprintf(stderr, "w64: %s needs missing %s!%s\n", m->name, dll, fn);
+                return 1;
+            }
+            for (int i = 0; !plan && !f && !from && fn[0] != '#' && i < g_nmods; i++) if (!strncasecmp(g_mods[i]->name, "vcruntime", 9)) f = w64_export(g_mods[i], fn);   /* by name only: SHLWAPI #12 bound to vcruntime's 12th export */
+            if (!plan && !f && !from && !strcmp(fn, "__CxxFrameHandler")) for (int i = 0; !f && i < g_nmods; i++) f = w64_export(g_mods[i], "__CxxFrameHandler3");
             if (!f) { char *w; asprintf(&w, "%s!%s", dll, fn); f = missing_stub(w); miss++; if (getenv("W64_MISSING")) fprintf(stderr, "w64: missing %s\n", w); }
             /* never wrap a placeholder: exception dispatch recognises some (__C_specific_handler) by their address */
             if (f && g_calls && !from && !((uint8_t *)f >= (uint8_t *)w64_missing_tab && (uint8_t *)f < (uint8_t *)w64_missing_tab + 16 * 4096) && w64_in_text(f)) { char *w; asprintf(&w, "%s!%s", dll, fn); f = traced(w, f); } static int rg = -1; if (rg < 0) rg = getenv("W64_REGS") != 0; if (f && rg && !strstr(fn, "Rtl") && !strstr(fn, "RaiseEx") && !strstr(fn, "jmp") && !strstr(fn, "@") && !strstr(fn, "Frame") && !strstr(fn, "_C_spec") && strncasecmp(dll, "vcruntime", 9) && strncasecmp(dll, "msvcp", 5) && (w64_mod_at((uint64_t)f) == 0) && *(uint8_t *)f != 0) { if (!strstr(fn, "_iob") && !strstr(fn, "_acmdln") && !strstr(fn, "_environ")) f = checked(strdup(fn), f); }
@@ -323,11 +433,15 @@ int w64_load(const w64_mod *m) {
     for (uint32_t *d = AT(m, dly, uint32_t); dly && d[1]; d += 8) {
         int va = !(d[0] & 1);
         const char *dll = AT(m, va ? DLY_RVA(d[1]) : d[1], char); uint64_t *t = AT(m, va ? DLY_RVA(d[4]) : d[4], uint64_t), *iat = AT(m, va ? DLY_RVA(d[3]) : d[3], uint64_t);
-        const w64_mod *from = 0; for (int i = 0; i < g_nmods; i++) if (!strcasecmp(g_mods[i]->name, dll)) from = g_mods[i];
-        if (!from) from = load_deferred(dll);
+        const w64_mod *from;
+        if (!import_module(dll, &from)) return 1;
         for (; *t; t++, iat++, n++) {
             char ord[16]; const char *fn = ord; if (*t >> 63) snprintf(ord, 16, "#%d", (int)(*t & 0xffff)); else fn = AT(m, (va ? DLY_RVA(*t) : (uint32_t)*t) + 2, char);
             void *f = from ? w64_export(from, fn) : find_native(dll, fn);
+            if (plan && !f && (from || !strncasecmp(dll, "steam", 5))) {
+                fprintf(stderr, "w64: %s needs missing %s!%s\n", m->name, dll, fn);
+                return 1;
+            }
             if (!f) { char *w; asprintf(&w, "%s!%s", dll, fn); f = missing_stub(w); miss++; if (getenv("W64_MISSING")) fprintf(stderr, "w64: missing %s\n", w); }
             *iat = (uint64_t)f;
         }
@@ -348,6 +462,12 @@ int w64_load(const w64_mod *m) {
     int dll = (nt[22 / 4] >> 16) & 0x2000, ok = 1;
     if (dll && m->entry) ok = ((WINAPI64 int (*)(void *, uint32_t, void *))A64_FN((void *)(m->base + m->entry)))((void *)m->base, 1, 0);
     fprintf(stderr, "w64: %s at %#llx, %u imports (%u missing), DllMain %s\n", m->name, m->base, n, miss, ok ? "ok" : "FAILED");
+    if (plan && !ok) {
+        for (int i = 0; i < g_nmods; i++) if (g_mods[i] == m) {
+            memmove(g_mods + i, g_mods + i + 1, (--g_nmods - i) * sizeof *g_mods);
+            break;
+        }
+    }
     return !ok;
 }
 static void w64_thread_notify(uint32_t reason) {
@@ -379,6 +499,7 @@ static void *nat_handle(const char *name) {
             *(uint32_t *)(oh + 112) = 0x240; *(uint32_t *)(oh + 116) = 40;     /* exports: none (a zeroed directory) */
             *(uint32_t *)(oh + 120) = 0x200; *(uint32_t *)(oh + 124) = 20;     /* imports: the all-zero descriptor that ends the list */
             t[nt_].n = name; t[nt_].img = m; nt_++; r = m;
+            if (plan) fprintf(stderr, "w64: provider %s host handle\n", name);
         }
     }
     pthread_mutex_unlock(&mu); return r ? r : (void *)name;
@@ -390,9 +511,27 @@ static void *w64_module_(const char *name);
 __attribute__((weak)) const char *const app_standins[] = {0};   /* the build's list (mods.c) replaces it */
 static const char *standin(const char *b) { for (int i = 0; app_standins[i]; i++) if (!strcasecmp(app_standins[i], b)) return app_standins[i]; return 0; }
 static WINAPI64 uint64_t standin_zero(void) { return 0; }
-void *w64_module(const char *name) { void *h = w64_module_(name); for (int i = 0; h && i < g_nmods; i++) if ((void *)g_mods[i]->base == h) return h; return h ? nat_handle(h) : 0; }
+void *w64_module(const char *name) {
+    void *h = w64_module_(name);
+    if (!h) {
+        if (plan) *(uint32_t *)(w64_teb() + 0x68) = plan_index(name) >= 0 ? 1114 : 126;
+        return NULL;
+    }
+    if (plan && plan_index(name) >= 0) return h;
+    for (int i = 0; i < g_nmods; i++) if ((void *)g_mods[i]->base == h) return h;
+    return nat_handle(h);
+}
 static void *w64_module_(const char *name) {
+    if (plan) {
+        int i = plan_index(name);
+        if (i == -2) return NULL;
+        if (i >= 0) {
+            const w64_mod *m = planned_load(i);
+            return m ? (void *)m->base : NULL;
+        }
+    }
     for (const char *q = name; *q; q++) if (*q == '\\' || *q == '/') name = q + 1; char b[256]; snprintf(b, sizeof b, "%s%s", name, strchr(name, '.') ? "" : ".dll"); if (b[0] && b[strlen(b) - 1] == '.') b[strlen(b) - 1] = 0;
+    if (plan && plan_index(b) != -1) return NULL;
     { const char *q = standin(b); if (q) return (void *)q; }
     /* Unity opens its Mono runtime by path (MonoBleedingEdge\EmbedRuntime\mono-2.0-bdwgc.dll; Mono\mono.dll before
        2017.2) and takes every mono_* function with GetProcAddress. A Unity Mono build links the Mac build of the same
@@ -417,8 +556,20 @@ static void *w64_module_(const char *name) {
     return 0;
 }
 void *w64_proc(void *h, const char *fn) {
+    if (plan && h && (uintptr_t)fn < 65536) {
+        char ordinal[16];
+        snprintf(ordinal, sizeof ordinal, "#%u", (unsigned)(uintptr_t)fn);
+        return w64_proc(h, ordinal);
+    }
     char ob[16]; if (!h) return 0; if ((uint64_t)fn < 0x10000) { for (int i = 0; i < g_nmods; i++) if ((void *)g_mods[i]->base == h) { const w64_mod *m = g_mods[i]; uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t), *d = AT(m, nt[(24 + 112) / 4], uint32_t); uint32_t k = (uint32_t)(uint64_t)fn - d[4]; if (!nt[(24 + 112) / 4] || k >= d[5]) return 0; uint32_t r = AT(m, d[7], uint32_t)[k]; return r ? AT(m, r, void) : 0; } snprintf(ob, 16, "#%d", (int)(uint64_t)fn); fn = ob; }
-    for (int i = 0; i < g_nmods; i++) if ((void *)g_mods[i]->base == h) return w64_export(g_mods[i], fn);
+    for (int i = 0; i < g_nmods; i++) if ((void *)g_mods[i]->base == h) {
+        void *f = w64_export(g_mods[i], fn);
+        if (!f && plan) {
+            *(uint32_t *)(w64_teb() + 0x68) = 127;
+            fprintf(stderr, "w64: missing %s!%s\n", w64_planned_path(g_mods[i]), fn);
+        }
+        return f;
+    }
     /* kernel32.dll itself does not export the WaitOnAddress family (it lives in KernelBase / api-ms-win-core-synch):
        VLC asks kernel32 for it, and when it is found skips setting up its condition-variable calls, then calls one
        through a null pointer. A program's import of it from the api set still binds. */
@@ -438,6 +589,14 @@ int w64_argc; char **w64_argv; const w64_mod *w64_main;
 /* what a library may ask about the program while it loads */
 void w64_prepare(const w64_mod *m, int argc, char **argv) { if (w64_main) return; w64_argc = argc; w64_argv = argv; w64_main = m; static char a0[300]; const char *w64_exedir(void), *w64_mod_realcase(const char *); snprintf(a0, sizeof a0, "%s\\%s", w64_exedir(), w64_mod_realcase(m->name));   /* the name as it is on disk: programs build paths from argv[0] (Unity its <exe>_Data folder) */ if (argc > 0) argv[0] = a0; *(uint64_t *)(w64_peb + 0x10) = m->base; if (getenv("W64_ROOT") && chdir(getenv("W64_ROOT"))) perror("W64_ROOT"); if (getenv("W64_SUB") && *getenv("W64_SUB") && chdir(getenv("W64_SUB"))) perror("W64_SUB"); }
 int w64_run(const w64_mod *m, int argc, char **argv) { w64_prepare(m, argc, argv); if (w64_load(m)) return 1; return ((WINAPI64 int (*)(void))A64_FN((void *)(m->base + m->entry)))(); }
-void *w64_find_native(const char *dll, const char *fn) { return find_native(dll, fn); }   /* 0 when there is none (wglGetProcAddress) */
-void *w64_proc_or_missing(const char *dll, const char *name) { void *f = find_native(dll, name); if (f) return f; char *w; asprintf(&w, "%s!%s", dll, name); return missing_stub(w); }
-void *w64_native_fn(const char *dll, const char *name) { return find_native(dll, name); }
+/* A raw guest address is valid in an import slot. An internal C call needs its ARM thunk. */
+static void *runtime_proc(const char *dll, const char *fn) {
+    int i = plan_index(dll);
+    if (i == -1) return find_native(dll, fn);
+    const w64_mod *m = planned_load(i);
+    void *f = m ? w64_export(m, fn) : NULL;
+    return f && w64_mod_at((uint64_t)f) ? A64_FN(f) : f;
+}
+void *w64_find_native(const char *dll, const char *fn) { return runtime_proc(dll, fn); }   /* 0 when there is none (wglGetProcAddress) */
+void *w64_proc_or_missing(const char *dll, const char *name) { void *f = runtime_proc(dll, name); if (f) return f; char *w; asprintf(&w, "%s!%s", dll, name); return missing_stub(w); }
+void *w64_native_fn(const char *dll, const char *name) { return runtime_proc(dll, name); }

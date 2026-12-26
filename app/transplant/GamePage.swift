@@ -263,7 +263,7 @@ struct Notices: View {
     var port: Port, library: Library
     var body: some View {
         PlaceNotices(port: port)
-        if !port.scan.stop.isEmpty { Notice(symbol: "xmark.octagon.fill", color: .red, title: "This game cannot be built", text: port.scan.stop) }
+        if !port.buildProblem.isEmpty { Notice(symbol: "xmark.octagon.fill", color: .red, title: "This game cannot be built", text: port.buildProblem) }
         if !port.problem.isEmpty { Notice(symbol: "exclamationmark.triangle.fill", color: .orange, title: "Something needs a change", text: port.problem) { Button("OK") { port.problem = "" } } }
         if case .failed(let why) = port.phase, why != port.problem {
             Notice(symbol: "exclamationmark.triangle.fill", color: .red, title: "The build did not finish", text: why) {
@@ -326,6 +326,7 @@ struct Done: View {
     private var details: [String] {
         var out = [String]()
         if let n = f.packageBytes, f.target == "library" { out.append("\(n.formatted(.byteCount(style: .file))). Transplant on your iPhone or iPad signs it when it arrives") }
+        if let variant = f.variant { out.append("File set “\(variant)”") }
         if !f.steam.isEmpty { out.append("Steam: \(f.steam)") }
         if f.zipBytes > 0 { out.append("Game zip: \(f.zipBytes.formatted(.byteCount(style: .file))), from \(port.scan.bytes.formatted(.byteCount(style: .file))) of files") }
         if f.gameFiles == "none" { out.append(f.target == "library" ? "It still needs a zip of the game’s files" : "When it opens, give it a zip you made before or the game's folder") }

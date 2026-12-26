@@ -44,6 +44,20 @@ if ARCH == 'universal':
     print('universal:', subprocess.run(['lipo', '-archs', exe_in_app], capture_output=True, text=True).stdout.strip())
     sys.exit(0)
 if ARCH == 'arm64' and os.environ.get('DAISY_HOST', 'local') != 'local': raise SystemExit('daisy64: --arch arm64 builds on this Mac only (DAISY_HOST=local)')
+plan = None
+if opt('--providers64'):
+    import json
+    sys.path.insert(0, H + '/tools')
+    import build_ios, variants64
+    if ARCH != 'arm64' or cache or any(flag in sys.argv for flag in ('--skip', '--plugin', '--unity-aot')):
+        sys.exit('File sets need a native ARM64 desktop build without module overrides')
+    plan = json.loads(open(opt('--providers64')).read())
+    root = opt('--top') or folder
+    if (plan != variants64.resolve_folder(root, plan['name'], plan)
+            or plan['exe'] != os.path.relpath(os.path.join(folder, exe), root)):
+        sys.exit('The 64-bit file set changed. Check the files again')
+    if plan['steam'] in ('account', 'none') or plan['protected']:
+        sys.exit('Use Mac Catalyst for the Steam account or stand-in')
 skip = set(filter(None, opt('--skip').lower().split(','))); B = f'{H}/build/app_{name}'; shutil.rmtree(B, ignore_errors=True); os.makedirs(B + '/src')
 # --unity-aot <dir>: a Unity Mono game on the ahead-of-time route (docs/UNITY.md); <dir> is tools/unity_aot.sh's
 # output (runtime/ = the Mac build of Unity's Mono fork, JIT compiled out; managed/ = an image per assembly). The
@@ -70,7 +84,7 @@ files = {f.lower(): os.path.join(SYS, f) for f in os.listdir(SYS)}; files.update
 # out (its DLL is not built; tools/luajit_bridge.c answers it), CEF named with its version, any other generator named
 # here and stopped by name if it asks for executable memory while running (w64/codegen.c)
 sys.path.insert(0, H + '/tools'); import codegen as _codegen, sign_masks, buildcache
-_cg = _codegen.decide(folder) if os.environ.get('DAISY_LUAJIT', 'swap') != 'off' else dict(luajit=None, cef=None, generic=[])
+_cg = _codegen.decide(folder) if not plan and os.environ.get('DAISY_LUAJIT', 'swap') != 'off' else dict(luajit=None, cef=None, generic=[])
 _lj = _cg.get('luajit') if (_cg.get('luajit') or {}).get('route') == 'swap' and os.environ.get('DAISY_LUAJIT', 'swap') == 'swap' else None
 if _cg.get('luajit'): print(f'LuaJIT {_cg["luajit"].get("version") or "?"} ({_cg["luajit"]["dll"]}): {_cg["luajit"]["route"]} - {_cg["luajit"]["why"]}', flush=True)
 for _g in _cg.get('generic', []): print(f'run-time code: {_g["module"]}: {_g["generator"]} - {_g["why"]}', flush=True)
@@ -134,7 +148,7 @@ for d, _, fs in os.walk((opt('--top') or folder) if '--plugins' in sys.argv else
     for f in fs:
         if not _re.match(r'^[A-Za-z0-9._+ -]+$', f) or AC.search(f) or AC.search(d): continue
         if f.lower().endswith('.pyd') or (d.rstrip('/') != folder.rstrip('/') and f.lower().endswith('.dll') and '--plugins' in sys.argv): files.setdefault(f.lower(), os.path.join(d, f)); plug.append(f.lower())
-for f in sorted(plug):
+for f in ([] if plan else sorted(plug)):
     try:
         if pe64.PE64(files[f]).is64 and f not in skip: visit(f)
     except Exception as e: print('not built', f, e)
@@ -144,7 +158,12 @@ if _lj:   # the game's Lua C modules (DLLs that link its LuaJIT): built too, req
             try:
                 if pe64.PE64(files[f]).is64 and any(d == _lj['dll'].lower() for d, _ in pe64.PE64(files[f]).imports()): visit(f)
             except Exception as e: print('not built', f, e)
-order = [f for f in order if f != exe.lower()]; seen.discard(exe.lower()); visit(exe.lower()); order.remove(exe.lower()); order.append(exe.lower()); regs = []
+if plan:
+    order = [m['path'] for m in plan['modules']]
+    files = {path: os.path.join(root, path) for path in order}
+else:
+    order = [f for f in order if f != exe.lower()]; seen.discard(exe.lower()); visit(exe.lower()); order.remove(exe.lower()); order.append(exe.lower())
+regs = []
 # where the libraries go, one after another. On Apple silicon the system's shared library cache sits around
 # 0x180000000-0xac0000000 and the range 64 GB-448 GB is reserved by the system (an mmap hint there is moved), so an
 # arm64 build puts them at 1 TB, which is free; x86-64 keeps 8 GB.
@@ -157,6 +176,11 @@ _tot = sum(os.path.getsize(files[f]) for f in order); _done = 0
 def a64_module(path, pfx, b):
     """lift one module to C for arm64, and write its relocated image and its w64_mod (the runtime maps the image at
     its base at start-up; the x86-64 build links it there instead)"""
+    if plan:
+        _, msg, _, _ = build_ios._lift64((path, pfx, b, B + '/src', 'desktop'))
+        print(msg, flush=True)
+        open(f'{B}/src/{pfx}.flags', 'w').close()
+        return
     sys.path.insert(0, H); from pe2mac import lift_a64
     pe, rw, lf, _ = lift_a64.lift(path, pfx + 'a', f'{B}/src/{pfx}_a64', b)
     bad = sum(len(v) for v in lf.unimpl.values())
@@ -178,7 +202,8 @@ def _need(f):
     _req.add(f)
     for d, _ in pe64.PE64(files[f]).imports():
         if d in files and d not in skip and not d.startswith(NATIVE): _need(d)
-_need(exe.lower())
+if plan: _req.update(order)
+else: _need(exe.lower())
 late = []
 for i, f in enumerate(order):
   try:
@@ -187,7 +212,7 @@ for i, f in enumerate(order):
     # in every process: below 4 GB, the shared library cache (0x180000000-0xac0000000: 0x180000000 is the default
     # base of every 64-bit Windows DLL, so a plug-in DLL as the program could not be mapped) and 64 GB-448 GB
     def _reserved(b0, sz): return b0 < 0x100000000 or (b0 + sz > 0x180000000 and b0 < 0xac0000000) or (b0 + sz > 0x1000000000 and b0 < 0x7000000000)
-    if f != exe.lower() or (ARCH == 'arm64' and (_reserved(p.base, p.size) or '--relocate-exe' in sys.argv)): b = base; base += (p.size + 0x2ffffff) & ~0xffffff
+    if f != order[-1] or (ARCH == 'arm64' and (_reserved(p.base, p.size) or '--relocate-exe' in sys.argv)): b = base; base += (p.size + 0x2ffffff) & ~0xffffff
     if ARCH == 'arm64': a64_module(files[f], pfx, b); regs.append(pfx); _done += os.path.getsize(files[f]); progress('rewrite', _done, _tot); continue
     lt = len(order) > 200 and f not in _req   # 255 sections at most: past 200 libraries the optional ones become data
     pe64.build(files[f], pfx, f'{B}/src/{pfx}', b, tables_ok=True, one_segment=len(order) > 48, late=lt); regs.append(pfx)
@@ -204,6 +229,10 @@ open(B + '/src/mods.c', 'w').write('#include "w64/w64.h"\n' + 'const char *const
     + ('' if ARCH != 'arm64' else 'typedef struct { const w64_mod *m; const void *code; const uint8_t *img; } a64_reg;\n'
        + ''.join(f'extern const char {r}a_mod[]; extern const uint8_t {r}_img[];\n' for r in regs)
        + 'const a64_reg app_a64[] = {' + ''.join(f'{{&{r}_mod, {r}a_mod, {r}_img}}, ' for r in regs) + '{0}};\n'))
+if plan:
+    with open(B + '/src/mods.c', 'a') as out:
+        out.write(build_ios.provider_source(plan))
+        out.write('__attribute__((constructor)) static void select_providers(void) { w64_use_providers(&daisy_providers64); }\n')
 _t = opt('--top') or folder; _s = os.path.relpath(folder, _t); _s = '' if _s == '.' else _s
 if '--plugin' in sys.argv:   # a VST 2 plug-in DLL: the helper its shim starts (tests/w64/plug_main.c)
     open(B + '/src/exe_main.c', 'w').write(open(H + '/tests/w64/plug_main.c').read())
@@ -258,16 +287,18 @@ if ARCH == 'arm64':
 else:
     os.remove(B + '/src/w64/a64glue.c')
 skip |= {'steamclient64.dll', 'steamclient.dll'}   # Steam's client is the bridge (w64/steam64.m), never the game's copy
-_steam = 'steam_api64.dll' in {f.lower() for f in os.listdir(folder)}
+_steam = plan['steam'] == 'bridge' if plan else 'steam_api64.dll' in {f.lower() for f in os.listdir(folder)}
 if _steam:   # the bridge's tables are made on this Mac from Valve's own download (tools/steam_sdk.py), never shipped
     _r = subprocess.run([sys.executable, '-I', '-B', '-B', H + '/tools/steam_sdk.py', H], capture_output=True, text=True)
     print('steam bridge:', (_r.stdout.strip() or _r.stderr.strip() or 'FAILED: no answer').splitlines()[-1]); _steam = _r.returncode == 0
     if _steam:
         for _o in ('steam_gen.h', 'steam_structs.h'): shutil.copy(H + '/w64/' + _o, B + '/src/w64/' + _o)
+if plan and plan['steam'] == 'bridge' and not _steam: sys.exit('Cannot build the selected Steam client bridge')
 if not _steam: os.remove(B + '/src/w64/steam64.m')   # the bridge only for a Steam game whose tables could be made
 shutil.copytree(H + '/m32/shim', B + '/src/m32/shim')   # the plug-in protocol the window layer's plug-in editor uses (w64/plugwin.h)
 if opt('--post'): shutil.copy(H + '/tests/d3d11/post.m', B + '/src/post.m')
 sh = opt('--shaders'); res = B + '/Resources'; os.makedirs(res)
+if plan: shutil.copyfile(opt('--providers64'), res + '/' + variants64.MANIFEST)
 if sh and any(f.endswith('.dxbc') for f in os.listdir(sh)): subprocess.run([sys.executable, '-I', '-B', H + '/tools/build_dx11lib.py', sh, res], check=True)
 d9 = sh and os.path.join(sh, 'd3d9')   # Direct3D 9 shaders the program asked for (recipes) -> their own library
 if d9 and os.path.isdir(d9) and any(f.endswith('.recipe') for f in os.listdir(d9)): subprocess.run([sys.executable, '-I', '-B', H + '/tools/build_shaderlib.py', d9, res + '/shaders9.metallib'], check=True)
@@ -373,6 +404,8 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
         o = 'obj/' + f.replace('/', '_') + '.o'
         orig = f.replace('.a64.c', '.c').replace('.a64.m', '.m')   # generated thunks include the original; hash it too
         k = buildcache.key('macarm64-obj 2', _ccid, cc, ('file', f), ('file', orig), ('dir', 'src', ('.h', '.inc')), ('file', H + '/tools/sign_masks.py'))
+        if plan and f.endswith('.s') and os.path.isfile(f[:-2] + '.img'):
+            k = buildcache.key(k, ('file', f[:-2] + '.img'))
         if '_a64/' in f:   # the translated program, most of the work: it uses three headers, and stays when another one changes
             return buildcache.compile_guest(cc[:-1] + ['-O2', '-fno-strict-aliasing', '-I', 'src/w64'], f, o, wider=k)
         if buildcache.get('macarm64-obj', k, {'o': o}):

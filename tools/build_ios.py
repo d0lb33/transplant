@@ -42,6 +42,7 @@ import build as daisy_build  # noqa: E402
 import game_data  # noqa: E402
 import buildcache  # noqa: E402
 import steamstub  # noqa: E402
+import variants64  # noqa: E402
 
 
 def c_str(s):
@@ -907,10 +908,30 @@ def smaller_regions(path, src_dir):
 def _lift64(job):
     """Lift one 64-bit module; write its image and the assembly that embeds it. Runs in a worker process."""
     from pe2mac import lift_a64
-    path, pfx, b, src_dir = job
+    path, pfx, b, src_dir, *custom = job
     a64_dir = os.path.join(src_dir, f"{pfx}_a64")
     os.makedirs(a64_dir, exist_ok=True)
-    path, note = smaller_regions(path, src_dir)
+    path, note = (path, "") if custom and custom[0] == "desktop" else smaller_regions(path, src_dir)
+    cache = None
+    if custom:
+        # No previous shard may survive a DLL that now has fewer translated blocks.
+        for old in Path(a64_dir).glob("*.c"):
+            old.unlink()
+        if buildcache.root():
+            import capstone
+            cache = buildcache.key("variant lift 1", capstone.__version__, pfx, b, os.path.basename(path),
+                                   ("file", path), ("dir", os.path.join(HERE, "pe2mac"), (".py",)),
+                                   ("file", __file__), ("dir", os.path.join(HERE, "runtime/arm64"), (".h",)),
+                                   sorted((k, v) for k, v in os.environ.items() if k.startswith("DAISY_A64_")))
+            index = os.path.join(a64_dir, "parts.json")
+            if buildcache.get("lift64", cache, {"parts.json": index}):
+                names = json.loads(Path(index).read_text())
+                if all(re.fullmatch(r"m[0-9]+a[\w]*\.[ch]", n) for n in names):
+                    parts = {n: os.path.join(a64_dir, n) for n in names}
+                    asm = os.path.join(src_dir, pfx + ".s")
+                    if buildcache.get("lift64", cache, {**parts, "asm": asm, "image": os.path.join(src_dir, pfx + ".img")}):
+                        cs = sorted(f for f in parts.values() if f.endswith(".c"))
+                        return pfx, note + os.path.basename(path) + ": reused translation", cs, asm
     pe_obj, _, lf, _ = lift_a64.lift(path, pfx + "a", a64_dir, b)
     bad = sum(len(v) for v in lf.unimpl.values())
     msg = note + (f"{os.path.basename(path)}: base {pe_obj.base:#x}, lifted {lf.stats['instructions']} insns "
@@ -928,7 +949,21 @@ def _lift64(job):
         )
         sf.write(".byte " + ", ".join(str(c) for c in nm) + "\n")
     cs = sorted(os.path.join(a64_dir, x) for x in os.listdir(a64_dir) if x.endswith(".c"))
+    if cache:
+        parts = {p.name: str(p) for p in Path(a64_dir).iterdir() if p.suffix in (".c", ".h")}
+        Path(index).write_text(json.dumps(sorted(parts)))
+        buildcache.put("lift64", cache, {**parts, "parts.json": index, "asm": asm_path, "image": os.path.join(src_dir, pfx + ".img")})
     return pfx, msg, cs, asm_path
+
+
+def provider_source(plan):
+    lines = ['#include "w64/providers.h"']
+    for label, names in (("paths", [m["path"] for m in plan["modules"]]), ("absent", plan["absent"])):
+        lines.append(f"static const char *const {label}[] = {{" + "".join(c_str(n) + ", " for n in names) + "0};")
+    proxy = [str(int(Path(m["path"]).name.lower() in variants64.ROUTABLE)) for m in plan["modules"]]
+    lines.append("static const unsigned char proxy[] = {" + ", ".join(proxy) + "};")
+    lines.append("const w64_providers daisy_providers64 = {paths, absent, proxy};")
+    return "\n".join(lines) + "\n"
 
 
 def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_path):
@@ -944,22 +979,34 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
     NATIVE = NATIVE64
     CEF = ("libcef.dll", "chrome_elf.dll")
 
-    files = {}
-    for f in sorted(os.listdir(exe_dir)):
-        fp = os.path.join(exe_dir, f)
-        if os.path.isfile(fp) and f.lower().endswith((".exe", ".dll")):
-            files[f.lower()] = fp
-    files[exe_base] = source_exe_path
+    plan = None
+    if args.providers64:
+        plan = json.loads(args.providers64.read_text())
+        if plan["steam"] == "bridge":
+            raise SystemExit("The Mac Steam bridge is available only with --for desktop")
+        checked = variants64.resolve_folder(gamedir, plan["name"], plan)
+        if (checked != plan or plan["exe"] != os.path.relpath(exe_path, gamedir)
+                or (plan["steam"] == "account") != (args.steam == "account")):
+            raise SystemExit("64-bit file set changed after preview. Check the files and build again")
+        files = {m["path"]: os.path.join(gamedir, m["path"]) for m in plan["modules"]}
+        exe_base = plan["exe"]
+    else:
+        files = {}
+        for f in sorted(os.listdir(exe_dir)):
+            fp = os.path.join(exe_dir, f)
+            if os.path.isfile(fp) and f.lower().endswith((".exe", ".dll")):
+                files[f.lower()] = fp
+        files[exe_base] = source_exe_path
 
-    explicit = []
-    if not (args.auto or list(args.dlls) == ["--auto"]):
-        for d in args.dlls:
-            dp = find_exe(exe_dir, d) if os.path.exists(os.path.join(exe_dir, d)) else find_exe(gamedir, d)
-            dn = os.path.basename(dp).lower()
-            if dn in STEAM64:
-                raise SystemExit(f"{d} is not translated: w64/steam_none.c answers for Steam on iOS. Leave it out of the list")
-            files[dn] = dp
-            explicit.append(dn)
+        explicit = []
+        if not (args.auto or list(args.dlls) == ["--auto"]):
+            for d in args.dlls:
+                dp = find_exe(exe_dir, d) if os.path.exists(os.path.join(exe_dir, d)) else find_exe(gamedir, d)
+                dn = os.path.basename(dp).lower()
+                if dn in STEAM64:
+                    raise SystemExit(f"{d} is not translated: w64/steam_none.c answers for Steam on iOS. Leave it out of the list")
+                files[dn] = dp
+                explicit.append(dn)
     original_files = dict(files)
     skip = set(STEAM64)
     skip |= {f for f in files if AC.search(f)}
@@ -1014,6 +1061,9 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
                 files[name] = unpacked[str(Path(path).resolve())]
         else:
             confirm_owner(steam_appid, helper_dir)
+    elif plan and plan["steam"] != "none":
+        steam_files = [p for p in files if Path(p).name.lower() in STEAM64]
+        print("Steam: no host implementation. Guest files: " + (", ".join(steam_files) or "none"), flush=True)
     else:
         print("Steam: Transplant's stand-in, with no Steam account", flush=True)
 
@@ -1045,7 +1095,9 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
                 visit(d)
         order.append(f)
 
-    if args.auto or list(args.dlls) == ["--auto"]:
+    if plan:
+        order = list(files)
+    elif args.auto or list(args.dlls) == ["--auto"]:
         visit(exe_base)
     else:
         for dn in explicit:
@@ -1056,11 +1108,20 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
 
     order = [f for f in order if f != exe_base] + [exe_base]
     print("64-bit modules:", " ".join(order))
-    left = unbuilt64(gamedir, set(order))
+    left = unbuilt64(gamedir, {os.path.basename(f).lower() for f in order})
     if left:
         warn(f"not translated, so the program cannot load them: {', '.join(left)}")
 
     src_dir = os.path.join(outdir, "src64")
+    if plan:
+        for m in plan["modules"]:
+            print(f"Guest ({m['reason']}): {m['path']}", flush=True)
+        print("Host:", ", ".join(plan["host"]), flush=True)
+        print("Absent:", ", ".join(plan["absent"]), flush=True)
+        # Custom builds have their own project. Clear stale module/part counts when the set shrinks.
+        for pattern in ("src64/m[0-9]*.s", "obj64_*/lift_[0-9]*.o", "guest64.json"):
+            for old in Path(outdir).glob(pattern):
+                old.unlink()
     thk_dir = os.path.join(outdir, "w64_thk")
     os.makedirs(src_dir, exist_ok=True)
     os.makedirs(thk_dir, exist_ok=True)
@@ -1081,7 +1142,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
     for n, place in enumerate(dict.fromkeys(places.values())):
         d = src_dir if not n else os.path.join(src_dir, f"at{n}")
         os.makedirs(d, exist_ok=True)
-        jobs = [(files[f], pfx, b, d) for f, pfx, b in zip(order, regs, place)]
+        jobs = [(files[f], pfx, b, d) + ((True,) if plan else ()) for f, pfx, b in zip(order, regs, place)]
         lifted_cs, asm_files = [], []
         with ProcessPoolExecutor(max_workers=build_jobs(len(jobs))) as ex:
             for pfx, msg, cs, asm_path in ex.map(_lift64, jobs):
@@ -1110,6 +1171,8 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         f.write(f'const char *daisy64_ios_args = {c_str(args.args)};\n')
         f.write(f"int w64_offline = {1 if args.offline else 0};\n")
         f.write(f"const unsigned pe2_ios_steam_appid = {steam_appid};\n")
+        if plan:
+            f.write(provider_source(plan))
 
     # Generate iOS Arm64 thunks for all w64 runtime files (except a64glue.c, seh.s, steam64.m).
     _, ios_sdk_path = xcode_env("iphoneos")
@@ -1187,6 +1250,12 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
     resources = game_resources(args, gamedir, outdir, app_name, code_paths)
     resources += extra_resources(None, args.asset_catalog) + launcher_art(args.launcher_art, outdir)
     resources += d3d11
+    manifest = Path(outdir) / variants64.MANIFEST
+    if plan:
+        manifest.write_text(json.dumps(plan, indent=2))
+        resources.append((str(manifest), False))
+    else:
+        manifest.unlink(missing_ok=True)
     if steam_appid:
         resources.append((os.path.join(helper_dir, "SteamProfile.plist"), False))
 
@@ -1207,7 +1276,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         outdir, app_name, bundle_id, args.min_ios, args.device_family, args.team_id,
         sources, resources, single_lib, rt_dir, ios_dir,
         extra_header_paths=[HERE, w64_dir],
-        preproc_defs=["DAISY_EXTERNAL_W64_IMAGES=1"],
+        preproc_defs=["DAISY_EXTERNAL_W64_IMAGES=1"] + (["DAISY_PROVIDERS64=1"] if plan else []),
         other_ldflags=([] if len(sdk_guest_libs) > 1 else [f"-Wl,-force_load,$(SRCROOT)/{os.path.relpath(single_lib, outdir)}"]),
         supported_platforms=supported,
         sdk_guest_libs=(sdk_guest_libs if len(sdk_guest_libs) > 1 else None),
@@ -1482,6 +1551,7 @@ def main():
     p.add_argument("--tap-pointer", type=float, default=0, metavar="N",
                    help="PE32: a tap moves a pointer that the game draws itself. N is how much mouse movement takes it one pixel further")
     p.add_argument("--d3d8to9", metavar="DLL", help="Stage a supplied D3D8-to-9 bridge in the game copy (PE32 --auto)")
+    p.add_argument("--providers64", type=Path, help="Resolved 64-bit file set from port_setup.py")
     p.add_argument("--auto", action="store_true", help="Automatically discover dependent DLLs")
     p.add_argument("--launcher", metavar="EXE",
                    help="PE32: a program of the game folder that runs first and starts the main one (docs/IOS.md, Launchers)")
@@ -1579,6 +1649,8 @@ def main():
     modes = ["iphoneos", "iphonesimulator"] if args.sdk == "both" else [args.sdk]
 
     exe_path = find_exe(gamedir, args.exe)
+    if args.providers64 and (not is_pe64(exe_path) or args.d3d8to9 or args.dlls or args.auto):
+        p.error("--providers64 needs only the selected PE32+ program and its managed file set")
     if args.d3d8to9:
         if not args.auto or is_pe64(exe_path):
             p.error("--d3d8to9 requires a PE32 executable and --auto")

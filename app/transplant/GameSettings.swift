@@ -46,7 +46,8 @@ struct EverydaySettings: View {
                 }
             }
             SavesSection(port: port)
-            SteamSection(port: port)
+            if port.scan.bits == 64 { FileSetSection(port: port) }
+            if port.activeSet.isEmpty { SteamSection(port: port) }
             if port.scan.bits == 32 {
                 Section("Controls") {
                     Picker("Touch controls act as", selection: $port.settings.touch) {
@@ -87,7 +88,7 @@ struct AdvancedSettings: View {
                         ForEach(port.starters, id: \.exe) { Text($0.exe).tag($0.exe) }
                     }
                 }
-                Picker(port.settings.launcher == nil ? "Program" : "Then runs",
+                Picker(!port.activeSet.isEmpty ? "Original program" : port.settings.launcher == nil ? "Program" : "Then runs",
                        selection: Binding { port.settings.exe } set: { exe in Task { await port.look(program: exe) } }) {
                     ForEach(port.scan.programs.filter { $0.exe != port.settings.launcher }, id: \.exe) { Text($0.exe).tag($0.exe) }
                 }

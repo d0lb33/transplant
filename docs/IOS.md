@@ -118,6 +118,16 @@ python3 tools/build_ios.py tests/ipados64/demo/data build/Counter64 counter64.ex
 
 For standalone VA-ceiling and signal PC-redirect testing without your own 64-bit executable, see [tests/ipados64/README.md](../tests/ipados64/README.md) (`DaisyProbe64.xcodeproj`). *(Note: generated 64-bit apps define `DAISY_EXTERNAL_W64_IMAGES=1` so any fixed-VA mapping failure is shown directly on screen in `ios/AppHost64.m` rather than exiting silently before UIKit launches; use `--base64 0x...` in `build_ios.py` to put the modules elsewhere)*
 
+### Named 64-bit file sets
+
+The [file set editor](WINDOWS-GAME-PORTING.md#choose-a-file-set-for-a-64-bit-game) is opt-in. For a custom set, `tools/variants64.py` resolves the program, its imports and delay imports, PE forwarders and selected plug-ins. The builders verify the materialized files before translation. The private build record and packaged `Providers64.json` describe the selection. The loader uses a table compiled into the game. Files in the game's data, including Windows images retained for reading or integrity checks, cannot add executable code at launch.
+
+A path-qualified load must match the selected path in the game. A bare name prefers the selected file beside the executable, then a unique selected match. An ambiguous name fails. A selected DLL supplies its own exports. A PE forwarder can name another module or explicitly forward to the host implementation of the same eligible Windows DLL. A missing guest export or a failed attach never triggers a host fallback. The current Windows proxy list is `version.dll`, `winmm.dll`, `xinput1_3.dll`, `xinput1_4.dll` and `xinput9_1_0.dll`. Translated images stay loaded until the game exits.
+
+Use a library app built with file set support for custom packages. The extended game entry carries the provider table. An older host rejects it. The new host also accepts the original entry and existing packages. The process restart between 64-bit games clears module state. To exercise two different selections on a fresh booted simulator, run `bash tests/ios/variants64.sh <UDID>` with clang, llvm-dlltool and lld-link available.
+
+Rebuild a managed project with `tools/rebuild_ios.py <project folder> build` while its file set is selected. The port recreates its inputs and rechecks the plan. Change DLLs through the editor. Cached ARM64 translations depend on image contents, module name, assigned address, prefix, translator and CPU headers. Data-only changes and a new location can reuse them. A change that moves later modules can require more than one new translation.
+
 ### Where 64-bit modules go
 
 On the iPhone this was measured on (iOS 27.3, the app loaded by another app), addresses end at `0x7180000000`, about 5 GB below that is free, and almost everything lower is taken. A device build puts the modules just under the top; a simulator build, which is a Mac process, puts them at 1 TB. If a device has no room there, the app says which ranges it does have free, on screen and in the log: build again with `--base64` in one of them. The program itself moves too when it has a relocation table, because its usual `0x140000000` is where a large app's own image lies. The addresses are part of the translated code, so `--sdk both` translates twice. The app takes these ranges before it does anything else.
@@ -175,14 +185,16 @@ The third step is for geometry and tessellation stages, which are merged into on
 
 ### Steam in 64-bit programs
 
-There is no Steam client on iOS, so `w64/steam_none.c` answers for `steam_api64.dll`. The game's own copy is not translated.
+There is no Steam client on iOS. In the original automatic mode, `w64/steam_none.c` answers for `steam_api64.dll` by default and the game's own copy is left out of translation.
 
 - `--steam account --steam-appid <ID>`: Steam on the Mac, open and signed in, confirms during the build that the account owns the game. The app then keeps that profile in the Keychain (`ios/SteamProfile.m`), and `w64/steam_account.c` answers as Steam does offline. The player is known and owns this game. There are no friends, achievements, cloud saves, DLC or online servers, and no ticket is made up.
 - Without it, starting Steam fails, nobody is signed in and nothing is owned. A game that continues without Steam runs; one that requires it stops.
 
 A 64-bit program protected with SteamStub v3 needs `--steam account`. Transplant verifies ownership first, then unpacks working copies of the executable and any protected DLLs under the build output for translation; the game folder is not changed. Supported versions are x64 3.0.0, 3.1.0 and 3.1.2.
 
-`--prepare-wifi` and `--steam game` are for 32-bit programs. `tests/ios/steam64.sh <booted simulator UDID> <App ID you own>` checks both cases with a small program.
+`--prepare-wifi` and the direct `--steam game` switch are for 32-bit programs. `tests/ios/steam64.sh <booted simulator UDID> <App ID you own>` checks the automatic 64-bit modes with a small program.
+
+For a named 64-bit set, `{"op":"steam","value":"game"}` selects the game's own Steam files. Only selected guest libraries answer those names. They receive no host account, callbacks or tickets. A DLL requiring a Windows Steam client may fail. Other preset values are `off` (no provider), `none` (stand-in), `account` (verified offline profile) and `bridge` (guest API with the Mac client bridge). Only the native ARM64 desktop builder, `port_setup.py build <port> --for desktop`, supports the bridge. Use Catalyst, iPhone/iPad or a library package for the stand-in or account. SteamStub preparation still requires verified ownership.
 
 ## Scope & License
 
