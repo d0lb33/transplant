@@ -3,7 +3,7 @@
 # this Mac over 127.0.0.1. Finding each other with Bonjour and peer-to-peer Wi-Fi need the apps and a device.
 set -eu
 cd "$(dirname "$0")"; top="$(cd ../.. && pwd)"
-d=$(mktemp -d); pid=; trap 'defaults delete transplant-test-mac 2>/dev/null; defaults delete transplant-test-device 2>/dev/null; if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi; rm -r "$d"' EXIT
+d=$(mktemp -d); pid=; trap 'defaults delete transplant-test-mac 2>/dev/null || true; defaults delete transplant-test-device 2>/dev/null || true; if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi; rm -r "$d"' EXIT
 clang -fobjc-arc -fmodules -Wall -Wextra -Werror -DDAISY_NEARBY_TEST nearby.m "$top/ios/Nearby.m" -framework Foundation -framework Network -framework Security -o "$d/transplant-test-device" &
 swiftc -O -swift-version 5 -target arm64-apple-macos14.0 -parse-as-library "$top/app/transplant/Nearby.swift" nearby_mac.swift -o "$d/transplant-test-mac" & wait %1; wait %2
 ln -s transplant-test-mac "$d/mac"
@@ -47,7 +47,7 @@ bad '{"op":"put","kind":"game","name":"x.transplant","size":5,"sha256":"../../..
 bad '{"op":"put","kind":"game","name":"x.transplant","size":-5,"sha256":"'$sum'","game":"g"}'
 if "$d/mac" raw "$to" '{"op":"put","kind":"game","name":"x.transplant","size":9000000000000000,"sha256":"'$sum'","game":"g"}' > "$d/out"; then fail "took more than fits"; fi; grep -q "not enough room" "$d/out" || fail "$(cat "$d/out")"
 dd if=/dev/urandom of="$d/in/$(shasum -a 256 "$d/Game.transplant" | cut -d' ' -f1).part" bs=1m count=1 2>/dev/null       # a part that is not this file's
-if "$d/mac" send "$to" game "$d/Game.transplant" test.game > "$d/out"; then fail "took a damaged file"; fi; grep -q damaged "$d/out" || fail "$(cat "$d/out")"
+if OLD_MAC=1 "$d/mac" send "$to" game "$d/Game.transplant" test.game > "$d/out"; then fail "took a damaged file"; fi; grep -q damaged "$d/out" || fail "$(cat "$d/out")"
 "$d/mac" send "$to" game "$d/Game.transplant" test.game > "$d/out" || fail "$(cat "$d/out")"
 ! ls "$d/in" | grep part || fail "parts are left"
 kill -0 "$pid" || fail "the device's side ended"
@@ -59,6 +59,22 @@ cmp "$d/Transplant-7.ipa" "$d/in/got-Transplant-7.ipa"; grep -q "took app Transp
 # a person who stops it on the device: the Mac does not come back by itself, and the next one goes through
 dd if=/dev/urandom of="$d/Big.zip" bs=1m count=900 2>/dev/null; touch "$d/in/stop"; all "$d/Big.zip" Big; grep -q "stopped on the device" "$d/out" || fail "it was not stopped: $(cat "$d/out")"
 all "$d/Big.zip" Big; grep -q "^ended done" "$d/out" || fail "$(cat "$d/out")"; cmp "$d/Big.zip" "$d/in/got-Big.zip"; rm "$d/Big.zip" "$d/in/got-Big.zip"
+
+# covers: the later one is on both sides, whoever chose it, also when it was taken away, and while a file comes in
+c="$d/covers"; mkdir "$c"; has() { for _ in $(seq 40); do if [ "$(cat "$1.at" 2>/dev/null)" = "$2" ] && { [ -z "$3" ] && [ ! -e "$1.cover" ] || cmp -s "$1.cover" "$3"; }; then return; fi; sleep .1; done; fail "$4"; }
+pic() { dd if=/dev/urandom of="$d/pic$1" bs=1000 count="$2" 2>/dev/null; }; pic 1 3000; pic 2 400; pic 3 500; pic 4 600
+put() { [ -z "$4" ] && rm -f "$1/$2.cover" || cp "$4" "$1/$2.cover"; echo "$3" > "$1/$2.at"; }     # folder, game, time, picture
+put "$c" one 1000 "$d/pic1"; put "$d/in" two 1000 "$d/pic2"; put "$c" two 0 ""; put "$c" both 1000 "$d/pic1"; put "$d/in" both 2000 "$d/pic3"; put "$c" elsewhere 9 "$d/pic1"
+"$d/transplant-test-mac" covers "$to" "$c" 14 -NearbyID test-mac & w=$!
+has "$c/two" 1000 "$d/pic2" "the device's cover did not come"; has "$c/both" 2000 "$d/pic3" "the older one won"
+put "$d/in" one 0 ""; touch "$d/in/covers"; has "$d/in/one" 1000 "$d/pic1" "no cover for a game that was just added"
+put "$d/in" one 3000 "$d/pic4"; touch "$d/in/covers"; has "$c/one" 3000 "$d/pic4" "a change on the device did not come"
+put "$c" one 4000 "$d/pic2"; has "$d/in/one" 4000 "$d/pic2" "a change on the Mac did not come"
+"$d/mac" send "$to" game "$d/Game.transplant" test.game > "$d/out" || fail "a file and covers together: $(cat "$d/out")"
+put "$d/in" one -5000 ""; touch "$d/in/covers"; has "$c/one" -5000 "" "it was not taken away on the Mac"
+put "$c" two -6000 ""; has "$d/in/two" -6000 "" "it was not taken away on the device"
+[ ! -e "$d/in/elsewhere.at" ] || fail "a cover for a game that is not there"; wait "$w"
+rm "$d/in"/*.at "$d/in"/*.cover
 
 # the log: only with leave, also while a game runs, and the end of a run that crashed
 watch() { "$d/transplant-test-mac" watch "$@" -NearbyID test-mac > "$d/watched"; }

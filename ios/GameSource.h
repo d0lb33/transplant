@@ -10,4 +10,5 @@
 - (NSURL *)open;
 - (BOOL)remember:(NSURL *)zip error:(NSError **)error;    /* zip is one the player just chose, with access already begun */
 - (void)forget;
+- (unsigned long long)size;                               /* what the zip takes on its disk, or 0 while it is away */
 @end

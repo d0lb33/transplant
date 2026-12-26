@@ -16,8 +16,25 @@
  * person's leave (logs) it sends its log as it grows, also while a game runs: {"run", "at", "bytes"}. The Mac says what it
  * has, so nothing is lost with a connection, and what a run wrote before it crashed comes when Transplant opens again.
  *
+ * A device whose hello says {"pieces":1} takes the SHA-256 of every piece of a file with its put ("piece": bytes, "pieces": the
+ * sums one after another, in base64). It checks each piece as it comes and writes down on the disk how many are good, so a crash,
+ * a lost connection or a pause costs one piece at most, also in a file of 40 GB, and nothing is read again at the end.
+ * {"paused":true} in place of its hello: the person paused it there. The hello comes when they go on. An error with
+ * {"later":true} is no reason to give up: a game is being played, or another file is being taken in. {"op":"pause"} and
+ * {"op":"stop"} from the Mac, in a connection of their own, say why nothing comes.
+ *
+ * A hello with {"for":"about"} asks what this device has: its free space and size, and with stock what each game takes. It
+ * is answered and over. A put says how much the file needs in all ("room"), so one that will not fit is refused before it comes.
+ *
+ * A device whose Bonjour record has covers=1 takes a hello with {"for":"covers"}. That connection stays open while the library is,
+ * so that a cover chosen on one side is on the other at once. Each says what it has, {"op":"covers","games":{game: at}}, when it
+ * begins and when that changes: at is when the cover was chosen, in ms since 1970, less than 0 if it was taken away then, and 0
+ * if there never was one. Whoever has the later one of a game that the other has too sends it: {"op":"cover","game","at","size"}
+ * and then size bytes of a picture. The Mac answers for its games only, so a device gets no covers of others.
+ *
  * A message is its length (4 bytes, big-endian) and a JSON object. After {"op":"put"} and the answer {"have":n} come the
- * file's bytes from n on, so a transfer that was cut off goes on where it stopped. A file is used only if its SHA-256 is right. */
+ * file's bytes from n on, so a transfer that was cut off goes on where it stopped. A file is used only if its sums are right.
+ * One that is here in full but could not be taken in is kept as well. */
 #pragma once
 #import <Foundation/Foundation.h>
 
@@ -39,11 +56,21 @@ extern NSNotificationName const DaisyNearbyChanged;         /* posted on the mai
 @property(nonatomic, copy) void (^withdrawn)(void);
 /* More for the Mac to know about this device: a JSON object. */
 @property(nonatomic, copy) NSDictionary *(^about)(void);
+/* What the Mac needs to say how much is free after a file came: a JSON object. Not on the main queue. */
+@property(nonatomic, copy) NSDictionary *(^stock)(void);
 /* Not on the main queue. why: a reason to refuse a file before it is sent, or nil. take: the whole file, checked; it may move
  * it. already: this device has it. what: kind ("game", "files" or "app"), name, title, game (its bundle ID), size, sha256, abi, part, of. */
 @property(nonatomic, copy) NSString *(^refuse)(NSDictionary *what);
 @property(nonatomic, copy) BOOL (^already)(NSDictionary *what);
-@property(nonatomic, copy) NSError *(^take)(NSDictionary *what, NSURL *file);
+@property(nonatomic, copy) NSError *(^take)(NSDictionary *what, NSURL *file, void (^news)(unsigned long long done, unsigned long long total));
+/* Covers of the games that are here, by bundle ID. Not on the main queue. takeCover: NO if this one is as new, or it is no picture;
+ * without data the cover goes. coversChanged, on any queue: look again. It costs nothing if nothing changed. */
+@property(nonatomic, copy) NSDictionary<NSString *, NSNumber *> *(^covers)(void);
+@property(nonatomic, copy) NSData *(^cover)(NSString *game);
+@property(nonatomic, copy) BOOL (^takeCover)(NSString *game, NSData *data, long long at);
+- (void)coversChanged;
+/* Files elsewhere on this device that may be the same one. They are read to check that before one is taken. */
+@property(nonatomic, copy) NSArray<NSURL *> *(^find)(NSDictionary *what);
 
 @property(nonatomic, readonly) NSString *from, *what, *step; /* the Mac, the file and what happens to it; what is nil at rest */
 @property(nonatomic, readonly) unsigned long long done, total;
@@ -51,6 +78,12 @@ extern NSNotificationName const DaisyNearbyChanged;         /* posted on the mai
 @property(nonatomic, readonly) NSString *last;              /* the last file that was taken in */
 @property(nonatomic, readonly) NSString *problem;           /* why the last one was not, or why nothing can be found */
 @property(nonatomic, readonly) NSDictionary *item;          /* the file that comes in, or the last one until clear */
+@property(nonatomic, readonly) NSString *held;              /* why item does not come in right now, though more of it will */
+@property(nonatomic, readonly) BOOL paused;                 /* by the person here */
+- (void)pause;
+- (void)resume;
+- (void)recall;                                             /* what was coming in when the app was last open */
+- (void)discard;                                            /* the held one, and what is here of it */
 - (void)clear;                                              /* the person has seen what became of it */
 - (void)listen;                                             /* again, after iOS closed it in the background */
 - (void)stop;                                               /* what is here already is kept, and goes on when it is sent again */

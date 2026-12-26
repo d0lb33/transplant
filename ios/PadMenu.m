@@ -144,6 +144,28 @@ NSArray<UIKeyCommand *> *daisy_pad_keys(void) {
     return all;
 }
 
+/* Over a game, iOS does not always offer a sheet's key commands and passes the press up to the game instead. So a menu that has
+ * the keys also reads them as they come. A press that was a key command never gets here. */
+static BOOL keyed(UIViewController<DaisyPadMenu> *menu, NSSet<UIPress *> *presses, BOOL down) {
+    if (!menu.isFirstResponder) return NO;                    // a text field in it has them
+    for (UIPress *p in presses) {
+        if (!p.key) return NO;
+        int press = -1;
+        switch (p.key.keyCode) {
+            case UIKeyboardHIDUsageKeyboardUpArrow: press = PressUp; break;
+            case UIKeyboardHIDUsageKeyboardDownArrow: press = PressDown; break;
+            case UIKeyboardHIDUsageKeyboardLeftArrow: press = PressLeft; break;
+            case UIKeyboardHIDUsageKeyboardRightArrow: press = PressRight; break;
+            case UIKeyboardHIDUsageKeyboardReturnOrEnter: case UIKeyboardHIDUsageKeypadEnter: press = PressA; break;
+            case UIKeyboardHIDUsageKeyboardEscape: press = PressB; break;
+            default: break;
+        }
+        if (press < 0) return NO;
+        if (down) [menu padPress:(DaisyPress)press];
+    }
+    return YES;
+}
+
 @implementation DaisyPadHints
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
@@ -273,6 +295,8 @@ NSArray<UIKeyCommand *> *daisy_pad_keys(void) {
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; [self becomeFirstResponder]; }
 - (NSArray<UIKeyCommand *> *)keyCommands { return daisy_pad_keys(); }
+- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event { if (!keyed(self, presses, YES)) [super pressesBegan:presses withEvent:event]; }
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event { if (!keyed(self, presses, NO)) [super pressesEnded:presses withEvent:event]; }
 - (void)tapped:(UIButton *)b { [self end:b.tag]; }
 - (void)end:(NSInteger)i {
     if (self.isBeingDismissed) return;
@@ -312,10 +336,30 @@ static id find(UIView *v, Class kind) {
     for (UIView *s in v.subviews) { id found = find(s, kind); if (found) return found; }
     return nil;
 }
+UITextField *daisy_options_field(void) {
+    UITextField *f = [UITextField new];
+    f.accessibilityLabel = @"Launch options";
+    f.placeholder = @"None";
+    f.font = [UIFontMetrics.defaultMetrics scaledFontForFont:[UIFont monospacedSystemFontOfSize:15 weight:UIFontWeightRegular]];
+    f.adjustsFontForContentSizeCategory = YES;
+    f.clearButtonMode = UITextFieldViewModeWhileEditing;
+    f.returnKeyType = UIReturnKeyDone;
+    f.autocapitalizationType = UITextAutocapitalizationTypeNone;       // the game gets what was typed
+    f.autocorrectionType = UITextAutocorrectionTypeNo;
+    f.spellCheckingType = UITextSpellCheckingTypeNo;
+    f.smartQuotesType = UITextSmartQuotesTypeNo;
+    f.smartDashesType = UITextSmartDashesTypeNo;
+    f.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
+    f.inlinePredictionType = UITextInlinePredictionTypeNo;
+    return f;
+}
+
 @implementation DaisyPadTable { UIView *_ring; }
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; [self becomeFirstResponder]; [self mark:NO]; }
 - (NSArray<UIKeyCommand *> *)keyCommands { return daisy_pad_keys(); }
+- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event { if (!keyed(self, presses, YES)) [super pressesBegan:presses withEvent:event]; }
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event { if (!keyed(self, presses, NO)) [super pressesEnded:presses withEvent:event]; }
 - (void)scrollViewWillBeginDragging:(UIScrollView *)s { (void)s; _at = nil; [self mark:NO]; }
 - (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; if (_at) [self mark:NO]; }
 - (void)setAt:(NSIndexPath *)at { _at = at; [self mark:NO]; }

@@ -115,10 +115,11 @@ static NSDictionary<NSString *, NSData *> *readDirectory(int fd, int whose, NSEr
 
     NSMutableDictionary *out = [NSMutableDictionary dictionary];
     const uint8_t *p = cd.bytes, *stop = p + size;
-    for (uint64_t i = 0; i < count; i++) {
-        if (stop - p < 46 || u32(p) != 0x02014b50) { *error = bad; return nil; }
+    NSError *wrong = nil;                                   // not *error: what a pool holds is gone after it
+    for (uint64_t i = 0; i < count; i++) @autoreleasepool {
+        if (stop - p < 46 || u32(p) != 0x02014b50) { wrong = bad; break; }
         size_t nl = u16(p + 28), xl = u16(p + 30), cl = u16(p + 32);
-        if ((size_t)(stop - p) < 46 + nl + xl + cl) { *error = bad; return nil; }
+        if ((size_t)(stop - p) < 46 + nl + xl + cl) { wrong = bad; break; }
         zentry z = {.offset = u32(p + 42), .packed = u32(p + 20), .size = u32(p + 24), .method = u16(p + 10), .flags = u16(p + 8), .crc = u32(p + 16)};
         for (const uint8_t *x = p + 46 + nl, *xe = x + xl; xe - x >= 4;) {
             size_t n = u16(x + 2);
@@ -146,8 +147,8 @@ static NSDictionary<NSString *, NSData *> *readDirectory(int fd, int whose, NSEr
                 (z.flags & ~0x80e) || (z.method != 0 && z.method != 8) ||
                 z.offset >= off || z.packed > off-z.offset || z.packed > packedBudget ||
                 z.size > longest || z.size > budget) {
-                *error = fail(10, @"Unsafe, duplicate, oversized or unsupported entry in the zip (%llu).", (unsigned long long)i+1);
-                return nil;
+                wrong = fail(10, @"Unsafe, duplicate, oversized or unsupported entry in the zip (%llu).", (unsigned long long)i+1);
+                break;
             }
             [seen addObject:path];
             budget -= z.size;
@@ -161,6 +162,7 @@ static NSDictionary<NSString *, NSData *> *readDirectory(int fd, int whose, NSEr
         if (name.length && ![name hasSuffix:@"/"]) out[keyFor(name)] = [NSData dataWithBytes:&z length:sizeof z];
         p += 46 + nl + xl + cl;
     }
+    if (wrong) { *error = wrong; return nil; }
     return out;
 }
 
@@ -278,6 +280,7 @@ static BOOL unpack(int fd, int whose, NSURL *folder, NSError **error) {
     return ok;
 }
 BOOL daisy_unpack_mod(int fd, NSURL *folder, NSError **error) { return unpack(fd, ModZip, folder, error); }
+BOOL daisy_zip_name(NSString *path) { return safeModName(keyFor(path)); }
 BOOL daisy_unpack_game(int fd, NSURL *folder, NSError **error) { return unpack(fd, PackageZip, folder, error); }
 
 static NSString *readPlain(int fd, Sink sink) {
@@ -359,7 +362,7 @@ static NSData *endingOf(int zip) {
     NSDictionary *entries = readDirectory(zip, GameZip, error);
     if (!entries) { close(zip); return NO; }
     NSMutableSet *wanted = [NSMutableSet set];
-    for (NSDictionary *f in _files) [wanted addObject:keyFor(f[@"path"])];
+    for (NSDictionary *f in _files) @autoreleasepool { [wanted addObject:keyFor(f[@"path"])]; }
     NSString *prefix = prefixIn(entries.allKeys, wanted);
     if (!prefix) { close(zip); *error = fail(4, @"%@ does not contain this game's files.", source.lastPathComponent); return NO; }
     _parts = [self partsIn:zip entries:entries prefix:prefix];
@@ -371,8 +374,9 @@ static NSData *endingOf(int zip) {
 }
 - (void)unmount { _parts = nil; _ending = nil; _streamedBytes = 0; daisy_zip_mount(-1, nil); }
 - (BOOL)usesZip {
-    for (NSDictionary *f in _files)
+    for (NSDictionary *f in _files) @autoreleasepool {
         if ([f[@"size"] unsignedLongLongValue] > DAISY_STREAM_ABOVE && daisy_zip_placeholder([self pathFor:f].fileSystemRepresentation, NULL)) return YES;
+    }
     return NO;
 }
 
@@ -400,7 +404,7 @@ static NSData *endingOf(int zip) {
     NSMutableArray *needed = [NSMutableArray array], *unknown = [NSMutableArray array];
     unsigned long long total = 0, done = 0;
     BOOL stopped = NO;
-    for (NSDictionary *f in _files) {
+    for (NSDictionary *f in _files) @autoreleasepool {          // a path as C text is kept until its pool ends: 1.7 KB for each of 60,000 files
         NSArray *attrs = attrsOf([self pathFor:f].fileSystemRepresentation), *rec = _record[f[@"path"]], *was = seed[f[@"path"]];
         BOOL code = [f[@"code"] boolValue], held = NO;
         if (attrs && [f[@"size"] unsignedLongLongValue] > DAISY_STREAM_ABOVE &&
@@ -459,7 +463,7 @@ static NSData *endingOf(int zip) {
 /* The folder inside the source that holds the game: the prefix under which most wanted files are found. */
 static NSString *prefixIn(NSArray<NSString *> *names, NSSet<NSString *> *wanted) {
     NSMutableDictionary<NSString *, NSNumber *> *votes = [NSMutableDictionary dictionary];
-    for (NSString *name in names) {
+    for (NSString *name in names) @autoreleasepool {
         for (NSUInteger at = 0;;) {
             if ([wanted containsObject:[name substringFromIndex:at]]) {
                 NSString *p = [name substringToIndex:at];
@@ -511,13 +515,14 @@ static NSString *listOf(NSArray<NSString *> *names) {
     }
 
     NSMutableSet *wanted = [NSMutableSet set];
-    for (NSDictionary *f in _files) [wanted addObject:keyFor(f[@"path"])];
+    for (NSDictionary *f in _files) @autoreleasepool { [wanted addObject:keyFor(f[@"path"])]; }
     NSString *prefix = prefixIn(have.allKeys, wanted);
     if (leave) {
         NSMutableArray *unpack = [NSMutableArray array];
+        NSError *unwritten = nil;
         NSSet<NSString *> *lacking = [NSSet setWithArray:[needed valueForKey:@"path"]];   /* a set of dictionaries compares them all */
         [fm removeItemAtURL:[_root URLByAppendingPathComponent:@".daisy-seeded"] error:nil];   /* a full build has to fill these again */
-        for (NSDictionary *f in _files) {
+        for (NSDictionary *f in _files) @autoreleasepool {
             NSData *part = _parts[keyFor(f[@"path"])];
             const char *path = [self pathFor:f].fileSystemRepresentation;
             BOOL missing = [lacking containsObject:f[@"path"]];
@@ -527,13 +532,12 @@ static NSString *listOf(NSArray<NSString *> *names) {
                              ![attrs isEqualToArray:[rec subarrayWithRange:NSMakeRange(1, 3)]])) continue;
             [fm createDirectoryAtPath:[self pathFor:f].stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
             if (!daisy_zip_leave(path, keyFor(f[@"path"]), part.bytes, [f[@"mtime"] longValue])) {
-                *error = fail(6, @"Could not write game files: %s", strerror(errno));
-                close(zip);
-                [self save:nil];
-                return NO;
+                unwritten = fail(6, @"Could not write game files: %s", strerror(errno));
+                break;
             }
             [self installed:f];
         }
+        if (unwritten) { *error = unwritten; close(zip); [self save:nil]; return NO; }
         needed = unpack;
     }
     unsigned long long total = 0;

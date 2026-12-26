@@ -59,6 +59,9 @@ static NSURL *documents(void) {
     return section ? [NSString stringWithFormat:@"Installed · %lu enabled",(unsigned long)self.mods.order.count] : nil;
 }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
+#ifdef DAISY_LIBRARY_HOST       // open only while its game does not run
+    if (!section) return @"Changes apply the next time you play.";
+#endif
     if (!section) return !daisy_mod_root() ? @"Changes apply when you play." :
         @"Save your game, close the app from the app switcher and reopen it to apply changes.";
     if (section == 1) return self.folderError ?: (self.pending.count ?

@@ -1,17 +1,17 @@
-/* The launcher: the game's cover, its state in one sentence, and Play. The cover's own strongest color fills the screen.
+/* The launcher of an app that is one game: the game's cover, its state in one sentence, and Play. The cover's own strongest color fills the screen.
  *
  * For an app built with --external-data it also gets the files. ios/game_import.m installs them, ios/GameSource.m remembers
  * the zip, and ios/zip_stream.m reads from it while the game runs. A zip in the app's Documents folder is offered by name
- * (Finder, Files or devicectl can put one there), which also works where the system picker does not. */
+ * (Finder, Files or devicectl can put one there), which also works where the system picker does not.
+ *
+ * The app with many games does all of this in its library (ios/LibraryUI.m) and takes only the drawing helpers from here, and
+ * what happens when a drive goes away while a game runs. */
 #import "Launcher.h"
 #import "LaunchOptions.h"
 #import "GameSource.h"
 #import "game_import.h"
 #import "zip_stream.h"
 #import "PadMenu.h"
-#ifdef DAISY_LIBRARY_HOST
-#import "Library.h"
-#endif
 #ifdef DAISY_MODS
 #import "Mods.h"
 #import "ModsUI.h"
@@ -22,12 +22,12 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <stdatomic.h>
 
-static NSString *const streamKey = @"DaisyPlayFromZip";
-
 static NSURL *manifestURL(void) { return [NSBundle.mainBundle URLForResource:@"GameFiles" withExtension:@"plist"]; }
 BOOL daisy_external_data(void) {
     return manifestURL() && ![NSBundle.mainBundle URLForResource:@"data" withExtension:nil];
 }
+#ifndef DAISY_LIBRARY_HOST
+static NSString *const streamKey = @"DaisyPlayFromZip";
 static NSString *sizeText(unsigned long long n) {
     return [NSByteCountFormatter stringFromByteCount:(long long)n countStyle:NSByteCountFormatterCountStyleFile];
 }
@@ -43,9 +43,6 @@ static NSString *thisDevice(void) {
 
 static UIImage *cover(BOOL *isIcon) {
     *isIcon = NO;
-#ifdef DAISY_LIBRARY_HOST
-    return daisy_library_cover();
-#endif
     for (NSString *kind in @[@"jpg", @"png", @"heic"]) {
         NSString *path = [NSBundle.mainBundle pathForResource:@"LauncherArt" ofType:kind];
         UIImage *art = path ? [UIImage imageWithContentsOfFile:path] : nil;
@@ -55,6 +52,8 @@ static UIImage *cover(BOOL *isIcon) {
     NSDictionary *icon = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleIcons"][@"CFBundlePrimaryIcon"];
     return [UIImage imageNamed:[icon[@"CFBundleIconFiles"] lastObject] ?: @"AppIcon"] ?: [UIImage imageNamed:@"AppIcon"];
 }
+
+#endif
 
 /* The hue most of the picture's vivid parts share, or Transplant's green for a grey picture. */
 static UIColor *fieldFor(UIImage *image) {
@@ -117,11 +116,12 @@ UIColor *daisy_field(UIImage *cover, UIColor **ink) {
     return field;
 }
 
+#ifndef DAISY_LIBRARY_HOST
 @interface DaisyLauncher : UIViewController <UIDocumentPickerDelegate, DaisyPadMenu>
 @property(nonatomic, strong) DaisyGameFiles *files;       // nil when the app carries the game
 @property(nonatomic, strong) DaisyGameSource *source;
 @property(nonatomic, strong) NSURL *root;
-@property(nonatomic, copy) dispatch_block_t play, back;
+@property(nonatomic, copy) dispatch_block_t play;
 @property(nonatomic) UIInterfaceOrientationMask turns;
 @end
 
@@ -223,14 +223,6 @@ static void retitle(UIButton *b, NSString *title, NSString *icon) {
     [gear.widthAnchor constraintEqualToConstant:44].active = YES;
     [gear.heightAnchor constraintEqualToConstant:44].active = YES;
     UIStackView *top = [[UIStackView alloc] initWithArrangedSubviews:@[logo, brand, gear]];
-    if (daisy_launch_back) {
-        UIButton *back = [UIButton systemButtonWithImage:[UIImage systemImageNamed:@"chevron.backward" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightSemibold]]
-                                                  target:self action:@selector(goBack)];
-        back.accessibilityLabel = @"All games";
-        [back.widthAnchor constraintEqualToConstant:44].active = YES;
-        [back.heightAnchor constraintEqualToConstant:44].active = YES;
-        [top insertArrangedSubview:back atIndex:0];
-    }
     top.spacing = 8;
     top.alignment = UIStackViewAlignmentCenter;
 
@@ -353,7 +345,7 @@ static void retitle(UIButton *b, NSString *title, NSString *icon) {
     else if (press == PressX && !_second.hidden) [self secondPressed];
     else if (press == PressY && !_mods.hidden) [self manageMods];
     else if (press == PressMenu) [self settings];
-    else if (press == PressB) { if (_state == Working) [self secondPressed]; else [self goBack]; }
+    else if (press == PressB && _state == Working) [self secondPressed];
 }
 
 // ---------------------------------------------------------------- what it says
@@ -422,10 +414,7 @@ static void retitle(UIButton *b, NSString *title, NSString *icon) {
     if (!_main.hidden && _main.enabled) [hints addObject:@[@(PressA), _main.configuration.title]];
     if (!_second.hidden) [hints addObject:@[@(PressX), _second.configuration.title]];
     if (!_mods.hidden) [hints addObject:@[@(PressY), @"Mods"]];
-    if (_back && !busy) [hints addObject:@[@(PressB), @"Library"]];
     _hints.hints = hints;
-    if (state == Empty || state == Away) daisy_launch_now = NO;                // the player has something to do first
-    else if (state == Ready && daisy_launch_now) { daisy_launch_now = NO; dispatch_async(dispatch_get_main_queue(), ^{ [self start]; }); }
     UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, state == Working ? _bar : _say);
 }
 
@@ -612,16 +601,17 @@ static void retitle(UIButton *b, NSString *title, NSString *icon) {
     [self presentViewController:nav animated:YES completion:nil];
 #endif
 }
-- (void)leave:(dispatch_block_t)to {
+- (void)start {
+    dispatch_block_t play = _play;
+    if (!play) return;
     [_poll invalidate];
     [NSNotificationCenter.defaultCenter removeObserver:self];
     UIApplication.sharedApplication.idleTimerDisabled = NO;
-    _play = _back = nil;
-    to();
+    _play = nil;
+    play();
 }
-- (void)start { if (_play) [self leave:_play]; }
-- (void)goBack { if (_back && _state != Checking && _state != Working) [self leave:_back]; }
 @end
+#endif
 
 // ---------------------------------------------------------------- the drive goes away while the game runs
 
@@ -705,8 +695,18 @@ static BOOL driveAway(void) {
     return YES;
 }
 
-void (^daisy_launch_back)(void), (^daisy_launch_home)(void);
-BOOL daisy_launch_now;
+void (^daisy_launch_home)(void);
+#ifdef DAISY_LIBRARY_HOST
+void daisy_play_from(DaisyGameFiles *files, DaisyGameSource *source) { playing = files; playingFrom = source; }
+BOOL daisy_plays_from_zip(void) { return playing.streamedBytes > 0; }
+void daisy_launch(UIViewController *host, NSURL *root, dispatch_block_t start) {      // the library has seen to the files
+    (void)root;
+    playingIn = host.view.window.windowScene;
+    daisy_zip_lost = driveAway;
+    [host becomeFirstResponder];
+    start();
+}
+#else
 void daisy_launch(UIViewController *host, NSURL *root, dispatch_block_t start) {
     daisy_pad_start();
     [daisy_game_defaults() registerDefaults:@{streamKey: @YES}];
@@ -730,15 +730,7 @@ void daisy_launch(UIViewController *host, NSURL *root, dispatch_block_t start) {
         [UIView animateWithDuration:.25 animations:^{ window.alpha = 0; } completion:^(BOOL done) { (void)done; window.hidden = YES; window = nil; }];
         start();
     };
-    DaisyGameFiles *files = c.files;
-    if (daisy_launch_back) c.back = ^{
-        [files unmount];
-        window.hidden = YES;
-        window = nil;
-        daisy_launch_back();
-    };
-    __weak DaisyLauncher *screen = c;
-    if (daisy_launch_back) daisy_launch_home = ^{ [screen goBack]; };
     window = overWindow(game.windowScene, UIWindowLevelNormal + 1, c);
     if (getenv("PE2_PLAY") && !daisy_external_data()) c.play();      // a test starts the game itself
 }
+#endif

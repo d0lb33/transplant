@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -53,6 +54,28 @@ class ImportTest(unittest.TestCase):
     def describe(self):
         game_data.write_manifest(self.game, self.manifest, "Test", ["Game.exe", "bin/Audio.dll"])
         self.all = {f["path"] for f in plistlib.loads(self.manifest.read_bytes())["files"]}
+
+    def test_many_files_take_little_memory(self):
+        """Left 4 Dead 2 has 59,000. What was kept for each of them ended the app that adds a game, after 8 GB had come in."""
+        game, root, zipped = self.tmp / "Many", self.tmp / "ManyRoot", self.tmp / "many.zip"
+        name = "a folder with a name as long as games have them"
+        for d in range(100):
+            (game / name / str(d)).mkdir(parents=True)
+            for i in range(200):
+                (game / name / str(d) / f"{i:04} {name}.txt").write_bytes(b"%d" % i)
+        (game / "Game.exe").write_bytes(b"MZ")
+        game_data.write_manifest(game, self.manifest, "Many", ["Game.exe"])
+        with zipfile.ZipFile(zipped, "w") as z:
+            for p in game.rglob("*"):
+                if p.is_file():
+                    z.write(p, p.relative_to(game))
+        plain = self.tmp / "plain"                          # self.exe has a sanitizer, which keeps what is freed
+        subprocess.run(["clang", "-fobjc-arc", "-O1", str(ROOT / "tests/ios/game_import_main.m"), *(str(ROOT / "ios" / n) for n in ("game_import.m", "zip_stream.m", "zip_blocks.c")),
+                        "-I", str(ROOT / "ios"), "-framework", "Foundation", "-lz", "-o", plain], check=True)
+        r = subprocess.run(["/usr/bin/time", "-l", plain, self.manifest, root, zipped], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        peak = int(re.search(r"(\d+) +peak memory footprint", r.stderr)[1]) >> 20
+        self.assertLess(peak, 70, f"{peak} MB")
 
     def run_import(self, *args):
         r = subprocess.run([self.exe, self.manifest, self.root, *map(str, args)], capture_output=True, text=True)

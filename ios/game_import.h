@@ -13,6 +13,8 @@ enum { DAISY_STREAM_ABOVE = 1 << 20 };
 /* Unpacks a game package (ios/Library.h) into folder, which the caller made and removes after a failure. Every entry is
  * checked as a mod's is, and keeps its name as it is written. */
 BOOL daisy_unpack_game(int zip, NSURL *folder, NSError **error);
+/* Whether such a zip can have this path. */
+BOOL daisy_zip_name(NSString *path);
 
 @interface DaisyGameFiles : NSObject
 /* nil when the manifest is missing or unreadable. */

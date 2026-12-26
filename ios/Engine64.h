@@ -8,9 +8,11 @@
 typedef struct {
     daisy_engine calls;                                     /* for the game's library */
     void (*use)(const daisy_game64 *game);
-    void (*letGo)(void);                                    /* a 32-bit game runs: the addresses held for a 64-bit one are free */
+    /* A 32-bit game runs: the addresses held for a 64-bit one are free. window: the place kept for its 4 GB, or {0, 0}. */
+    void (*letGo)(uint64_t window[2]);
     void (*room)(uint64_t bytes);                           /* addresses to load or sign a library of a game in; 0: it is done */
     void (*logFree)(void);
+    void (*started)(void);                                  /* the app is on the screen */
     void (*host)(UIView *view, UIViewController *root);     /* where its windows go; main thread, before run */
     /* From its entry point to its end, on a thread of its own with 8 MB of stack. It runs once in a process. ended comes once. */
     void (*run)(NSURL *root, void (^ended)(NSString *summary));
@@ -25,6 +27,11 @@ typedef struct {
     int (*spin_rest)(int on);
     int (*resting)(int which);
     void (*spin_times)(double t[3]);
+    /* and those that ios/TouchDeck.m does */
+    void (*deck_key)(int vk, int down, int twice);
+    void (*deck_move)(double dx, double dy);
+    void (*deck_wheel)(int notches);
+    int (*deck_pointer)(UIWindow *to, CGPoint *at);
 } DaisyEngine64;
 extern const DaisyEngine64 daisy_engine64;
 extern BOOL daisy_wide;                                     /* the chosen game is a 64-bit one (ios/Library.m) */

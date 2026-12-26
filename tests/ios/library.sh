@@ -1,6 +1,7 @@
 #!/bin/bash
 # library.sh catalyst | <booted simulator UDID>: one app without a game takes packages and runs each (tools/build_library.py):
 # two 32-bit games, one with its own launcher and its own steam_api.dll, and in the simulator a 64-bit one.
+# FEW=1, in a simulator: with as few addresses as an iPhone app has (few_addresses.c).
 # KEEP=folder keeps the build there, and uses it again.
 # On a Mac the packages are unpacked and signed by a tool, because what a sandboxed Mac app writes is in quarantine and does
 # not load. A simulator takes them as a phone does, but signs for nobody. Only a device checks a real certificate.
@@ -48,6 +49,10 @@ if [ "$sdk" = iphonesimulator ]; then package orbit "Orbit Test" xinput orbit --
 for job in $(jobs -p); do wait "$job"; done
 
 sim() { xcrun simctl "$1" "$where" "${@:2}"; }
+if [ -n "${FEW:-}" ] && [ "$sdk" = iphonesimulator ]; then
+    xcrun -sdk "$sdk" clang -arch arm64 -target arm64-apple-ios17.0-simulator -dynamiclib few_addresses.c -o "$d/few.dylib"; codesign -f -s - "$d/few.dylib" 2>/dev/null
+    export SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$d/few.dylib"
+fi
 if [ "$sdk" = maccatalyst ]; then
     data="$HOME/Library/Containers/$id/Data"; ready="$app/Contents/Resources/TestGames"; rm -rf "$ready"; mkdir -p "$ready"
     for g in paddle:Paddle meteor:Meteor launched:Launcher; do "$s/game_sign" - "$d/$sdk/${g#*:} Test.transplant" "$ready/${g%%:*}"; done
@@ -65,9 +70,13 @@ for g in "${all[@]}"; do
 done
 if [ "$sdk" = iphonesimulator ]; then
     grep -q "d3d11: .*, 2 shaders" "$log" || { echo "FAILED: the shaders of the package were not found"; cut -c1-300 "$log"; exit 1; }
+    # iOS would start the app again without the limit, and mostly does not after a process that holds that much
+    if [ -n "${FEW:-}" ]; then sim uninstall "$id"; echo "library: passed on $where with few addresses"; exit 0; fi
     # from this game to the one beside it with a controller: the app has to come back by itself, in the other game
     press() { for b in "$@"; do echo "$b" > "$d/pad"; sleep .15; echo 0 > "$d/pad"; sleep .5; done; }
-    echo 0 > "$d/pad"; SIMCTL_CHILD_PE2_PAD="$d/pad" SIMCTL_CHILD_PE2_PLAY=1 SIMCTL_CHILD_PE2_GAME=local.transplant.test.orbit sim launch "$id" >/dev/null; sleep 3
+    rm -f "$log"
+    echo 0 > "$d/pad"; SIMCTL_CHILD_PE2_PAD="$d/pad" SIMCTL_CHILD_PE2_PLAY=1 SIMCTL_CHILD_PE2_GAME=local.transplant.test.orbit sim launch "$id" >/dev/null
+    sleep 1; for _ in $(seq 150); do grep -q "60 frames drawn" "$log" 2>/dev/null && break; sleep .1; done; sleep 1
     echo c00 > "$d/pad"; sleep .8; echo 0 > "$d/pad"; sleep 1; press 2 2 10; sleep 1; press 8 10; sleep .5; press 2 10
     for _ in $(seq 150); do grep -q "60 frames drawn" "$log" 2>/dev/null && ! grep -q "Orbit Test\|closing," "$log" && break; sleep .1; done
     if ! grep -q "60 frames drawn" "$log" || grep -q "this is Orbit Test" "$log"; then echo "FAILED: the app did not come back in another game"; tail -5 "${log/Current/Previous}" "$log"; exit 1; fi

@@ -3,7 +3,8 @@
  * A package is a zip named <game>.transplant that tools/build_library.py makes. It holds what a build of that game has in
  * its app: Info.plist, resources, and the translated game as game.dylib, which nobody has signed. The app unpacks it, signs
  * the library with the player's certificate (ios/GameSign.h) and loads it when the game is chosen. The touch controls and
- * other settings of the app are shared; launch options, resolution and frame rate are each game's own.
+ * other settings of the app are shared; launch options, mods, resolution and frame rate are each game's own. All of them are
+ * on the game's page, and those a game reads only as it starts are locked there while it runs.
  *
  * The runtime runs one game in a process. While it runs, the player can go back to the library: the game is held as it is
  * when the app is in the background (runtime/Background.h), and Resume lets it go on. To play another one the app has to
@@ -20,7 +21,6 @@ void daisy_library_spent(void);                     /* it can not start a second
 /* Where the chosen game keeps its files and saves. */
 NSURL *daisy_library_root(void);
 void daisy_library_link(NSURL *url);                /* the app was opened with its own link */
-UIImage *daisy_library_cover(void);                 /* the chosen game's */
 
 // ---------------------------------------------------------------- between ios/Library.m and ios/LibraryUI.m
 
@@ -40,17 +40,51 @@ typedef NS_ENUM(int, DaisyGameState) { GameReady, GameNeedsFiles, GameDriveAway,
 @property(nonatomic, readonly) BOOL sample;
 @end
 
+@class DaisyControlGame;
+DaisyControlGame *daisy_game_controls(DaisyGame *game);             /* for its page (ios/ControlsUI.h); nil for a sample */
+void daisy_library_learn(void);                                     /* finds out which games have recommended controls; DaisyControlsChanged says so */
 NSArray<DaisyGame *> *daisy_games(BOOL samples);                    /* the latest played first */
 DaisyGameState daisy_game_state(DaisyGame *game);                   /* looks at its files; not on the main queue */
 unsigned long long daisy_game_size(NSURL *folder);                  /* what a folder takes; not on the main queue */
+/* What the game takes on this device: itself, its files and saves, and the zip it is played from. A zip on a drive is not in
+ * it: that is in *away, or 0 while the drive is gone. Not on the main queue. */
+unsigned long long daisy_game_uses(DaisyGame *game, unsigned long long *away, NSString **drive);
+NSDictionary *daisy_library_stock(void);                            /* for a Mac that is about to send (DaisyNearby.stock) */
+NSArray<NSURL *> *daisy_zips_of(unsigned long long size);           /* those in Documents with exactly this size */
 BOOL daisy_game_add(NSURL *package, NSString **ident, NSError **error);
 /* Moves a zip of the game's files into Documents and has the game play from it, or unpacks it if the zip cannot be played from.
  * sum: its SHA-256, kept so that the same one is not sent again (daisy_game_has). Not on the main queue. */
-BOOL daisy_game_give(DaisyGame *game, NSURL *zip, NSString *name, NSString *sum, NSError **error);
+BOOL daisy_game_give(DaisyGame *game, NSURL *zip, NSString *name, NSString *sum, void (^news)(unsigned long long done, unsigned long long total), NSError **error);
 BOOL daisy_game_has(DaisyGame *game, NSString *sum);
+typedef BOOL (^DaisyProgress)(NSString *step, unsigned long long done, unsigned long long total);      /* ios/game_import.h */
+/* Installs the game's files from a zip or a folder that the player chose, with access already begun. streaming: the large ones
+ * stay in the zip and are read from there. *unpacked: the zip could not be played from, so they are here after all. */
+BOOL daisy_game_import(DaisyGame *game, NSURL *from, BOOL streaming, BOOL *unpacked, DaisyProgress progress, NSError **error);
+/* Before daisy_game_load: opens the zip the game is played from and looks for files that are missing. */
+BOOL daisy_game_ready(DaisyGame *game, DaisyProgress progress, NSError **error);
+BOOL daisy_files_busy(void);                                        /* the game that waits reads from its zip, and no other can be opened */
+/* What a game wrote (ios/Saves.h), and its backups in Documents/Saves, the newest first. Not while the game is open. The one who
+ * calls gets no choice about it: before a restore or a removal, what is there now is backed up, and the last three of those stay. */
+@interface DaisyBackup : NSObject
+@property(nonatomic) NSURL *file;
+@property(nonatomic) NSString *ident, *title, *device, *why;
+@property(nonatomic) NSDate *made;
+@property(nonatomic) unsigned long long size;
+@end
+DaisyBackup *daisy_backup_of(NSURL *zip);           /* nil if it is no backup */
+NSArray<DaisyBackup *> *daisy_backups(NSString *ident);
+NSURL *daisy_backups_folder(void);
+NSURL *daisy_saves_keep(DaisyGame *game, DaisyProgress progress, NSError **error);
+BOOL daisy_saves_restore(DaisyGame *game, NSURL *zip, DaisyProgress progress, NSError **error);
+/* left: files that came with the game and that it changed, which stay because the zip they came from is not at hand. */
+BOOL daisy_saves_delete(DaisyGame *game, NSUInteger *left, DaisyProgress progress, NSError **error);
 BOOL daisy_game_load(DaisyGame *game, NSError **error);             /* not on the main queue: signing takes time */
 void daisy_game_remove(DaisyGame *game);                            /* the package; files and saves stay */
 BOOL daisy_game_set_cover(DaisyGame *game, UIImage *cover);         /* nil: the package's own again */
+/* Covers, for a Mac to have the same (DaisyNearby.covers). When each was chosen, in ms since 1970; less than 0: taken away then. */
+NSDictionary<NSString *, NSNumber *> *daisy_covers(void);
+NSData *daisy_cover_data(NSString *ident);
+BOOL daisy_cover_take(NSString *ident, NSData *data, long long at); /* the Mac's, or none without data */
 UIImage *daisy_drawn_cover(NSString *name, BOOL lettered);          /* for a game without art */
 NSString *daisy_running(void);                                      /* the game this process belongs to, or nil */
 BOOL daisy_running_ended(void);

@@ -44,7 +44,8 @@ struct DevicesPanel: View {
         }
     }
     private func words(_ d: Device) -> String {
-        if let j = nearby.job, j.device == d, !j.over { return j.phase == .sending ? "Sending, \(Int(100 * Double(j.done) / Double(max(j.total, 1))))%" : "Sending" }
+        if let j = nearby.job, j.device == d, !j.over { let part = "\(Int(100 * Double(j.done) / Double(max(j.total, 1))))%"
+            switch j.phase { case .sending: return "Sending, " + part; case .paused: return "Paused"; case .waiting: return "Waiting to go on"; default: return "Sending" } }
         return nearby.here[d.id] == nil ? "Not nearby" : "Nearby"
     }
     private func line(_ to: Library.Place, _ symbol: String, _ title: String, _ detail: String?, near: Bool) -> some View {
@@ -141,12 +142,19 @@ struct DevicePage: View {
             if let job = nearby.job, job.device == device {
                 HStack(spacing: 14) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(job.phase == .done ? "Sent \(job.title)" : "Sending \(job.title)").fontWeight(.semibold).lineLimit(1)
+                        Text(job.phase == .done ? "Sent \(job.title)" : job.over ? "\(job.title) was not sent" : "Sending \(job.title)").fontWeight(.semibold).lineLimit(1)
                         SendingBar(job: job)
                     }
-                    if job.over { Button("OK") { if Demo.on { Demo.nearby() } else { nearby.clear() } } } else { Button("Cancel") { if Demo.on { Demo.nearby() } else { nearby.cancel() } } }
+                    SendingButtons(job: job)
                 }
                 .padding(12).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous)).padding([.horizontal, .bottom], 20)
+            }
+            if let s = nearby.stocks[device.id], s.size > 0 {
+                VStack(alignment: .leading, spacing: 4) {
+                    ProgressView(value: Double(s.size - s.free), total: Double(s.size))
+                    Text("\(s.free.formatted(.byteCount(style: .file))) free of \(s.size.formatted(.byteCount(style: .file)))").font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                }
+                .accessibilityElement(children: .combine).padding([.horizontal, .bottom], 20)
             }
             Divider()
             if library.deviceTab == .send { send(here) } else { LogView(log: nearby.log(of: device)) }
@@ -155,6 +163,7 @@ struct DevicePage: View {
         .navigationTitle(device.name).navigationSubtitle("")
         .onAppear { if !Demo.on { nearby.look(true) } }
         .onDisappear { if !Demo.on { nearby.look(false) } }
+        .task(id: "\(device.id) \(here)") { if !Demo.on, here, nearby.job?.device != device || nearby.job?.over == true { await nearby.ask(device) } }
     }
 
     private func send(_ here: Bool) -> some View {
@@ -170,6 +179,7 @@ struct DevicePage: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(port.settings.title).lineLimit(1)
                             Text(size(port)).font(.callout).foregroundStyle(.secondary)
+                            if let s = nearby.stocks[device.id] { AfterText(stock: s, parcels: port.parcels) }
                         }
                         Spacer(minLength: 8)
                         Button("Send") { if Demo.on { Demo.nearby(sending: true) } else { Task { await nearby.send(port.parcels, title: port.settings.title, to: device) } } }
@@ -186,6 +196,24 @@ struct DevicePage: View {
     private func size(_ port: Port) -> String {
         guard let f = port.finished("library") else { return "" }
         return ((f.packageBytes ?? 0) + (port.parcels.count > 1 ? f.zipBytes : 0)).formatted(.byteCount(style: .file)) + (port.parcels.count > 1 ? " with its files" : "")
+    }
+}
+
+/// Under a game: what is free on the device once it is there.
+struct AfterText: View {
+    var stock: Stock, parcels: [Parcel]
+    @State private var takes: Int64?
+    var body: some View {
+        Group {
+            if let takes, !parcels.isEmpty {
+                let left = stock.free - takes
+                if left < 0 { Label("Needs about \((-left).formatted(.byteCount(style: .file))) more than is free", systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor) }
+                else if takes > 1_000_000 { Text("About \(left.formatted(.byteCount(style: .file))) free after sending") }
+                else { Text("Its files are there already") }
+            }
+        }
+        .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+        .task(id: "\(stock.free) \(parcels.map(\.file.path))") { let s = stock, p = parcels; takes = await Task.detached { s.takes(p) }.value }
     }
 }
 

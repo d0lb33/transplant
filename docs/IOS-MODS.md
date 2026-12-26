@@ -8,7 +8,7 @@ Generate the project again with `tools/build_ios.py` to add Mods to an older por
 2. In the game open the gear, then **Manage Mods → Import Mod**. Select one ZIP or `.daisymod` file. Imported mods start disabled.
 3. Turn on the mods you want. Tap a name to move it up or down. The first enabled mod wins a collision. The list shows conflict counts and an example path. Removal deletes the package from every profile.
 4. **Profile → New Profile** copies the current order. Select a profile to change the next launch.
-5. Save progress. Close the app in the app switcher and reopen it. **Play** on the launcher applies the selected profile. **Play without mods** skips it for one launch. **Mods** lets you recover even if a mod prevents the game from starting.
+5. Save progress. Close the app in the app switcher and reopen it. **Play** on the launcher applies the selected profile. **Play without mods** skips it for one launch. **Mods** lets you recover even if a mod prevents the game from starting. In the app for many games, **Mods** and **Play Once Without Mods** are on the game's page. Close the game there first: mods are locked while it is open.
 
 Changing the catalog while playing leaves the running guest untouched. iOS needs a fresh app process to reset the guest and mounted assets. The launcher shows how many mods are on and how many local packages await import.
 

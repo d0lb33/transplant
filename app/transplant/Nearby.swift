@@ -10,7 +10,7 @@ struct Device: Codable, Identifiable, Hashable {
     var id: String, name: String, model: String, key: Data
 
     /// Only this account can read the file. The keychain would ask for a password after every build of an app without a team.
-    private static let file: URL = {
+    static let file: URL = {
         if let test = ProcessInfo.processInfo.environment["TRANSPLANT_DEVICES"] { return URL(fileURLWithPath: test) }
         return URL.applicationSupportDirectory.appending(path: "Transplant/Paired Devices.plist")
     }()
@@ -28,17 +28,18 @@ struct Device: Codable, Identifiable, Hashable {
 }
 
 /// One file to send.
-struct Parcel { enum Kind: String { case game, files, app }; var kind: Kind, file: URL, game: String, version: String }
+struct Parcel: Codable { enum Kind: String, Codable { case game, files, app }; var kind: Kind, file: URL, game: String, version: String }
 
 enum NearbyError: LocalizedError {
     case lost               // worth another try
     case strange            // the device does not take this Mac's key
     case said(String)
+    case later(String)      // not now, but by itself after a while
     var errorDescription: String? {
         switch self {
         case .lost: "The connection was lost. Keep Transplant open on the device and send again. It goes on where it stopped"
         case .strange: "The device no longer knows this Mac. Forget it here and pair again"
-        case .said(let why): why
+        case .said(let why), .later(let why): why
         }
     }
 }
@@ -96,7 +97,12 @@ final class Wire: @unchecked Sendable {
         let json = try JSONSerialization.data(withJSONObject: message)
         try await send(withUnsafeBytes(of: UInt32(json.count).bigEndian) { Data($0) } + json)
     }
-    private func bytes(_ n: Int) async throws -> Data {
+    /// A message with bytes behind it, in one piece: another one cannot come between.
+    func send(_ message: [String: Any], and more: Data) async throws {
+        let json = try JSONSerialization.data(withJSONObject: message)
+        try await send(withUnsafeBytes(of: UInt32(json.count).bigEndian) { Data($0) } + json + more)
+    }
+    func bytes(_ n: Int) async throws -> Data {
         try await withCheckedThrowingContinuation { done in
             c.receive(minimumIncompleteLength: n, maximumLength: n) { data, _, _, _ in
                 if let data, data.count == n { done.resume(returning: data) } else { done.resume(throwing: NearbyError.lost) }
@@ -107,7 +113,7 @@ final class Wire: @unchecked Sendable {
     func message() async throws -> [String: Any] {
         let n = try await bytes(4).reduce(0) { $0 << 8 | Int($1) }
         guard n > 0, n <= 256 << 10, let m = try JSONSerialization.jsonObject(with: try await bytes(n)) as? [String: Any] else { throw NearbyError.lost }
-        if let why = m["error"] as? String { throw NearbyError.said(String(why.prefix(400))) }
+        if let why = m["error"] as? String { throw m["later"] as? Bool == true ? NearbyError.later(String(why.prefix(400))) : .said(String(why.prefix(400))) }
         return m
     }
 }
@@ -145,22 +151,67 @@ enum Pair {
     }
 }
 
-enum Delivery {
-    static func digest(_ file: URL, stop: () -> Bool) throws -> String {
+/// The sums of a file: of all of it, and of each piece, so that the device checks what it has as it comes. Reading 40 GB takes a
+/// while, so they are kept until the file changes.
+struct Sums: Codable {
+    var whole: String, piece: Int64, pieces: Data
+
+    /// Few enough that the list fits in a message.
+    static func piece(_ size: Int64) -> Int64 { max(16 << 20, (size + 4095) / 4096) }
+    static func key(_ file: URL) -> String? {
+        var st = stat()
+        return stat(file.path, &st) == 0 ? "\(file.path)|\(st.st_size)|\(st.st_ino)|\(st.st_mtimespec.tv_sec).\(st.st_mtimespec.tv_nsec)" : nil
+    }
+    private struct Kept: Codable { var sums: Sums, used: Date }
+    private static let store = Device.file.deletingLastPathComponent().appending(path: "Sums.plist"), lock = NSLock()
+    private static func all() -> [String: Kept] { (try? Data(contentsOf: store)).flatMap { try? PropertyListDecoder().decode([String: Kept].self, from: $0) } ?? [:] }
+    static func known(_ file: URL) -> Sums? { lock.withLock { key(file).flatMap { all()[$0]?.sums } } }
+
+    static func of(_ file: URL, stop: () -> Bool, news: (Int64) -> Void = { _ in }) throws -> Sums {
+        if let k = known(file) { return k }
+        guard let key = key(file) else { throw NearbyError.said("\(file.lastPathComponent) is no longer there. Build the game again") }
         let f = try FileHandle(forReadingFrom: file)
         defer { try? f.close() }
-        var h = SHA256()
-        while try autoreleasepool(invoking: { guard let d = try f.read(upToCount: 4 << 20), !d.isEmpty, !stop() else { return false }; h.update(data: d); return true }) {}
-        return h.finalize().map { String(format: "%02x", $0) }.joined()
+        _ = fcntl(f.fileDescriptor, F_NOCACHE, 1)           // a big game would push everything else out of memory
+        let size = Int64(try f.seekToEnd()), piece = piece(size)
+        try f.seek(toOffset: 0)
+        var all = SHA256(), one = SHA256(), sums = Data(), at: Int64 = 0
+        while try autoreleasepool(invoking: {
+            guard !stop(), let d = try f.read(upToCount: Int(min(4 << 20, piece - at % piece))), !d.isEmpty else { return false }
+            all.update(data: d); one.update(data: d); at += Int64(d.count)
+            if at % piece == 0 { sums += Data(one.finalize()); one = SHA256() }
+            news(at)
+            return true
+        }) {}
+        if stop() { throw CancellationError() }
+        if at % piece != 0 { sums += Data(one.finalize()) }
+        guard at == size, key == self.key(file) else { throw NearbyError.said("\(file.lastPathComponent) changed while it was read. Send it again") }
+        let made = Sums(whole: all.finalize().map { String(format: "%02x", $0) }.joined(), piece: piece, pieces: sums)
+        lock.withLock {
+            var kept = self.all()
+            kept[key] = Kept(sums: made, used: .now)
+            for (k, _) in kept.sorted(by: { $0.value.used > $1.value.used }).dropFirst(40) { kept[k] = nil }
+            let e = PropertyListEncoder(); e.outputFormat = .binary
+            try? e.encode(kept).write(to: store, options: .atomic)
+        }
+        return made
     }
-    /// Sends one file from where the device has it. news: bytes the device has, or nil once it is checking the whole file.
-    static func send(_ p: Parcel, digest: String, title: String = "", part: Int = 1, of: Int = 1, over wire: Wire, news: (Int64?) -> Void) async throws {
+}
+
+enum Delivery {
+    /// Sends one file from where the device has it. news: bytes the device has, or nil once it is adding the file. pieces: the device checks them.
+    static func send(_ p: Parcel, sums: Sums, title: String = "", part: Int = 1, of: Int = 1, room: Int64 = 0, pieces: Bool = true, over wire: Wire, news: (Int64?) -> Void) async throws {
         let f = try FileHandle(forReadingFrom: p.file)
         defer { try? f.close() }
         let size = Int64(try f.seekToEnd())
-        try await wire.send(["op": "put", "kind": p.kind.rawValue, "name": p.file.lastPathComponent, "size": size, "sha256": digest, "game": p.game, "abi": p.version, "title": title, "part": part, "of": of])
+        _ = fcntl(f.fileDescriptor, F_NOCACHE, 1)
+        var put: [String: Any] = ["op": "put", "kind": p.kind.rawValue, "name": p.file.lastPathComponent, "size": size, "sha256": sums.whole, "game": p.game, "abi": p.version, "title": title, "part": part, "of": of]
+        if pieces { put["piece"] = sums.piece; put["pieces"] = sums.pieces.base64EncodedString() }
+        if room > size { put["room"] = room }
+        try await wire.send(put)
         let m = try await wire.message()
         if m["same"] as? Bool == true { news(size); return }
+        if m["ok"] as? Bool == true { news(size); return }              // it had the file elsewhere
         guard var at = (m["have"] as? NSNumber)?.int64Value, at >= 0, at <= size else { throw NearbyError.lost }
         try f.seek(toOffset: UInt64(at))
         news(at)
@@ -175,16 +226,88 @@ enum Delivery {
     }
 }
 
+/// What a device has, as it last said.
+struct Stock {
+    struct Game { var package: Int64, data: Int64, zip: Int64, sum: String }
+    var free: Int64, size: Int64, games: [String: Game], zips: Set<Int64>, parts: [String: Int64]
+
+    init(free: Int64, size: Int64, games: [String: Game] = [:], zips: Set<Int64> = [], parts: [String: Int64] = [:]) { self.free = free; self.size = size; self.games = games; self.zips = zips; self.parts = parts }
+    init?(_ m: [String: Any]) {
+        func n(_ v: Any?) -> Int64 { max(0, (v as? NSNumber)?.int64Value ?? 0) }
+        guard m["free"] is NSNumber else { return nil }
+        self.init(free: n(m["free"]), size: n(m["size"]),
+                  games: (m["games"] as? [String: [String: Any]] ?? [:]).mapValues { Game(package: n($0["package"]), data: n($0["data"]), zip: n($0["zip"]), sum: $0["sum"] as? String ?? "") },
+                  zips: Set((m["zips"] as? [Any] ?? []).map { n($0) }), parts: (m["parts"] as? [String: Any] ?? [:]).mapValues { n($0) })
+    }
+
+    /// How much less is free once these are there. A game is played from its zip, but its small files are unpacked beside it.
+    func takes(_ parcels: [Parcel]) -> Int64 {
+        parcels.reduce(0) { sum, p in
+            let size = Unpacked.size(p.file), more = Unpacked.of(p), has = games[p.game], known = Sums.known(p.file)?.whole, here = known.flatMap { parts[$0] } ?? 0
+            switch p.kind {
+            case .app: return sum + size - here
+            case .game: return sum + more - (has?.package ?? 0) - here
+            case .files:
+                if let has, has.zip > 0, known.map({ $0 == has.sum }) ?? (has.zip >= size && has.zip < size + 65536) { return sum }
+                let zip = zips.contains(size) ? 0 : size - here
+                return sum + zip + max(0, more - (has?.data ?? 0)) - (has.map { $0.sum.isEmpty || zip == 0 ? 0 : $0.zip } ?? 0)
+            }
+        }
+    }
+    /// What has to be free for one file while it comes in.
+    func room(_ p: Parcel) -> Int64 { Unpacked.size(p.file) + (p.kind == .app ? 0 : max(0, Unpacked.of(p) - (p.kind == .files ? games[p.game]?.data ?? 0 : 0))) }
+}
+
+/// What a device unpacks from a zip, read from the zip's own list: everything in a package, and of a game's files those that
+/// ios/game_import.m does not leave in the zip.
+enum Unpacked {
+    nonisolated(unsafe) private static var known = [String: Int64]()
+    private static let lock = NSLock()
+    static func size(_ file: URL) -> Int64 { Int64((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
+    static func of(_ p: Parcel) -> Int64 {
+        guard p.kind != .app, let key = Sums.key(p.file) else { return 0 }
+        if let n = lock.withLock({ known[key] }) { return n }
+        let n = read(p.file, all: p.kind == .game) ?? 0
+        lock.withLock { known[key] = n }
+        return n
+    }
+    private static func read(_ file: URL, all: Bool) -> Int64? {
+        guard let f = try? FileHandle(forReadingFrom: file), let end = try? f.seekToEnd() else { return nil }
+        defer { try? f.close() }
+        func part(_ at: UInt64, _ n: UInt64) -> [UInt8]? { guard at <= end, n <= end - at, (try? f.seek(toOffset: at)) != nil, let d = try? f.read(upToCount: Int(n)), d.count == Int(n) else { return nil }; return [UInt8](d) }
+        func n(_ b: [UInt8], _ at: Int, _ bytes: Int) -> UInt64 { (0..<bytes).reduce(0) { $0 | UInt64(b[at + $1]) << (8 * $1) } }
+        let tail = min(end, 65557)
+        guard tail >= 22, let t = part(end - tail, tail), let e = (0...(t.count - 22)).last(where: { n(t, $0, 4) == 0x06054b50 }) else { return nil }
+        var length = n(t, e + 12, 4), at = n(t, e + 16, 4)
+        if e >= 20, n(t, e - 20, 4) == 0x07064b50, let big = part(n(t, e - 12, 8), 56), n(big, 0, 4) == 0x06064b50 { length = n(big, 40, 8); at = n(big, 48, 8) }
+        guard length <= 1 << 30, let c = part(at, length) else { return nil }
+        var i = 0, sum: Int64 = 0
+        while i + 46 <= c.count, n(c, i, 4) == 0x02014b50 {
+            let name = Int(n(c, i + 28, 2)), extra = Int(n(c, i + 30, 2)), next = i + 46 + name + extra + Int(n(c, i + 32, 2))
+            guard next <= c.count else { return nil }
+            var size = n(c, i + 24, 4)
+            if size == 0xffffffff, extra >= 12, n(c, i + 46 + name, 2) == 1 { size = n(c, i + 50 + name, 8) }
+            let ending = String(decoding: c[(i + 46 + max(0, name - 7))..<(i + 46 + name)], as: UTF8.self).lowercased()
+            let stays = !all && (ending.hasSuffix(".daisyz") || (size > 1 << 20 && n(c, i + 10, 2) == 0 && !ending.hasSuffix(".exe") && !ending.hasSuffix(".dll")))
+            if !stays, size < 1 << 50 { sum += Int64((size + 4095) / 4096 * 4096) }
+            i = next
+        }
+        return sum
+    }
+}
+
 @MainActor @Observable final class Nearby {
     static let shared = Nearby()
 
-    struct Found: Identifiable, Hashable { var id: String, name: String, endpoint: NWEndpoint }
+    struct Found: Identifiable, Hashable { var id: String, name: String, endpoint: NWEndpoint, covers = false }
     struct Pairing { var name: String, number: String? = nil, agreed = false }
     struct Job {
-        enum Phase: Equatable { case connecting, reading, sending, checking, done, failed(String) }
+        /// waiting: it goes on by itself. paused: the person here did that.
+        enum Phase: Equatable { case connecting, reading, sending, checking, waiting(String), paused, done, failed(String) }
         var device: Device, title: String, name = "", phase = Phase.connecting
         var done: Int64 = 0, total: Int64 = 1, rate = 0.0      // bytes a second
         var app = false                                        // Transplant itself, which is only saved there
+        var parcels = [Parcel](), next = 0
         var over: Bool { if case .failed = phase { true } else { phase == .done } }
     }
     private(set) var devices = Device.kept()
@@ -215,7 +338,10 @@ enum Delivery {
         guard was != (lookers > 0, near > 0) else { return }
         browsers.forEach { $0.cancel() }; browsers = []
         if lookers == 0 { new = []; here = [:]; return }
-        browsers = [browse("_transplant-pair._tcp", near > 0) { $0.new = $1 }, browse("_transplant._tcp", near > 0) { n, f in n.here = Dictionary(f.map { ($0.id, $0.endpoint) }) { a, _ in a } }]
+        browsers = [browse("_transplant-pair._tcp", near > 0) { $0.new = $1 }, browse("_transplant._tcp", near > 0) { n, f in
+            n.here = Dictionary(f.map { ($0.id, $0.endpoint) }) { a, _ in a }
+            f.filter(\.covers).forEach { n.keepCovers($0.id) }
+        }]
     }
     private func browse(_ type: String, _ peers: Bool, _ found: @escaping @MainActor (Nearby, [Found]) -> Void) -> NWBrowser {
         let p = NWParameters()
@@ -224,7 +350,7 @@ enum Delivery {
         b.browseResultsChangedHandler = { [weak self, weak b] results, _ in
             let all = results.compactMap { r -> Found? in
                 guard case .service(let name, _, _, _) = r.endpoint, case .bonjour(let t) = r.metadata, let id = t["id"] else { return nil }
-                return Found(id: id, name: name, endpoint: r.endpoint)
+                return Found(id: id, name: name, endpoint: r.endpoint, covers: t["covers"] == "1")
             }.sorted { $0.name < $1.name }
             MainActor.assumeIsolated { if let self, let b, self.browsers.contains(where: { $0 === b }) { found(self, all) } }
         }
@@ -269,6 +395,7 @@ enum Delivery {
     func cancelPairing() { if answer != nil { same(false) } else { wire?.close() } }
     func forget(_ d: Device) {
         if job?.device == d { cancel(); job = nil }
+        stocks[d.id] = nil
         builds[d.id] = nil
         logs[d.id]?.follow(false); logs[d.id] = nil
         do { try Device.keep(devices.filter { $0.id != d.id }); devices = Device.kept() } catch { problem = error.localizedDescription }
@@ -293,65 +420,224 @@ enum Delivery {
 
     // MARK: sending
 
+    /// A transfer that is not over, also a paused one.
     var sending: Bool { job.map { !$0.over } ?? false }
     func clear() { if !sending { job = nil } }
-    func cancel() { guard sending else { return }; stopped = true; wire?.close() }
 
-    /// Sends the files one after another. A lost connection is tried again from where it stopped.
+    /// What is left to send. It stays when the app quits or crashes, and goes on when it is open again.
+    private struct Left: Codable { var device: String, title: String, parcels: [Parcel], next: Int, paused: Bool }
+    private static let left = Device.file.deletingLastPathComponent().appending(path: "Sending.plist")
+    private func keep() {
+        guard let j = job, !j.over else { try? FileManager.default.removeItem(at: Self.left); return }
+        try? PropertyListEncoder().encode(Left(device: j.device.id, title: j.title, parcels: j.parcels, next: j.next, paused: j.phase == .paused)).write(to: Self.left, options: .atomic)
+    }
+    /// Once, when the app opens.
+    func restore(at fixed: NWEndpoint? = nil) {
+        guard job == nil, let l = (try? Data(contentsOf: Self.left)).flatMap({ try? PropertyListDecoder().decode(Left.self, from: $0) }), l.next < l.parcels.count,
+              let d = devices.first(where: { $0.id == l.device }) else { return }
+        job = Job(device: d, title: l.title, phase: l.paused ? .paused : .connecting, app: l.parcels.first?.kind == .app, parcels: l.parcels, next: l.next)
+        self.fixed = fixed
+        if !l.paused { Task { await run(asked: false) } }
+    }
+
+    @ObservationIgnored private var fixed: NWEndpoint?          // a test's
+    @ObservationIgnored private var telling: Task<Void, Never>?
+    @ObservationIgnored private var moved = ContinuousClock.now  // when bytes last went out
+    @ObservationIgnored private var running = false
+
+    func pause() {
+        guard sending, job?.phase != .paused, job?.phase != .checking else { return }
+        halt(.paused, "pause")
+    }
+    func resume() async { guard job?.phase == .paused else { return }; await run(asked: true) }
+    func cancel() { guard sending else { return }; halt(nil, "stop") }
+    private func halt(_ phase: Job.Phase?, _ word: String) {
+        guard let was = job else { return }
+        stopped = true; wire?.close()
+        if let phase { job?.phase = phase } else { job = nil }
+        keep()
+        /* So the device can say why nothing comes. It does well without. */
+        guard let to = fixed ?? here[was.device.id], was.phase != .reading else { return }
+        telling = Task {
+            let w = Wire(to, Wire.parameters(was.device, mac: mac.id)), late = Task { try? await Task.sleep(for: .seconds(4)); w.close() }
+            defer { w.close(); late.cancel() }
+            guard (try? await w.open()) != nil, (try? await w.send(["v": 1, "id": mac.id, "name": mac.name, "new": true])) != nil,
+                  let its = try? await w.message(), its["pieces"] != nil else { return }
+            try? await w.send(["op": word]); _ = try? await w.message()
+        }
+    }
+
+    /// Sends the files one after another. Whatever comes between, it goes on from there until it is done or the person stops it.
     func send(_ parcels: [Parcel], title: String, to device: Device, at fixed: NWEndpoint? = nil) async {
-        guard !sending else { return }
+        guard !sending, !parcels.isEmpty else { return }
+        job = Job(device: device, title: title, app: parcels.first?.kind == .app, parcels: parcels)
+        self.fixed = fixed
+        await run(asked: true)
+    }
+
+    /// asked: the person pressed a button just now.
+    private func run(asked: Bool) async {
+        while running { try? await Task.sleep(for: .milliseconds(20)) }      // the one that was paused
+        guard let device = job?.device, let parcels = job?.parcels, let title = job?.title else { return }
+        running = true; stopped = false
         look(true)
-        stopped = false
-        job = Job(device: device, title: title, app: parcels.first?.kind == .app)
-        let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Sending a game")
-        defer { ProcessInfo.processInfo.endActivity(awake); wire = nil; look(false) }
+        keep()
+        let watch = Task {                                  // a connection can stand still without an end
+            while !Task.isCancelled { try? await Task.sleep(for: .seconds(5)); if job?.phase == .sending, .now - moved > .seconds(30) { wire?.close() } }
+        }
+        defer { watch.cancel(); wire = nil; look(false); running = false; if !stopped { keep() } }
+        await telling?.value
+        var asked = asked, tries = 0, closed = 0, furthest: Int64 = -1
+        func wait(_ why: String, _ seconds: Double) async throws {
+            if stopped { throw CancellationError() }
+            job?.phase = .waiting(why)
+            for _ in 0..<Int(seconds * 5) where !stopped { try await Task.sleep(for: .milliseconds(200)) }
+            if stopped { throw CancellationError() }
+        }
         do {
-            var sums = [String]()
-            job?.phase = .reading
-            for p in parcels {
-                job?.name = p.file.lastPathComponent
-                sums.append(try await Task.detached { [weak self] in try Delivery.digest(p.file) { DispatchQueue.main.sync { MainActor.assumeIsolated { self?.stopped ?? true } } } }.value)
+            while let next = job?.next, next < parcels.count {
                 if stopped { throw CancellationError() }
-            }
-            var next = 0, tries = 0, furthest: Int64 = -1
-            while next < parcels.count {
                 do {
-                    job?.phase = .connecting
-                    for _ in 0..<40 where fixed == nil && here[device.id] == nil && !stopped { try await Task.sleep(for: .milliseconds(250)) }
+                    var sums = [Sums]()                                 // of all that is left, so that one connection takes them
+                    for p in parcels[next...] {
+                        let file = p.file
+                        if Sums.known(file) == nil { job?.name = file.lastPathComponent; job?.total = max(1, Unpacked.size(file)); job?.done = 0; job?.phase = .reading }
+                        sums.append(try await Task.detached { [weak self] in
+                            var said = ContinuousClock.now, stop = false
+                            return try Sums.of(file) { stop } news: { at in
+                                guard .now - said > .milliseconds(100) else { return }
+                                said = .now
+                                DispatchQueue.main.sync { MainActor.assumeIsolated { stop = self?.stopped ?? true; if !stop { self?.job?.done = at } } }
+                            }
+                        }.value)
+                        if stopped { throw CancellationError() }
+                    }
+                    if job?.phase == .reading { job?.phase = .connecting; job?.done = 0 }
+                    for _ in 0..<12 where fixed == nil && here[device.id] == nil && !stopped { try await Task.sleep(for: .milliseconds(250)) }
+                    guard let endpoint = fixed ?? here[device.id] else {
+                        try await wait("\(device.name) is not nearby. It goes on when Transplant is open there", 1); continue
+                    }
+                    if stocks[device.id] == nil { await ask(device, at: endpoint) }
                     if stopped { throw CancellationError() }
-                    guard let endpoint = fixed ?? here[device.id] else { throw NearbyError.said("\(device.name) is not nearby. Open Transplant on it and send again") }
+                    let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Sending a game")
+                    defer { ProcessInfo.processInfo.endActivity(awake) }
                     let w = Wire(endpoint, Wire.parameters(device, mac: mac.id))
                     wire = w
                     defer { w.close() }
                     try await w.open()
-                    try await w.send(["v": 1, "id": mac.id, "name": mac.name, "again": tries > 0])
-                    let its = try await w.message()
+                    try await w.send(["v": 1, "id": mac.id, "name": mac.name, "again": !asked, "new": asked, "pieces": 1])
+                    var its = try await w.message()
+                    asked = false
+                    while its["paused"] as? Bool == true { job?.phase = .waiting("Paused on \(device.name)"); its = try await w.message() }
                     heard(its, from: device)
                     if parcels[next].kind == .app, !(its["takes"] as? [String] ?? []).contains("app") {
                         throw NearbyError.said("The Transplant on \(device.name) is too old to take its own update. Install this one another way, and the next can come like this")
                     }
-                    while next < parcels.count {
-                        let p = parcels[next]
-                        job?.name = p.file.lastPathComponent
-                        job?.total = Int64(try p.file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 1)
+                    for n in next..<parcels.count {
                         var first: (at: ContinuousClock.Instant, bytes: Int64)?
-                        try await Delivery.send(p, digest: sums[next], title: title, part: next + 1, of: parcels.count, over: w) { at in
+                        job?.name = parcels[n].file.lastPathComponent; job?.total = max(1, Unpacked.size(parcels[n].file)); job?.done = 0; job?.rate = 0
+                        let room = stocks[device.id]?.room(parcels[n]) ?? 0
+                        try await Delivery.send(parcels[n], sums: sums[n - next], title: title, part: n + 1, of: parcels.count, room: room, pieces: its["pieces"] != nil, over: w) { at in
+                            guard !stopped else { return }
+                            moved = .now
                             guard let at else { job?.phase = .checking; return }
                             job?.phase = .sending; job?.done = at
                             if at > furthest { furthest = at; tries = 0 }
                             if let first {
-                                let s = Double((ContinuousClock.now - first.at).components.seconds) + Double((ContinuousClock.now - first.at).components.attoseconds) / 1e18
-                                if s > 0.5 { job?.rate = Double(at - first.bytes) / s }
+                                let took = (ContinuousClock.now - first.at) / .seconds(1)
+                                if took > 0.5 { job?.rate = Double(at - first.bytes) / took }
                             } else { first = (.now, at) }
                         }
-                        next += 1; furthest = -1
+                        if stopped { throw CancellationError() }
+                        job?.next = n + 1; furthest = -1; closed = 0
+                        keep()
                     }
-                } catch NearbyError.lost where !stopped && tries < 4 { tries += 1; try await Task.sleep(for: .seconds(2)) }
+                } catch NearbyError.lost where !stopped {
+                    if job?.phase == .checking {
+                        closed += 1
+                        if closed > 2 { throw NearbyError.said("Transplant closed on \(device.name) each time it added \(job?.name ?? title). All of it is there, so it is not sent again. Its Live Log says why it closed") }
+                    }
+                    tries += 1
+                    try await wait("The connection to \(device.name) was lost. It goes on by itself", Double(min(2 * tries, 15)))
+                } catch NearbyError.later(let why) where !stopped { try await wait(why, 5) }
             }
             job?.phase = .done
+            stocks[device.id] = nil
+            let to = fixed ?? here[device.id]
+            Task { await ask(device, at: to) }
         } catch {
-            if stopped || error is CancellationError { job = nil } else { job?.phase = .failed(error.localizedDescription) }
+            if !stopped { job?.phase = .failed(error.localizedDescription) }
         }
+    }
+
+    // MARK: covers
+
+    /// The covers of the games here, by bundle ID: when each was chosen, in ms since 1970, less than 0 if it was taken away then.
+    /// The app sets these, and take stores one that a device has later, or takes it away without data.
+    @ObservationIgnored var covers: (() -> [String: Int64])?
+    @ObservationIgnored var cover: (String) -> Data? = { _ in nil }
+    @ObservationIgnored var takeCover: (String, Data?, Int64) -> Void = { _, _, _ in }
+    @ObservationIgnored private var covering = Set<String>()
+
+    /// For as long as the device is near, so that a cover changed on one side is on the other within a second.
+    func keepCovers(_ id: String, at fixed: NWEndpoint? = nil) {
+        guard covers != nil, let d = devices.first(where: { $0.id == id }), covering.insert(id).inserted else { return }
+        Task {
+            while let to = fixed ?? here[id], devices.contains(d) {
+                await shareCovers(d, to)
+                try? await Task.sleep(for: .seconds(1))
+            }
+            covering.remove(id)
+        }
+    }
+    private func shareCovers(_ d: Device, _ to: NWEndpoint) async {
+        let w = Wire(to, Wire.parameters(d, mac: mac.id))
+        var its = [String: Int64](), told: [String: Int64]?
+        func compare() async throws {
+            let mine = covers?() ?? [:]
+            if mine != told { told = mine; try await w.send(["op": "covers", "games": mine]) }
+            for (game, at) in mine where at.magnitude > (its[game] ?? at).magnitude {
+                let data = at > 0 ? cover(game) : nil
+                guard at < 0 || (data.map { !$0.isEmpty && $0.count <= 8 << 20 } ?? false) else { continue }
+                its[game] = at
+                try await w.send(["op": "cover", "game": game, "at": at, "size": data?.count ?? 0], and: data ?? Data())
+            }
+        }
+        guard (try? await w.open()) != nil, (try? await w.send(["v": 1, "id": mac.id, "name": mac.name, "for": "covers"])) != nil, (try? await w.message()) != nil else { w.close(); return }
+        let look = Task {
+            while !Task.isCancelled, devices.contains(d) {
+                do { try await compare() } catch { break }
+                try? await Task.sleep(for: .seconds(1))
+            }
+            w.close()
+        }
+        while let m = try? await w.message() {
+            if m["op"] as? String == "covers", let games = m["games"] as? [String: NSNumber] {
+                its = games.mapValues(\.int64Value)
+                if (try? await compare()) == nil { break }
+            } else if m["op"] as? String == "cover", let game = m["game"] as? String, let at = (m["at"] as? NSNumber)?.int64Value, at != 0,
+                      let size = (m["size"] as? NSNumber)?.intValue, (0...(8 << 20)).contains(size), (size > 0) == (at > 0) {
+                guard let data = size > 0 ? try? await w.bytes(size) : Data() else { break }
+                its[game] = at
+                if let mine = covers?()[game], at.magnitude > mine.magnitude { takeCover(game, size > 0 ? data : nil, at) }
+            } else { break }
+        }
+        look.cancel()
+        w.close()
+    }
+
+    // MARK: room on a device
+
+    private(set) var stocks = [String: Stock]()
+    func show(stock: Stock, of d: Device) { stocks[d.id] = stock }
+    /// Asks a device how much is free there.
+    func ask(_ d: Device, at to: NWEndpoint? = nil) async {
+        guard let to = to ?? here[d.id] else { return }
+        let w = Wire(to, Wire.parameters(d, mac: mac.id)), late = Task { try? await Task.sleep(for: .seconds(15)); w.close() }
+        defer { w.close(); late.cancel() }
+        guard (try? await w.open()) != nil, (try? await w.send(["v": 1, "id": mac.id, "name": mac.name, "for": "about"])) != nil, let m = try? await w.message() else { return }
+        heard(m, from: d)
+        if let s = Stock(m) { stocks[d.id] = s }
     }
 }
 

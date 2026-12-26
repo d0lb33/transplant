@@ -41,10 +41,10 @@ struct binds { int n[4], lens, ntg; bnd *of[4]; uint32_t tg[16]; MTLSize threads
 struct obj { void **vt; int ref, kind; const char *iface, *also; obj *res; void *priv;
     id<MTLCommandBuffer> wcb, ucb; /* last GPU work that wrote this staging resource, and that read it */ /* buffer */ id<MTLBuffer> buf; uint32_t size, usage, bind, cpu, misc, stride; void *shadow;
     /* texture */ id<MTLTexture> tex; uint32_t w, h, d, mips, arr, fmt, samples, dim; id<MTLBuffer> stg; uint32_t stgoff[512], stgpitch[16], skip, drawn, drawn_run;   /* drawn: the last frame that drew into it, drawn_run: how many before it did without a gap; skip: the largest levels, which tex leaves out (halved) */
-    /* view */ uint32_t vfmt, first, num, vmip, vslice, vcount, vdim, desc[8];
+    /* view */ uint32_t vfmt, first, num, vmip, vslice, vcount, vdim, desc[8], keeps;   /* keeps: a depth view that writes no depth (1), no stencil (2) */
     /* shader */ const void *code; uint64_t ncode; id<MTLFunction> fn; NSDictionary *bi; struct binds *tab; id<MTLComputePipelineState> cps; char name[64]; int lazy, asked; struct obj *var[8], *vgs[8];
     /* layout */ struct { char sem[32]; uint32_t idx, fmt, slot, off, cls, step; } el[32]; int nel;
-    /* state */ uint32_t st[72]; id<MTLDepthStencilState> dss; id<MTLSamplerState> ss;
+    /* state */ uint32_t st[72]; id<MTLDepthStencilState> dss, kept[4]; id<MTLSamplerState> ss;
     /* query */ uint32_t qtype; uint64_t qser; int polls; uint32_t qoff[16]; int nq; uint64_t qval;
     /* swap chain */ W64NativeWindow *win; CAMetalLayer *layer; obj *back; };
 static id<MTLDevice> g_dev; static id<MTLCommandQueue> g_q; static id<MTLCommandBuffer> g_cb, g_last; static id<MTLRenderCommandEncoder> g_re; static id<MTLComputeCommandEncoder> g_ce; static id<MTLLibrary> g_lib; static NSDictionary *g_bind;
@@ -79,7 +79,7 @@ static int g_counted;   /* may_skip(): it has looked at the bound targets */
 static void end_enc(void) { g_keyed = g_counted = 0; if (g_re) { [g_re endEncoding]; [g_re release]; g_re = nil; } if (g_ce) { [g_ce endEncoding]; [g_ce release]; g_ce = nil; } }
 static WINAPI64 uint32_t c_release(obj *o) {
     uint32_t r = __sync_sub_and_fetch(&o->ref, 1); if (r || o->kind == K_DEV || o->kind == K_CTX || o->kind == K_FACTORY || o->kind == K_ADAPTER) return r;
-    [o->buf release]; [o->tex release]; [o->stg release]; [o->dss release]; [o->ss release]; [o->fn release]; [o->cps release]; [o->wcb release]; [o->ucb release]; free(o->shadow); if (o->tab) { for (int i = 0; i < 4; i++) free(o->tab->of[i]); free(o->tab); }
+    [o->buf release]; [o->tex release]; [o->stg release]; [o->dss release]; for (int i = 0; i < 4; i++) [o->kept[i] release]; [o->ss release]; [o->fn release]; [o->cps release]; [o->wcb release]; [o->ucb release]; free(o->shadow); if (o->tab) { for (int i = 0; i < 4; i++) free(o->tab->of[i]); free(o->tab); }
     if (o->res) c_release(o->res);
     for (int s = 0; s < 6; s++) { stage *g = &C.s[s]; if (g->sh == o) g->sh = 0; for (int i = 0; i < 14; i++) if (g->cb[i] == o) g->cb[i] = 0; for (int i = 0; i < 128; i++) if (g->srv[i] == o) g->srv[i] = 0; for (int i = 0; i < 16; i++) if (g->samp[i] == o) g->samp[i] = 0; }
     for (int i = 0; i < 16; i++) if (C.vb[i] == o) C.vb[i] = 0; for (int i = 0; i < 8; i++) { if (C.rtv[i] == o) C.rtv[i] = 0; if (C.uav[i] == o) C.uav[i] = 0; if (C.ouav[i] == o) C.ouav[i] = 0; }
@@ -320,7 +320,7 @@ M(ID3D11Device, CreateRenderTargetView, uint32_t, obj *t, obj *r, const uint32_t
     if (d) { uint32_t dim = d[1]; if (dim == 4 || dim == 2) { o->vmip = d[2]; o->vcount = 1; } if (dim == 5 || dim == 3) { o->vmip = d[2]; o->vslice = d[3]; o->vcount = d[4]; } if (dim == 7) { o->vslice = d[2]; o->vcount = d[3]; } if (dim == 8) { o->vmip = d[2]; o->vslice = d[3]; o->vcount = d[4]; } }
     if (r->dim == 3 && (!d || o->vcount == ~0u)) o->vcount = mipd(r->d, o->vmip) - o->vslice; if (o->vcount == ~0u) o->vcount = r->arr - o->vslice; o->tex = tview(r, o->vfmt, r->tex.textureType, 0, r->mips, 0, r->arr); *out = o; return o->tex ? 0 : E_FAIL; }
 M(ID3D11Device, CreateDepthStencilView, uint32_t, obj *t, obj *r, const uint32_t *d, obj **out) { POOL;
-    if (!out) return 1; obj *o = view(K_DSV, "ID3D11DepthStencilView", r); o->vfmt = d && d[0] ? d[0] : r->fmt; o->vcount = 1; if (d) { if (d[1] == 3) o->vmip = d[3]; if (d[1] == 4) { o->vmip = d[3]; o->vslice = d[4]; o->vcount = d[5]; } if (d[1] == 6) { o->vslice = d[3]; o->vcount = d[4]; } } o->tex = [r->tex retain]; *out = o; return 0; }
+    if (!out) return 1; obj *o = view(K_DSV, "ID3D11DepthStencilView", r); o->vfmt = d && d[0] ? d[0] : r->fmt; o->vcount = 1; if (d) { o->keeps = d[2] & 3; if (d[1] == 3) o->vmip = d[3]; if (d[1] == 4) { o->vmip = d[3]; o->vslice = d[4]; o->vcount = d[5]; } if (d[1] == 6) { o->vslice = d[3]; o->vcount = d[4]; } } o->tex = [r->tex retain]; *out = o; return 0; }
 /* ---- shaders: found by the hash of their bytecode */
 static uint64_t fnv(const uint8_t *p, uint64_t n) { uint64_t h = 0xcbf29ce484222325ull; while (n--) { h ^= *p++; h *= 0x100000001b3ull; } return h; }
 static id<MTLFunction> from_source(const char *name, NSString *src) {
@@ -501,6 +501,17 @@ static id<MTLDepthStencilState> mkds(const uint32_t *d) {
     MTLDepthStencilDescriptor *p = [[MTLDepthStencilDescriptor new] autorelease]; p.depthCompareFunction = d[0] ? cmpf(d[2]) : MTLCompareFunctionAlways; p.depthWriteEnabled = d[0] && d[1];
     if (d[3]) for (int b = 0; b < 2; b++) { const uint32_t *q = d + 5 + 4 * b; MTLStencilDescriptor *s = [[MTLStencilDescriptor new] autorelease]; s.readMask = d[4] & 255; s.writeMask = d[4] >> 8 & 255; s.stencilFailureOperation = sop(q[0]); s.depthFailureOperation = sop(q[1]); s.depthStencilPassOperation = sop(q[2]); s.stencilCompareFunction = cmpf(q[3]); if (b) p.backFaceStencil = s; else p.frontFaceStencil = s; }
     return [g_dev newDepthStencilStateWithDescriptor:p]; }
+/* The state a draw uses. Through a view that is only for reading (D3D11_DSV_READ_ONLY_DEPTH, _STENCIL) nothing is written,
+   whatever the program's state says. That is what lets a shader read the depth its own draw is tested against: water
+   compares its depth with that of the bed behind it. When such a draw wrote its depth, the shader read that back in some
+   tiles of the GPU and the bed in the others (Farming Simulator 2019 without multisampling: a dry river with squares of water). */
+static id<MTLDepthStencilState> depth_state(void) {
+    static const uint32_t usual[13] = {1, 1, 2, 0, 0xffff, 1, 1, 1, 8, 1, 1, 1, 8}; static id<MTLDepthStencilState> none, dd[4];
+    if (!C.dsv) { if (!none) none = mkds((const uint32_t[]){0, 0, 8, 0, 0xffff, 1, 1, 1, 8, 1, 1, 1, 8}); return none; }
+    uint32_t k = C.dsv->keeps; if (C.ds && !k) return C.ds->dss;
+    id<MTLDepthStencilState> *at = C.ds ? &C.ds->kept[k] : &dd[k];
+    if (!*at) { uint32_t d[13]; memcpy(d, C.ds ? C.ds->st : usual, sizeof d); if (k & 1) d[1] = 0; if (k & 2) d[4] &= 0xff; *at = mkds(d); }
+    return *at; }
 M(ID3D11Device, CreateDepthStencilState, uint32_t, obj *t, const uint32_t *d, obj **o) { POOL; uint32_t r = mkstate(K_DS, "ID3D11DepthStencilState", d, 52, o); if (!r) (*o)->dss = mkds(d); return r; }
 M(ID3D11Device, CreateSamplerState, uint32_t, obj *t, const uint32_t *d, obj **out) { POOL;
     uint32_t r = mkstate(K_SAMP, "ID3D11SamplerState", d, 52, out); if (r) return r; const float *f = (void *)d; MTLSamplerDescriptor *s = [[MTLSamplerDescriptor new] autorelease];
@@ -512,7 +523,7 @@ M(ID3D11Device, CreateQuery, uint32_t, obj *t, const uint32_t *d, obj **o) { if 
 M(ID3D11Query, GetDataSize, uint32_t, obj *q) { uint32_t t = q->qtype; return t == 0 || t == 5 || t == 7 || (t >= 9 && t % 2) ? 4 : t == 1 || t == 2 ? 8 : t == 4 ? 88 : 16; }
 M(ID3D11Query, GetDesc, void, obj *q, uint32_t *d) { d[0] = q->qtype; d[1] = 0; }
 /* D3D11_DEPTH_STENCIL_VIEW_DESC: format, dimension (2D = 3, 2D array = 4, 2DMS = 5), flags, then mip / first slice / count */
-M(ID3D11DepthStencilView, GetDesc, void, obj *v, uint32_t *d) { memset(d, 0, 24); d[0] = v->vfmt; int arr = v->vcount > 1; d[1] = arr ? 4 : 3; d[3] = v->vmip; if (arr) { d[4] = v->vslice; d[5] = v->vcount; } }
+M(ID3D11DepthStencilView, GetDesc, void, obj *v, uint32_t *d) { memset(d, 0, 24); d[0] = v->vfmt; int arr = v->vcount > 1; d[1] = arr ? 4 : 3; d[2] = v->keeps; d[3] = v->vmip; if (arr) { d[4] = v->vslice; d[5] = v->vcount; } }
 M(ID3D11Device, CreatePredicate, uint32_t, obj *t, const uint32_t *d, obj **o) { if (!o) return 1; *o = mk(K_QUERY, "ID3D11Predicate", "ID3D11DeviceChild ID3D11Asynchronous ID3D11Query"); (*o)->qtype = d[0]; (*o)->polls = -1; return 0; }
 M(ID3D11Device, CheckFormatSupport, uint32_t, obj *t, uint32_t f, uint32_t *o) { fmtinfo q = fi(f, 0); int vx = vf(f) != MTLVertexFormatInvalid; if (q.pf == MTLPixelFormatInvalid && !vx) { *o = 0; return E_FAIL; } int dep = f == 20 || f == 40 || f == 45 || f == 55; *o = (vx ? 2 : 0) | (q.pf ? 0x70 | 0x100 | 0x200 | 0x400 | 0x800 : 0) | (dep ? 0x10000 : q.blk == 1 && q.pf ? 0x4000 | 0x8000 | 0x200000 | 0x400000 | 0x1000 : 0) | (f == 57 || f == 42 ? 4 : 0) | 0x800000;
     /* Typed UAVs for single-channel, RGBA16 float and RGBA8 unorm textures
@@ -595,7 +606,8 @@ M(ID3D11DeviceContext, GetContextFlags, uint32_t, obj *t) { return 0; }
 static void attach(MTLRenderPassAttachmentDescriptor *a, obj *v) { a.texture = v->tex; a.level = v->vmip; if (v->res->dim == 3) a.depthPlane = v->vslice; else a.slice = v->vslice; a.loadAction = MTLLoadActionLoad; a.storeAction = MTLStoreActionStore; }
 static int has_stencil(obj *v) { return v->res->tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8; }
 /* A clear waits for the pass that draws next and becomes its load action. A pass of its own would store the whole target only for the
-   next to load it again, which is what a tile-based GPU is slowest at. Whatever else comes first (cb) gets the clears as they were. */
+   next to load it again, which is what a tile-based GPU is slowest at. Whatever else comes first (cb) gets the clears as they were. So does a pass whose
+   depth is only read: a shader may read it there, and a load action does not reach the memory it reads from. */
 static struct { MTLRenderPassDescriptor *p; id<MTLTexture> of; int depth; } clr[16];
 static void clears(void) { int n = nclr; nclr = 0; for (int i = 0; i < n; i++) { MTLRenderPassDescriptor *p = clr[i].p; [[cb() renderCommandEncoderWithDescriptor:p] endEncoding]; [p release]; } }
 static void clear_later(MTLRenderPassDescriptor *p, obj *v, int depth) { if (nclr == 16) clears(); clr[nclr].p = [p retain]; clr[nclr].of = v->res->tex; clr[nclr++].depth = depth; }
@@ -607,7 +619,7 @@ static void clears_into(MTLRenderPassDescriptor *p) {
     for (int i = 0; i < nclr; i++) for (int j = 0; j < 9; j++) { obj *v = j < 8 ? C.rtv[j] : C.dsv; if (v && v->res->tex == clr[i].of && (j == 8) == clr[i].depth && clr_at(i).texture != v->tex) return; }   /* the same image seen through another view */
     int left = 0; for (int i = 0; i < nclr; i++) { MTLRenderPassDescriptor *c = clr[i].p; int hit = 0;
         if (!clr[i].depth) for (int j = 0; j < 8; j++) { if (C.rtv[j] && same_image(p.colorAttachments[j], c.colorAttachments[0])) { p.colorAttachments[j].loadAction = MTLLoadActionClear; p.colorAttachments[j].clearColor = c.colorAttachments[0].clearColor; hit = 1; } }
-        else if (C.dsv && same_image(p.depthAttachment, c.depthAttachment)) { hit = 1; if (c.depthAttachment.loadAction == MTLLoadActionClear) { p.depthAttachment.loadAction = MTLLoadActionClear; p.depthAttachment.clearDepth = c.depthAttachment.clearDepth; } if (c.stencilAttachment.texture && c.stencilAttachment.loadAction == MTLLoadActionClear) { p.stencilAttachment.loadAction = MTLLoadActionClear; p.stencilAttachment.clearStencil = c.stencilAttachment.clearStencil; } }
+        else if (C.dsv && !C.dsv->keeps && same_image(p.depthAttachment, c.depthAttachment)) { hit = 1; if (c.depthAttachment.loadAction == MTLLoadActionClear) { p.depthAttachment.loadAction = MTLLoadActionClear; p.depthAttachment.clearDepth = c.depthAttachment.clearDepth; } if (c.stencilAttachment.texture && c.stencilAttachment.loadAction == MTLLoadActionClear) { p.stencilAttachment.loadAction = MTLLoadActionClear; p.stencilAttachment.clearStencil = c.stencilAttachment.clearStencil; } }
         if (hit) [c release]; else clr[left++] = clr[i]; }
     nclr = left; }
 X(ClearRenderTargetView, void, obj *v, const float *c) { POOL; end_enc(); for (uint32_t k = 0; k < (v->vcount ? v->vcount : 1); k++) { MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor]; attach(p.colorAttachments[0], v); if (k) { if (v->res->dim == 3) p.colorAttachments[0].depthPlane = v->vslice + k; else p.colorAttachments[0].slice = v->vslice + k; } p.colorAttachments[0].loadAction = MTLLoadActionClear; p.colorAttachments[0].clearColor = MTLClearColorMake(c[0], c[1], c[2], c[3]); clear_later(p, v, 0); } }
@@ -697,7 +709,7 @@ static int d11state(id<MTLRenderCommandEncoder> e) {
     if (C.nvp && (C.nvp != E.nvp || memcmp(v, E.vp, C.nvp * sizeof *v))) { E.nvp = C.nvp; memcpy(E.vp, v, C.nvp * sizeof *v); [e setViewports:v count:C.nvp]; }
     const uint32_t *r = C.rs ? C.rs->st : (const uint32_t[]){3, 3, 0, 0, 0, 0, 1, 0, 0, 0}; if (all || memcmp(r, E.rs, sizeof E.rs)) { memcpy(E.rs, r, sizeof E.rs); [e setTriangleFillMode:r[0] == 2 ? MTLTriangleFillModeLines : MTLTriangleFillModeFill]; [e setCullMode:r[1] == 2 ? MTLCullModeFront : r[1] == 3 ? MTLCullModeBack : MTLCullModeNone]; [e setFrontFacingWinding:r[2] ? MTLWindingCounterClockwise : MTLWindingClockwise]; float cl, sl; memcpy(&cl, r + 4, 4); memcpy(&sl, r + 5, 4); [e setDepthBias:(float)(int32_t)r[3] slopeScale:sl clamp:cl]; [e setDepthClipMode:r[6] ? MTLDepthClipModeClip : MTLDepthClipModeClamp]; }
     MTLScissorRect sc = {0, 0, tw, th}; if (r[7] && C.nsc) { int32_t *q = C.sc[0]; int32_t x0 = q[0] < 0 ? 0 : q[0], y0 = q[1] < 0 ? 0 : q[1], x1 = q[2] > (int32_t)tw ? (int32_t)tw : q[2], y1 = q[3] > (int32_t)th ? (int32_t)th : q[3]; if (x1 <= x0 || y1 <= y0) return 0; sc = (MTLScissorRect){x0, y0, x1 - x0, y1 - y0}; } if (all || memcmp(&sc, &E.sc, sizeof sc)) [e setScissorRect:E.sc = sc];
-    static id<MTLDepthStencilState> dd, none; if (!dd) { dd = mkds((const uint32_t[]){1, 1, 2, 0, 0xffff, 1, 1, 1, 8, 1, 1, 1, 8}); none = mkds((const uint32_t[]){0, 0, 8, 0, 0xffff, 1, 1, 1, 8, 1, 1, 1, 8}); } id<MTLDepthStencilState> ds = !C.dsv ? none : C.ds ? C.ds->dss : dd; if (E.dss != ds) [e setDepthStencilState:E.dss = ds];
+    id<MTLDepthStencilState> ds = depth_state(); if (E.dss != ds) [e setDepthStencilState:E.dss = ds];
     if (all || E.sref != C.sref) [e setStencilReferenceValue:E.sref = C.sref]; if (all || memcmp(E.bf, C.bf, sizeof E.bf)) { memcpy(E.bf, C.bf, sizeof E.bf); [e setBlendColorRed:C.bf[0] green:C.bf[1] blue:C.bf[2] alpha:C.bf[3]]; }
     return 1; }
 static int d11vb(id<MTLRenderCommandEncoder> e) { for (int i = 0; i < 16; i++) if (C.vb[i]) usebuf(VS, e, C.vb[i]->buf, C.vbo[i], 30 - i); bindstage(VS, e); bindstage(PS, e); return 1; }

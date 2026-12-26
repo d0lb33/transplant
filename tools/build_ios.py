@@ -94,7 +94,7 @@ RUNTIME_SKIP = {
     "main.c", "plughost.c", "steam32.c", "user32.m", "gl32.m",
     "gui32.m", "gui32_font.m", "gui32_more.m", "gui32_wapi.m", "w32glue.m",
 }
-IOS32_SKIP = {"AppHost64.m", "GuestLauncher.m", "Library.m", "LibraryUI.m", "GameSign.m", "Nearby.m"}     # from Library.m on: tools/build_library.py
+IOS32_SKIP = {"AppHost64.m", "GuestLauncher.m", "Library.m", "LibraryUI.m", "GameSign.m", "Nearby.m", "Saves.m"}     # from Library.m on: tools/build_library.py
 # ios/ files that a launcher has a copy of its own of (ios/GuestHost.h), and names for their classes that differ from the app's
 LAUNCHER_IOS = ("GuestLauncher.m", "GuestRun.m", "gdi_uikit.m", "movies_uikit.m", "user32_uikit.m")
 LAUNCHER_CLASSES = ("DaisyGuestCanvas", "DaisyGuestPanel", "DaisyGdiPresenter")
@@ -367,7 +367,8 @@ def write_manifest(outdir, app_name, bundle_id, exe_name, regs, jobs, steam_appi
 
 
 def write_info_plist(outdir, app_name, bundle_id, steam_appid, display_name=None, build_number=1,
-                     app_version="1.0", touch_input="xinput", menu_escape=False, catalyst=False, tap_pointer=0):
+                     app_version="1.0", touch_input="xinput", menu_escape=False, catalyst=False, tap_pointer=0,
+                     program="", controls=""):
     plist = {
         "CFBundleDevelopmentRegion": "$(DEVELOPMENT_LANGUAGE)",
         "CFBundleDisplayName": display_name or app_name,
@@ -424,6 +425,10 @@ def write_info_plist(outdir, app_name, bundle_id, steam_appid, display_name=None
         plist["DaisyMenuEscape"] = True
     if touch_input != "xinput":
         plist["DaisyTouchInput"] = touch_input
+    if program:
+        plist["DaisyProgram"] = os.path.basename(program)       # ios/ControlProfiles.m knows some games by it
+    if controls:
+        plist["DaisyControlsStart"] = controls
     if tap_pointer:
         plist["DaisyTapPointer"] = float(tap_pointer)
     if steam_appid:
@@ -440,7 +445,10 @@ HOST_DEFINES = ["DAISY_TOUCH_CONTROLLER=1", "DAISY_MODS=1", "DAISY_ZIP=1", "DAIS
 HOST64 = [("AppHost64.m", ""), ("TouchController.m", ""), ("Diagnostics.m", ""), ("Background.m", ""), ("PerfMonitor.m", "-O2"), ("SteamProfile.m", ""),
           ("seed_data.m", ""), ("game_import.m", "-O2"), ("Mods.m", "-O2"), ("ModPackage.m", "-O2"),
           ("ModsUI.m", "-O2"), ("zip_stream.m", "-O2"), ("zip_blocks.c", "-O2"),
-          ("GameSource.m", ""), ("Launcher.m", ""), ("PadMenu.m", "")]
+          ("GameSource.m", ""), ("Launcher.m", ""), ("PadMenu.m", ""),
+          ("ControlProfiles.m", ""), ("ControlsUI.m", ""), ("TouchDeck.m", "")]
+# what a game can start with until the player chooses something else (ios/ControlProfiles.h, the presets of ios/TouchDeck.m)
+CONTROLS = ("mouse", "wasd")
 
 
 def _uid(seed):
@@ -1159,7 +1167,8 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         sdk_guest_libs[sdk_name] = guest_lib
         print(f"Archived 64-bit guest code ({sdk_name}): {guest_lib}", flush=True)
 
-    write_info_plist(outdir, app_name, bundle_id, 0, args.display_name, args.build_number, args.app_version)
+    write_info_plist(outdir, app_name, bundle_id, 0, args.display_name, args.build_number, args.app_version,
+                     program=exe_path, controls=args.controls)
 
     code_paths = [os.path.relpath(original_files[f], gamedir) for f in order]
     resources = game_resources(args, gamedir, outdir, app_name, code_paths)
@@ -1454,6 +1463,9 @@ def main():
     p.add_argument("--touch-menu-escape", action="store_true", help="Send Escape for the virtual Menu button (PE32)")
     p.add_argument("--touch-input", choices=["xinput", "dinput", "keyboard"], default="xinput",
                    help="Touch pad output. PE32 also supports a DirectInput gamepad or WASD and mouse buttons")
+    p.add_argument("--controls", choices=CONTROLS, default="",
+                   help="The on-screen controls the game starts with until the player chooses: a trackpad, or one with movement keys. "
+                        "Default: the player's Global profile, or what Transplant knows of the game")
     p.add_argument("--tap-pointer", type=float, default=0, metavar="N",
                    help="PE32: a tap moves a pointer that the game draws itself. N is how much mouse movement takes it one pixel further")
     p.add_argument("--d3d8to9", metavar="DLL", help="Stage a supplied D3D8-to-9 bridge in the game copy (PE32 --auto)")
@@ -1751,7 +1763,7 @@ def build_ios_32(args, gamedir, outdir, app_name, bundle_id, env, sdk, exe_path)
     manifest_c = write_manifest(outdir, app_name, bundle_id, exe_basename, regs, jobs, steam_appid, movies_dir_name, args.args)
     write_info_plist(outdir, app_name, bundle_id, steam_appid, args.display_name, args.build_number, args.app_version,
                      touch_input=args.touch_input, menu_escape=args.touch_menu_escape,
-                     catalyst=target == "maccatalyst", tap_pointer=args.tap_pointer)
+                     catalyst=target == "maccatalyst", tap_pointer=args.tap_pointer, program=exe_basename, controls=args.controls)
 
     embedded = []
     if args.launcher:

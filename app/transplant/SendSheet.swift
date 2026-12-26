@@ -29,7 +29,7 @@ struct SendSheet: View {
             }
             .formStyle(.grouped).scrollBounceBehavior(.basedOnSize)
             HStack {
-                if nearby.sending { Text("Sending goes on when you close this").font(.callout).foregroundStyle(.secondary) }
+                if nearby.sending { Text("Sending goes on when you close this, and after you quit and open Transplant again").font(.callout).foregroundStyle(.secondary) }
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
@@ -38,6 +38,7 @@ struct SendSheet: View {
         .frame(width: 560, height: 600)
         .overlay { if let p = nearby.pairing { PairingCard(pairing: p, nearby: nearby) } }
         .onAppear { if !Demo.on { nearby.look(true) } }
+        .task(id: nearby.here.keys.sorted()) { if !Demo.on { for d in nearby.devices where nearby.job?.device != d || nearby.job?.over == true { await nearby.ask(d) } } }
         .onDisappear { if !Demo.on { nearby.cancelPairing(); nearby.look(false); nearby.clear() } }
         .confirmationDialog("Forget \(forgetting?.name ?? "")?", isPresented: Binding { forgetting != nil } set: { if !$0 { forgetting = nil } }, presenting: forgetting) { d in
             Button("Forget Device", role: .destructive) { nearby.forget(d) }
@@ -87,8 +88,8 @@ struct SendSheet: View {
     @ViewBuilder private var devices: some View {
         Section {
             ForEach(nearby.devices) { d in
-                row(d.symbol, d.name, words(d)) {
-                    if let job = nearby.job, job.device == d, !job.over { Button("Cancel") { if Demo.on { Demo.nearby() } else { nearby.cancel() } } }
+                row(d.symbol, d.name, words(d), about: AnyView(nearby.stocks[d.id].map { AfterText(stock: $0, parcels: parcels) })) {
+                    if let job = nearby.job, job.device == d, !job.over { SendingButtons(job: job) }
                     else { Button("Send") { if Demo.on { Demo.nearby(sending: true); return }; Task { await nearby.send(parcels, title: port.settings.title, to: d) } }.disabled(nearby.sending || nearby.here[d.id] == nil || parcels.isEmpty) }
                     Menu { Button("Forget Device…") { forgetting = d } } label: { Image(systemName: "ellipsis") }.menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden).fixedSize().accessibilityLabel("More for \(d.name)")
                 }
@@ -106,7 +107,10 @@ struct SendSheet: View {
                 .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
-    private func words(_ d: Device) -> String { nearby.here[d.id] == nil ? "Not nearby. Open Transplant on it" : "Nearby" }
+    private func words(_ d: Device) -> String {
+        if nearby.here[d.id] == nil { return "Not nearby. Open Transplant on it" }
+        return "Nearby" + (nearby.stocks[d.id].map { ", \($0.free.formatted(.byteCount(style: .file))) free" } ?? "")
+    }
 
     // MARK: an app of its own
 
@@ -123,15 +127,29 @@ struct SendSheet: View {
         } header: { Text("Without the Transplant app") }
     }
 
-    private func row(_ symbol: String, _ title: String, _ detail: String, @ViewBuilder _ action: () -> some View) -> some View {
+    private func row(_ symbol: String, _ title: String, _ detail: String, about: AnyView? = nil, @ViewBuilder _ action: () -> some View) -> some View {
         HStack(spacing: 12) {
             Image(systemName: symbol).font(.title3).foregroundStyle(.secondary).frame(width: 26)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).lineLimit(1).truncationMode(.middle)
                 Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                about
             }
             Spacer(minLength: 8)
             action()
+        }
+    }
+}
+
+/// Pause, go on, stop, or OK once it is over.
+struct SendingButtons: View {
+    var job: Nearby.Job, nearby = Nearby.shared
+    var body: some View {
+        if job.over { Button("OK") { if Demo.on { Demo.nearby() } else { nearby.clear() } } }
+        else {
+            if job.phase == .paused { Button("Resume") { if !Demo.on { Task { await nearby.resume() } } } }
+            else if job.phase != .checking { Button("Pause") { if !Demo.on { nearby.pause() } } }
+            Button("Cancel") { if Demo.on { Demo.nearby() } else { nearby.cancel() } }.help("What is there already is kept for a week, and sending again goes on from there")
         }
     }
 }
@@ -141,7 +159,8 @@ struct SendingBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             switch job.phase {
-            case .sending: ProgressView(value: Double(job.done), total: Double(max(job.total, job.done, 1)))
+            case .sending, .reading: ProgressView(value: Double(job.done), total: Double(max(job.total, job.done, 1)))
+            case .paused, .waiting: ProgressView(value: Double(job.done), total: Double(max(job.total, job.done, 1))).tint(.secondary)
             case .done, .failed: EmptyView()
             default: ProgressView().progressViewStyle(.linear)
             }
@@ -156,7 +175,9 @@ struct SendingBar: View {
     private var words: String {
         func size(_ n: Int64) -> String { n.formatted(.byteCount(style: .file)) }
         switch job.phase {
-        case .reading: return "Reading \(job.name)"
+        case .reading: return "Reading \(job.name), \(size(job.done)) of \(size(job.total))"
+        case .waiting(let why): return why
+        case .paused: return job.done > 0 ? "Paused at \(size(job.done)) of \(size(job.total)). What is there is kept" : "Paused"
         case .connecting: return "Connecting"
         case .sending:
             var s = "\(job.name): \(size(job.done)) of \(size(job.total))"
@@ -182,7 +203,7 @@ struct SendingNotice: View {
                     Text(job.phase == .done ? "Sent to \(job.device.name)" : "Sending to \(job.device.name)").fontWeight(.semibold)
                     SendingBar(job: job)
                 }
-                if job.over { Button("OK") { nearby.clear() } } else { Button("Cancel") { nearby.cancel() } }
+                SendingButtons(job: job)
             }
             .padding(12).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }

@@ -30,3 +30,5 @@ universal
 xinput
 --tap-pointer
 2
+--controls
+wasd

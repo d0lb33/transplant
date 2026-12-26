@@ -9,18 +9,19 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
 #if SNAPSHOT
     func applicationDidFinishLaunching(_ n: Notification) { Task { @MainActor in await Snapshot.run(Delegate.library) } }
+#else
+    func applicationDidFinishLaunching(_ n: Notification) { if !Demo.on { Nearby.shared.restore() } }
 #endif
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
         let busy = Delegate.library.ports.filter { $0.building && $0.outside == nil && !Demo.on }      // one from outside goes on without the app
         let phone = PhoneApp.shared.making && !Demo.on
-        if let job = Nearby.shared.job, !job.over, !Demo.on {
+        if let job = Nearby.shared.job, !job.over, job.phase != .paused, !Demo.on {
             let ask = NSAlert()
-            ask.messageText = "Stop sending \(job.title) to \(job.device.name)?"
-            ask.informativeText = "What is there already is kept, so sending it again goes on from there."
-            ask.addButton(withTitle: "Keep Sending"); ask.addButton(withTitle: "Stop and Quit")
+            ask.messageText = "Quit while sending \(job.title) to \(job.device.name)?"
+            ask.informativeText = "It goes on from the same place when you open Transplant again."
+            ask.addButton(withTitle: "Keep Sending"); ask.addButton(withTitle: "Quit")
             guard ask.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
-            Nearby.shared.cancel()
         }
         guard phone || !busy.isEmpty else { return .terminateNow }
         let ask = NSAlert()

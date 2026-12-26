@@ -4,6 +4,9 @@
 #import "daisy_ios.h"
 #import "game_import.h"
 #import "GameSource.h"
+#import "Launcher.h"
+#import "Saves.h"
+#import "ControlsUI.h"
 #import "Engine64.h"
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -35,6 +38,9 @@ static NSUserDefaults *chosenSettings;
 + (NSBundle *)daisyGameBundle { return chosenGame ?: NSBundle.mainBundle; }
 @end
 NSUserDefaults *daisy_game_defaults(void) { return chosenSettings ?: NSUserDefaults.standardUserDefaults; }
+
+static NSString *running;
+static BOOL ended, spent;
 
 static NSError *fail(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
 static NSError *fail(NSString *format, ...) {
@@ -105,6 +111,48 @@ static NSString *mismatch(NSDictionary *info) {
 }
 
 static NSUserDefaults *settingsOf(NSString *ident) { return [[NSUserDefaults alloc] initWithSuiteName:[@"game." stringByAppendingString:ident]]; }
+/* The game's EXE, by which some games are known (ios/ControlProfiles.m). A package from before it was noted has it in its list of files,
+ * which can have 60,000 of them, so it is looked for once and not on the main queue. nil: nobody has looked yet. */
+static NSString *programOf(NSDictionary *info) { return text(info, DaisyProgramKey) ?: [settingsOf(text(info, @"CFBundleIdentifier") ?: @"none") stringForKey:DaisyProgramKey]; }
+static void learnProgram(NSURL *folder) {
+    NSDictionary *info = infoOf(folder);
+    NSString *ident = text(info, @"CFBundleIdentifier"), *found = nil;
+    if (!ident || programOf(info)) return;
+    NSDictionary *list = [NSDictionary dictionaryWithContentsOfURL:[folder URLByAppendingPathComponent:@"GameFiles.plist"]];
+    for (NSDictionary *f in [list[@"files"] isKindOfClass:NSArray.class] ? list[@"files"] : @[]) {
+        if (![f isKindOfClass:NSDictionary.class] || ![f[@"code"] isEqual:@YES]) continue;
+        NSString *exe = text(f, @"path").lastPathComponent;
+        if (![exe.pathExtension.lowercaseString isEqual:@"exe"]) continue;
+        if (!found || daisy_controls_start(exe, nil, nil, NULL)) found = exe;      // it can have a launcher beside it
+    }
+    [settingsOf(ident) setObject:found ?: @"" forKey:DaisyProgramKey];
+    if (daisy_controls_start(found, nil, nil, NULL)) dispatch_async(dispatch_get_main_queue(), ^{ [NSNotificationCenter.defaultCenter postNotificationName:DaisyControlsChanged object:nil]; });
+}
+void daisy_library_learn(void) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        for (NSURL *u in [fm() contentsOfDirectoryAtURL:packages() includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nil]) @autoreleasepool { learnProgram(u); }
+    });
+}
+static DaisyControlGame *controlsOf(NSURL *folder) {
+    NSDictionary *info = infoOf(folder);
+    DaisyControlGame *c = [DaisyControlGame new];
+    c.ident = text(info, @"CFBundleIdentifier");
+    c.title = text(info, @"CFBundleDisplayName") ?: c.ident;
+    if (!c.ident) return nil;
+    NSUserDefaults *d = settingsOf(c.ident);
+    NSString *why = nil, *start = daisy_controls_start(programOf(info), text(info, DaisyControlsStartKey), [d stringForKey:daisyOptionsKey] ?: [d stringForKey:daisyBuiltKey], &why);
+    if ([daisy_controls() profile:start]) { c.start = start; c.why = why; }
+    return c;
+}
+DaisyControlGame *daisy_game_controls(DaisyGame *g) { return g.folder ? controlsOf(g.folder) : nil; }
+NSArray<DaisyControlGame *> *daisy_library_controls(void) {
+    NSMutableArray *all = [NSMutableArray array];
+    for (NSURL *u in [fm() contentsOfDirectoryAtURL:packages() includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nil]) {
+        DaisyControlGame *c = controlsOf(u);
+        if (c) [all addObject:c];
+    }
+    return [all sortedArrayUsingComparator:^NSComparisonResult(DaisyControlGame *a, DaisyControlGame *b) { return [a.title localizedStandardCompare:b.title]; }];
+}
 static NSURL *coverOf(NSString *ident) { return [under(@"Covers") URLByAppendingPathComponent:[ident stringByAppendingString:@".jpg"]]; }
 static NSString *const playedKey = @"DaisyLastPlayed";
 
@@ -182,14 +230,34 @@ static void dress(DaisyGame *g) {
     g.cover = art ?: daisy_drawn_cover(g.name, YES);
     g.backdrop = art ?: daisy_drawn_cover(g.name, NO);
 }
-UIImage *daisy_library_cover(void) {
-    DaisyGame *g = [DaisyGame new];
-    g.ident = chosenGame.bundleIdentifier;
-    g.folder = chosenGame.bundleURL;
-    g.name = text(chosenGame.infoDictionary, @"CFBundleDisplayName") ?: g.ident;
-    if (!g.ident) return nil;
-    dress(g);
-    return g.backdrop;
+/* The later change of a cover wins, here or on the Mac, so each has its time. One from before this was kept has its file's. */
+static NSString *const coversKey = @"DaisyCoversChanged";
+static long long coverAt(NSString *ident) {
+    NSNumber *kept = [NSUserDefaults.standardUserDefaults dictionaryForKey:coversKey][ident];
+    if (kept) return kept.longLongValue;
+    NSDate *d = [fm() attributesOfItemAtPath:coverOf(ident).path error:nil].fileModificationDate;
+    return d ? (long long)(d.timeIntervalSince1970 * 1000) : 0;
+}
+static void keepCoverAt(NSString *ident, long long at) { @synchronized (coversKey) {
+    NSMutableDictionary *all = [[NSUserDefaults.standardUserDefaults dictionaryForKey:coversKey] mutableCopy] ?: [NSMutableDictionary dictionary];
+    all[ident] = @(at);
+    [NSUserDefaults.standardUserDefaults setObject:all forKey:coversKey];
+} }
+NSDictionary<NSString *, NSNumber *> *daisy_covers(void) {
+    NSMutableDictionary *all = [NSMutableDictionary dictionary];
+    for (NSURL *u in [fm() contentsOfDirectoryAtURL:packages() includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nil]) {
+        NSString *ident = text(infoOf(u), @"CFBundleIdentifier");
+        if (ident) all[ident] = @(coverAt(ident));
+    }
+    return all;
+}
+NSData *daisy_cover_data(NSString *ident) { return [NSData dataWithContentsOfURL:coverOf(ident)]; }
+BOOL daisy_cover_take(NSString *ident, NSData *data, long long at) {
+    if (!daisy_covers()[ident] || llabs(at) <= llabs(coverAt(ident)) || (at > 0) != (data.length > 0) || (data && ![UIImage imageWithData:data])) return NO;
+    if (!data) [fm() removeItemAtURL:coverOf(ident) error:nil];
+    else if (![data writeToURL:coverOf(ident) atomically:YES]) return NO;
+    keepCoverAt(ident, at);
+    return YES;
 }
 BOOL daisy_game_set_cover(DaisyGame *g, UIImage *cover) {
     BOOL ok = YES;
@@ -200,7 +268,12 @@ BOOL daisy_game_set_cover(DaisyGame *g, UIImage *cover) {
         f.scale = 1;
         UIImage *small = [[[UIGraphicsImageRenderer alloc] initWithSize:size format:f] imageWithActions:^(UIGraphicsImageRendererContext *x) { (void)x; [cover drawInRect:(CGRect){CGPointZero, size}]; }];
         ok = [UIImageJPEGRepresentation(small, .9) writeToURL:coverOf(g.ident) atomically:YES];
-    } else [fm() removeItemAtURL:coverOf(g.ident) error:nil];
+    }
+    if (ok && !g.sample) {
+        long long before = llabs(coverAt(g.ident)), now = MAX((long long)(NSDate.date.timeIntervalSince1970 * 1000), before + 1);     // also after one from a clock that is ahead
+        if (!cover) [fm() removeItemAtURL:coverOf(g.ident) error:nil];
+        keepCoverAt(g.ident, cover ? now : -now);
+    }
     dress(g);
     return ok;
 }
@@ -256,11 +329,27 @@ DaisyGameState daisy_game_state(DaisyGame *g) {
 }
 unsigned long long daisy_game_size(NSURL *folder) {
     unsigned long long total = 0;
-    for (NSURL *u in folder ? [fm() enumeratorAtURL:folder includingPropertiesForKeys:@[NSURLTotalFileAllocatedSizeKey] options:0 errorHandler:nil] : nil) {
+    for (NSURL *u in folder ? [fm() enumeratorAtURL:folder includingPropertiesForKeys:@[NSURLTotalFileAllocatedSizeKey] options:0 errorHandler:nil] : nil) @autoreleasepool {
         NSNumber *n = nil;
         if ([u getResourceValue:&n forKey:NSURLTotalFileAllocatedSizeKey error:nil]) total += n.unsignedLongLongValue;
     }
     return total;
+}
+unsigned long long daisy_game_uses(DaisyGame *g, unsigned long long *away, NSString **drive) {
+    DaisyGameSource *zip = [[DaisyGameSource alloc] initWithRoot:g.root];
+    unsigned long long size = zip.name ? zip.size : 0;
+    if (away) *away = zip.place ? size : 0;
+    if (drive) *drive = zip.place;
+    return daisy_game_size(g.folder) + daisy_game_size(g.root) + (zip.place ? 0 : size);
+}
+NSArray<NSURL *> *daisy_zips_of(unsigned long long size) {
+    NSMutableArray *all = [NSMutableArray array];
+    for (NSURL *u in [fm() contentsOfDirectoryAtURL:[fm() URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject includingPropertiesForKeys:@[NSURLFileSizeKey] options:0 error:nil]) {
+        NSNumber *n = nil;
+        [u getResourceValue:&n forKey:NSURLFileSizeKey error:nil];
+        if ([u.pathExtension.lowercaseString isEqual:@"zip"] && (!size || n.unsignedLongLongValue == size)) [all addObject:u];
+    }
+    return all;
 }
 void daisy_game_remove(DaisyGame *g) { if (g.folder) [fm() removeItemAtURL:g.folder error:nil]; }
 
@@ -291,6 +380,11 @@ BOOL daisy_game_add(NSURL *package, NSString **added, NSError **error) {
                 [fm() removeItemAtURL:old error:nil];
                 [place setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
             }
+            if (ok) {                                               // this build may have others
+                [settingsOf(ident) removeObjectForKey:daisyBuiltKey];
+                [settingsOf(ident) removeObjectForKey:DaisyProgramKey];
+                learnProgram(place);
+            }
             if (ok) { *added = ident; fprintf(stderr, "Transplant library: added %s (%s)\n", ident.UTF8String, name.UTF8String); return YES; }
         }
     }
@@ -300,24 +394,38 @@ BOOL daisy_game_add(NSURL *package, NSString **added, NSError **error) {
 }
 
 static NSString *const sentKey = @"DaisySentZip";            // {name, sum} of the zip that came from a Mac
+NSDictionary *daisy_library_stock(void) {
+    NSMutableDictionary *games = [NSMutableDictionary dictionary];
+    NSMutableArray *zips = [NSMutableArray array];
+    for (DaisyGame *g in daisy_games(NO)) {
+        DaisyGameSource *zip = [[DaisyGameSource alloc] initWithRoot:g.root];
+        games[g.ident] = @{@"package": @(daisy_game_size(g.folder)), @"data": @(daisy_game_size(g.root)), @"zip": @(zip.name && !zip.place ? zip.size : 0),
+                           @"sum": [g.settings dictionaryForKey:sentKey][@"sum"] ?: @""};
+    }
+    for (NSURL *u in daisy_zips_of(0)) { NSNumber *n = nil; [u getResourceValue:&n forKey:NSURLFileSizeKey error:nil]; if (n) [zips addObject:n]; }
+    return @{@"games": games, @"zips": zips};
+}
 BOOL daisy_game_has(DaisyGame *g, NSString *sum) { return [[g.settings dictionaryForKey:sentKey][@"sum"] isEqual:sum] && daisy_game_state(g) == GameReady; }
-BOOL daisy_game_give(DaisyGame *g, NSURL *sent, NSString *name, NSString *sum, NSError **error) {
-    NSURL *docs = [fm() URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject, *zip = [docs URLByAppendingPathComponent:name];
-    for (int i = 2; [fm() fileExistsAtPath:zip.path]; i++)
+BOOL daisy_game_give(DaisyGame *g, NSURL *sent, NSString *name, NSString *sum, void (^news)(unsigned long long, unsigned long long), NSError **error) {
+    NSURL *docs = [fm() URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject, *zip = [docs URLByAppendingPathComponent:name], *was = sent;
+    BOOL there = [sent.URLByDeletingLastPathComponent.path isEqual:docs.path];     // it lies in Documents already
+    if (there) zip = sent;
+    for (int i = 2; !there && [fm() fileExistsAtPath:zip.path]; i++)
         zip = [docs URLByAppendingPathComponent:[NSString stringWithFormat:@"%@ %d.zip", name.stringByDeletingPathExtension, i]];
     [fm() createDirectoryAtURL:g.root withIntermediateDirectories:YES attributes:nil error:nil];
     DaisyGameFiles *files = [[DaisyGameFiles alloc] initWithManifest:[g.folder URLByAppendingPathComponent:@"GameFiles.plist"] root:g.root];
     if (!files) { *error = fail(@"%@ has its files inside already.", g.name); return NO; }
-    if (![fm() moveItemAtURL:sent toURL:zip error:error]) return NO;
+    if (!there && ![fm() moveItemAtURL:sent toURL:zip error:error]) return NO;
     DaisyGameSource *source = [[DaisyGameSource alloc] initWithRoot:g.root];
     files.streaming = YES;
-    BOOL ok = [files importFrom:zip progress:^BOOL(NSString *step, unsigned long long done, unsigned long long total) { (void)step; (void)done; (void)total; return YES; } error:error];
+    BOOL ok = [files importFrom:zip progress:^BOOL(NSString *step, unsigned long long done, unsigned long long total) { (void)step; if (news) news(done, total); return YES; } error:error];
     BOOL plays = ok && [files usesZip];                     // else all of it was unpacked and the zip is not needed
     if (plays) ok = [source remember:zip error:error]; else if (ok) [source forget];
     [files unmount];
     [g.settings setBool:plays forKey:@"DaisyPlayFromZip"];
     NSString *old = [g.settings dictionaryForKey:sentKey][@"name"];
-    if (!ok || !plays) [fm() removeItemAtURL:zip error:nil];
+    if (!ok && !there) [fm() moveItemAtURL:zip toURL:was error:nil];      // many GB that came over the air: another try does not need them again
+    else if (ok && !plays && !there) [fm() removeItemAtURL:zip error:nil];
     if (ok) {
         /* The one that an earlier send left here is no longer used. One that the player put there stays. */
         if (old.length && ![old isEqual:zip.lastPathComponent]) [fm() removeItemAtURL:[docs URLByAppendingPathComponent:old.lastPathComponent] error:nil];
@@ -327,9 +435,120 @@ BOOL daisy_game_give(DaisyGame *g, NSURL *sent, NSString *name, NSString *sum, N
     return ok;
 }
 
+BOOL daisy_files_busy(void) { return running && !ended && daisy_plays_from_zip(); }
+static DaisyGameFiles *filesOf(DaisyGame *g) { return [[DaisyGameFiles alloc] initWithManifest:[g.folder URLByAppendingPathComponent:@"GameFiles.plist"] root:g.root]; }
+BOOL daisy_game_import(DaisyGame *g, NSURL *from, BOOL streaming, BOOL *unpacked, DaisyProgress progress, NSError **error) {
+    if (daisy_files_busy()) { *error = fail(@"The game that is waiting reads its files from a zip. Close it first."); return NO; }
+    BOOL folder = NO;
+    [fm() fileExistsAtPath:from.path isDirectory:&folder];
+    [fm() createDirectoryAtURL:g.root withIntermediateDirectories:YES attributes:nil error:nil];
+    DaisyGameFiles *files = filesOf(g);
+    if (!files) { *error = fail(@"%@ has its files inside already.", g.name); return NO; }
+    DaisyGameSource *source = [[DaisyGameSource alloc] initWithRoot:g.root];
+    BOOL stream = files.streaming = streaming && !folder, ok = [files importFrom:from progress:progress error:error], plays = ok && stream && [files usesZip];
+    if (plays) plays = ok = [source remember:from error:error];
+    else if (ok) [source forget];
+    [files unmount];
+    if (ok) [g.settings setBool:plays forKey:@"DaisyPlayFromZip"];
+    *unpacked = ok && stream && !plays;
+    fprintf(stderr, "Transplant library: files for %s: %s\n", g.ident.UTF8String, ok ? plays ? "played from the zip" : "unpacked" : (*error).localizedDescription.UTF8String);
+    return ok;
+}
+BOOL daisy_game_ready(DaisyGame *g, DaisyProgress progress, NSError **error) {
+    daisy_play_from(nil, nil);
+    if (!g.external) return YES;
+    DaisyGameFiles *files = filesOf(g);
+    DaisyGameSource *source = [[DaisyGameSource alloc] initWithRoot:g.root];
+    if (!files) { *error = fail(@"The list of this game's files cannot be read. Add the game again."); return NO; }
+    BOOL zipped = files.streaming = [files usesZip];
+    NSURL *zip = zipped ? [source open] : nil;
+    if (zipped && !zip) {
+        *error = source.place ? fail(@"Connect %@ to play. The game is in %@ on that drive.", source.place, source.name) : fail(@"%@ is no longer where it was. Put it back, or choose where it is now.", source.name ?: @"The game zip");
+        return NO;
+    }
+    if (zipped && ![files mount:zip error:error]) return NO;
+    NSArray *missing = [files missing:progress error:error];
+    if (missing.count) *error = fail(@"%lu of %lu game files are missing or changed in this version. Choose the zip that has them.", (unsigned long)missing.count, (unsigned long)files.fileCount);
+    if (!missing || missing.count) { [files unmount]; return NO; }
+    [g.settings setBool:zipped forKey:@"DaisyPlayFromZip"];
+    daisy_play_from(files, source);
+    return YES;
+}
+
+// ---------------------------------------------------------------- saves
+
+@implementation DaisyBackup @end
+NSURL *daisy_backups_folder(void) { return [[fm() URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"Saves" isDirectory:YES]; }
+DaisyBackup *daisy_backup_of(NSURL *zip) {
+    NSDictionary *info = daisy_save_info(zip);
+    if (!info) return nil;
+    DaisyBackup *b = [DaisyBackup new];
+    b.file = zip;
+    b.ident = info[@"game"]; b.title = info[@"title"]; b.device = info[@"device"];
+    b.why = [info[@"why"] isKindOfClass:NSString.class] ? info[@"why"] : nil;
+    b.made = [NSDate dateWithTimeIntervalSince1970:[info[@"made"] doubleValue]];
+    b.size = [[fm() attributesOfItemAtPath:zip.path error:nil] fileSize];
+    return b;
+}
+NSArray<DaisyBackup *> *daisy_backups(NSString *ident) {
+    NSMutableArray *all = [NSMutableArray array];
+    for (NSURL *u in [fm() contentsOfDirectoryAtURL:daisy_backups_folder() includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nil]) {
+        DaisyBackup *b = [u.pathExtension.lowercaseString isEqual:@"zip"] ? daisy_backup_of(u) : nil;
+        if ([b.ident isEqual:ident]) [all addObject:b];
+    }
+    return [all sortedArrayUsingComparator:^NSComparisonResult(DaisyBackup *a, DaisyBackup *b) { return [b.made compare:a.made]; }];
+}
+static DaisySaves *savesOf(DaisyGame *g, NSError **error) {
+    if ([running isEqual:g.ident] && !ended) { *error = fail(@"Close %@ first. It can write its saves while it is open.", g.name); return nil; }
+    return [[DaisySaves alloc] initWithRoot:g.root manifest:g.external ? [g.folder URLByAppendingPathComponent:@"GameFiles.plist"] : nil game:g.ident title:g.name];
+}
+static NSURL *keep(DaisySaves *saves, NSString *why, DaisyProgress progress, NSError **error) {
+    NSURL *folder = daisy_backups_folder();
+    for (NSString *n in [fm() contentsOfDirectoryAtPath:folder.path error:nil]) if ([n hasPrefix:@".new-"]) [fm() removeItemAtURL:[folder URLByAppendingPathComponent:n] error:nil];     // of one that was cut off
+    return [saves backUpInto:folder device:TARGET_OS_MACCATALYST ? @"Mac" : UIDevice.currentDevice.model why:why progress:progress error:error];
+}
+NSURL *daisy_saves_keep(DaisyGame *g, DaisyProgress progress, NSError **error) {
+    DaisySaves *saves = savesOf(g, error);
+    return saves ? keep(saves, nil, progress, error) : nil;
+}
+/* What is there now, first. YES too if there is nothing. */
+static BOOL keepFirst(DaisyGame *g, DaisySaves *saves, NSString *why, NSURL *except, DaisyProgress progress, NSError **error) {
+    if (![saves files].count) return YES;
+    if (!keep(saves, why, progress, error)) return NO;
+    int kept = 0;
+    for (DaisyBackup *b in daisy_backups(g.ident)) if (b.why && ++kept > 3 && ![b.file.URLByResolvingSymlinksInPath.path isEqual:except.URLByResolvingSymlinksInPath.path]) [fm() removeItemAtURL:b.file error:nil];
+    return YES;
+}
+BOOL daisy_saves_restore(DaisyGame *g, NSURL *zip, DaisyProgress progress, NSError **error) {
+    DaisySaves *saves = savesOf(g, error);
+    DaisyBackup *b = daisy_backup_of(zip);
+    if (saves && b && ![b.ident isEqual:g.ident]) { *error = fail(@"This is a backup of %@, not of %@.", b.title, g.name); return NO; }
+    if (saves && g.external && ![fm() fileExistsAtPath:[g.root URLByAppendingPathComponent:@".daisy-import.plist"].path]) { *error = fail(@"Add the game files of %@ first, then restore.", g.name); return NO; }
+    return saves && keepFirst(g, saves, @"Before restoring", zip, progress, error) && [saves restore:zip error:error];
+}
+BOOL daisy_saves_delete(DaisyGame *g, NSUInteger *left, DaisyProgress progress, NSError **error) {
+    DaisySaves *saves = savesOf(g, error);
+    if (!saves) return NO;
+    if (![saves files].count) { *error = fail(@"%@ has not saved anything yet.", g.name); return NO; }
+    /* Files that came with the game and that it changed are fetched from its zip again. Without the zip they stay as they are. */
+    DaisyGameSource *source = g.external && !daisy_files_busy() ? [[DaisyGameSource alloc] initWithRoot:g.root] : nil;
+    NSURL *zip = source.name ? [source open] : nil;
+    if (!keepFirst(g, saves, @"Before deleting", nil, progress, error) || ![saves removeWithOriginals:zip != nil error:error]) return NO;
+    *left = zip ? 0 : [saves files].count;
+    if (!zip) return YES;
+    DaisyGameFiles *files = filesOf(g);
+    files.streaming = YES;
+    BOOL ok = [files importFrom:zip progress:progress error:error];
+    [files unmount];
+    return ok;
+}
+
 static BOOL chosen(DaisyGame *game, double start) {
+    learnProgram(game.folder);
     chosenGame = [NSBundle bundleWithURL:game.folder];
     chosenSettings = settingsOf(game.ident);
+    [chosenSettings setObject:@(daisy_built_options() ?: "") ?: @"" forKey:daisyBuiltKey];
+    if (!daisy_wide && ![chosenSettings stringForKey:DaisyProgramKey].length) [chosenSettings setObject:@(*daisy_program_exe_at ?: "") forKey:DaisyProgramKey];     // no list of files said it
     fprintf(stderr, "Transplant library: %s loaded in %.2f s, %s-bit\n", game.ident.UTF8String, NSProcessInfo.processInfo.systemUptime - start, daisy_wide ? "64" : "32");
     return YES;
 }
@@ -386,8 +605,6 @@ BOOL daisy_game_load(DaisyGame *game, NSError **error) {
 
 // ---------------------------------------------------------------- the one that runs
 
-static NSString *running;
-static BOOL ended, spent;
 NSString *daisy_running(void) { return running; }
 BOOL daisy_running_ended(void) { return ended; }
 BOOL daisy_running_spent(void) { return spent; }

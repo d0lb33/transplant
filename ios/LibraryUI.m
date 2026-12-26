@@ -6,12 +6,18 @@
 #import "GameSign.h"
 #import "Nearby.h"
 #import "GameSource.h"
+#import "Saves.h"
+#import "Mods.h"
+#import "ModsUI.h"
+#include "PerfMonitor.h"
 #import "LaunchOptions.h"
 #import "PadMenu.h"
+#import "ControlsUI.h"
 #import "Diagnostics.h"
 #import "../runtime/Background.h"
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <stdatomic.h>
 #include <unistd.h>
 #undef mainBundle
 
@@ -62,9 +68,9 @@ static NSString *chipText(DaisyGame *g) {
 
 // ---------------------------------------------------------------- work that takes a moment
 
-@interface DaisyWorking : UIViewController
+@interface DaisyWorking : UIViewController <DaisyPadMenu>
 @end
-@implementation DaisyWorking { NSString *_what; }
+@implementation DaisyWorking { NSString *_what; UILabel *_say; UIProgressView *_bar; UIButton *_cancel; @public atomic_bool _stop; }
 + (DaisyWorking *)on:(NSString *)what {
     DaisyWorking *w = [DaisyWorking new];
     w->_what = what;
@@ -84,31 +90,61 @@ static NSString *chipText(DaisyGame *g) {
     l.text = _what;
     l.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     l.numberOfLines = 0;
-    UIStackView *s = [[UIStackView alloc] initWithArrangedSubviews:@[spin, l]];
-    s.spacing = 14;
+    UIStackView *top = [[UIStackView alloc] initWithArrangedSubviews:@[spin, l]];
+    top.spacing = 14;
+    _say = [UILabel new];
+    _say.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    _say.textColor = UIColor.secondaryLabelColor;
+    _say.numberOfLines = 0;
+    _bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+    [_bar.widthAnchor constraintGreaterThanOrEqualToConstant:260].active = YES;
+    __weak typeof(self) weak = self;
+    _cancel = [UIButton buttonWithConfiguration:UIButtonConfiguration.grayButtonConfiguration primaryAction:[UIAction actionWithTitle:@"Cancel" image:nil identifier:nil handler:^(UIAction *x) { (void)x; [weak cancel]; }]];
+    UIStackView *s = [[UIStackView alloc] initWithArrangedSubviews:@[top, _bar, _say, _cancel]];
+    s.axis = UILayoutConstraintAxisVertical;
+    s.spacing = 12;
+    _bar.hidden = _say.hidden = _cancel.hidden = YES;
     [self.view addSubview:card];
     [card.contentView addSubview:s];
     card.translatesAutoresizingMaskIntoConstraints = s.translatesAutoresizingMaskIntoConstraints = NO;
     [NSLayoutConstraint activateConstraints:@[
         [card.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor], [card.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
-        [card.widthAnchor constraintLessThanOrEqualToAnchor:self.view.widthAnchor constant:-48],
+        [card.widthAnchor constraintLessThanOrEqualToAnchor:self.view.widthAnchor constant:-48], [card.widthAnchor constraintLessThanOrEqualToConstant:420],
         [s.topAnchor constraintEqualToAnchor:card.topAnchor constant:22], [s.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-22],
         [s.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:24], [s.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-28]]];
 }
+- (void)step:(NSString *)step done:(unsigned long long)done of:(unsigned long long)total {
+    _bar.hidden = _say.hidden = _cancel.hidden = NO;
+    _bar.progress = total ? (float)((double)done / (double)total) : 0;
+    _say.text = [NSString stringWithFormat:@"%@\n%@ of %@", step, sizeText(done), sizeText(total)];
+}
+- (void)cancel { atomic_store(&_stop, true); _cancel.enabled = NO; }
+- (void)padPress:(DaisyPress)press { if (press == PressB && !_cancel.hidden) [self cancel]; }
 @end
-/* Runs work away from the main queue with a note of what it is, then says what went wrong, or goes on. */
-static void during(UIViewController *over, NSString *what, NSError *(^work)(void), void (^then)(BOOL ok)) {
-    [over presentViewController:[DaisyWorking on:what] animated:YES completion:^{
+/* Runs work away from the main queue with a note of what it is. Work that takes longer says how far it is, and can be cancelled then. */
+static void steps(UIViewController *over, NSString *what, NSError *(^work)(DaisyProgress progress), void (^then)(NSError *e)) {
+    DaisyWorking *note = [DaisyWorking on:what];
+    [over presentViewController:note animated:YES completion:^{
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            NSError *e = work();
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [over dismissViewControllerAnimated:YES completion:^{
-                    if (then) then(!e);
-                    if (e) daisy_tell(over, @"That did not work", e.localizedDescription);
-                }];
+            __block CFAbsoluteTime said = CFAbsoluteTimeGetCurrent();
+            NSError *e = work(^BOOL(NSString *step, unsigned long long done, unsigned long long total) {
+                if (CFAbsoluteTimeGetCurrent() - said > .1) {
+                    said = CFAbsoluteTimeGetCurrent();
+                    dispatch_async(dispatch_get_main_queue(), ^{ [note step:step done:done of:total]; });
+                }
+                return !atomic_load(&note->_stop);
             });
+            dispatch_async(dispatch_get_main_queue(), ^{ [over dismissViewControllerAnimated:YES completion:^{ then(e); }]; });
         });
     }];
+}
+static BOOL stopped(NSError *e) { return [e.domain isEqual:@"DaisyImport"] && e.code == NSUserCancelledError; }
+/* The same, and says what went wrong. */
+static void during(UIViewController *over, NSString *what, NSError *(^work)(void), void (^then)(BOOL ok)) {
+    steps(over, what, ^NSError *(DaisyProgress p) { (void)p; return work(); }, ^(NSError *e) {
+        if (then) then(!e);
+        if (e) daisy_tell(over, @"That did not work", e.localizedDescription);
+    });
 }
 /* With the file in reach, and downloaded if it is still in iCloud. */
 static NSError *reading(NSURL *file, NSError *(^work)(NSURL *)) {
@@ -176,7 +212,7 @@ static void askSideStore(UIViewController *over, dispatch_block_t then) {
 @interface DaisyRow : NSObject
 @property(nonatomic) NSString *title, *detail, *symbol;
 @property(nonatomic) UIView *control, *view;        /* view: instead of everything else */
-@property(nonatomic) BOOL more, later, removes, strong;     /* leads on; is not written yet; takes something away; the thing to do here */
+@property(nonatomic) BOOL more, later, removes, strong, locked;     /* leads on; is not written yet; takes something away; the thing to do here; not while the game runs */
 @property(nonatomic, copy) void (^does)(void);
 @end
 @implementation DaisyRow
@@ -238,9 +274,15 @@ static void askSideStore(UIViewController *over, dispatch_block_t then) {
     c.textProperties.color = r.removes ? (_ink ? text : UIColor.systemRedColor) : r.strong && !_ink ? UIColor.tintColor : text;
     c.secondaryTextProperties.color = quiet;
     c.imageProperties.tintColor = r.removes && !_ink ? UIColor.systemRedColor : _ink ?: UIColor.tintColor;
-    if (r.later) { c.textProperties.color = quiet; c.imageProperties.tintColor = quiet; }
+    if (r.later || r.locked) { c.textProperties.color = quiet; c.imageProperties.tintColor = quiet; }
     cell.contentConfiguration = c;
     cell.accessoryView = r.control;
+    if (r.locked) {
+        UIImageView *lock = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"lock.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithScale:UIImageSymbolScaleSmall]]];
+        lock.tintColor = quiet;
+        cell.accessoryView = lock;
+        cell.accessibilityHint = @"Locked while the game is running";
+    }
     cell.accessoryType = r.more ? UITableViewCellAccessoryDisclosureIndicator : UITableViewCellAccessoryNone;
     cell.selectionStyle = r.does ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
     if (r.does) cell.accessibilityTraits = UIAccessibilityTraitButton;
@@ -257,6 +299,16 @@ static void askSideStore(UIViewController *over, dispatch_block_t then) {
     if (does) does();
 }
 @end
+/* closed: a list whose changes show on the page under it. It has its own Done, and only that closes it. */
+static void sheetThen(UIViewController *over, UIViewController *list, dispatch_block_t closed) {
+    __weak UIViewController *weak = over;
+    list.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithPrimaryAction:[UIAction actionWithTitle:@"Done" image:nil identifier:nil handler:^(UIAction *x) {
+        (void)x; [weak dismissViewControllerAnimated:YES completion:closed]; }]];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:list];
+    nav.modalInPresentation = YES;
+    nav.modalPresentationStyle = UIModalPresentationFormSheet;
+    [over presentViewController:nav animated:YES completion:nil];
+}
 static void sheet(UIViewController *over, DaisyRows *list) {
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:list];
     nav.modalPresentationStyle = UIModalPresentationFormSheet;
@@ -265,6 +317,7 @@ static void sheet(UIViewController *over, DaisyRows *list) {
 
 // ---------------------------------------------------------------- from the Mac (ios/Nearby.h)
 
+static NSString *const coverCame = @"DaisyCoverCame";         /* object: whose */
 static NSString *const sentAppKey = @"DaisySentApp", *const liveLogKey = @"DaisyLiveLog";
 /* The IPA of Transplant that a Mac sent last. It stays in Documents, where the person and their tools find it. */
 static NSURL *sentApp(void) {
@@ -290,11 +343,15 @@ static NSError *keepApp(NSURL *file, NSString *name, NSString *sum) {
 static void install(UIViewController *over, UIView *from, NSURL *ipa) {
     if (!over || !ipa) return;
     UIActivityViewController *a = [[UIActivityViewController alloc] initWithActivityItems:@[ipa] applicationActivities:nil];
-    a.popoverPresentationController.sourceView = from ?: over.view;
-    a.popoverPresentationController.sourceRect = (from ?: over.view).bounds;
+    UIPopoverPresentationController *p = a.popoverPresentationController;
+    p.sourceView = from ?: over.view.window ?: over.view;
+    p.sourceRect = from ? from.bounds : CGRectMake(CGRectGetMidX(p.sourceView.bounds), CGRectGetMidY(p.sourceView.bounds), 1, 1);
+    if (!from) p.permittedArrowDirections = 0;              // in the middle: beside a whole page there is no room for it
     [over presentViewController:a animated:YES completion:nil];
 }
 static DaisyGame *gameNamed(NSString *ident) { for (DaisyGame *g in daisy_games(NO)) if ([g.ident isEqual:ident]) return g; return nil; }
+/* The sum of the package that a Mac sent, in the game's folder: another package takes it away with the rest. */
+static NSURL *sentPackage(DaisyGame *g) { return [g.folder URLByAppendingPathComponent:@"TransplantSent.txt"]; }
 /* What this device says to a Mac, once. */
 static DaisyNearby *nearby(void) {
     DaisyNearby *n = DaisyNearby.shared;
@@ -325,26 +382,50 @@ static DaisyNearby *nearby(void) {
         if (what[@"abi"] && [what[@"kind"] isEqual:@"game"] && ![what[@"abi"] isEqual:mine])
             return @"This game was built for another version of Transplant. Install the Transplant app that was made with the one on your Mac, or build the game again.";
         if ([what[@"kind"] isEqual:@"files"] && !g) return @"Send the game before its files.";
+        if ([what[@"kind"] isEqual:@"files"] && daisy_files_busy()) return [NSString stringWithFormat:@"%@ is waiting there and reads its files from a zip. Close it on this device first.", gameNamed(daisy_running()).name ?: @"A game"];
         if ([what[@"kind"] isEqual:@"files"] && !g.external) return [g.name stringByAppendingString:@" has its files inside already."];
         return nil;
     };
     n.already = ^BOOL(NSDictionary *what) {
         if ([what[@"kind"] isEqual:@"app"]) return sentApp() && [[prefs() dictionaryForKey:sentAppKey][@"sum"] isEqual:what[@"sha256"]];
-        DaisyGame *g = gameNamed(what[@"game"]); return [what[@"kind"] isEqual:@"files"] && g && daisy_game_has(g, what[@"sha256"]);
+        DaisyGame *g = gameNamed(what[@"game"]);
+        if ([what[@"kind"] isEqual:@"game"]) return g && [[NSString stringWithContentsOfURL:sentPackage(g) encoding:NSUTF8StringEncoding error:nil] isEqual:what[@"sha256"]];
+        return [what[@"kind"] isEqual:@"files"] && g && daisy_game_has(g, what[@"sha256"]);
     };
-    n.take = ^NSError *(NSDictionary *what, NSURL *file) {
+    n.stock = ^{ return daisy_library_stock(); };
+    n.covers = ^{ return daisy_covers(); };
+    n.cover = ^(NSString *ident) { return daisy_cover_data(ident); };
+    n.takeCover = ^BOOL(NSString *ident, NSData *data, long long at) {
+        if (!daisy_cover_take(ident, data, at)) return NO;
+        fprintf(stderr, "Transplant library: %s for %s from the Mac\n", data ? "a cover" : "no cover", ident.UTF8String);
+        dispatch_async(dispatch_get_main_queue(), ^{ [NSNotificationCenter.defaultCenter postNotificationName:coverCame object:ident]; });
+        return YES;
+    };
+    n.find = ^NSArray<NSURL *> *(NSDictionary *what) { return [what[@"kind"] isEqual:@"files"] ? daisy_zips_of([what[@"size"] unsignedLongLongValue]) : nil; };
+    n.take = ^NSError *(NSDictionary *what, NSURL *file, void (^news)(unsigned long long, unsigned long long)) {
         NSError *e = nil;
         if ([what[@"kind"] isEqual:@"app"]) return keepApp(file, what[@"name"], what[@"sha256"]);
-        if ([what[@"kind"] isEqual:@"files"]) return daisy_game_give(gameNamed(what[@"game"]), file, what[@"name"], what[@"sha256"], &e) ? nil : e;
+        if ([what[@"kind"] isEqual:@"files"]) return daisy_game_give(gameNamed(what[@"game"]), file, what[@"name"], what[@"sha256"], news, &e) ? nil : e;
         NSURL *named = [file.URLByDeletingLastPathComponent URLByAppendingPathComponent:what[@"name"]];     // messages say the name
         [fm() removeItemAtURL:named error:nil];
         NSString *ident = nil;
         BOOL ok = [fm() moveItemAtURL:file toURL:named error:&e] && daisy_game_add(named, &ident, &e);
+        if (!ok) [fm() moveItemAtURL:named toURL:file error:nil];       // kept for another try
         [fm() removeItemAtURL:named error:nil];
+        DaisyGame *g = ok ? gameNamed(ident) : nil;
+        if (g) dispatch_async(dispatch_get_main_queue(), ^{ [nearby() coversChanged]; });      // its cover comes right behind it
+        if (g) [what[@"sha256"] writeToURL:sentPackage(g) atomically:YES encoding:NSUTF8StringEncoding error:nil];
         if (ok) dispatch_async(dispatch_get_main_queue(), ^{ [prefs() setObject:ident forKey:chosenKey]; });
         return ok ? nil : e;
     };
+    [n recall];
     return n;
+}
+/* What a game takes: "2.1 GB", and with its zip on a drive "2.1 GB here, 6.4 GB on Travel Disk". */
+static NSString *usesText(DaisyGame *g) {
+    unsigned long long away = 0;
+    NSString *drive = nil, *here = sizeText(daisy_game_uses(g, &away, &drive));
+    return !drive ? here : away ? [NSString stringWithFormat:@"%@ here, %@ on %@", here, sizeText(away), drive] : [NSString stringWithFormat:@"%@ here, game files on %@", here, drive];
 }
 static NSString *leftText(double s) {
     if (s <= 0) return nil;
@@ -366,7 +447,7 @@ static NSString *leftText(double s) {
     UILabel *_title, *_from, *_size, *_left, *_percent;
     UIProgressView *_bar;
     UIActivityIndicatorView *_spin;
-    UIButton *_close, *_install;
+    UIButton *_close, *_hold, *_install;
     UIStackView *_all, *_foot;
     NSString *_shown;                                       // whose picture it is
 }
@@ -409,6 +490,10 @@ static NSString *leftText(double s) {
     _close = [UIButton buttonWithConfiguration:x primaryAction:[UIAction actionWithHandler:^(UIAction *a) { (void)a; [weak close]; }]];
     [_close setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [_close setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    x.contentInsets = NSDirectionalEdgeInsetsMake(8, 8, 8, 4);
+    _hold = [UIButton buttonWithConfiguration:x primaryAction:[UIAction actionWithHandler:^(UIAction *a) { (void)a; [weak hold]; }]];
+    [_hold setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [_hold setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     UIButtonConfiguration *i = UIButtonConfiguration.filledButtonConfiguration;
     i.title = @"Install…";
     i.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
@@ -418,10 +503,11 @@ static NSString *leftText(double s) {
     UIStackView *words = [[UIStackView alloc] initWithArrangedSubviews:@[_title, _from]];
     words.axis = UILayoutConstraintAxisVertical;
     words.spacing = 2;
-    UIStackView *top = [[UIStackView alloc] initWithArrangedSubviews:@[_picture, words, _percent, _close]];
+    UIStackView *top = [[UIStackView alloc] initWithArrangedSubviews:@[_picture, words, _percent, _hold, _close]];
     top.spacing = 12;
     top.alignment = UIStackViewAlignmentCenter;
     [top setCustomSpacing:2 afterView:_percent];
+    [top setCustomSpacing:0 afterView:_hold];
     _foot = [[UIStackView alloc] initWithArrangedSubviews:@[_spin, _size, _left]];
     _foot.spacing = 8;
     _all = [[UIStackView alloc] initWithArrangedSubviews:@[top, _bar, _foot, _install]];
@@ -453,11 +539,13 @@ static NSString *leftText(double s) {
 - (CGFloat)heightFor:(CGFloat)width { return ceil([_all systemLayoutSizeFittingSize:CGSizeMake(width - 32, 0) withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel].height) + 28; }
 - (void)close {
     DaisyNearby *n = nearby();
-    if (!n.what) { [n clear]; return; }
-    NSString *name = _title.text;
-    daisy_ask(_over, [NSString stringWithFormat:@"Stop receiving %@?", name], @"What is here already is kept for a week. Send it again before that, and it goes on where it stopped.", @[
-        [DaisyAnswer named:@"Keep Receiving" kind:AnswerCancel does:nil], [DaisyAnswer named:@"Stop" kind:AnswerRemoves does:^{ [nearby() stop]; }]]);
+    if (!n.what && !n.held) { [n clear]; return; }
+    daisy_ask(_over, [NSString stringWithFormat:@"Stop receiving %@?", _title.text], [NSString stringWithFormat:@"%@ is here already. Keep it, and sending again within a week goes on from there. To stop for a moment only, use Pause.", sizeText(n.done)], @[
+        [DaisyAnswer named:@"Keep Receiving" kind:AnswerCancel does:nil],
+        [DaisyAnswer named:@"Stop and Keep What Is Here" kind:AnswerPlain does:^{ [nearby() stop]; }],
+        [DaisyAnswer named:@"Stop and Delete It" kind:AnswerRemoves does:^{ [nearby() discard]; }]]);
 }
+- (void)hold { DaisyNearby *n = nearby(); if (n.paused) [n resume]; else [n pause]; }
 - (void)picture:(NSDictionary *)item mark:(NSString *)symbol {
     NSString *want = [NSString stringWithFormat:@"%@ %@ %@", item[@"game"], symbol, self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark ? @"dark" : @"light"];
     if ([want isEqual:_shown]) return;
@@ -474,28 +562,33 @@ static NSString *leftText(double s) {
     NSDictionary *item = n.item;
     self.hidden = !item;
     if (!item) return;
-    BOOL busy = n.what != nil, app = [item[@"kind"] isEqual:@"app"], coming = [n.step isEqual:@"Receiving"], counts = busy && (coming || [n.step isEqual:@"Checking"]);
-    BOOL done = !busy && !n.problem;
+    BOOL busy = n.what != nil, app = [item[@"kind"] isEqual:@"app"], held = !busy && n.held, coming = busy && [n.step isEqual:@"Receiving"], counts = held || (busy && n.total > 0 && ![n.step isEqual:@"Next file"]);
+    BOOL done = !busy && !held && !n.problem;
     _title.text = item[@"title"] ?: [item[@"name"] stringByDeletingPathExtension];
     int of = [item[@"of"] intValue];
     NSString *from = [@"From " stringByAppendingString:n.from ?: @"your Mac"];
     if (busy && of > 1) from = [from stringByAppendingFormat:@", %@ of %d", item[@"part"], of];
-    _from.text = busy ? from : n.problem ?: app ? @"Saved in Transplant’s folder. Install it with a tool such as SideStore." : @"It is in your library.";
-    _title.numberOfLines = busy ? 1 : 2;
-    [self picture:item mark:busy ? nil : done ? @"checkmark.circle.fill" : @"exclamationmark.triangle.fill"];
+    _from.text = busy ? from : held ? n.held : n.problem ?: app ? @"Saved in Transplant’s folder. Install it with a tool such as SideStore." : @"It is in your library.";
+    _title.numberOfLines = busy || held ? 1 : 2;
+    [self picture:item mark:busy || held ? nil : done ? @"checkmark.circle.fill" : @"exclamationmark.triangle.fill"];
     double part = n.total ? MIN(1, (double)n.done / (double)n.total) : 0;
     _percent.hidden = !counts;
     _percent.text = [NSString stringWithFormat:@"%d%%", (int)(part * 100)];
-    _bar.hidden = _foot.hidden = !busy;
+    _bar.hidden = _foot.hidden = !busy && !held;
     [_bar setProgress:counts ? (float)part : 1 animated:_bar.progress < part && !UIAccessibilityIsReduceMotionEnabled()];
-    _bar.alpha = counts ? 1 : .35;
+    _bar.alpha = held ? .55 : counts ? 1 : .35;
     if (busy && !coming) [_spin startAnimating]; else [_spin stopAnimating];
     _spin.hidden = !busy || coming;
-    _size.text = coming ? [NSString stringWithFormat:@"%@ of %@", sizeText(n.done), sizeText(n.total)] : n.step;
+    _size.text = coming || held ? [NSString stringWithFormat:@"%@ of %@", sizeText(n.done), sizeText(n.total)] : n.step;
     _left.text = coming ? leftText(n.left) : nil;
     _install.hidden = !done || !app || !sentApp();
     _close.hidden = busy && !coming;
-    _close.accessibilityLabel = busy ? @"Stop receiving" : @"Close";
+    _hold.hidden = !coming && !(held && n.paused);
+    UIButtonConfiguration *h = _hold.configuration;
+    h.image = [UIImage systemImageNamed:n.paused ? @"play.circle.fill" : @"pause.circle.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightRegular]];
+    if (_hold.accessibilityLabel == nil || [_hold.accessibilityLabel isEqual:@"Resume"] != n.paused) _hold.configuration = h;
+    _hold.accessibilityLabel = n.paused ? @"Resume" : @"Pause";
+    _close.accessibilityLabel = busy || held ? @"Stop receiving" : @"Close";
     _bar.accessibilityLabel = _title.text;
     _percent.accessibilityTraits = UIAccessibilityTraitUpdatesFrequently;
 }
@@ -544,8 +637,10 @@ static NSString *leftText(double s) {
         DaisyRow *row = [DaisyRow new];
         row.view = _arrival = [[DaisyArrival alloc] initWithCard:NO over:self];
         if (n.what && [n.step isEqual:@"Receiving"]) row.does = ^{ typeof(self) me = weak; if (me) [me->_arrival close]; };
+        else if (n.held && n.paused) row.does = ^{ [nearby() resume]; };
+        else if (n.held) row.does = ^{ typeof(self) me = weak; if (me) [me->_arrival close]; };
         else if (!n.what && !n.problem && [n.item[@"kind"] isEqual:@"app"]) row.does = ^{ typeof(self) me = weak; if (me) install(me, me->_arrival, sentApp()); };
-        [groups addObject:@[@"", @[row], n.what ? @"Keep Transplant open until it is done." : @""]];
+        [groups addObject:@[@"", @[row], n.what ? @"Keep Transplant open until it is done." : n.held ? @"What is here is kept. It goes on when your Mac and this device are near each other with Transplant open on both." : @""]];
     } else if (n.problem) [groups addObject:@[@"", @[[DaisyRow named:n.problem detail:nil symbol:@"exclamationmark.triangle.fill" does:nil]]]];
     for (NSDictionary *m in n.macs) {
         DaisyRow *r = [DaisyRow named:m[@"name"] detail:@"Paired" symbol:@"macbook" does:^{
@@ -605,7 +700,10 @@ static NSString *leftText(double s) {
         [u getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
         DaisyRow *r = [DaisyRow named:u.lastPathComponent.stringByDeletingPathExtension
             detail:zip ? [NSString stringWithFormat:@"Game files, %@. Open the game they belong to and Transplant uses them.", sizeText(size.unsignedLongLongValue)] : game ? [@"Game, " stringByAppendingString:sizeText(size.unsignedLongLongValue)] : @"Certificate"
-            symbol:zip ? @"doc.zipper" : game ? @"plus.circle.fill" : @"key.fill" does:zip ? nil : ^{ [weak take:u]; }];
+            symbol:zip ? @"doc.zipper" : game ? @"plus.circle.fill" : @"key.fill" does:zip ? ^{
+                daisy_ask(weak, [NSString stringWithFormat:@"Delete %@?", u.lastPathComponent], [NSString stringWithFormat:@"No game here is played from it, and deleting it frees %@. This cannot be undone.", sizeText(size.unsignedLongLongValue)], @[
+                    [DaisyAnswer named:@"Keep File" kind:AnswerCancel does:nil], [DaisyAnswer named:@"Delete File" kind:AnswerRemoves does:^{ [fm() removeItemAtURL:u error:nil]; [weak look]; }]]);
+            } : ^{ [weak take:u]; }];
         r.strong = !zip;
         [here addObject:r];
     }
@@ -668,12 +766,13 @@ static NSString *leftText(double s) {
     self.title = @"Settings";
     [self done:@selector(finish)];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(look) name:@"DaisyPadsChanged" object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(look) name:DaisyControlsChanged object:nil];
     [self look];
     NSArray<DaisyGame *> *all = daisy_games(NO);
     __weak typeof(self) weak = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSMutableDictionary *sizes = [NSMutableDictionary dictionary];
-        for (DaisyGame *g in all) sizes[g.name] = sizeText(daisy_game_size(g.folder) + daisy_game_size(g.root));
+        for (DaisyGame *g in all) sizes[g.name] = usesText(g);
         dispatch_async(dispatch_get_main_queue(), ^{ typeof(self) me = weak; if (me) { me->_sizes = sizes; [me look]; } });
     });
 }
@@ -688,6 +787,11 @@ static NSString *leftText(double s) {
     guide.more = YES;
     [groups addObject:@[@"Controller", @[[DaisyRow named:pad ?: @"No controller connected" detail:pad ? @"Connected" : nil symbol:@"gamecontroller.fill" does:nil], guide],
         pad ? @"" : @"Connect one in the Bluetooth settings of this device. Touch controls stay available in every game."]];
+    NSUInteger own = daisy_controls().made.count;
+    DaisyRow *touch = [DaisyRow named:@"Controls" detail:own ? [NSString stringWithFormat:@"Global and %lu %@", (unsigned long)own, own == 1 ? @"profile" : @"profiles"] : @"Global" symbol:@"hand.tap" does:^{
+        [weak.navigationController pushViewController:daisy_controls_list() animated:YES]; }];
+    touch.more = YES;
+    [groups addObject:@[@"On the screen", @[touch], @"The gamepad, trackpad and keys that games have on the screen, for all of them or for some."]];
     if (daisy_sign_team()) {
         NSString *who = daisy_sign_name();
         NSDate *until = daisy_sign_until();
@@ -742,6 +846,308 @@ static NSString *leftText(double s) {
     if (u) dispatch_async(dispatch_get_main_queue(), ^{ [self keep:u]; });
 }
 @end
+
+// ---------------------------------------------------------------- what a game starts with
+
+@interface DaisyOptionsPage : DaisyRows <UITextFieldDelegate>
+@property(nonatomic) DaisyGame *game;
+@end
+@implementation DaisyOptionsPage { UITextField *_line; }
+- (NSString *)built { return [_game.settings stringForKey:daisyBuiltKey]; }
+- (NSString *)builtLine { return daisy_options_line(daisy_split_built(self.built)); }
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Launch Options";
+    _line = daisy_options_field();
+    _line.text = [_game.settings stringForKey:daisyOptionsKey] ?: self.builtLine;
+    if (!self.built) _line.placeholder = @"The game’s own";
+    _line.delegate = self;
+    [_line addTarget:self action:@selector(typed) forControlEvents:UIControlEventEditingChanged];
+    [self look];
+}
+- (void)look {
+    UIView *box = [UIView new];
+    _line.translatesAutoresizingMaskIntoConstraints = NO;
+    [box addSubview:_line];
+    [NSLayoutConstraint activateConstraints:@[[_line.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:20], [_line.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-16],
+        [_line.topAnchor constraintEqualToAnchor:box.topAnchor], [_line.bottomAnchor constraintEqualToAnchor:box.bottomAnchor], [_line.heightAnchor constraintGreaterThanOrEqualToConstant:52]]];
+    DaisyRow *field = [DaisyRow new];
+    field.view = box;
+    __weak typeof(self) weak = self;
+    BOOL own = [_game.settings stringForKey:daisyOptionsKey] != nil;
+    DaisyRow *reset = [DaisyRow named:@"Reset" detail:own ? nil : @"Not changed" symbol:@"arrow.uturn.backward" does:own ? ^{ [weak reset]; } : nil];
+    NSString *line = self.builtLine;
+    self.groups = @[@[@"", @[field, reset], [@"Used the next time you press Play. Put quotes around an option with spaces. " stringByAppendingString:!self.built ?
+        @"Transplant shows the game’s own options here once it has opened the game. What you write is used in place of them." : line.length ? [@"Reset goes back to the game’s own: " stringByAppendingString:line] : @"The game has none of its own."]]];
+}
+- (void)typed { daisy_keep_options_in(_game.settings, self.built ? daisy_split_built(self.built) : nil, _line.text); }
+- (void)reset { [_line resignFirstResponder]; [_game.settings removeObjectForKey:daisyOptionsKey]; _line.text = self.builtLine; [self look]; }
+- (void)textFieldDidEndEditing:(UITextField *)f { (void)f; [self look]; }
+- (BOOL)textFieldShouldReturn:(UITextField *)f { [f resignFirstResponder]; return NO; }
+- (BOOL)textField:(UITextField *)f shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)t { return !t.length || f.text.length - range.length + t.length <= daisyOptionsLongest; }
+- (void)padPress:(DaisyPress)press {
+    if (press == PressA && _line.isFirstResponder) [_line resignFirstResponder];       // also what Return on a keyboard comes as
+    else if (press == PressA && self.at.row == 0 && self.at) [_line becomeFirstResponder];
+    else [super padPress:press];
+}
+@end
+
+/* Where a game's files are, and the ways to get them here: the zip it is played from, or all of them unpacked. */
+@interface DaisyFilesPage : DaisyRows <UIDocumentPickerDelegate>
+@property(nonatomic) DaisyGame *game;
+@end
+@implementation DaisyFilesPage { UISwitch *_stream; BOOL _streaming; NSTimer *_poll; NSArray<NSURL *> *_zips; }
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Game Files";
+    _stream = [UISwitch new];
+    [_stream addTarget:self action:@selector(turned) forControlEvents:UIControlEventValueChanged];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(again) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(again) name:DaisyNearbyChanged object:nil];
+    [self look];
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    __weak typeof(self) weak = self;
+    _poll = [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES block:^(NSTimer *t) { (void)t; if (weak.game.state == GameDriveAway) [weak again]; }];     // until the drive is back
+    [self again];
+}
+- (void)viewWillDisappear:(BOOL)animated { [super viewWillDisappear:animated]; [_poll invalidate]; _poll = nil; }
+- (void)again {
+    DaisyGame *g = _game;
+    if (self.presentedViewController || nearby().what) return;
+    __weak typeof(self) weak = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        g.zip = g.place = nil;
+        DaisyGameState state = daisy_game_state(g);
+        NSArray *zips = daisy_zips_of(0);
+        dispatch_async(dispatch_get_main_queue(), ^{ typeof(self) me = weak; if (me && (g.state != state || ![zips isEqual:me->_zips])) { g.state = state; me->_zips = zips; [me look]; } });
+    });
+}
+- (BOOL)wants { return [_game.settings objectForKey:@"DaisyPlayFromZip"] ? [_game.settings boolForKey:@"DaisyPlayFromZip"] : YES; }
+- (void)look {
+    __weak typeof(self) weak = self;
+    DaisyGame *g = _game;
+    BOOL here = g.state == GameReady, away = g.state == GameDriveAway, zipped = g.zip != nil;
+    NSMutableArray *groups = [NSMutableArray array];
+    _stream.on = here || away ? zipped : self.wants;
+    DaisyRow *play = [DaisyRow named:@"Play from the Zip" detail:nil symbol:@"doc.zipper" does:nil];
+    play.control = _stream;
+    _stream.accessibilityLabel = play.title;
+    _stream.enabled = !away;
+    DaisyRow *zip = [DaisyRow named:here || away ? @"Choose Another Zip" : @"Choose a Zip" detail:nil symbol:@"folder" does:^{ [weak pick:UTTypeZIP]; }],
+             *folder = [DaisyRow named:@"Choose a Folder" detail:nil symbol:@"folder.badge.plus" does:^{ [weak pick:UTTypeFolder]; }],
+             *mac = [DaisyRow named:@"Get from Your Mac" detail:nil symbol:@"macbook.and.iphone" does:^{ [weak.navigationController pushViewController:[DaisyFromMac new] animated:YES]; }];
+    zip.more = folder.more = mac.more = YES;
+    if (here || away) {
+        NSString *where = zipped ? g.place ? [@"On " stringByAppendingString:g.place] : [@"On this " stringByAppendingString:device()] : nil;
+        DaisyRow *now = [DaisyRow named:zipped ? g.zip : @"Installed" detail:away ? @"Not connected" : where ?: [@"On this " stringByAppendingString:device()] symbol:away ? @"externaldrive.badge.xmark" : zipped && g.place ? @"externaldrive.fill" : @"checkmark.circle.fill" does:nil];
+        [groups addObject:@[@"In use", @[now, play], away ? g.place ? [NSString stringWithFormat:@"Connect %@. The game can be played as soon as it is there.", g.place] : @"The zip is no longer where it was. Put it back, or choose where it is now." :
+            zipped ? @"The game reads its large files from the zip, so there is no second copy. Keep the zip where it is." : @"All files are unpacked, and the game needs no zip."]];
+        [groups addObject:@[@"Somewhere else", @[zip, mac]]];
+    } else {
+        NSMutableArray *found = [NSMutableArray array];
+        for (NSURL *u in _zips) {
+            NSNumber *n = nil;
+            [u getResourceValue:&n forKey:NSURLFileSizeKey error:nil];
+            DaisyRow *r = [DaisyRow named:[@"Use " stringByAppendingString:u.lastPathComponent] detail:sizeText(n.unsignedLongLongValue) symbol:@"plus.circle.fill" does:^{ [weak take:u streaming:weak.wants]; }];
+            r.strong = YES;
+            [found addObject:r];
+        }
+        if (found.count) [groups addObject:@[@"Found on this device", found]];
+        [groups addObject:@[found.count ? @"Somewhere else" : @"", @[mac, zip, folder], @"The game needs the files your Mac made for it, as a zip or as a folder."]];
+        [groups addObject:@[@"", @[play], self.wants ? @"The zip stays where it is and the game reads from it. No second copy." : [NSString stringWithFormat:@"The game is unpacked to this %@. You can delete the zip afterwards.", device()]]];
+    }
+    self.groups = groups;
+}
+- (void)turned {
+    BOOL on = _stream.on;
+    DaisyGame *g = _game;
+    if (g.state == GameNeedsFiles) { [g.settings setBool:on forKey:@"DaisyPlayFromZip"]; [self look]; return; }
+    _stream.on = !on;                                       // it moves once the files have
+    __weak typeof(self) weak = self;
+    NSURL *found = on ? _zips.firstObject : [[[DaisyGameSource alloc] initWithRoot:g.root] open];
+    if (!on && !found) { daisy_tell(self, @"The zip is not connected", @"Connect its drive first. The large game files are copied from it."); return; }
+    NSMutableArray *answers = [NSMutableArray array];
+    if (found) [answers addObject:[DaisyAnswer named:on ? [@"Use " stringByAppendingString:found.lastPathComponent] : @"Unpack" kind:AnswerPlain does:^{ [weak take:found streaming:on]; }]];
+    if (on) [answers addObject:[DaisyAnswer named:@"Choose a Zip" kind:AnswerPlain does:^{ [weak pick:UTTypeZIP]; }]];
+    [answers addObject:[DaisyAnswer named:@"Cancel" kind:AnswerCancel does:nil]];
+    daisy_ask(self, on ? @"Play from the zip?" : @"Unpack the game?", on ? @"The unpacked copy of the large files is removed, and the game reads them from the zip instead. Your saves stay." :
+        [NSString stringWithFormat:@"The large files are copied out of the zip to this %@. The game then no longer needs the zip.", device()], answers);
+}
+- (void)pick:(UTType *)type {
+    _streaming = type == UTTypeZIP && (_game.state != GameNeedsFiles || self.wants);
+    UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[type] asCopy:NO];
+    p.delegate = self;
+    [self presentViewController:p animated:YES completion:nil];
+}
+- (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    (void)picker;
+    NSURL *u = urls.firstObject;
+    if (u) dispatch_async(dispatch_get_main_queue(), ^{ [self take:u streaming:self->_streaming]; });
+}
+- (void)take:(NSURL *)from streaming:(BOOL)streaming {
+    __weak typeof(self) weak = self;
+    DaisyGame *g = _game;
+    if (nearby().what) { daisy_tell(self, @"One moment", @"A file is coming in from your Mac. Try again when it is here."); return; }
+    __block BOOL unpacked = NO;
+    steps(self, streaming ? @"Checking the zip" : @"Adding the game files", ^NSError *(DaisyProgress p) {
+        return reading(from, ^NSError *(NSURL *u) {
+            NSError *e = nil;
+            BOOL un = NO, ok = daisy_game_import(g, u, streaming, &un, p, &e);
+            unpacked = un;
+            return ok ? nil : e;
+        });
+    }, ^(NSError *e) {
+        typeof(self) me = weak;
+        if (!me) return;
+        me->_zips = nil;
+        [me again];
+        BOOL folder = NO;
+        [fm() fileExistsAtPath:from.path isDirectory:&folder];
+        if (e) { if (!stopped(e)) daisy_tell(me, @"That did not work", e.localizedDescription); }
+        else if (unpacked) daisy_tell(me, @"Unpacked instead", @"This zip compresses its large files, so the game could not read from it. They are on this device now.");
+        else if (!streaming && !folder) offerToDelete(me, from, @"Game files added", @"The game is ready to play.", nil);
+    });
+}
+@end
+/* A game's saves: a backup of them now, the ones there are, one from a file, and none. */
+static NSString *dayAndTime(NSDate *d) { return [NSDateFormatter localizedStringFromDate:d dateStyle:NSDateFormatterMediumStyle timeStyle:NSDateFormatterShortStyle]; }
+static void restoreSaves(UIViewController *over, DaisyGame *g, DaisyBackup *b, dispatch_block_t then) {
+    __weak UIViewController *weak = over;
+    daisy_ask(over, [NSString stringWithFormat:@"Restore %@?", g.name], [NSString stringWithFormat:@"The saves and settings on this %@ are replaced with those from %@%@. What is here now is backed up first.", device(), dayAndTime(b.made),
+        b.device.length ? [@" on the " stringByAppendingString:b.device] : @""], @[
+        [DaisyAnswer named:@"Restore" kind:AnswerPlain does:^{
+            if (!weak) return;
+            steps(weak, @"Restoring the saves", ^NSError *(DaisyProgress p) { NSError *e = nil; return daisy_saves_restore(g, b.file, p, &e) ? nil : e; }, ^(NSError *e) {
+                if (then) then();
+                if (e && stopped(e)) return;
+                if (e) daisy_tell(weak, @"That did not work", e.localizedDescription); else daisy_tell(weak, @"Saves restored", [NSString stringWithFormat:@"They are there the next time you play %@.", g.name]);
+            });
+        }], [DaisyAnswer named:@"Cancel" kind:AnswerCancel does:nil]]);
+}
+@interface DaisySavesPage : DaisyRows <UIDocumentPickerDelegate>
+@property(nonatomic) DaisyGame *game;
+@end
+@implementation DaisySavesPage
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Saves and Backups";
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(look) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [self look];
+}
+- (UIView *)from { return self.at ? [self.tableView cellForRowAtIndexPath:self.at] : nil; }
+- (void)look {
+    __weak typeof(self) weak = self;
+    DaisyRow *now = [DaisyRow named:@"Back Up Now" detail:nil symbol:@"plus.circle.fill" does:^{ [weak backUp]; }];
+    now.strong = YES;
+    NSMutableArray *groups = [NSMutableArray arrayWithObject:@[@"", @[now], @"Keeps everything the game wrote, settings too, in one zip. It is in Transplant’s Saves folder in the Files app."]];
+    NSMutableArray *kept = [NSMutableArray array];
+    for (DaisyBackup *b in daisy_backups(_game.ident)) {
+        NSString *more = b.why ?: b.device;
+        DaisyRow *r = [DaisyRow named:dayAndTime(b.made) detail:more.length ? [NSString stringWithFormat:@"%@, %@", more, sizeText(b.size)] : sizeText(b.size) symbol:b.why ? @"clock.arrow.circlepath" : @"doc.zipper" does:^{ [weak open:b]; }];
+        r.more = YES;
+        [kept addObject:r];
+    }
+    if (kept.count) [groups addObject:@[@"Backups", kept, @"Choose one to restore it, or to send it to another device with AirDrop. Transplant makes one by itself before it restores or deletes saves, and keeps the last three of those."]];
+    DaisyRow *file = [DaisyRow named:@"Restore from a File" detail:nil symbol:@"folder" does:^{ [weak pick]; }], *drop = [DaisyRow named:@"Delete Saves" detail:nil symbol:@"trash" does:^{ [weak drop]; }];
+    file.more = YES;
+    drop.removes = YES;
+    [groups addObject:@[@"", @[file, drop]]];
+    self.groups = groups;
+}
+- (void)backUp {
+    __weak typeof(self) weak = self;
+    DaisyGame *g = _game;
+    __block NSURL *made = nil;
+    steps(self, @"Backing up", ^NSError *(DaisyProgress p) { NSError *e = nil; made = daisy_saves_keep(g, p, &e); return made ? nil : e; }, ^(NSError *e) {
+        typeof(self) me = weak;
+        [me look];
+        if (!me || (e && stopped(e))) return;
+        if (e) { daisy_tell(me, @"No backup was made", e.localizedDescription); return; }
+        daisy_ask(me, @"Saves backed up", [NSString stringWithFormat:@"To play on with them on another device, send the backup there with AirDrop and open it with Transplant. %@ has to be in the library there.", g.name], @[
+            [DaisyAnswer named:@"Send" kind:AnswerPlain does:^{ [weak send:made]; }], [DaisyAnswer named:@"Done" kind:AnswerCancel does:nil]]);
+    });
+}
+- (void)send:(NSURL *)zip { install(self, [self from], zip); }
+- (void)open:(DaisyBackup *)b {
+    __weak typeof(self) weak = self;
+    daisy_ask(self, dayAndTime(b.made), b.why.length ? [NSString stringWithFormat:@"%@, %@", b.why, sizeText(b.size)] : [NSString stringWithFormat:@"From the %@, %@", b.device, sizeText(b.size)], @[
+        [DaisyAnswer named:@"Restore" kind:AnswerPlain does:^{ typeof(self) me = weak; if (me) restoreSaves(me, me.game, b, ^{ [weak look]; }); }],
+        [DaisyAnswer named:@"Send" kind:AnswerPlain does:^{ [weak send:b.file]; }],
+        [DaisyAnswer named:@"Delete Backup" kind:AnswerRemoves does:^{
+            if (weak) daisy_ask(weak, @"Delete this backup?", @"The saves you play with stay. This cannot be undone.", @[[DaisyAnswer named:@"Keep" kind:AnswerCancel does:nil],
+                [DaisyAnswer named:@"Delete Backup" kind:AnswerRemoves does:^{ [fm() removeItemAtURL:b.file error:nil]; [weak look]; }]]); }],
+        [DaisyAnswer named:@"Cancel" kind:AnswerCancel does:nil]]);
+}
+- (void)drop {
+    __weak typeof(self) weak = self;
+    DaisyGame *g = _game;
+    daisy_ask(self, [NSString stringWithFormat:@"Delete the saves of %@?", g.name], @"The game starts from the beginning, with its first settings. A backup is made first and stays in the list here.", @[
+        [DaisyAnswer named:@"Cancel" kind:AnswerCancel does:nil],
+        [DaisyAnswer named:@"Delete Saves" kind:AnswerRemoves does:^{
+            __block NSUInteger left = 0;
+            if (weak) steps(weak, @"Deleting the saves", ^NSError *(DaisyProgress p) { NSError *e = nil; return daisy_saves_delete(g, &left, p, &e) ? nil : e; }, ^(NSError *e) {
+                [weak look];
+                if (!weak || (e && stopped(e))) return;
+                if (e) daisy_tell(weak, @"That did not work", e.localizedDescription);
+                else daisy_tell(weak, @"Saves deleted", left ? [NSString stringWithFormat:@"%lu that came with the game and that it changed %@. Transplant has no zip to get the original from.", (unsigned long)left, left == 1 ? @"file stays as it is" : @"files stay as they are"]
+                    : @"The backup made just now has them, if you want them back.");
+            });
+        }]]);
+}
+- (void)pick {
+    UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeZIP] asCopy:YES];
+    p.delegate = self;
+    [self presentViewController:p animated:YES completion:nil];
+}
+- (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    (void)picker;
+    NSURL *u = urls.firstObject;
+    if (!u) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        DaisyBackup *b = daisy_backup_of(u);
+        if (!b) daisy_tell(self, @"This is not a backup", [NSString stringWithFormat:@"%@ was not made by Transplant’s Back Up Now.", u.lastPathComponent]);
+        else if (![b.ident isEqual:self.game.ident]) daisy_tell(self, @"This is from another game", [NSString stringWithFormat:@"It has the saves of %@.", b.title]);
+        else restoreSaves(self, self.game, b, ^{ [self look]; });
+    });
+}
+@end
+/* A zip that was opened with Transplant, from AirDrop or Files. It joins the backups, and the person says whether to use it now. */
+static void takeSaves(UIViewController *over, NSURL *zip) {
+    __block NSURL *kept = nil;
+    during(over, @"Reading the backup", ^NSError *{
+        return reading(zip, ^NSError *(NSURL *u) {
+            if (!daisy_save_info(u)) return [NSError errorWithDomain:@"DaisySaves" code:2 userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"%@ is not a backup of saves. Add a game’s own zip on its page, under Game Files.", u.lastPathComponent]}];
+            NSURL *folder = daisy_backups_folder();
+            NSError *e = nil;
+            if ([u.URLByDeletingLastPathComponent.URLByResolvingSymlinksInPath.path isEqual:folder.URLByResolvingSymlinksInPath.path]) { kept = u; return nil; }
+            [fm() createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil];
+            NSURL *to = [folder URLByAppendingPathComponent:u.lastPathComponent];
+            for (int i = 2; [fm() fileExistsAtPath:to.path]; i++) {
+                if ([fm() contentsEqualAtPath:u.path andPath:to.path]) { kept = to; break; }
+                to = [folder URLByAppendingPathComponent:[NSString stringWithFormat:@"%@ %d.zip", u.lastPathComponent.stringByDeletingPathExtension, i]];
+            }
+            if (!kept && ![fm() copyItemAtURL:u toURL:to error:&e]) return e;
+            kept = to;
+            if ([u.URLByDeletingLastPathComponent.lastPathComponent isEqual:@"Inbox"]) [fm() removeItemAtURL:u error:nil];      // iOS put that copy there for this
+            return nil;
+        });
+    }, ^(BOOL ok) {
+        DaisyBackup *b = ok ? daisy_backup_of(kept) : nil;
+        if (!b) return;
+        DaisyGame *g = gameNamed(b.ident);
+        fprintf(stderr, "Transplant saves: a backup of %s came in\n", b.ident.UTF8String);
+        if (!g) daisy_tell(over, [NSString stringWithFormat:@"%@ is not here yet", b.title], @"The backup is kept. Add the game, then restore it on the game’s page under Saves and Backups.");
+        else if ([g.ident isEqual:daisy_running()] && !daisy_running_ended()) daisy_tell(over, [NSString stringWithFormat:@"%@ is open", g.name], @"The backup is kept. Close the game, then restore it on the game’s page under Saves and Backups.");
+        else restoreSaves(over, g, b, nil);
+    });
+}
+static void gameFiles(UIViewController *over, DaisyGame *game, dispatch_block_t closed) {
+    DaisyFilesPage *p = [DaisyFilesPage new];
+    p.game = game;
+    sheetThen(over, p, closed);
+}
 
 // ---------------------------------------------------------------- buttons of the coloured screens
 
@@ -803,7 +1209,7 @@ static void ring(UIView *v, BOOL on, UIColor *ink) {
 @property(nonatomic, copy) dispatch_block_t chosen, resume;
 @property(nonatomic) NSString *next, *said;                 /* play this at once; tell this at once */
 - (void)look;
-- (void)play:(DaisyGame *)game over:(UIViewController *)over now:(BOOL)now;
+- (void)play:(DaisyGame *)game over:(UIViewController *)over;
 @end
 
 /* A process runs one game (ios/Library.h), so another one needs a new process. The app asks iOS for its own link more than once.
@@ -885,6 +1291,8 @@ static void reopen(DaisyGame *next) {
     _hints.hints = @[@[@(PressA), @"Select"], @[@(PressY), playText(_game)], @[@(PressB), @"Library"]];
     _busy = nearby().what != nil;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(news) name:DaisyNearbyChanged object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(came:) name:coverCame object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(look) name:DaisyControlsChanged object:nil];
     _rows = [DaisyRows new];
     _rows.ink = ink;
     __weak typeof(self) weak = self;
@@ -907,8 +1315,8 @@ static void reopen(DaisyGame *next) {
     [self look];
     DaisyGame *g = _game;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        unsigned long long n = g.sample ? 0 : daisy_game_size(g.folder) + daisy_game_size(g.root);
-        dispatch_async(dispatch_get_main_queue(), ^{ typeof(self) me = weak; if (me) { me->_size = n ? sizeText(n) : nil; [me look]; } });
+        NSString *n = g.sample ? nil : usesText(g);
+        dispatch_async(dispatch_get_main_queue(), ^{ typeof(self) me = weak; if (me) { me->_size = n; [me look]; } });
     });
 }
 - (void)mark { ring(_play, _onPlay && daisy_pad_here(), _ink); }
@@ -928,52 +1336,76 @@ static void reopen(DaisyGame *next) {
     BOOL here = [g.ident isEqual:daisy_running()], live = here && !daisy_running_ended();
     _cover.image = g.cover;
     _say.text = g.sample ? [@"Sample game. " stringByAppendingString:stateText(g)] : stateText(g);
+    _hints.hints = @[@[@(PressA), @"Select"], @[@(PressY), playText(g)], @[@(PressB), @"Library"]];
     UIButtonConfiguration *c = _play.configuration;
     c.title = playText(g);
     c.image = [@[@"Play", @"Resume"] containsObject:c.title] ? [UIImage systemImageNamed:@"play.fill"] : nil;
     _play.configuration = c;
 
+    /* What a game reads only as it starts stays on the page while it runs, locked, and says so. */
     NSMutableArray *groups = [NSMutableArray array];
-    DaisyRow *files = [DaisyRow named:@"Files, Mods and Options" detail:nil symbol:@"doc.zipper" does:^{ typeof(self) me = weak; [me.shelf play:me.game over:me now:NO]; }];
-    files.more = YES;
-    if (g.state == GameNeedsUpdate || live) files.does = nil, files.more = NO;
-    if (live) files.detail = @"After you close the game";
-    NSString *where = g.state == GameNeedsUpdate ? nil : !g.external ? @"Inside the game" : g.state == GameNeedsFiles ? @"Not added yet" : g.zip ? [NSString stringWithFormat:@"%@%@", g.zip, g.place ? [@" on " stringByAppendingString:g.place] : @""] : [@"On this " stringByAppendingString:device()];
-    NSMutableArray *kept = [NSMutableArray array];
-    if (g.state == GameNeedsUpdate) files = nil;
-    if (where) [kept addObject:[DaisyRow named:@"Game Files" detail:where symbol:@"internaldrive" does:nil]];
-    if (files) [kept addObject:files];
-    if (_size) [kept addObject:[DaisyRow named:[@"Space Used on This " stringByAppendingString:device()] detail:_size symbol:@"chart.pie" does:nil]];
-    if (kept.count) [groups addObject:@[@"Game", kept, g.problem ?: @""]];
+    DaisyRow *(^set)(NSString *, NSString *, NSString *, void (^)(void)) = ^(NSString *name, NSString *detail, NSString *symbol, void (^does)(void)) {
+        DaisyRow *r = [DaisyRow named:name detail:detail symbol:symbol does:g.sample ? ^{ daisy_tell(weak, @"This is a sample", @"Add a game of your own to change this."); } : does];
+        r.more = !live;
+        if (live) { r.locked = YES; r.does = ^{ [weak locked:name]; }; }
+        return r;
+    };
+    if (live) [groups addObject:@[@"Playing now", @[
+        [DaisyRow named:@"Close Game" detail:nil symbol:@"xmark.circle" does:^{ [weak closeGame]; }]],
+        [NSString stringWithFormat:@"%@ is open and waits for you. What has a lock can be changed after you close it.", g.name]]];
+    NSString *own = [g.settings stringForKey:daisyOptionsKey], *built = [g.settings stringForKey:daisyBuiltKey];
+    if (!own && built) own = daisy_options_line(daisy_split_built(built));
+    DaisyMods *mods = g.sample ? nil : [[DaisyMods alloc] initWithRoot:g.root];
+    NSUInteger on = mods.order.count, waiting = mods ? [mods pendingArchivesInDocuments:documents() error:nil].count : 0;
+    NSString *where = !g.external ? @"Inside the game" : g.state == GameNeedsFiles ? @"Not added yet" : g.zip ? [NSString stringWithFormat:@"%@%@", g.zip, g.place ? [@" on " stringByAppendingString:g.place] : @""] : [@"On this " stringByAppendingString:device()];
+    NSMutableArray *start = [NSMutableArray arrayWithArray:@[
+        set(@"Launch Options", own ? own.length ? own : @"None" : @"The game’s own", @"terminal", ^{ [weak options]; }),
+        set(@"Mods", on ? [NSString stringWithFormat:@"%lu on", (unsigned long)on] : waiting ? [NSString stringWithFormat:@"%lu new", (unsigned long)waiting] : @"None", @"shippingbox", ^{ [weak mods]; })]];
+    if (g.external && !g.problem) [start addObject:set(@"Game Files", where, @"doc.zipper", ^{ [weak files]; })];
+    if (on && !daisy_running() && g.state == GameReady) [start addObject:[DaisyRow named:@"Play Once Without Mods" detail:nil symbol:@"play" does:^{ daisy_mod_skip_once(); [weak play]; }]];
+    [groups addObject:@[live ? @"Locked while playing" : @"Before you play", start, g.problem ?: live ? @"The game read these when it started." : @"The game reads these when it starts."]];
 
     DaisyRow *rate = [DaisyRow named:@"Frame Rate" detail:nil symbol:@"speedometer" does:nil], *lines = [DaisyRow named:@"Resolution" detail:nil symbol:@"aspectratio" does:nil];
-    rate.control = [self choice:@[@"Auto", @"30", @"40", @"60"] values:@[@0, @30, @40, @60] key:@"DaisyFrameRate"];
-    lines.control = [self choice:@[@"Auto", @"540", @"720", @"900", @"1080"] values:@[@0, @540, @720, @900, @1080] key:@"DaisyResolution"];
-    if (!live) [groups addObject:@[@"Picture", @[rate, lines], @"Auto keeps the picture smooth and the device cool. Some games have a resolution of their own."]];
+    if (live) for (DaisyRow *r in @[rate, lines]) {
+        NSInteger n = [g.settings integerForKey:r == rate ? @"DaisyFrameRate" : @"DaisyResolution"];
+        r.detail = n ? [NSString stringWithFormat:r == rate ? @"%ld fps" : @"%ldp", (long)n] : @"Auto";
+    } else {
+        rate.control = [self choice:@[@"Auto", @"30", @"40", @"60"] values:@[@0, @30, @40, @60] key:@"DaisyFrameRate"];
+        lines.control = [self choice:@[@"Auto", @"540", @"720", @"900", @"1080"] values:@[@0, @540, @720, @900, @1080] key:@"DaisyResolution"];
+    }
+    [groups addObject:@[@"Picture", live && !daisy_lines_used() ? @[rate] : @[rate, lines], live ? @"While you play, change this from inside the game: resume it and tap the gear, or hold View and Menu on a controller." :
+        @"Auto keeps the picture smooth and the device cool. Some games have a resolution of their own."]];
 
-    DaisyRow *backUp = [DaisyRow named:@"Back Up Saves" detail:nil symbol:@"square.and.arrow.up" does:nil], *restore = [DaisyRow named:@"Restore Saves" detail:nil symbol:@"clock.arrow.circlepath" does:nil],
-             *drop = [DaisyRow named:@"Delete Saves" detail:nil symbol:@"trash" does:nil];
-    [_rows later:backUp why:@"You will be able to copy this game’s saves to Files. Your saves are safe on this device, and removing the game keeps them."];
-    [_rows later:restore why:@"You will be able to put a backup of your saves back."];
-    [_rows later:drop why:@"Deleting saves will be its own step, apart from removing the game, and will always ask first."];
-    [groups addObject:@[@"Saves", @[backUp, restore, drop]]];
+    DaisyControlGame *pad = daisy_game_controls(g);
+    DaisyRow *controls = [DaisyRow named:@"Controls" detail:g.sample ? @"Global" : daisy_controls_of(pad) symbol:@"hand.tap" does:g.sample ? ^{ daisy_tell(weak, @"This is a sample", @"Add a game of your own to change this."); } :
+        ^{ if (weak) sheetThen(weak, daisy_controls_picker(pad), ^{ [weak look]; }); }];
+    controls.more = YES;
+    [groups addObject:@[@"On the screen", @[controls], pad.start && [pad.used.ident isEqual:pad.start] && pad.why ? pad.why : @"Global is the same for all games. A game can have another profile, or one of its own."]];
+
+    NSMutableArray *kept = [NSMutableArray array];
+    if (!g.external && !g.problem) [kept addObject:[DaisyRow named:@"Game Files" detail:where symbol:@"internaldrive" does:nil]];
+    if (_size) [kept addObject:[DaisyRow named:g.place ? @"Space Used" : [@"Space Used on This " stringByAppendingString:device()] detail:_size symbol:@"chart.pie" does:nil]];
+    if (kept.count) [groups addObject:@[@"Storage", kept]];
+
+    NSUInteger backups = g.sample ? 0 : daisy_backups(g.ident).count;
+    [groups addObject:@[@"Saves", @[set(@"Saves and Backups", backups == 1 ? @"1 backup" : backups ? [NSString stringWithFormat:@"%lu backups", (unsigned long)backups] : @"No backups", @"externaldrive.badge.timemachine", ^{ [weak saves]; })],
+        live ? @"The game can write its saves while it is open." : @"Back up, restore, or send your saves to another device."]];
 
     NSMutableArray *art = [NSMutableArray arrayWithArray:@[
         [DaisyRow named:@"Choose from Photos" detail:nil symbol:@"photo" does:^{ [weak photos]; }], [DaisyRow named:@"Choose from Files" detail:nil symbol:@"folder" does:^{ [weak pickCover]; }]]];
-    if (g.ownCover) [art addObject:[DaisyRow named:@"Use the Original Cover" detail:nil symbol:@"arrow.uturn.backward" does:^{ typeof(self) me = weak; daisy_game_set_cover(me.game, nil); [me recolor]; }]];
+    if (g.ownCover) [art addObject:[DaisyRow named:@"Use the Original Cover" detail:nil symbol:@"arrow.uturn.backward" does:^{ typeof(self) me = weak; daisy_game_set_cover(me.game, nil); [nearby() coversChanged]; [me recolor]; }]];
     [groups addObject:@[@"Cover", art]];
 
     NSMutableArray *last = [NSMutableArray array];
     DaisyRow *update = [DaisyRow named:@"Update from Your Mac" detail:nil symbol:@"arrow.down.circle" does:g.sample || here ? nil : ^{ if (weak) sheet(weak, [DaisyFromMac new]); }];
     update.more = !g.sample && !here;
-    if (here) update.detail = @"After you close the game";
+    if (here) { update.detail = @"After you close the game"; update.locked = live; }
     [last addObject:update];
-    if (live) [last addObject:[DaisyRow named:@"Close Game" detail:nil symbol:@"xmark.circle" does:^{ [weak closeGame]; }]];
     DaisyRow *remove = [DaisyRow named:@"Remove from Library" detail:nil symbol:@"minus.circle" does:here || g.sample ? nil : ^{ [weak remove]; }];
     remove.removes = !here && !g.sample;
-    if (here) remove.detail = @"After you close the game";
+    if (here) { remove.detail = @"After you close the game"; remove.locked = live; }
     [last addObject:remove];
-    [groups addObject:@[@"", last, @"Removing a game keeps its files and saves on this device. They are there again when you add it back."]];
+    [groups addObject:@[@"", last, @"Removing a game keeps its files, saves and backups on this device. They are there again when you add it back."]];
     _rows.groups = groups;
     [self.view setNeedsLayout];
 }
@@ -987,6 +1419,13 @@ static void reopen(DaisyGame *next) {
         DaisyGameState state = daisy_game_state(g);
         dispatch_async(dispatch_get_main_queue(), ^{ g.state = state; weak.game = g; [weak look]; });
     });
+}
+- (void)came:(NSNotification *)n {                          // the Mac's cover
+    DaisyGame *g = [n.object isEqual:_game.ident] ? gameNamed(_game.ident) : nil;
+    if (!g) return;
+    g.state = _game.state; g.zip = _game.zip; g.place = _game.place;
+    _game = g;
+    if (self.presentedViewController || self.isBeingDismissed || self.isBeingPresented) [self look]; else [self recolor];
 }
 - (void)recolor {                                           // a new cover, a new colour: the page is made again
     [_shelf look];
@@ -1038,7 +1477,32 @@ static void reopen(DaisyGame *next) {
     }
     [self mark];
 }
-- (void)play { [_shelf play:_game over:self now:YES]; }
+- (void)locked:(NSString *)what {
+    __weak typeof(self) weak = self;
+    daisy_ask(self, [NSString stringWithFormat:@"%@ cannot change while %@ is open", what, _game.name], @"The game read this when it started. Close the game, then change it here before you play again.", @[
+        [DaisyAnswer named:@"OK" kind:AnswerCancel does:nil], [DaisyAnswer named:@"Close Game" kind:AnswerRemoves does:^{ [weak closeGame]; }]]);
+}
+- (void)options {
+    __weak typeof(self) weak = self;
+    DaisyGame *g = _game;
+    dispatch_block_t open = ^{
+        DaisyOptionsPage *p = [DaisyOptionsPage new];
+        p.game = g;
+        if (weak) sheetThen(weak, p, ^{ [weak look]; });
+    };
+    /* The game itself says which options it was built with. One that was not opened yet has to be, if this process can. */
+    if ([g.settings stringForKey:daisyBuiltKey] || daisy_running() || g.problem || (!g.ready && unsignedApp())) { open(); return; }
+    steps(self, @"Reading the launch options", ^NSError *(DaisyProgress p) { (void)p; NSError *e = nil; daisy_game_load(g, &e); return e; }, ^(NSError *e) { (void)e; daisy_library_begin(); open(); });
+}
+- (void)mods { __weak typeof(self) weak = self; sheetThen(self, daisy_mod_controller(_game.root), ^{ [weak look]; }); }
+- (void)saves {
+    __weak typeof(self) weak = self;
+    DaisySavesPage *p = [DaisySavesPage new];
+    p.game = _game;
+    sheetThen(self, p, ^{ [weak look]; });
+}
+- (void)files { __weak typeof(self) weak = self; gameFiles(self, _game, ^{ [weak look]; [weak.shelf look]; }); }
+- (void)play { [_shelf play:_game over:self]; }
 - (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
 - (void)padPress:(DaisyPress)press { if (press == PressY) [self play]; else if (press == PressB || press == PressMenu) [self close]; else [_rows padPress:press]; }
 - (BOOL)canBecomeFirstResponder { return YES; }
@@ -1058,7 +1522,7 @@ static void reopen(DaisyGame *next) {
 }
 - (void)take:(UIImage *)image {
     if (!image) { daisy_tell(self, @"That is not a picture", @"Choose a JPEG, PNG or HEIC image."); return; }
-    if (daisy_game_set_cover(_game, image)) [self recolor]; else daisy_tell(self, @"That did not work", @"The cover could not be saved.");
+    if (daisy_game_set_cover(_game, image)) { [nearby() coversChanged]; [self recolor]; } else daisy_tell(self, @"That did not work", @"The cover could not be saved.");
 }
 - (void)photos {
     PHPickerConfiguration *c = [PHPickerConfiguration new];
@@ -1213,6 +1677,7 @@ static UIImage *nothingYet(UIColor *ink) {
     [nc addObserver:self selector:@selector(look) name:UIApplicationDidBecomeActiveNotification object:nil];
     [nc addObserver:self selector:@selector(padsChanged) name:@"DaisyPadsChanged" object:nil];
     [nc addObserver:self selector:@selector(news) name:DaisyNearbyChanged object:nil];
+    [nc addObserver:self selector:@selector(look) name:coverCame object:nil];
     nearby().open = YES;                                    // paired Macs can send while the library is on the screen
     [self look];
 }
@@ -1236,11 +1701,11 @@ static UIImage *nothingYet(UIColor *ink) {
         if (!busy) {
             _games = nil;                                   // the new game is the chosen one
             [self look];
-            BOOL fine = !n.problem && n.item;
-            if (n.item) [[UINotificationFeedbackGenerator new] notificationOccurred:fine ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
+            BOOL fine = !n.problem && !n.held && n.item;
+            if (n.item && !n.held) [[UINotificationFeedbackGenerator new] notificationOccurred:fine ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
             if (fine) UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, [(n.item[@"title"] ?: n.last) stringByAppendingString:@" arrived"]);
             NSDictionary *item = n.item;
-            if (fine && ![item[@"kind"] isEqual:@"app"]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ if (nearby().item == item && !nearby().what) [nearby() clear]; });
+            if (fine && ![item[@"kind"] isEqual:@"app"]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ if (nearby().item == item && !nearby().what && !nearby().held) [nearby() clear]; });
         }
     }
     [self.view setNeedsLayout];
@@ -1253,7 +1718,7 @@ static UIImage *nothingYet(UIColor *ink) {
     _said = nil;
     _next = nil;
     if (said) daisy_tell(self, @"The game closed", said);
-    else if (play) for (DaisyGame *g in _games) if ([g.ident isEqual:play]) { [self play:g over:self now:YES]; break; }
+    else if (play) for (DaisyGame *g in _games) if ([g.ident isEqual:play]) { [self play:g over:self]; break; }
 }
 /* Reads the library again and keeps the same game chosen. */
 - (void)look {
@@ -1264,6 +1729,7 @@ static UIImage *nothingYet(UIColor *ink) {
     for (NSUInteger i = 0; i < _games.count && !onAdd; i++) if ([_games[i].ident isEqual:was]) _at = (NSInteger)i;
     [_covers reloadData];
     [self show:NO];
+    [nearby() coversChanged];                               // of a game that was added too
     NSArray<DaisyGame *> *all = _games;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{      // files and drives take a moment to look at
         NSMutableArray *states = [NSMutableArray array];
@@ -1428,7 +1894,7 @@ static UIImage *nothingYet(UIColor *ink) {
     else if (press == PressY) { if (!_page.hidden) [self pagePressed]; }
     else if (press == PressMenu) [self settings];
 }
-- (void)mainPressed { if (self.game) [self play:self.game over:self now:YES]; else [self add]; }
+- (void)mainPressed { if (self.game) [self play:self.game over:self]; else [self add]; }
 - (void)pagePressed {
     if (self.game) { [self openPage]; return; }
     [prefs() setBool:YES forKey:samplesKey];
@@ -1461,17 +1927,16 @@ static UIImage *nothingYet(UIColor *ink) {
     sheet(self, s);
 }
 
-/* now: without the game's own screen, unless its files need something. */
-- (void)play:(DaisyGame *)game over:(UIViewController *)over now:(BOOL)now {
+- (void)play:(DaisyGame *)game over:(UIViewController *)over {
     NSString *run = daisy_running();
     if (game.sample) { daisy_tell(over, @"This is a sample", @"It shows how a game looks in your library. Add a game of your own to play."); return; }
     if (nearby().what) {
         if (![nearby().step isEqual:@"Receiving"]) { daisy_tell(over, @"One moment", [NSString stringWithFormat:@"%@ is almost ready.", nearby().what.stringByDeletingPathExtension]); return; }
         __weak typeof(self) weak = self;
-        daisy_ask(over, [NSString stringWithFormat:@"Stop receiving %@?", nearby().what.stringByDeletingPathExtension], @"A game cannot come in while you play. Send it again later, and it goes on where it stopped.", @[
+        daisy_ask(over, [NSString stringWithFormat:@"Interrupt %@?", nearby().what.stringByDeletingPathExtension], @"A game cannot come in while you play. What is here is kept, and it goes on when you are back in the library.", @[
             [DaisyAnswer named:@"Keep Receiving" kind:AnswerCancel does:nil],
-            [DaisyAnswer named:@"Stop and Play" kind:AnswerRemoves does:^{ nearby().open = NO; dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
-                if (!nearby().what) [weak play:game over:over now:now]; nearby().open = window != nil; }); }]]);
+            [DaisyAnswer named:@"Play" kind:AnswerPlain does:^{ nearby().open = NO; dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
+                if (!nearby().what) [weak play:game over:over]; nearby().open = window != nil; }); }]]);
         return;
     }
     if ([run isEqual:game.ident] && !daisy_running_ended()) { if (_resume) _resume(); return; }
@@ -1496,10 +1961,18 @@ static UIImage *nothingYet(UIColor *ink) {
             [DaisyAnswer named:[canReopen() ? @"Switch to " : again ? @"Close and Play " : @"Close and Switch to " stringByAppendingString:game.name] kind:AnswerRemoves does:^{ reopen(game); }]]);
         return;
     }
-    during(over, [@"Opening " stringByAppendingString:game.name], ^NSError *{ NSError *e = nil; return daisy_game_load(game, &e) ? nil : e; }, ^(BOOL ok) {
-        if (!ok) return;
-        daisy_launch_now = now;
-        if (self.chosen) self.chosen();
+    if (game.state == GameNeedsFiles || game.state == GameDriveAway) { gameFiles(over, game, ^{ [self look]; if ([over isKindOfClass:DaisyGamePage.class]) [(DaisyGamePage *)over look]; }); return; }
+    __block BOOL ready = NO;
+    steps(over, [@"Opening " stringByAppendingString:game.name], ^NSError *(DaisyProgress p) {
+        NSError *e = nil;
+        ready = daisy_game_ready(game, p, &e);
+        return ready && daisy_game_load(game, &e) ? nil : e;
+    }, ^(NSError *e) {
+        if (!e) { if (self.chosen) self.chosen(); return; }
+        if (stopped(e)) return;
+        if (ready || !game.external) { daisy_tell(over, @"That did not work", e.localizedDescription); return; }
+        daisy_ask(over, [game.name stringByAppendingString:@" needs its files"], e.localizedDescription, @[
+            [DaisyAnswer named:@"Game Files" kind:AnswerPlain does:^{ gameFiles(over, game, ^{ [self look]; }); }], [DaisyAnswer named:@"Not Now" kind:AnswerCancel does:nil]]);
     });
 }
 @end
@@ -1539,6 +2012,7 @@ void daisy_library_ended(NSString *how) {
     if (window) { window.hidden = YES; window = nil; }      // it ended behind the library
 }
 void daisy_library(UIWindow *over, dispatch_block_t chosen) {
+    daisy_library_learn();
     daisy_pad_start();
     daisy_library_begin();
     whenChosen = chosen;
@@ -1548,7 +2022,7 @@ void daisy_library(UIWindow *over, dispatch_block_t chosen) {
     for (DaisyGame *g in test && !tested ? daisy_games(NO) : @[]) if ([g.ident isEqual:@(test)]) {
         tested = YES;
         NSError *e = nil;
-        if (daisy_game_load(g, &e)) { chosen(); return; }
+        if (daisy_game_ready(g, ^BOOL(NSString *s, unsigned long long d, unsigned long long t) { (void)s; (void)d; (void)t; return YES; }, &e) && daisy_game_load(g, &e)) { chosen(); return; }
     }
     tested = YES;
     DaisyShelf *shelf = shelfOver(over);
@@ -1561,6 +2035,16 @@ void daisy_library(UIWindow *over, dispatch_block_t chosen) {
 }
 /* The app's own link: reopen's, which needs nothing, or SideStore's answer. */
 void daisy_library_link(NSURL *url) {
+    if (url.isFileURL) {
+        BOOL playing = !window;
+        if (playing && daisy_launch_home) daisy_launch_home();         // the game is held, and the library says what came
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, playing ? NSEC_PER_SEC / 2 : 0), dispatch_get_main_queue(), ^{
+            UIViewController *over = window.rootViewController;
+            while (over.presentedViewController && !over.presentedViewController.isBeingDismissed) over = over.presentedViewController;
+            if (over) takeSaves(over, url); else fprintf(stderr, "Transplant saves: a file came while a game was starting, and was left out\n");
+        });
+        return;
+    }
     if (![url.host isEqual:@"certificate"]) return;
     NSDate *asked = [prefs() objectForKey:askedKey];
     dispatch_block_t then = sideStoreThen;

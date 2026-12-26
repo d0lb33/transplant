@@ -2,6 +2,7 @@
 //   TRANSPLANT_GAMES=<empty folder> SNAPSHOT_DIR=<folder> SNAPSHOT_GAME=<game folder> [SNAPSHOT_BUILD=mac|iphone] [SNAPSHOT_LAUNCHER=1]
 //   TRANSPLANT_GAMES=<folder> SNAPSHOT_DIR=<folder> SNAPSHOT_OUTSIDE=<seconds to follow builds that something else starts>
 //   TRANSPLANT_DEMO=1 SNAPSHOT_DIR=<folder> SNAPSHOT_TOUR=1      every view with made-up games, light and dark, small and large
+//   With SNAPSHOT_GAME, SNAPSHOT_COVER=<picture>: only checks when a cover was chosen, which decides whose a device and the Mac keep
 import AppKit
 import Network
 
@@ -32,6 +33,22 @@ import Network
         await adding.value
         guard let port = library.selected else { print("FAILED \(library.problem ?? "")"); exit(1) }
         await shot("3-found")
+        if let picture = env["SNAPSHOT_COVER"].flatMap({ try? Data(contentsOf: URL(fileURLWithPath: $0)) }) {    // when a cover was chosen, as devices are told
+            var last: Int64 = 0
+            func now(_ what: String, _ good: Bool) { print("\(good ? "ok" : "FAILED") \(what): \(port.coverAt), a picture: \(port.cover != nil) \(port.problem)"); last = port.coverAt }
+            now("nothing yet", port.coverAt == 0 && port.coverData == nil)
+            port.setCover(picture); now("chosen", port.coverAt > 0 && port.coverData != nil)
+            port.setCover(picture); now("chosen again", port.coverAt > last)
+            port.removeCover(); now("taken away", port.coverAt < 0 && port.coverAt.magnitude >= last.magnitude && port.cover == nil)
+            let at = Int64(last.magnitude) + 5000
+            port.takeCover(picture, at: at); now("from a device", port.coverAt == at && port.cover != nil)
+            port.lookForCover(); now("looked again", port.coverAt == at)
+            port.takeCover(Data("no picture".utf8), at: at + 1); now("no picture from a device", port.coverAt == at && port.cover != nil)
+            port.takeCover(nil, at: -at - 2); now("taken away on a device", port.coverAt == -at - 2 && port.cover == nil)
+            port.takeCover(picture, at: at + 9)
+            let again = Library(); now("kept", again.ports.first { $0.place == port.place }?.coverAt == at + 9)
+            exit(0)
+        }
         func tables(_ v: NSView) -> [NSTableView] { (v as? NSTableView).map { [$0] } ?? v.subviews.flatMap(tables) }
         func words(_ e: Any?, _ depth: Int = 0) -> [String] {
             guard depth < 12, let e = e as? NSAccessibilityProtocol else { return [] }

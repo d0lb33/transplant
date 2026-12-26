@@ -4,14 +4,16 @@
 /* The screen before the game, in a window over it. It gets the game's files if the app does not carry them (a zip or
  * folder), connects the zip a game is played from, and calls start on the main queue when the player starts the game. */
 void daisy_launch(UIViewController *host, NSURL *root, dispatch_block_t start);
-/* Where there are several games, the way back to them; the screen then has a button for it. NULL otherwise. */
-extern void (^daisy_launch_back)(void);
-/* The same from the settings sheet, also while the game runs. NULL where there is one game. */
+/* Where there are several games, the way back to them from the settings sheet of the one that runs. NULL otherwise. */
 extern void (^daisy_launch_home)(void);
-/* The player pressed Play in the library: the screen shows only if the game's files need something first. */
-extern BOOL daisy_launch_now;
+#ifdef DAISY_LIBRARY_HOST
+/* There, no screen comes before the game: the library has its files ready (daisy_game_ready) and says where they are. */
+@class DaisyGameFiles, DaisyGameSource;
+void daisy_play_from(DaisyGameFiles *files, DaisyGameSource *source);
+BOOL daisy_plays_from_zip(void);                          /* the game of this process has a zip open */
+#endif
 
-/* What the screen is made of, for the library too. */
+/* What the library looks like too. */
 UIColor *daisy_field(UIImage *cover, UIColor **ink);      /* the cover's strongest colour, and black or white for the text on it */
 UIColor *daisy_darker(UIColor *c, CGFloat by);
 UIImage *daisy_mark(CGFloat side, UIColor *ink);

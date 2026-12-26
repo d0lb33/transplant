@@ -25,7 +25,7 @@ import Network
                 let p = Parcel(kind: .init(rawValue: a[3])!, file: URL(fileURLWithPath: a[4]), game: a[5], version: "")
                 let stop = a.count > 6 ? Int64(a[6])! : .max, began = Date()
                 var from: Int64 = -1
-                try await Delivery.send(p, digest: try Delivery.digest(p.file) { false }, over: w) { at in
+                try await Delivery.send(p, sums: try Sums.of(p.file) { false }, pieces: ProcessInfo.processInfo.environment["OLD_MAC"] == nil, over: w) { at in
                     if from < 0, let at { from = at; print("from \(at)") }
                     if let at, at >= stop { print("stopped at \(at)"); exit(0) }
                 }
@@ -34,6 +34,38 @@ import Network
                 let u = URL(fileURLWithPath: a[3])
                 await Nearby.shared.send([Parcel(kind: u.pathExtension == "ipa" ? .app : .files, file: u, game: "test.game", version: "")], title: a[4], to: Device.kept()[0], at: to)
                 print("ended \(Nearby.shared.job.map { "\($0.phase)" } ?? "none") build \(Nearby.shared.builds)")
+            case "drive", "restore":   // drive <port> <file> <title> | restore <port>: says each phase, and does what the files in $DRIVE say
+                let near = Nearby.shared, hands = URL(fileURLWithPath: ProcessInfo.processInfo.environment["DRIVE"]!)
+                if a[1] == "restore" { near.restore(at: to) } else { Task { await near.send([Parcel(kind: a[3].hasSuffix("ipa") ? .app : .files, file: URL(fileURLWithPath: a[3]), game: "test.game", version: "")], title: a[4], to: Device.kept()[0], at: to) } }
+                func told(_ w: String) -> Bool { (try? FileManager.default.removeItem(at: hands.appending(path: w))) != nil }
+                var was = "", began = false
+                while true {
+                    try await Task.sleep(for: .milliseconds(20))
+                    let now = near.job.map { "\($0.phase)" } ?? "none"
+                    if now != was { print("phase \(now) at \(near.job?.done ?? 0)"); fflush(stdout); was = now }
+                    if near.job != nil { began = true }
+                    if near.job?.over ?? began { break }
+                    if told("pause") { near.pause() }
+                    if told("resume") { Task { await near.resume() } }
+                    if told("cancel") { near.cancel(); try await Task.sleep(for: .seconds(1)) }
+                }
+            case "about":
+                await Nearby.shared.ask(Device.kept()[0], at: to)
+                let s = Nearby.shared.stocks.values.first
+                print("free \(s?.free ?? -1) of \(s?.size ?? -1), \(s?.games["test.game"].map { "\($0.package) \($0.data) \($0.zip) \($0.sum)" } ?? "none"), \(s?.zips.sorted() ?? [])")
+            case "covers":             // covers <port> <folder> <seconds>: covers as files, like the device's in nearby.m
+                let dir = URL(fileURLWithPath: a[3]), near = Nearby.shared, m = FileManager.default
+                near.covers = { Dictionary(uniqueKeysWithValues: ((try? m.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasSuffix(".at") }.map {
+                    (String($0.dropLast(3)), Int64((try? String(contentsOf: dir.appending(path: $0), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") ?? 0) }) }
+                near.cover = { try? Data(contentsOf: dir.appending(path: $0 + ".cover")) }
+                near.takeCover = { game, d, at in
+                    let u = dir.appending(path: game + ".cover")
+                    if let d { try? d.write(to: u) } else { try? m.removeItem(at: u) }
+                    try? String(at).write(to: dir.appending(path: game + ".at"), atomically: true, encoding: .utf8)
+                }
+                near.keepCovers(Device.kept()[0].id, at: to)
+                try await Task.sleep(for: .seconds(Double(a[4])!))
+            case "unpacked": print(Unpacked.of(Parcel(kind: .init(rawValue: a[4])!, file: URL(fileURLWithPath: a[3]), game: "", version: "")))
             case "watch":
                 let l = DeviceLog(Device.kept()[0], Nearby.shared)
                 l.follow(true, at: to)

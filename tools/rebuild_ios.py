@@ -341,6 +341,14 @@ def programs32(out):
     return [Guest32(d) for d in (out, out / "launcher") if (d / "ios_manifest.c").exists()]
 
 
+def program(out):
+    """The name of the game's EXE."""
+    if (out / "ios_manifest.c").exists():
+        return os.path.basename(Guest32(out).exe)
+    names = json.loads((out / STATE).read_text())["modules"] if (out / STATE).exists() else [m[0] for m in modules(out / "src64")]
+    return modules(out / "src64", {"modules": names[-1:]})[0][1]       # it is loaded last
+
+
 def record32(out):
     project(out)
     g = Guest32(out)
@@ -488,6 +496,9 @@ def build(out, state, ipa, number, art=None):
         (out / "Info.plist").write_bytes(plistlib.dumps(info))
         pbx = proj / "project.pbxproj"
         pbx.write_text(re.sub(r"(CURRENT_PROJECT_VERSION = )[^;]+;", rf"\g<1>{number};", pbx.read_text()))
+    info = plistlib.loads((out / "Info.plist").read_bytes())
+    if not info.get("DaisyProgram"):        # a build from before it was noted
+        (out / "Info.plist").write_bytes(plistlib.dumps(info | {"DaisyProgram": program(out)}))
     env, _ = build_ios.xcode_env(sdk)
     build_ios.run_xcode(out, proj.stem, (out / "data").resolve(), sdk, env, (out / build_ios.game_data.MANIFEST).exists(), ipa, quiet=True)
 

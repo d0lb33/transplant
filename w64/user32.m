@@ -88,15 +88,17 @@ static int g_app; static unichar g_chars; static uint16_t g_typed[128];
 static int g_clip, g_letgo, g_cursor_hidden; static volatile int g_owned = 1;
 static void pointer_update(void), pointer_apply(void);
 static void mouse_apply(void) { pointer_update(); }
+#include "pointer_state.h"
+static uint8_t g_key_by[128], g_button_by[5]; static int g_by = ByHand;   /* held_by: keys by their place in km. Main thread */
 /* where input goes when the program has given no window the focus */
 static w64win *input_window(void) { w64win *w = g_focus; if (!w) for (int i = g_nw - 1; i >= 0; i--) if (g_w[i] && !g_w[i]->parent && g_w[i]->shown) { w = g_w[i]; break; } return w; }
 /* Mac key code -> {virtual key, scan code}; scan bit 0x100 = extended */
-static const uint16_t km[128][2] = {[0]={'A',0x1e},[1]={'S',0x1f},[2]={'D',0x20},[3]={'F',0x21},[4]={'H',0x23},[5]={'G',0x22},[6]={'Z',0x2c},[7]={'X',0x2d},[8]={'C',0x2e},[9]={'V',0x2f},[11]={'B',0x30},[12]={'Q',0x10},[13]={'W',0x11},[14]={'E',0x12},[15]={'R',0x13},[16]={'Y',0x15},[17]={'T',0x14},[18]={'1',2},[19]={'2',3},[20]={'3',4},[21]={'4',5},[22]={'6',7},[23]={'5',6},[24]={0xbb,0xd},[25]={'9',0xa},[26]={'7',8},[27]={0xbd,0xc},[28]={'8',9},[29]={'0',0xb},[30]={0xdd,0x1b},[31]={'O',0x18},[32]={'U',0x16},[33]={0xdb,0x1a},[34]={'I',0x17},[35]={'P',0x19},[36]={0xd,0x1c},[37]={'L',0x26},[38]={'J',0x24},[39]={0xde,0x28},[40]={'K',0x25},[41]={0xba,0x27},[42]={0xdc,0x2b},[43]={0xbc,0x33},[44]={0xbf,0x35},[45]={'N',0x31},[46]={'M',0x32},[47]={0xbe,0x34},[48]={9,0xf},[49]={0x20,0x39},[50]={0xc0,0x29},[51]={8,0xe},[53]={0x1b,1},[54]={0x5c,0x15c},[55]={0x5b,0x15b},[56]={0xa0,0x2a},[57]={0x14,0x3a},[58]={0xa4,0x38},[59]={0xa2,0x1d},[60]={0xa1,0x36},[61]={0xa5,0x138},[62]={0xa3,0x11d},[65]={0x6e,0x53},[67]={0x6a,0x37},[69]={0x6b,0x4e},[75]={0x6f,0x135},[76]={0xd,0x11c},[78]={0x6d,0x4a},[82]={0x60,0x52},[83]={0x61,0x4f},[84]={0x62,0x50},[85]={0x63,0x51},[86]={0x64,0x4b},[87]={0x65,0x4c},[88]={0x66,0x4d},[89]={0x67,0x47},[91]={0x68,0x48},[92]={0x69,0x49},[96]={0x74,0x3f},[97]={0x75,0x40},[98]={0x76,0x41},[99]={0x72,0x3d},[100]={0x77,0x42},[101]={0x78,0x43},[103]={0x7a,0x57},[109]={0x79,0x44},[111]={0x7b,0x58},[114]={0x2d,0x152},[115]={0x24,0x147},[116]={0x21,0x149},[117]={0x2e,0x153},[118]={0x73,0x3e},[119]={0x23,0x14f},[120]={0x71,0x3c},[121]={0x22,0x151},[122]={0x70,0x3b},[123]={0x25,0x14b},[124]={0x27,0x14d},[125]={0x28,0x150},[126]={0x26,0x148}};
+static const uint16_t km[128][2] = {[0]={'A',0x1e},[1]={'S',0x1f},[2]={'D',0x20},[3]={'F',0x21},[4]={'H',0x23},[5]={'G',0x22},[6]={'Z',0x2c},[7]={'X',0x2d},[8]={'C',0x2e},[9]={'V',0x2f},[11]={'B',0x30},[12]={'Q',0x10},[13]={'W',0x11},[14]={'E',0x12},[15]={'R',0x13},[16]={'Y',0x15},[17]={'T',0x14},[18]={'1',2},[19]={'2',3},[20]={'3',4},[21]={'4',5},[22]={'6',7},[23]={'5',6},[24]={0xbb,0xd},[25]={'9',0xa},[26]={'7',8},[27]={0xbd,0xc},[28]={'8',9},[29]={'0',0xb},[30]={0xdd,0x1b},[31]={'O',0x18},[32]={'U',0x16},[33]={0xdb,0x1a},[34]={'I',0x17},[35]={'P',0x19},[36]={0xd,0x1c},[37]={'L',0x26},[38]={'J',0x24},[39]={0xde,0x28},[40]={'K',0x25},[41]={0xba,0x27},[42]={0xdc,0x2b},[43]={0xbc,0x33},[44]={0xbf,0x35},[45]={'N',0x31},[46]={'M',0x32},[47]={0xbe,0x34},[48]={9,0xf},[49]={0x20,0x39},[50]={0xc0,0x29},[51]={8,0xe},[53]={0x1b,1},[54]={0x5c,0x15c},[55]={0x5b,0x15b},[56]={0xa0,0x2a},[57]={0x14,0x3a},[58]={0xa4,0x38},[59]={0xa2,0x1d},[60]={0xa1,0x36},[61]={0xa5,0x138},[62]={0xa3,0x11d},[65]={0x6e,0x53},[67]={0x6a,0x37},[69]={0x6b,0x4e},[71]={0x90,0x45},[75]={0x6f,0x135},[76]={0xd,0x11c},[78]={0x6d,0x4a},[82]={0x60,0x52},[83]={0x61,0x4f},[84]={0x62,0x50},[85]={0x63,0x51},[86]={0x64,0x4b},[87]={0x65,0x4c},[88]={0x66,0x4d},[89]={0x67,0x47},[91]={0x68,0x48},[92]={0x69,0x49},[96]={0x74,0x3f},[97]={0x75,0x40},[98]={0x76,0x41},[99]={0x72,0x3d},[100]={0x77,0x42},[101]={0x78,0x43},[103]={0x7a,0x57},[105]={0x2c,0x137},[107]={0x91,0x46},[109]={0x79,0x44},[110]={0x5d,0x15d},[111]={0x7b,0x58},[113]={0x13,0x45},[114]={0x2d,0x152},[115]={0x24,0x147},[116]={0x21,0x149},[117]={0x2e,0x153},[118]={0x73,0x3e},[119]={0x23,0x14f},[120]={0x71,0x3c},[121]={0x22,0x151},[122]={0x70,0x3b},[123]={0x25,0x14b},[124]={0x27,0x14d},[125]={0x28,0x150},[126]={0x26,0x148}};
 static void rawpush(int kind, int dx, int dy, uint32_t btn, uint32_t wheel, uint32_t vk, uint32_t sc, int up) { if (!(g_raw & (kind ? 2 : 1))) return; uint32_t i = g_rawn++ % 256; g_rawq[i].kind = kind; g_rawq[i].dx = dx; g_rawq[i].dy = dy; g_rawq[i].btn = btn; g_rawq[i].wheel = wheel; g_rawq[i].vk = vk; g_rawq[i].scan = sc; g_rawq[i].up = up; post(input_window(), 0xff, 0, 0x1000 + i); }
 void (*w64_input_tap)(int kind, int a, int b);
 static uint8_t g_code[256];
 static void keyev(w64win *w, int code, int down, int rep) { uint32_t vk = km[code & 127][0], sc = km[code & 127][1]; if (!vk) return; if (w64_input_tap) w64_input_tap(0, (int)((sc & 0xff) | (sc > 0xff ? 0x80 : 0)), down); g_code[vk & 255] = code & 127; uint32_t g = vk >= 0xa0 && vk <= 0xa1 ? 0x10 : vk >= 0xa2 && vk <= 0xa3 ? 0x11 : vk >= 0xa4 && vk <= 0xa5 ? 0x12 : vk; if (down && !g_key[vk]) { g_tog[vk] ^= 1; if (g != vk) g_tog[g] ^= 1; } g_key[vk] = down ? 0x80 : 0; if (g != vk) { uint32_t l = g == 0x10 ? 0xa0 : g == 0x11 ? 0xa2 : 0xa4; g_key[g] = (g_key[l] | g_key[l + 1]) & 0x80; } int sys = g == 0x12 || (g_key[0x12] && g != 0x11); rawpush(1, 0, 0, 0, 0, g, sc, !down); post(w, (sys ? 0x104 : 0x100) + !down, g, 1 | (int64_t)(sc & 0xff) << 16 | (int64_t)(sc >> 8) << 24 | (rep ? 1ll << 30 : 0) | (down ? 0 : 3ll << 30)); }
-static void mouse(w64win *w, uint32_t m, int vk, int down, uint32_t rbtn, uint64_t extra) { if (vk) g_key[vk] = down ? 0x80 : 0; if (vk && w64_input_tap) w64_input_tap(1, vk == 1 ? 0 : vk == 2 ? 1 : 2, down); uint64_t k = (g_key[1] ? 1 : 0) | (g_key[2] ? 2 : 0) | (g_key[0x10] ? 4 : 0) | (g_key[0x11] ? 8 : 0) | (g_key[4] ? 16 : 0); post(w, m, k | extra, ((int64_t)(int)g_my & 0xffff) << 16 | ((int)g_mx & 0xffff)); if (rbtn) rawpush(0, 0, 0, rbtn, (uint32_t)(extra >> 16), 0, 0, 0); }
+static void mouse(w64win *w, uint32_t m, int vk, int down, uint32_t rbtn, uint64_t extra) { if (vk && !held_by(&g_button_by[vk], g_by, down)) { m = 0x200; vk = 0; rbtn = 0; } if (vk) g_key[vk] = down ? 0x80 : 0; if (vk && w64_input_tap) w64_input_tap(1, vk == 1 ? 0 : vk == 2 ? 1 : 2, down); uint64_t k = (g_key[1] ? 1 : 0) | (g_key[2] ? 2 : 0) | (g_key[0x10] ? 4 : 0) | (g_key[0x11] ? 8 : 0) | (g_key[4] ? 16 : 0); post(w, m, k | extra, ((int64_t)(int)g_my & 0xffff) << 16 | ((int)g_mx & 0xffff)); if (rbtn) rawpush(0, 0, 0, rbtn, (uint32_t)(extra >> 16), 0, 0, 0); }
 static void poschanged(w64win *w) { uint8_t b[40] = {0}; memcpy(b, &w, 8); int32_t v[5] = {w->rx, w->ry, w->rw, w->rh, 3}; memcpy(b + 16, v, 20); wsend(w, 0x47, 0, (int64_t)b); }
 
 static int hid_to_mac(UIKeyboardHIDUsage u) {
@@ -129,7 +131,11 @@ static int hid_to_mac(UIKeyboardHIDUsage u) {
     case UIKeyboardHIDUsageKeyboardEnd: return 119; case UIKeyboardHIDUsageKeyboardPageDown: return 121;
     case UIKeyboardHIDUsageKeyboardLeftArrow: return 123; case UIKeyboardHIDUsageKeyboardRightArrow: return 124;
     case UIKeyboardHIDUsageKeyboardDownArrow: return 125; case UIKeyboardHIDUsageKeyboardUpArrow: return 126;
-    default: return -1;
+    case UIKeyboardHIDUsageKeyboardInsert: return 114; case UIKeyboardHIDUsageKeyboardPrintScreen: return 105; case UIKeyboardHIDUsageKeyboardScrollLock: return 107;
+    case UIKeyboardHIDUsageKeyboardPause: return 113; case UIKeyboardHIDUsageKeyboardApplication: return 110;
+    default: {      /* the keypad: Num Lock / * - + Enter, 1 to 9, 0 and the point */
+        static const uint8_t keypad[] = {71, 75, 67, 78, 69, 76, 83, 84, 85, 86, 87, 88, 89, 91, 92, 82, 65};
+        return u >= UIKeyboardHIDUsageKeypadNumLock && u <= UIKeyboardHIDUsageKeypadPeriod ? keypad[u - UIKeyboardHIDUsageKeypadNumLock] : -1; }
     }
 }
 
@@ -145,7 +151,7 @@ BOOL w64_ios_handle_presses(NSSet<UIPress *> *presses, BOOL down) {
             unichar ch = [k.characters characterAtIndex:0];
             g_typed[mc & 127] = (ch >= 32 && ch < 0xf700 && ch != 127) ? (uint16_t)ch : 0;
         }
-        keyev(w, mc, down ? 1 : 0, 0);
+        if (held_by(&g_key_by[mc], ByHand, down)) keyev(w, mc, down ? 1 : 0, 0);
     }
     return all;
 }
@@ -156,7 +162,7 @@ void daisy_key(int vk, int down, int ch) {
     w64win *w = input_window(); if (!w) return;
     if (vk >= 0x10 && vk <= 0x12) vk = 0xa0 + 2 * (vk - 0x10);
     int code = -1; for (int i = 0; vk && i < 128; i++) if (km[i][0] == vk) { code = i; break; }
-    if (code >= 0) { if (down) g_typed[code] = ch ? TYPED_APART : 0; keyev(w, code, down, 0); }
+    if (code >= 0) { if (down) g_typed[code] = ch ? TYPED_APART : 0; if (held_by(&g_key_by[code], ByKeyboard, down)) keyev(w, code, down, 0); }
     if (down && ch) post(w, 0x102, (uint16_t)ch, 1);
 }
 
@@ -372,6 +378,36 @@ int daisy_scroll(UIWindow *from, CGPoint p, double by) { return [view_at(from, p
 int daisy_second(int on) {
     int r = 0; for (UIView *v in w64_ios_host_view().subviews) if ([v isKindOfClass:W64View.class]) r |= [(W64View *)v second:on];
     return r; }
+/* ---- the deck's trackpad, buttons and keys (ios/TouchDeck.m). Main thread. */
+static W64View *deck_view(void) {
+    w64win *w = input_window(); if (!w) return nil;
+    for (UIView *v in w64_ios_host_view().subviews.reverseObjectEnumerator) if ([v isKindOfClass:W64View.class] && ((W64View *)v)->w == w) return (W64View *)v;
+    return nil; }
+static void deck_place(w64win *w) {                /* a pointer that never was anywhere starts in the middle, not under the corner of the glass */
+    static int placed; if (placed) return; placed = 1;
+    if (!g_mx && !g_my && !pointer_held()) { g_ox = w->rx; g_oy = w->ry; g_mx = w->rw / 2; g_my = w->rh / 2; } }
+/* vk: a virtual key, 0xa0 to 0xa5 for the left and right Shift, Ctrl and Alt, 0x100 more for the keypad's Enter; 1, 2 and 4 are
+   the mouse's buttons. twice: the second click of a double one. */
+void daisy_deck_key(int vk, int down, int twice) {
+    w64win *w = input_window(); if (!w) return;
+    if (vk == 1 || vk == 2 || vk == 4) { deck_place(w); g_by = ByDeck; pointer_button(w, vk >> 1, down, twice && w->cs & 8); g_by = ByHand; return; }   /* CS_DBLCLKS: others get a plain press */
+    int code = vk == 0x10d ? 76 : -1; for (int i = 0; code < 0 && i < 128; i++) if (vk && km[i][0] == vk) code = i;
+    if (code < 0 || !held_by(&g_key_by[code], ByDeck, down)) return;
+    if (down) g_typed[code] = 0;            /* TranslateMessage finds the character */
+    keyev(w, code, down, 0); }
+void daisy_deck_move(double dx, double dy) {       /* points of the screen, as a finger that drags on the game */
+    W64View *v = deck_view(); if (!v) return;
+    deck_place(v->w);
+    CGPoint o = [v mapPoint:CGPointZero], p = [v mapPoint:CGPointMake(dx, dy)]; pointer_turn(p.x - o.x, p.y - o.y); v->hasLast = 0; }
+void daisy_deck_wheel(int notches) {
+    w64win *w = input_window(); if (!w || !notches) return; int d = 120 * MAX(-20, MIN(20, notches));
+    mouse(w, 0x20a, 0, 0, 0x400, (uint64_t)(uint16_t)d << 16); if (w64_input_tap) w64_input_tap(3, d, 0); }
+int daisy_deck_pointer(UIWindow *to, CGPoint *at) {        /* 0: the program shows none, 1: it is at this point of the window, 2: the program holds it */
+    if (g_mode == PointerLocked) return 2;
+    W64View *v = deck_view(); if (!v || g_hide || g_nocurs || v.hidden || !v.window || v->w->rw < 1 || v->w->rh < 1) return 0;
+    CGSize b = v.bounds.size; CGRect r = v->w->owner ? CGRectMake(0, 0, b.width, b.height) : w64_ios_picture(v.bounds);
+    *at = [v convertPoint:CGPointMake(r.origin.x + g_mx * r.size.width / v->w->rw, r.origin.y + g_my * r.size.height / v->w->rh) toView:to];
+    return 1; }
 void w64_main_loop(void) { for (;;) @autoreleasepool { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, true); [CATransaction flush]; } }
 #else
 @interface W64View : NSView @end

@@ -171,6 +171,8 @@ The third step is for geometry and tessellation stages, which are merged into on
 
 `w64/dxbc.c` is `pe2mac/dxbc.py` in C and has to write the same text. After a change in either, run `tests/ios/test_dxbc.py`; `DAISY_DXBC_DIR=<folder of .dxbc>` adds a game's own shaders. `tests/ios/shaders64.sh <booted simulator UDID>` draws and computes in an app that was built without shaders, then in one that has them from the program's file.
 
+**Read-only depth.** A Direct3D 11 depth view made with `D3D11_DSV_READ_ONLY_DEPTH` or `_STENCIL` writes nothing, whatever the depth-stencil state says, and a shader may read the same buffer during the pass. Water and soft particles do that. Metal can sample an attached depth buffer only while nothing writes it, so `depth_state()` in `w64/d3d11.m` turns the writes off, and a waiting clear is carried out before such a pass. When this goes wrong, the effect shows in squares the size of the GPU's tiles. A game that copies its depth first, as some do with multisampling, does not show it. `tests/ios/test_read_only_depth64.py` checks it.
+
 ### Steam in 64-bit programs
 
 There is no Steam client on iOS, so `w64/steam_none.c` answers for `steam_api64.dll`. The game's own copy is not translated.
@@ -295,36 +297,55 @@ The first IPA is signed by the sideloader, as any other. The packages are unsign
 - iOS loads a library only when its team is the app's, so the app refuses a certificate of another team. It has to be a development certificate that the device accepts.
 - iOS also looks for a provisioning profile that fits the name a library is signed under. A free account's profile is for one app ID, so every game is signed under Transplant's own app ID. With a game's own name, an iPad refused it with `code signature invalid` (errno 1), and `amfid` logged a non-matching `application-identifier`.
 - Apple does not support loading code from outside the app. A later iOS can end this.
-- The touch layout, opacity and haptics are shared by all games. Launch options, resolution, frame rate and playing from the zip belong to each game. The kind of touch input comes from its package.
+- The touch controls come from a [profile](#control-profiles): Global for every game, until one has something else. Launch options, resolution, frame rate and playing from the zip belong to each game. The kind of touch input comes from its package.
 - Game files and saves are in `Application Support/Games/<bundle ID>`, apart from the package in `Application Support/Library`. Removing a game keeps them.
 - The runtime runs one game in a process. **Back to Library** in a game's settings pauses the game and shows the library over it, and the game's button there says Resume. Another game needs a new process, so the app restarts itself: it asks iOS for its own link (`transplant-library:`) a few times and ends on the first answer, and iOS starts it for the next one (`reopen`, `ios/LibraryUI.m`). The app asks the player first only when a paused game could lose something. In the simulator of iOS 27.2 this took a third of a second. It has not been tried on a device. In LiveContainer, and wherever iOS does not start it again, the app closes and the game starts when the player opens it.
 - A 64-bit game, and one that its launcher has started, cannot start twice in a process. The app restarts to play it again.
-- The app has both runtimes. The one for 64-bit games is one object with a single name, `daisy_engine64` (`ios/Engine64.h`, `engine64` in `tools/build_library.py`), because the two define many of the same names. It holds the addresses of 64-bit games from the start of the app, and lets them go when a 32-bit game starts. On an iPhone that is nearly every free address, and iOS maps a library twice while it loads it. So the app gives back twice the library's size and 64 MB while it signs or loads one, at `0x7100000000`: above the only 4 GB window a 32-bit game can have there, and below the modules (`w64/places.h`). Without that a game did not load, with `vm_allocate(size=...) failed with result=3`. `tests/ios/test_places64.py` has an address space as full as an iPhone's; a simulator has far more room and shows nothing of this.
+- The app has both runtimes. The one for 64-bit games is one object with a single name, `daisy_engine64` (`ios/Engine64.h`, `engine64` in `tools/build_library.py`), because the two define many of the same names. It holds the addresses of 64-bit games from the start of the app, and lets them go when a 32-bit game starts. On an iPhone that is nearly every free address, and iOS maps a library twice while it loads it. So the app gives back twice the library's size and 64 MB while it signs or loads one, at `0x7118000000`: above the only 4 GB window a 32-bit game can have there, and below the modules (`w64/places.h`). The 1.8 GB under that stay free for the app itself. Before that, adding a game of 59,000 files ended the app with `unable to allocate memory for length (1747)` while it used 29 MB. Without that a game did not load, with `vm_allocate(size=...) failed with result=3`. The first 2.6 GB of the window are taken before everything else and given to the 32-bit game as they are. With all 4 GB taken and 384 MB for the app, Transplant closed on an iPhone while it started. A start that does not reach the screen leaves a file, and the next one holds nothing, so the app opens. The log says at the start what is kept and what is free. Without that the app's own memory went into it, and a game started later closed with `cannot map the 4 GB guest window` (Left 4 Dead 2 on an iPhone, December 26, 2026). `tests/ios/test_places64.py` has an address space as full as an iPhone's; a simulator has far more room and shows nothing of this, unless `FEW=1 tests/ios/library.sh` takes it away.
 - A 64-bit game asks for the size of the screen as it starts, so it waits until the app has turned to landscape. A Mac build of the app has no 64-bit runtime.
 - A game that brings its own `steam_api.dll` uses that one, and the log says so. The app's functions of the same name are left out for it (`runtime/loader.c`).
 - A paused game waits where it presents a frame (`daisy_hold`, `runtime/Background.h`), and its sound outputs pause. That covers Direct3D 9 and 11. A game that draws another way, or works on in another thread, can go on while the library shows.
-- `ios/LibraryUI.m` has the screens and `ios/Library.m` what is behind them. Rows that say "Not ready yet" are placeholders: saves in iCloud, and backing up, restoring and deleting saves. Sample games show every state a game can be in. They do not run.
-- A game without a picture gets one drawn from its name. The person can choose another from Photos or Files.
+- `ios/LibraryUI.m` has the screens and `ios/Library.m` what is behind them. A row that says "Not ready yet" is a placeholder: saves in iCloud. Sample games show every state a game can be in. They do not run.
+- A game's page has everything that a single-game app has on its launch screen (`ios/Launcher.m`, which the library no longer shows): **Launch Options**, **Mods**, **Game Files** and one start without mods. A game reads these as it starts, so they are locked while it is open. The page then says so, offers **Close Game**, and the settings inside the game show the same rows with a lock. Frame rate and touch controls can be changed from inside the game.
+- A game without a picture gets one drawn from its name. The person can choose another from Photos or Files. With a paired Mac nearby and the library open, covers are the same on both: one that is chosen or taken away on either side is on the other within about a second, also for a game that was just added. The later choice wins. The Mac keeps a connection open for this (`covers` in `ios/Nearby.h`), so both apps have to be of a version that knows it.
 - A game controller works in every screen of the app (`ios/PadMenu.m`), as do the arrow keys, Return and Escape. In a game, hold View and Menu together for the settings. The system's file and photo choosers and the password question need touch. In a simulator, `PE2_PAD` names a file with the held buttons as a hexadecimal mask of `DaisyPress`; the game does not see them.
 - A package fits the version of the runtime headers it was made with. The app compares `TransplantABI` and refuses others. `build_library.py game` makes a new package from an existing build without translating it again, unless a header of translated code changed.
 - What the converter cannot do as an app of its own does not work here either: a 64-bit launcher, a 64-bit game with a launcher, and a .NET launcher.
 
-`tests/ios/library.sh` builds four small games and runs all in one app: two plain 32-bit ones, one with its own launcher and `steam_api.dll`, and a 64-bit Direct3D 11 one with its shaders in the package. Then it changes games with a controller and expects the app to come back by itself. No certificate that iOS accepts can be tested on a Mac or a simulator. On an iPad with a free account's certificate, a 32-bit game was signed on the device and ran at 60 fps (December 25, 2026). All four ran on an iPhone Duo with iOS 27.3 the same day, installed with SideInstaller, the one with a launcher and the 64-bit one too. No full game has been tried this way. **Get from SideStore** has been tried only in the simulator, against a stand-in that answers as SideStore does.
+`tests/ios/library.sh` builds four small games and runs all in one app: two plain 32-bit ones, one with its own launcher and `steam_api.dll`, and a 64-bit Direct3D 11 one with its shaders in the package. Then it changes games with a controller and expects the app to come back by itself. No certificate that iOS accepts can be tested on a Mac or a simulator. On an iPad with a free account's certificate, a 32-bit game was signed on the device and ran at 60 fps (December 25, 2026). All four ran on an iPhone Duo with iOS 27.3 the same day, installed with SideInstaller, the one with a launcher and the 64-bit one too. Left 4 Dead, which starts through its launcher, Left 4 Dead 2 and Farming Simulator 19 have started from the library on an iPhone with iOS 27.3 (December 26, 2026). **Get from SideStore** has been tried only in the simulator, against a stand-in that answers as SideStore does.
+
+#### Saves
+
+**Saves and Backups** on a game's page backs up, restores and deletes what the game wrote (`ios/Saves.m`). There are no rules for single games. A backup has every file in the game's Windows folders that did not come with it, or that it changed: saves, settings and the registry, wherever the game puts them. `.daisy-import.plist` and `.daisy-seed.plist` tell which files came with the game. Programs (`.exe`, `.dll`) and mods are left out.
+
+A backup is an ordinary zip in `Documents/Saves`, named after the game and the time. Its first entry, `Transplant Save.json`, names the game and the files. To move a save, choose **Send**, then AirDrop, and open the zip with Transplant on the other device. The game has to be in the library there, with its files added. The zip can also be put into that folder with the Files app.
+
+- A backup restores only to the game it is from, by bundle ID. All of it is unpacked and checked before a file of the game is touched. Only files that its list names are written, never a program and never Transplant's own notes.
+- Before a restore or a removal Transplant backs up what is there. It keeps the last three of those for each game.
+- Files that came with the game and that it changed go back to the original when saves are deleted, from the package or from the zip the game plays from. If neither has them, they stay, and the app says how many.
+- All of this is locked while the game is open. A backup that arrives during play pauses the game and is kept for later.
+- One backup holds up to 4 GB and 60,000 files. Backups are not made on their own as you play.
+
+`tests/ios/test_saves.py` has the zip, a restore into another copy of the game, and damaged and hostile backups. In the simulator of iOS 27.2, backups of a 32-bit game, a 64-bit one and one played from its zip were deleted or moved to a fresh install and restored, and the 32-bit games showed the restored score (December 26, 2026). AirDrop between two devices has not been tried.
 
 #### Sending games from the Mac
 
-The Mac app sends packages, game zips and Transplant itself to a paired iPhone or iPad. To pair, press **+** next to **Devices** at the bottom of the Mac app's sidebar, and on the device open **+ > Get from Your Mac**. Press Pair on the Mac, check that both show the same six digits, and confirm on both. After that, the device only has to have its library open. Choose it under Devices to send any game that is built, or choose **Send** in a game's page. The device shows a card with how far it is and how long it takes, where the person can also stop it. An added zip becomes the one the game is played from. A zip that the device already has is not sent again.
+The Mac app sends packages, game zips and Transplant itself to a paired iPhone or iPad. To pair, press **+** next to **Devices** at the bottom of the Mac app's sidebar, and on the device open **+ > Get from Your Mac**. Press Pair on the Mac, check that both show the same six digits, and confirm on both. After that, the device only has to have its library open. Choose it under Devices to send any game that is built, or choose **Send** in a game's page. The device shows a card with how far it is and how long it takes, where the person can also pause or stop it. An added zip becomes the one the game is played from. A zip that the device already has is not sent again.
 
 - The two find each other with Bonjour, on a shared network or directly over Apple's peer-to-peer Wi-Fi, as AirDrop does. iOS has no Wi-Fi Direct. Both ask once for access to the local network.
 - Pairing is an ECDH exchange. The Mac commits to its key before it sees the device's, and the digits come from the result, so someone in between has one try in a million. The connections after it use TLS 1.2 with the key that came out of it. That has no forward secrecy: someone who records a transfer and later takes the key can read it.
 - The device keeps the key in its keychain, or in a protected file where its signature gives it no keychain. The Mac keeps it in `Application Support/Transplant`, readable by its user only. Either side can forget the other; forget it on both.
 - The IPA of Transplant is saved in the app's folder in Files, in place of the one sent before. iOS lets no app install it from there: **Install…** hands it to a tool that can, such as SideStore. A Transplant from before this feature has to be updated another way once.
-- A device takes only `.transplant`, `.zip` and `.ipa` files with plain names, checks the size, the free space and the SHA-256, and refuses anything for a game that is being played. A transfer that was cut off goes on where it stopped. Parts that nobody came back for go after a week.
-- iOS stops a transfer when the app is in the background, so the device stays awake during one. A short look at another app is fine. Starting a game stops it too.
+- A device takes only `.transplant`, `.zip` and `.ipa` files with plain names, checks the size, the free space and the SHA-256, and refuses anything for a game that is being played. Parts that nobody came back for go after a week.
+- A file is never in memory as a whole, on either side: 40 GB took 14 MB on the Mac and 28 MB on the device's side. The Mac sends the SHA-256 of every piece (16 MB in files up to 64 GB) with it. The device checks each piece as it comes and then notes it on the disk.
+- So a transfer goes on by itself after a lost connection, a crash or a restart of either app, and at most one piece is sent again. Both sides have Pause. The Mac keeps what is left to send in `Application Support/Transplant/Sending.plist`.
+- A file that is there in full is kept until its game has it. If adding it fails or ends the app, it is tried again without being sent. A game zip of the same size in the app's folder is read first and used if it is the same one.
+- The device tells the Mac how much is free. The Mac shows about how much is left after a game, with the small files that are unpacked beside its zip.
+- iOS stops a transfer when the app is in the background, so the device stays awake during one. A short look at another app is fine. Starting a game interrupts it too, and it goes on once the library is back.
 
 **Live log.** The device's page in the Mac app shows its log as it is written, also while a game runs. It is off until someone turns on **Settings > Paired Macs > Live Log** on the device, and only paired Macs can read it. The device says there when one does. After a crash, open Transplant on the device again: the Mac gets the last lines of the run that ended, then the new one. Each run is kept as a file in `~/Library/Logs/Transplant` on the Mac, the last 30 of them. The first connection to a run that has gone on for long starts at its last 2 MB.
 
-`ios/Nearby.h` describes the protocol, `app/transplant/Nearby.swift` is the Mac's side, and `tests/ios/nearby.sh` runs both against each other. The device's app was tried with a simulator on the same Mac. Sending to a real device, on a network or without one, has not been tried.
+`ios/Nearby.h` describes the protocol, `app/transplant/Nearby.swift` is the Mac's side, and `tests/ios/nearby.sh` runs both against each other. `tests/ios/transfer.sh` ends either side in the middle, pauses, damages a piece, and sends 40 GB. The device's app was tried with a simulator on the same Mac. On an iPhone, an earlier version received Farming Simulator 19 and all 8.6 GB of Left 4 Dead 2, but ended while it added the second. The version that fixes this has not been tried on a device.
 
 ### Games that start through a launcher
 
@@ -437,7 +458,7 @@ A new renderer joins by taking its drawables from `daisy_next_drawable`, showing
 
 ### Launch options
 
-The gear on the launch screen has the program's launch options in one line. It starts with those of the build (`--args`). A change is kept on the device and used the next time you press Play, in PE32 and PE32+ apps. Spaces separate options, and quotes keep one with spaces together. **Reset** goes back to the build's own. A game that starts through a launcher gets them after the launcher's. The log says which were used: `DAISY launch options, changed in the app: -novid`. An app that was updated keeps the changed line until Reset. During play the settings sheet does not show it, because a program reads its options once.
+The gear on the launch screen has the program's launch options in one line. In the app for many games they are on the game's page. It starts with those of the build (`--args`). A change is kept on the device and used the next time you press Play, in PE32 and PE32+ apps. Spaces separate options, and quotes keep one with spaces together. **Reset** goes back to the build's own. A game that starts through a launcher gets them after the launcher's. The log says which were used: `DAISY launch options, changed in the app: -novid`. An app that was updated keeps the changed line until Reset. During play the settings sheet does not show it, because a program reads its options once.
 
 The Steam choice, the translated files and the shaders are part of the build and need a new one. The code is in `ios/LaunchOptions.h` and `ios/TouchController.m`.
 
@@ -461,9 +482,7 @@ Some PE32 games draw their own menu pointer and move it by the mouse's movement 
 
 DirectInput mode supports both immediate and buffered reads. Check **Input Log** for a rising read count, then confirm the game actually responds. The game controls its own tutorial text. Keyboard mode shows the pad on the first frame and sends key transitions even if the game never queries a controller.
 
-For an existing generated project, add `ios/TouchController.m` and `ios/PerfMonitor.m` to the app target
-(with ARC) and `DAISY_TOUCH_CONTROLLER=1` to its preprocessor definitions, or
-regenerate the project. In gamepad modes the overlay appears when the game first reads player one.
+An older generated project gets the files it lacks from `tools/rebuild_ios.py`. In gamepad modes the overlay appears when the game first reads player one.
 Games that switch prompts based on
 the last input may need a first D-pad or stick movement.
 
@@ -489,7 +508,8 @@ the last input may need a first D-pad or stick movement.
   floats onto the D-pad or A, B, X and Y is drawn under them, and they still take taps.
 - **Edit Layout** covers the game and lets each control be dragged, resized or hidden.
   A, B, X and Y move together. A control snaps back near its own place, and Reset
-  restores them all. Wide and narrow screens have separate layouts, kept as parts of the
+  restores them all, with the trackpad and keys that the profile began with. **Add Trackpad
+  or Keys** has a trackpad, mouse buttons and every key of a keyboard. Wide and narrow screens have separate layouts, kept as parts of the
   safe area. The game is not paused, so open its own pause menu first.
 - A tap on the game moves the mouse there, waits until the game has had a frame to
   see it, then clicks. A drag holds the left button. A two-finger tap is a right
@@ -514,7 +534,6 @@ the last input may need a first D-pad or stick movement.
 - In gamepad modes, **Input Log** shows the player-one read count, packet number, recent
   buttons and stick axes. Changes read by the game also go to stderr in the
   session log when diagnostics are enabled. Input logging is off by default.
-  Preferences are saved per app.
 - In gamepad modes, player one remains connected when the overlay fades or is hidden. A physical
   controller shares that slot. Its buttons work alongside touch, and a moved
   virtual stick takes over its corresponding axis pair until centered.
@@ -525,6 +544,70 @@ With an arm64 simulator booted, run `tests/ios/touch_ui.sh <UDID>`
 to exercise UIKit hit testing, control tracking and simultaneous inputs. The
 standalone probe dispatches the registered actions itself because it runs
 without UIApplication. Also test a real game to verify system event delivery.
+
+#### Control profiles
+
+A profile holds the layout for wide and narrow screens, **Show**, **Gamepad** (whether its
+pieces are there at all), **Floating Sticks**, **Opacity**, **Haptics**, and the trackpad
+and keys. Frame rate, resolution and diagnostics are not in it.
+
+- **Global** is what a game uses until it has something else. The layout and options from
+  before there were profiles become Global the first time.
+- Profiles of the player have a name. Several games can share one, or a game has its own.
+- **Gamepad** and the ones with a trackpad come with Transplant and cannot be changed. A change
+  made while playing with one goes into a new profile for that game.
+- Some games have a recommended one. It counts until the player chooses, also if that
+  choice is Global, and **Recommended for this game** goes back to it.
+
+In the library, **Settings > Controls** lists them with the games that use each, and makes,
+renames, duplicates and deletes them. **Controls** on a game's page chooses one. In a game,
+the first row under **Controls** in the settings sheet does the same at once. When the profile
+is shared, the row says which games a change also reaches, and **Edit Layout** asks first
+whether it is only for this game. The app of a single game has the same sheet, with *Default*
+in place of Global.
+
+`ios/ControlProfiles.m` keeps them in the preferences as `DaisyControlProfiles` and leaves out
+what is damaged. `ios/ControlsUI.m` has the pages, and `ios/TouchDeck.m` the trackpad and keys.
+
+A game is recognised by its EXE, because whoever builds it chooses the bundle ID. The table at
+the end of `ios/ControlProfiles.m` has the known ones:
+
+| Game | Starts with |
+|---|---|
+| Left 4 Dead, Left 4 Dead 2 | Trackpad and WASD, unless the launch options have `360controller`. Then Global |
+| Dead Island | Trackpad and WASD. For a gamepad, also choose *Xbox controller* in the game's options |
+
+Builds write the EXE's name to Info.plist as `DaisyProgram`. For a package from before that, the
+library reads it from the list of game files. A 32-bit game without such a list is recognised
+after it ran once. To recommend one for another game, build it with `--controls mouse` or
+`--controls wasd`, which goes before the table.
+
+`tests/ios/test_control_profiles.py` checks the store, with damaged data too, and the table.
+
+#### Trackpad and keys
+
+A profile can have a trackpad, mouse buttons and single keys on the screen (`ios/TouchDeck.m`), for
+games that want a mouse and keyboard. Two sets are ready: Trackpad, and Trackpad and WASD.
+
+- The trackpad moves the pointer from where it is, as on a laptop. A tap clicks, a tap with two
+  fingers is a right click, and two fingers that drag turn the wheel. Tap and drag, or hold still
+  and drag, to drag with the left button. Hold to drag is off while the game holds the pointer,
+  because a resting thumb would fire there. The left and right buttons along its lower edge can be
+  held while the same finger or another moves.
+- Keys can be held together, and a thumb can slide from one to the next. A key set to *Toggle*
+  stays down until it is tapped again. A quick tap stays down for two frames, so that a game that
+  looks once a frame sees it.
+- In the layout editor, **Add Trackpad or Keys** opens a US keyboard. Tap a key to add it, and again
+  to take it off. Drag to move, pull the corner to resize. WASD and the arrow keys move as one; the
+  options separate them.
+- iOS draws no pointer for a finger, so the deck draws an arrow. Turn **Show Pointer** off for a
+  game that draws its own.
+- A key that a real keyboard and the deck hold at the same time goes up when both let go.
+
+Input goes through `daisy_deck_key`, `daisy_deck_move`, `daisy_deck_wheel` and `daisy_deck_pointer` in
+`ios/user32_uikit.m` and `w64/user32.m`, and reaches window messages, GetAsyncKeyState and raw input.
+`tests/ios/deck_ui.sh mac` or `deck_ui.sh <UDID>` checks the controls. `tests/ios/deck_game.sh` makes a
+32-bit and a 64-bit game that log all input.
 
 ### Leaving the app and coming back
 

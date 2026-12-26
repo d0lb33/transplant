@@ -31,24 +31,28 @@ static inline NSArray<NSString *> *daisy_split_options(NSString *line) {
     if (one.length) [all addObject:one];
     return all;
 }
-static inline NSArray<NSString *> *daisy_built_list(void) {
-    const char *built = daisy_built_options();
+static inline NSArray<NSString *> *daisy_split_built(NSString *built) {
     NSMutableArray *all = [NSMutableArray array];
-    for (NSString *one in [(built ? @(built) : nil) ?: @"" componentsSeparatedByString:@","]) if (one.length) [all addObject:one];
+    for (NSString *one in [built ?: @"" componentsSeparatedByString:@","]) if (one.length) [all addObject:one];
     return all;
 }
+static inline NSArray<NSString *> *daisy_built_list(void) { const char *built = daisy_built_options(); return daisy_split_built(built ? @(built) : nil); }
 static inline NSString *daisy_options_line(NSArray<NSString *> *all) {
     NSMutableArray *words = [NSMutableArray array];
     for (NSString *one in all) [words addObject:[one containsString:@" "] ? [NSString stringWithFormat:@"\"%@\"", one] : one];
     return [words componentsJoinedByString:@" "];
 }
+// What a game of the library was built with, separated by commas. The library knows it once the game has been loaded.
+static NSString *const daisyBuiltKey = @"DaisyBuiltOptions";
+
 // The player's line, or nil while the build's options are used.
 static inline NSString *daisy_own_options(void) { return [daisy_game_defaults() stringForKey:daisyOptionsKey]; }
 // A line that says the same as the build is not kept, so the options of a later build are used.
-static inline void daisy_keep_options(NSString *line) {
-    if (!line || [daisy_split_options(line) isEqual:daisy_built_list()]) [daisy_game_defaults() removeObjectForKey:daisyOptionsKey];
-    else [daisy_game_defaults() setObject:line forKey:daisyOptionsKey];
+static inline void daisy_keep_options_in(NSUserDefaults *settings, NSArray<NSString *> *built, NSString *line) {
+    if (!line || [daisy_split_options(line) isEqual:built]) [settings removeObjectForKey:daisyOptionsKey];
+    else [settings setObject:line forKey:daisyOptionsKey];
 }
+static inline void daisy_keep_options(NSString *line) { daisy_keep_options_in(daisy_game_defaults(), daisy_built_list(), line); }
 // Fills av with at most max options for a program that starts now, and says in the log which. They stay in memory.
 static inline int daisy_start_options(char **av, int max) {
     NSString *own = daisy_own_options();

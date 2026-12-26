@@ -26,6 +26,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | The Mac app that sets up and builds a game | `app/transplant/` (`LibraryView.swift`, `GamePage.swift`, `PhoneApp.swift`, `Cover.swift`), `tools/port_setup.py`, `tests/ios/test_port_setup.py` |
 | Microsoft libraries a game lacks, and why a game closed | `tools/ms_runtime.py`, `tools/port_setup.py` (`why`), `docs/IOS.md` |
 | Xcode projects, SDK selection, build identity and export | `tools/build_ios.py`, `tools/rebuild_ios.py`, `tools/ios_shaderlib.py`, `tools/package_ios.py` |
+| Backups of saves, restoring and deleting them | `ios/Saves.m`, `ios/LibraryUI.m` (`DaisySavesPage`), `tests/ios/test_saves.py`, `docs/IOS.md` (Saves) |
 | The library of games in one app, its screens, and controller menus | `ios/Library.m`, `ios/LibraryUI.m`, `ios/PadMenu.m`, `tools/build_library.py`, `tests/ios/library.sh` |
 | Launch, writable data and crash evidence | `ios/AppHost.m`, `ios/AppHost64.m`, `ios/seed_data.m`, `ios/Diagnostics.m` |
 | Asset overrides, profiles and adapters | `docs/IOS-MODS.md`, `runtime/ModFS.h`, `ios/Mods.m`, `ios/ModPackage.m`, `ios/ModsUI.m`, `tests/ios/test_mods.py` |
@@ -33,10 +34,11 @@ A successful port should be reproducible from a clean checkout, a private game d
 | D3D9 shaders in a build | `tools/find_d3d9_shaders.py`, `tools/d3d9_recipes.c`, `tools/ios_shaderlib.py`, `tests/ios/test_d3d9_shaders.py` |
 | Unity and D3D11 shaders for iOS | `tools/find_d3d11_shaders.py`, `tests/ios/test_d3d11_shaders.py`, `tools/unity_shaders.py`, `tools/build_dx11lib.py`, `tools/convert_learned_stages.py`, `pe2mac/dxbc.py` |
 | D3D11 shaders made on the device, and `D3DReflect` | `w64/dxbc.c` (the same as `pe2mac/dxbc.py`), `w64/d3d11.m` (`made_here`), `w64/d3dreflect.c`, `tests/ios/test_dxbc.py`, `tests/ios/shaders64.sh` |
-| Pairing with a Mac, sending games and the app to a device, and its live log | `ios/Nearby.h`, `ios/Nearby.m`, `ios/LibraryUI.m` (`DaisyFromMac`), `app/transplant/Nearby.swift`, `app/transplant/Devices.swift`, `app/transplant/SendSheet.swift`, `tests/ios/nearby.sh` |
+| Pairing with a Mac, sending games and the app to a device, keeping covers the same on both, and its live log | `ios/Nearby.h`, `ios/Nearby.m`, `ios/LibraryUI.m` (`DaisyFromMac`), `app/transplant/Nearby.swift`, `app/transplant/Devices.swift`, `app/transplant/SendSheet.swift`, `tests/ios/nearby.sh`, `tests/ios/transfer.sh` |
 | One app that holds many games, packages, signing on the device | `docs/IOS.md` (Many games in one app), `tools/build_library.py`, `runtime/game_library.h`, `runtime/arm64/game_library.c`, `runtime/arm64/game_library64.c`, `ios/Engine64.h`, `ios/Library.m`, `ios/GameSign.m`, `tests/ios/library.sh`, `tests/ios/certificate.sh` |
 | A launcher that starts the game | `runtime/process.inc`, `runtime/guest_launch.h`, `ios/GuestHost.h`, `ios/GuestLauncher.m`, `tests/ios/launcher.sh` |
 | Direct3D 11 pipelines kept for the next launch, and draws left out until theirs is ready | `w64/d3d11_pipes.h`, `w64/d3d11.m` (`may_skip`), `tests/ios/test_pipes64.py`, `tests/ios/test_later64.py` |
+| Depth that a shader reads while it is attached | `w64/d3d11.m` (`depth_state`), `tests/ios/test_read_only_depth64.py` |
 | A 64-bit game in a Mac Catalyst app | `docs/IOS.md` (On a Mac), `w64/mac_pointer.h`, `w64/picture.h`, `tools/port_setup.py` |
 | Addresses a 64-bit game reserves | `w64/k32.c` (`VirtualAlloc`), `w64/vm_free.h`, `tools/unity_regions.py` |
 | Room to load a game's library while 64-bit addresses are held | `w64/places.h`, `w64/a64glue.c`, `ios/Library.m` (`room`), `tests/ios/test_places64.py` |
@@ -44,6 +46,8 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Windows Media videos | `ios/WmvReader.m`, `tools/movies.py`, `docs/IOS.md` |
 | Leaving the app, coming back, and interrupted sound | `ios/Background.m`, `runtime/Background.h`, `tests/ios/test_background.py` |
 | Performance HUD, frame logs and their report | `ios/PerfMonitor.m`, `tools/perf_report.py` |
+| Control profiles, the games they are for, and their pages | `docs/IOS.md` (Control profiles), `ios/ControlProfiles.m`, `ios/ControlsUI.m`, `tests/ios/test_control_profiles.py` |
+| Trackpad and keyboard keys on the screen | `docs/IOS.md` (Trackpad and keys), `ios/TouchDeck.m`, `ios/user32_uikit.m`, `w64/user32.m`, `tests/ios/deck_ui.sh`, `tests/ios/deck_game.sh` |
 | Virtual pad, physical controllers and pointer input | `ios/TouchController.m`, `ios/TouchState.h`, `ios/user32_uikit.m`, `w64/xpad_state.h` |
 
 Fix shared sources or the generator. Regenerate projects in a fresh output directory to catch hidden dependencies on hand-edited projects. Preserve the Mac sandbox and the platform's existing ownership and provisioning paths. Keep game files, extracted code, recipes, profiles, credentials, logs, saves, IPAs and debug symbols out of Git.

@@ -33,6 +33,7 @@ extern void pe2_set_cmdline(const char *exe_win, int argc, char **argv);
 #ifdef DAISY_LIBRARY_HOST
 #import "Library.h"
 #import "Engine64.h"
+void pe2_keep_window(uint64_t base, uint64_t end);     /* runtime/arm64/glue.c. Not in a header of it: those are part of what a built game has to fit */
 #else
 __attribute__((weak)) const char *pe2_ios_args = NULL;     /* ios_manifest.c has the build's own */
 #endif
@@ -225,7 +226,7 @@ static NSSet<UIPress *> *keysTo(NSSet<UIPress *> *presses, BOOL down) {
 /* Key presses go to the first responder. The launcher is it until the game starts (daisy_launch). */
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
-    presses = keysTo(presses, YES);
+    if (!self.presentedViewController) presses = keysTo(presses, YES);      // else they are for the sheet over the game
     if (presses.count) [super pressesBegan:presses withEvent:event];
 }
 - (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
@@ -253,9 +254,12 @@ static void *guestThreadMain(void *arg) {
 
         char winErr[160] = {0};
 #ifdef DAISY_LIBRARY_HOST
-        if (daisy_engine64.letGo) daisy_engine64.letGo();
+        if (daisy_engine64.letGo) { uint64_t kept[2]; daisy_engine64.letGo(kept); pe2_keep_window(kept[0], kept[1]); }
 #endif
         if (pe2_arm64_init_window(winErr, sizeof winErr) != 0) {
+#ifdef DAISY_LIBRARY_HOST
+            if (daisy_engine64.logFree) daisy_engine64.logFree();
+#endif
             NSString *msg = [NSString stringWithFormat:@"Memory layout failed: %s", winErr[0] ? winErr : "unknown"];
             if (completion) completion(msg);
             return NULL;
@@ -370,7 +374,6 @@ static void *guestThreadMain(void *arg) {
 - (void)chooseGame {
     __weak typeof(self) weakSelf = self;
     daisy_launch_home = nil;
-    daisy_launch_back = ^{ weakSelf.running = NO; [weakSelf chooseGame]; };
     daisy_library(self.window, ^{
         daisy_touch_install(weakSelf.window);       // its keys are the game's
         [weakSelf startGame];
@@ -401,7 +404,6 @@ static void *guestThreadMain(void *arg) {
 }
 
 - (void)launchGuest {
-    daisy_launch_back = nil;
 #ifdef DAISY_LIBRARY_HOST
     __weak typeof(self) host = self;
     daisy_library_started();
@@ -469,6 +471,13 @@ static void *guestThreadMain(void *arg) {
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     (void)application; (void)launchOptions;
     daisy_background_start();
+#ifdef DAISY_LIBRARY_HOST
+    if (daisy_engine64.logFree) daisy_engine64.logFree();
+    __block id seen = [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+        [NSNotificationCenter.defaultCenter removeObserver:seen]; seen = nil;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ if (daisy_engine64.started) daisy_engine64.started(); });
+    }];
+#endif
     return YES;
 }
 

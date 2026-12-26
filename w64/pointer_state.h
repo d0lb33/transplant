@@ -89,6 +89,12 @@ static inline void finger_tick(FingerMouse *f, double now, uint64_t frames) {
         f->phase = FingerHeld; f->since = now; f->frame = frames;
     } else if (t >= .05 && (seen || t >= .15)) { finger_step(f, FingerUp, f->x, f->y); f->phase = FingerIdle; } }
 
+/* ---- who holds a key or a button: a real keyboard or mouse and a finger on the game, the on-screen keyboard and the touch
+   pad's keyboard mode, the deck (ios/TouchDeck.m). The program sees it go down with the first of them and up with the last. */
+enum { ByHand = 1, ByKeyboard = 2, ByDeck = 4 };
+static inline int held_by(uint8_t *who, int by, int down) {      /* 1: the program has to hear of it */
+    int others = *who & ~by; *who = (uint8_t)(down ? *who | by : others); return !others; }
+
 /* ---- a character as a key of the US layout: its virtual key, 0 when no key types it */
 static inline int key_of_char(unsigned c, int *shift) {
     static const char plain[] = "1234567890-=[]\\;',./`", held[] = "!@#$%^&*()_+{}|:\"<>?~";

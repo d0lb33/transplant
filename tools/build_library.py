@@ -31,7 +31,7 @@ HERE = Path(build_ios.HERE)
 # what the app and a game's libraries have to agree on
 SHARED = [*rebuild_ios.ABI32, *(HERE / f for f in ("runtime/game_library.h", "w64/w64.h", "ios/GuestHost.h", "runtime/guest_launch.h"))]
 KEYS = ("CFBundleIdentifier", "CFBundleDisplayName", "CFBundleShortVersionString", "CFBundleVersion", "CFBundleName",
-        "DaisyTouchInput", "DaisyMenuEscape", "DaisyTapPointer")
+        "DaisyTouchInput", "DaisyMenuEscape", "DaisyTapPointer", "DaisyControlsStart")
 ENDING = ".transplant"
 
 
@@ -105,6 +105,8 @@ def build_app(args):
     plist["NSLocalNetworkUsageDescription"] = "Transplant receives games from the Transplant app on your Mac."
     plist["NSBonjourServices"] = ["_transplant._tcp", "_transplant-pair._tcp"]       # ios/Nearby.h
     plist["CFBundleURLTypes"] = [{"CFBundleURLName": "local.transplant.reopen", "CFBundleURLSchemes": ["transplant-library"]}]     # reopen in ios/LibraryUI.m
+    plist["CFBundleDocumentTypes"] = [{"CFBundleTypeName": "Saves of a game", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Alternate",
+                                       "LSItemContentTypes": ["public.zip-archive"]}]       # a backup of ios/Saves.m, from AirDrop or Files
     plist["UILaunchScreen"] = {"UIColorName": "Launch"}      # dark, like the library and the games: the app restarts to change games
     info.write_bytes(plistlib.dumps(plist))
     catalog = out / "Assets.xcassets"
@@ -122,7 +124,7 @@ def build_app(args):
     (catalog / "Launch.colorset/Contents.json").write_text(json.dumps(mark | {"colors": [{"idiom": "universal", "color": {
         "color-space": "srgb", "components": {"red": "0.035", "green": "0.035", "blue": "0.047", "alpha": "1.000"}}}]}))
     ios = HERE / "ios"
-    sources = build_ios.host32(False) + [(str(ios / f), "-O2") for f in ("Library.m", "LibraryUI.m", "GameSign.m", "Nearby.m")]
+    sources = build_ios.host32(False) + [(str(ios / f), "-O2") for f in ("Library.m", "LibraryUI.m", "Saves.m", "GameSign.m", "Nearby.m")]
     defines = ["DAISY_LIBRARY_HOST=1", f"DAISY_ABI=0x{abi()}ull"]
     wide = [] if args.sdk == "maccatalyst" else [f"$(SRCROOT)/{engine64(out, args.sdk, args.min_ios, defines).name}"]    # a Mac has tools/daisy64.py
     build_ios.write_xcodeproj(
@@ -228,7 +230,7 @@ def build_game(args):
     info = {k: app[k] for k in KEYS if k in app and "$(" not in str(app[k])}
     # No CFBundleExecutable: codesign would take the folder for a signed bundle and ask for a seal of its resources
     info |= {"CFBundleIdentifier": game.bundle_id, "CFBundlePackageType": "BNDL",
-             "CFBundleName": game.app, "TransplantABI": abi(), "TransplantSDK": game.sdk}
+             "CFBundleName": game.app, "TransplantABI": abi(), "TransplantSDK": game.sdk, "DaisyProgram": rebuild_ios.program(build)}
     args.package.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.package.parent) as tmp:
         lib, part = Path(tmp) / "game.dylib", Path(tmp) / "part.zip"

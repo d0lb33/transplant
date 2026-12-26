@@ -8,6 +8,8 @@
 #import "PerfMonitor.h"
 #import "PadMenu.h"
 #import "Launcher.h"
+#import "ControlsUI.h"
+#import "TouchDeck.h"
 #include "../runtime/Background.h"
 #include "../w64/pointer_state.h"
 #ifdef DAISY_IOS_DIAGNOSTICS
@@ -398,12 +400,10 @@ static double played;                      // when a control last did something 
 }
 @end
 
-static NSString *const showKey = @"DaisyPadShow", *const autoKey = @"DaisyPadAuto",
-    *const opacityKey = @"DaisyPadOpacity", *const traceKey = @"DaisyPadTrace",
-    *const fpsKey = @"DaisyPadFPS", *const hapticKey = @"DaisyPadHaptics",
+// What belongs to the controls themselves is in the profile that the game uses (ios/ControlProfiles.h).
+static NSString *const traceKey = @"DaisyPadTrace", *const fpsKey = @"DaisyPadFPS",
     *const restKey = @"DaisyRestBetweenFrames", *const spinKey = @"DaisyRestWaitingThreads",
-    *const statsKey = @"DaisyPerfDetails", *const metalKey = @"DaisyMetalHUD",
-    *const modeKey = @"DaisyPadMode", *const floatKey = @"DaisyPadFloat", *const layoutKey = @"DaisyPadLayout";
+    *const statsKey = @"DaisyPerfDetails", *const metalKey = @"DaisyMetalHUD";
 typedef NS_ENUM(NSInteger, PadMode) { Always, Fades, Touched, Hidden };
 static NSString *const linesKey = @"DaisyResolution";
 static const int lineChoices[] = {0, 540, 720, 900, 1080};
@@ -694,10 +694,14 @@ static const int modifierKeys[] = {0x11, 0x10, 0x12};
 #endif
 @interface DaisySettings : DaisyPadTable
 @property NSArray<NSArray *> *groups;
-@property UITableViewCell *share, *mods, *layout, *reset, *home, *resume;
-@property(copy) void (^edit)(void), (^restore)(void), (^leave)(BOOL home);
+@property UITableViewCell *share, *mods, *layout, *reset, *home, *resume, *profile, *own;
+@property(copy) void (^edit)(void), (^restore)(void), (^leave)(BOOL home), (^separate)(void), (^again)(DaisySettings *list);
 @end
 @implementation DaisySettings
+- (void)viewWillAppear:(BOOL)animated {            // another profile may have been chosen on the page over this one
+    [super viewWillAppear:animated];
+    if (self.again) { self.again(self); [self.tableView reloadData]; }
+}
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return self.groups.count; }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { return [self.groups[section][1] count]; }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path { return self.groups[path.section][1][path.row]; }
@@ -707,7 +711,9 @@ static const int modifierKeys[] = {0x11, 0x10, 0x12};
     [table deselectRowAtIndexPath:path animated:YES];
     UITableViewCell *cell = [table cellForRowAtIndexPath:path];
     if (cell && (cell == self.home || cell == self.resume)) { self.leave(cell == self.home); return; }
-    if (self.layout && [table cellForRowAtIndexPath:path] == self.layout) self.edit();
+    if (cell && cell == self.layout) self.edit();
+    if (cell && cell == self.own) self.separate();
+    if (cell && cell == self.profile) [self.navigationController pushViewController:daisy_controls_picker(daisy_controls_playing()) animated:YES];
     if (self.reset && [table cellForRowAtIndexPath:path] == self.reset) self.restore();
 #ifdef DAISY_MODS
     if ([table cellForRowAtIndexPath:path] == self.mods && daisy_mod_root())
@@ -752,7 +758,12 @@ static const CGFloat smallest = .6, largest = 1.6;
     UITextField *_options;           // the launch options, in the sheet over the launcher
     __weak UITableViewCell *_reset;
     DaisyStats *_details;
-    UISwitch *_float, *_debug, *_counter, *_haptics, *_rest, *_spin, *_stats, *_metal;
+    DaisyDeck *_deck;                // the trackpad and keys of the profile
+    DaisyProfile *_profile;          // what the controls are like now
+    BOOL _writing;                   // the change that is announced is this pad's
+    BOOL _alone;                     // what is edited becomes this game's own
+    __weak DaisySettings *_list;
+    UISwitch *_gamepad, *_float, *_debug, *_counter, *_haptics, *_rest, *_spin, *_stats, *_metal;
     UISlider *_opacity;
     UISegmentedControl *_mode, *_lines, *_rate;
     BOOL _held;                      // the game waits while the settings are open
@@ -770,6 +781,8 @@ static const CGFloat smallest = .6, largest = 1.6;
     UILabel *_editorName;
     UISlider *_editorSize;
     UIButton *_editorHide;
+    UIStackView *_editorRows, *_editorTools;
+    UIView *_deckTools;              // the deck's own rows, while one of its controls is chosen
     CAShapeLayer *_outline;
     xpad _sent;                      // previous touch state for keyboard transitions
     CGRect _safe;
@@ -802,12 +815,14 @@ static const CGFloat smallest = .6, largest = 1.6;
 // The switches hold the settings, so they exist before the sheet that shows them.
 - (void)buildSettings {
     NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    DaisyProfile *now = _profile;
     _mode = [[UISegmentedControl alloc] initWithItems:@[@"Always", @"Auto", @"Minimal", @"Off"]];
-    _mode.selectedSegmentIndex = [prefs objectForKey:modeKey] ? MIN(MAX([prefs integerForKey:modeKey],Always),Hidden) :
-        ![prefs boolForKey:showKey] ? Hidden : [prefs boolForKey:autoKey] ? Fades : Always;       // two switches, before
+    _mode.selectedSegmentIndex = now.mode;
     [_mode addTarget:self action:@selector(modeChanged) forControlEvents:UIControlEventValueChanged];
-    _float = [self toggle:floatKey];
-    _haptics = [self toggle:hapticKey];
+    _gamepad = [self toggle:@""];
+    _float = [self toggle:@""];
+    _haptics = [self toggle:@""];
+    _gamepad.on = now.pad; _float.on = now.floats; _haptics.on = now.haptics;
     _counter = [self toggle:fpsKey];
     _stats = [self toggle:statsKey];
     _metal = [self toggle:metalKey];
@@ -829,7 +844,7 @@ static const CGFloat smallest = .6, largest = 1.6;
     _opacity = [UISlider new];
     _opacity.accessibilityLabel = @"Controller opacity";
     _opacity.minimumValue = .05;
-    _opacity.value = [prefs floatForKey:opacityKey];
+    _opacity.value = now.opacity;
     [_opacity addTarget:self action:@selector(changed) forControlEvents:UIControlEventValueChanged];
 }
 
@@ -866,21 +881,8 @@ static const CGFloat smallest = .6, largest = 1.6;
 
 // Only the launcher shows these: a program reads its options once, when it starts.
 - (NSArray *)optionsFor:(DaisySettings *)list {
-    _options = [UITextField new];
-    _options.accessibilityLabel = @"Launch options";
-    _options.placeholder = @"None";
+    _options = daisy_options_field();
     _options.text = daisy_own_options() ?: daisy_options_line(daisy_built_list());
-    _options.font = [UIFontMetrics.defaultMetrics scaledFontForFont:[UIFont monospacedSystemFontOfSize:15 weight:UIFontWeightRegular]];
-    _options.adjustsFontForContentSizeCategory = YES;
-    _options.clearButtonMode = UITextFieldViewModeWhileEditing;
-    _options.returnKeyType = UIReturnKeyDone;
-    _options.autocapitalizationType = UITextAutocapitalizationTypeNone;       // the game gets what was typed
-    _options.autocorrectionType = UITextAutocorrectionTypeNo;
-    _options.spellCheckingType = UITextSpellCheckingTypeNo;
-    _options.smartQuotesType = UITextSmartQuotesTypeNo;
-    _options.smartDashesType = UITextSmartDashesTypeNo;
-    _options.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
-    _options.inlinePredictionType = UITextInlinePredictionTypeNo;
     _options.delegate = self;
     [_options addTarget:self action:@selector(optionsChanged) forControlEvents:UIControlEventEditingChanged];
     _options.translatesAutoresizingMaskIntoConstraints = NO;
@@ -924,51 +926,154 @@ static const CGFloat smallest = .6, largest = 1.6;
     return !text.length || field.text.length - range.length + text.length <= daisyOptionsLongest;
 }
 
+// A cell that does something, or leads on.
+- (UITableViewCell *)row:(NSString *)name icon:(NSString *)icon {
+    UITableViewCell *cell = [self row:name with:nil];
+    UIListContentConfiguration *item = (UIListContentConfiguration *)cell.contentConfiguration;
+    item.image = [UIImage systemImageNamed:icon];
+    item.textProperties.color = UIColor.tintColor;
+    cell.contentConfiguration = item;
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    cell.accessibilityTraits = UIAccessibilityTraitButton;
+    return cell;
+}
+
+// ---- The profile the game uses. What the sheet and the editor change goes into it.
+- (BOOL)shared {                     // other games have it too
+#ifdef DAISY_LIBRARY_HOST
+    if ([_profile.ident isEqual:DaisyGlobal]) return YES;
+    NSArray *games = [daisy_controls() gamesOf:_profile.ident];
+    return !_profile.fixed && games.count > ([games containsObject:daisy_controls_playing().ident] ? 1 : 0);
+#else
+    return NO;
+#endif
+}
+- (NSString *)others {
+#ifdef DAISY_LIBRARY_HOST
+    if ([_profile.ident isEqual:DaisyGlobal]) return @"every game that uses Global";
+#endif
+    NSMutableArray *names = [NSMutableArray array];
+    for (NSString *g in [daisy_controls() gamesOf:_profile.ident]) if (![g isEqual:daisy_controls_playing().ident]) [names addObject:[daisy_controls() titleOf:g]];
+    return names.count > 3 ? [NSString stringWithFormat:@"%lu other games", (unsigned long)names.count] : [names componentsJoinedByString:@", "];
+}
+- (void)showProfile {                // in the open sheet; its rows stay, as one of them may be under a finger
+    UITableViewCell *cell = _list.profile;
+    if (!cell) return;
+    UIListContentConfiguration *item = UIListContentConfiguration.subtitleCellConfiguration;
+    item.text = [@"Profile: " stringByAppendingString:daisy_controls_of(daisy_controls_playing())];
+    item.image = [UIImage systemImageNamed:@"square.stack"];
+    item.secondaryTextProperties.color = UIColor.secondaryLabelColor;
+    item.secondaryText = self.shared ? [NSString stringWithFormat:@"What you change here also changes %@.", self.others] :
+        _profile.fixed ? @"It comes with Transplant and stays as it is. What you change is kept as a new profile for this game." : nil;
+    cell.contentConfiguration = item;
+}
+- (void)keep:(DaisyProfile *)p {     // a changed copy of the one in use
+    DaisyControlGame *game = daisy_controls_playing();
+    _writing = YES;
+    if (p.fixed || _alone) {
+        p = [daisy_controls() add:p named:daisy_launch_home ? game.title : @"My Controls"];
+        [daisy_controls() choose:p.ident for:game.ident title:game.title];
+    } else [daisy_controls() keep:p];
+    _writing = NO;
+    _profile = [daisy_controls() profile:p.ident] ?: _profile;
+    [self showProfile];
+}
+- (void)separate {                   // from now on this game has its own
+    DaisyControlGame *game = daisy_controls_playing();
+    DaisyProfile *p = [daisy_controls() add:_profile named:game.title];
+    [daisy_controls() choose:p.ident for:game.ident title:game.title];      // use: comes from what that announces
+}
+- (void)use:(DaisyProfile *)p {
+    [self reset];                    // nothing stays held of the controls that go away
+    _profile = p;
+    _mode.selectedSegmentIndex = p.mode;
+    _gamepad.on = p.pad; _float.on = p.floats; _haptics.on = p.haptics;
+    _opacity.value = p.opacity;
+    [self readLayout];
+    _deck.layout = p.deck;
+    [self changed];
+    _safe = CGRectNull;              // the buttons at the top make room for Menu, or do not
+    [self setNeedsLayout];
+    [self showProfile];
+    if (!self.hidden && !_open) [self wake];
+}
+- (void)profilesChanged {
+    if (_writing || _editing) return;
+    DaisyProfile *p = daisy_controls_playing().used;
+    if ([p.ident isEqual:_profile.ident] && [p same:_profile]) { _profile = p; [self showProfile]; return; }
+    [self use:p];
+}
+- (BOOL)drawn { return _pad && _profile.pad; }              // the gamepad is there
+- (BOOL)any { return self.drawn || !_deck.empty; }
+
 - (DaisySettings *)settings {
     DaisySettings *list = [[DaisySettings alloc] initWithStyle:UITableViewStyleInsetGrouped];
     list.title = @"Settings";
+    list.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+        target:self action:@selector(closeSettings)];
+    _list = list;
+    [self fill:list];
+    __weak typeof(self) weak = self;
+    NSString *was = _profile.ident;
+    __block NSString *shown = was;
+    list.again = ^(DaisySettings *l) { typeof(self) me = weak; if (me && ![shown isEqual:me->_profile.ident]) { shown = me->_profile.ident; [me fill:l]; } };
+    return list;
+}
+- (void)fill:(DaisySettings *)list {
     NSMutableArray *groups = [NSMutableArray array];
     if (daisy_launch_home) {                         // one of many games: the way back to them comes first
-        UITableViewCell *(^does)(NSString *, NSString *) = ^(NSString *name, NSString *icon) {
-            UITableViewCell *cell = [self row:name with:nil];
-            UIListContentConfiguration *item = (UIListContentConfiguration *)cell.contentConfiguration;
-            item.image = [UIImage systemImageNamed:icon];
-            item.textProperties.color = UIColor.tintColor;
-            cell.contentConfiguration = item;
-            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-            cell.accessibilityTraits = UIAccessibilityTraitButton;
-            return cell;
-        };
-        list.home = does(@"Back to Library", @"square.grid.2x2.fill");
+        list.home = [self row:@"Back to Library" icon:@"square.grid.2x2.fill"];
         NSMutableArray *rows = [NSMutableArray arrayWithObject:list.home];
-        if (!self.hidden) [rows insertObject:list.resume = does(@"Resume Game", @"play.fill") atIndex:0];
+        if (!self.hidden) [rows insertObject:list.resume = [self row:@"Resume Game" icon:@"play.fill"] atIndex:0];
         __weak typeof(self) weak = self;
         list.leave = ^(BOOL home) { [weak closeSettings:home ? daisy_launch_home : nil]; };
         [groups addObject:@[[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: @"Game", rows,
             self.hidden ? @"" : @"The game waits where it is while you are in the library. With a controller, hold View and Menu together to open this."]];
     }
     if (self.hidden && daisy_built_options()) [groups addObject:[self optionsFor:list]];
-    if (_pad) {
-        NSMutableArray *rows = [NSMutableArray arrayWithArray:@[[self row:@"Show" with:_mode], [self row:@"Floating Sticks" with:_float],
-            [self opacityRow], [self row:@"Haptics" with:_haptics]]];
+    {
+        __weak typeof(self) weak = self;
+        list.profile = [self row:@"Profile" with:nil];
+        list.profile.selectionStyle = UITableViewCellSelectionStyleDefault;
+        list.profile.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        list.profile.accessibilityTraits = UIAccessibilityTraitButton;
+        _list = list;
+        [self showProfile];
+        NSMutableArray *rows = [NSMutableArray arrayWithObject:list.profile];
+        if (self.shared) {
+            [rows addObject:list.own = [self row:@"Make One for This Game" icon:@"plus"]];
+            list.separate = ^{ typeof(self) me = weak; [me separate]; [me fill:me->_list]; [me->_list.tableView reloadData]; };
+        } else list.own = nil;
+        // A game that never asked for a controller has no use for the gamepad, but the trackpad and keys work in every game.
+        [rows addObject:[self row:@"Show" with:_mode]];
+        if (_pad || self.hidden) [rows addObjectsFromArray:@[[self row:@"Gamepad" with:_gamepad], [self row:@"Floating Sticks" with:_float]]];
+        [rows addObjectsFromArray:@[[self opacityRow], [self row:@"Haptics" with:_haptics]]];
         if (!self.hidden) {                          // not in the launcher: the pad comes with the game
-            list.layout = [self row:@"Edit Layout…" with:nil];
-            UIListContentConfiguration *item = (UIListContentConfiguration *)list.layout.contentConfiguration;
-            item.textProperties.color = UIColor.tintColor;
-            item.image = [UIImage systemImageNamed:@"hand.draw"];
-            list.layout.contentConfiguration = item;
-            list.layout.selectionStyle = UITableViewCellSelectionStyleDefault;
-            list.layout.accessibilityTraits = UIAccessibilityTraitButton;
-            [rows addObject:list.layout];
-            __weak typeof(self) weak = self;
-            list.edit = ^{ [weak editLayout]; };
+            [rows addObject:list.layout = [self row:@"Edit Layout…" icon:@"hand.draw"]];
+            list.edit = ^{ [weak askToEdit]; };
         }
-        NSString *show = @"Auto fades the controls 10 seconds after your last touch. Minimal keeps the D-pad and A, B, X and Y, and shows the rest as you press it. ";
-        [groups addObject:@[@"Controller", rows, [show stringByAppendingString:_touchKeys ?
+        NSString *show = @"Auto fades the controls 10 seconds after your last touch. Minimal keeps the D-pad and A, B, X and Y, and shows the rest as you press it. Off leaves the whole screen to the game. Edit Layout can also add a trackpad and keys. ";
+        [groups addObject:@[@"Controls", rows, !_pad ? show : [show stringByAppendingString:_touchKeys ?
             @"A floating stick starts where your thumb lands. Left stick moves with WASD. D-pad sends arrows. Menu confirms (Enter), B goes back (Esc). A sends Space, X and Y click left and right. LB holds Shift, RB holds Space. Triggers hold S and W. Right stick uses the number pad." :
             @"Floating sticks start where your thumb lands, on that side of the screen. Double-tap a stick for L3 or R3."]]];
     }
-#ifdef DAISY_MODS
+#ifdef DAISY_LIBRARY_HOST
+    if (!self.hidden) {                              // they are on the game's page, and the game has read them by now
+        NSMutableArray *rows = [NSMutableArray array];
+        for (NSArray *one in @[@[@"Launch Options", @"terminal"], @[@"Mods", @"shippingbox"], @[@"Game Files", @"doc.zipper"]]) {
+            UIImageView *lock = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"lock.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithScale:UIImageSymbolScaleSmall]]];
+            lock.tintColor = UIColor.secondaryLabelColor;
+            UITableViewCell *cell = [self row:one[0] with:lock];
+            UIListContentConfiguration *item = (UIListContentConfiguration *)cell.contentConfiguration;
+            item.image = [UIImage systemImageNamed:one[1]];
+            item.textProperties.color = item.imageProperties.tintColor = UIColor.secondaryLabelColor;
+            cell.contentConfiguration = item;
+            cell.accessibilityTraits |= UIAccessibilityTraitNotEnabled;
+            [rows addObject:cell];
+        }
+        [groups addObject:@[@"Locked while playing", rows, @"The game read these when it started. To change them, go back to the library, open this game’s page and close the game."]];
+    }
+#elif defined(DAISY_MODS)
     if (daisy_mod_root()) {
         list.mods = [UITableViewCell new];
         UIListContentConfiguration *item = list.mods.defaultContentConfiguration;
@@ -1005,21 +1110,18 @@ static const CGFloat smallest = .6, largest = 1.6;
 #endif
     [groups addObject:@[@"Diagnostics", logs, _touchKeys ? @"The input log shows keys and mouse buttons sent by the touch controls." : @"The input log shows what the game reads from the controller."]];
     list.groups = groups;
-    list.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
-        target:self action:@selector(closeSettings)];
-    return list;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
     self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    // A Mac has no touch screen, so the controls start hidden there.
-    [NSUserDefaults.standardUserDefaults registerDefaults:@{showKey:@(!TARGET_OS_MACCATALYST),autoKey:@YES,opacityKey:@.84,floatKey:@YES,hapticKey:@YES,restKey:@YES,spinKey:@YES}];
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{restKey:@YES,spinKey:@YES}];
     _touchKeys = [[NSBundle.mainBundle objectForInfoDictionaryKey:@"DaisyTouchInput"] isEqual:@"keyboard"];
     _menuEscape = [[NSBundle.mainBundle objectForInfoDictionaryKey:@"DaisyMenuEscape"] boolValue];
     _pad = _touchKeys;
     _chosen = -1;
-    [self loadLayout];
+    _profile = daisy_controls_playing().used;
+    [self readLayout];
     _controls = [UIView new];
     [self addSubview:_controls];
     for (int i=0; i<Count; i++) {
@@ -1037,11 +1139,15 @@ static const CGFloat smallest = .6, largest = 1.6;
         [_controls addSubview:key];
         _keys[i] = key;
     }
+    __weak typeof(self) weak = self;
+    _deck = [[DaisyDeck alloc] initWithFrame:self.bounds];      // over the gamepad and where sticks float, under the two buttons
+    _deck.layout = _profile.deck;
+    _deck.chose = ^{ [weak deckChose]; };
+    [self addSubview:_deck];
     _gear = [self button:@"gearshape.fill" label:@"Controller settings" action:@selector(menu)];
     _type = [self button:@"keyboard" label:@"Keyboard" action:@selector(typing)];
     _keyboard = [DaisyKeyboard new];
     [self addSubview:_keyboard];
-    __weak typeof(self) weak = self;
     _keyboard.changed = ^{ [weak typingChanged]; };
     _status = [UILabel new];
     _status.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightMedium];
@@ -1069,6 +1175,7 @@ static const CGFloat smallest = .6, largest = 1.6;
     [nc addObserver:self selector:@selector(reset) name:UIApplicationWillResignActiveNotification object:nil];
     [nc addObserver:self selector:@selector(reset) name:UISceneWillDeactivateNotification object:nil];
     [nc addObserver:_keyboard selector:@selector(letGo) name:UIApplicationWillResignActiveNotification object:nil];
+    [nc addObserver:self selector:@selector(profilesChanged) name:DaisyControlsChanged object:nil];
     [nc addObserver:self selector:@selector(field:) name:@"DaisyTextField" object:nil];
     [nc addObserver:self selector:@selector(padConnected) name:@"GCControllerDidConnectNotification" object:nil];
     [nc addObserver:self selector:@selector(settingsKey) name:@"DaisyOpenSettings" object:nil];
@@ -1083,10 +1190,10 @@ static const CGFloat smallest = .6, largest = 1.6;
     [self setNeedsLayout];
     [self appear];
 }
-// A game that never reads a controller still gets the settings and the numbers.
+// A game that never reads a controller still gets the settings, the numbers, and a trackpad and keys.
 - (void)appear {
+    if (self.hidden && !_editing) [self profilesChanged];    // the launch options it started with may recommend another one
     self.hidden = NO;
-    _controls.hidden = !_pad;
     [self changed];
     [self wake];
 }
@@ -1097,7 +1204,8 @@ static const CGFloat smallest = .6, largest = 1.6;
     if (CGRectEqualToRect(_safe, area)) return;
     _safe = area;
     [self reset];
-    _controls.frame = self.bounds;
+    _controls.frame = _deck.frame = self.bounds;
+    _deck.safe = area;
     CGFloat w=area.size.width, h=area.size.height;
     CGFloat left=CGRectGetMinX(area), right=CGRectGetMaxX(area), center=CGRectGetMidX(area);
     CGFloat top=CGRectGetMinY(area)+30, bottom=CGRectGetMaxY(area)-10;
@@ -1134,7 +1242,7 @@ static const CGFloat smallest = .6, largest = 1.6;
     for (int i=0; i<Pieces; i++) [self place:i];
     [self present];
     _gear.frame = box(center,top,44,44);
-    _type.frame = box(center+(_pad ? 108 : 52),top,44,44);
+    _type.frame = box(center+(self.drawn ? 108 : 52),top,44,44);
     _status.frame = box(center,row+52,MIN(340,w),41);
     _fps.frame = box(center-116,top,62,22);
     [self placeDetails];
@@ -1169,21 +1277,19 @@ static const CGFloat smallest = .6, largest = 1.6;
     }
     if (piece == _chosen) [self outline];
 }
-- (void)loadLayout {
+- (void)readLayout {                 // of the profile, which has nothing out of range in it
     memset(_places,0,sizeof _places);
-    NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:layoutKey];
     for (int n=0; n<2; n++) {
-        NSDictionary *layout = saved[n ? @"narrow" : @"wide"];
-        if (![layout isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary *layout = _profile.layout[n ? @"narrow" : @"wide"];
         for (int i=0; i<Pieces; i++) {
             NSDictionary *p = layout[pieces[i]];
-            if (![p isKindOfClass:NSDictionary.class]) continue;
+            if (!p) continue;
             double size = [p[@"size"] doubleValue];
             _places[n][i] = (Place){[p[@"x"] doubleValue],[p[@"y"] doubleValue],size ? MIN(MAX(size,smallest),largest) : 1,p[@"x"] && p[@"y"],[p[@"hidden"] boolValue]};
         }
     }
 }
-- (void)saveLayout {
+- (NSDictionary *)layoutNow {
     NSMutableDictionary *saved = [NSMutableDictionary dictionary];
     for (int n=0; n<2; n++) {
         NSMutableDictionary *layout = [NSMutableDictionary dictionary];
@@ -1197,8 +1303,7 @@ static const CGFloat smallest = .6, largest = 1.6;
         }
         if (layout.count) saved[n ? @"narrow" : @"wide"] = layout;
     }
-    if (saved.count) [NSUserDefaults.standardUserDefaults setObject:saved forKey:layoutKey];
-    else [NSUserDefaults.standardUserDefaults removeObjectForKey:layoutKey];
+    return saved.count ? saved : nil;
 }
 
 - (void)placeDetails {           // under the settings button, or under the input log while that shows
@@ -1232,6 +1337,7 @@ static const CGFloat smallest = .6, largest = 1.6;
 }
 - (void)reset {
     _menuDown = NO;
+    [_deck releaseAll];
     if (_touchKeys) [self sendKeys:(xpad){0}];
     for (int i=0; i<Count; i++) {
         [_keys[i] releaseKey];
@@ -1283,12 +1389,19 @@ static const CGFloat smallest = .6, largest = 1.6;
 }
 - (void)changed {
     NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
-    [prefs setInteger:_mode.selectedSegmentIndex forKey:modeKey];
-    [prefs setBool:_float.on forKey:floatKey];
+    DaisyProfile *p = [_profile copy];
+    p.mode = (int)_mode.selectedSegmentIndex;
+    p.pad = _gamepad.on; p.floats = _float.on; p.haptics = _haptics.on;
+    p.opacity = _opacity.value;
+    if (![p same:_profile]) {
+        BOOL gamepad = p.pad != _profile.pad;
+        [self keep:p];
+        if (gamepad) { [self reset]; _safe = CGRectNull; [self setNeedsLayout]; }
+    }
     [prefs setBool:_debug.on forKey:traceKey];
     [prefs setBool:_counter.on forKey:fpsKey];
-    [prefs setBool:_haptics.on forKey:hapticKey];
-    haptics = _haptics.on;
+    haptics = _deck.haptics = _haptics.on;
+    _deck.opacity = _opacity.value;
     if (_rest) { [prefs setBool:_rest.on forKey:restKey]; pe2_clock_rest(_rest.on); }
     if (_spin) { [prefs setBool:_spin.on forKey:spinKey]; pe2_spin_rest(_spin.on); }
     int lines = lineChoices[MAX(0, _lines.selectedSegmentIndex)];
@@ -1302,9 +1415,9 @@ static const CGFloat smallest = .6, largest = 1.6;
     [prefs setBool:_stats.on forKey:statsKey];
     [prefs setBool:_metal.on forKey:metalKey];
     daisy_metal_hud(_metal.on);
-    [prefs setFloat:_opacity.value forKey:opacityKey];
     _opacity.enabled = _mode.selectedSegmentIndex != Hidden;
-    _float.enabled = _mode.selectedSegmentIndex != Hidden;
+    _gamepad.enabled = _mode.selectedSegmentIndex != Hidden;
+    _float.enabled = _mode.selectedSegmentIndex != Hidden && _gamepad.on;
     // In keyboard mode the right stick is the number pad, and a drag there turns the view as the mouse.
     _keys[Left].floats = _float.on;
     _keys[Right].floats = _float.on && !_touchKeys;
@@ -1343,7 +1456,10 @@ static const CGFloat smallest = .6, largest = 1.6;
 }
 - (void)present {
     PadMode mode = _mode.selectedSegmentIndex;
+    _controls.hidden = !self.drawn;
     _controls.alpha = !_editing && (mode == Hidden || _asleep) ? 0 : 1;
+    _deck.hidden = mode == Hidden && !_editing;
+    _deck.alpha = _asleep && !_editing ? .02 : 1;            // gone to the eye. At 0 UIKit would give it no touches
     for (int i=0; i<Count; i++) {
         BOOL hidden = _places[_narrow][piece_of(i)].hidden;
         _keys[i].hidden = hidden && !_editing;
@@ -1479,12 +1595,13 @@ static const CGFloat smallest = .6, largest = 1.6;
     if (_editing) return;
     [self cover:NO];
     [self wake];
-    if (_pad && _mode.selectedSegmentIndex == Touched) [self preview:2.5];
+    if (self.drawn && _mode.selectedSegmentIndex == Touched) [self preview:2.5];
 }
 - (void)sleepPad {
     if (_open || _editing) return;
     for (int i=0; i<Count; i++) if (_keys[i].down) return;
-    BOOL quiet = _pad && _mode.selectedSegmentIndex >= Touched;         // nothing on the picture: the two buttons almost too
+    if (_deck.held) { [self performSelector:@selector(sleepPad) withObject:nil afterDelay:2]; return; }
+    BOOL quiet = self.any && _mode.selectedSegmentIndex >= Touched;         // nothing on the picture: the two buttons almost too
     _asleep = _mode.selectedSegmentIndex != Touched;
     if (_asleep) [self reset];
     _dim = YES;
@@ -1494,14 +1611,14 @@ static const CGFloat smallest = .6, largest = 1.6;
     }];
 }
 // The gear and the keyboard button are as faint as the pad, but never lost.
-- (CGFloat)buttons { return _pad && _mode.selectedSegmentIndex != Hidden ? MAX(.2,_opacity.value) : 1; }
+- (CGFloat)buttons { return self.any && _mode.selectedSegmentIndex != Hidden ? MAX(.2,_opacity.value) : 1; }
 - (void)wake {
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
     if (_editing) return;
     _asleep = _dim = NO;
     _gear.alpha = _type.alpha = [self buttons];
     [self present];
-    if (!_pad || _mode.selectedSegmentIndex != Always)
+    if (!self.any || _mode.selectedSegmentIndex != Always)
         [self performSelector:@selector(sleepPad) withObject:nil afterDelay:10];
 }
 - (void)padConnected {               // a real controller: the drawn one leaves the picture
@@ -1537,12 +1654,13 @@ static const CGFloat smallest = .6, largest = 1.6;
     UIView *target = [super hitTest:point withEvent:event];
     if (_editing) {                  // the panel lies under the controls, which are dragged over it, but its buttons come first
         if (!_shade || _shade.hidden) return nil;
-        return [_editor hitTest:[self convertPoint:point toView:_editor] withEvent:event] ?: self;
+        return [_editor hitTest:[self convertPoint:point toView:_editor] withEvent:event] ?: [_deck hitTest:[self convertPoint:point toView:_deck] withEvent:event] ?: self;
     }
     if (!self.userInteractionEnabled || self.hidden) return nil;
     BOOL ours = target == self || [target isDescendantOfView:_controls];
+    if ([target isDescendantOfView:_deck] && event.type == UIEventTypeTouches) dispatch_async(dispatch_get_main_queue(), ^{ if (!self->_open) [self wake]; });
     if (target && !ours) return target;
-    if (_pad && _mode.selectedSegmentIndex != Hidden && !_keyboard.isFirstResponder) {
+    if (self.drawn && _mode.selectedSegmentIndex != Hidden && !_keyboard.isFirstResponder) {
         DaisyKey *key = _asleep ? nil : [self keyAt:point];     // faded buttons take nothing; a floating stick shows itself
         key = key ?: [self stickAt:point event:event];
         if (key) {
@@ -1551,7 +1669,7 @@ static const CGFloat smallest = .6, largest = 1.6;
         }
     }
     [self touched:point event:event];
-    if (_pad && event.type == UIEventTypeTouches && !event.buttonMask) {
+    if (self.drawn && event.type == UIEventTypeTouches && !event.buttonMask) {
         double time = event.timestamp;       // once the game and the sticks have their fingers
         dispatch_async(dispatch_get_main_queue(), ^{ for (int i=Left; i<=Right; i++) [self->_keys[i] join:time]; });
     }
@@ -1571,6 +1689,16 @@ static const CGFloat smallest = .6, largest = 1.6;
 }
 
 // ---- The layout editor: the game waits behind a shade, and every control can be dragged, resized or hidden.
+- (void)askToEdit {
+    if (!self.shared) { [self editLayout]; return; }
+    __weak typeof(self) weak = self;
+    BOOL global = [_profile.ident isEqual:DaisyGlobal];
+    NSString *others = self.others;
+    daisy_ask(_list, [NSString stringWithFormat:@"Edit %@?", _profile.name], [NSString stringWithFormat:@"This also changes the controls of %@.", others], @[
+        [DaisyAnswer named:@"Only for This Game" kind:AnswerPlain does:^{ typeof(self) me = weak; if (me) { me->_alone = YES; [me editLayout]; } }],
+        [DaisyAnswer named:global ? @"Change Global" : @"Change All of Them" kind:AnswerPlain does:^{ [weak editLayout]; }],
+        [DaisyAnswer named:@"Cancel" kind:AnswerCancel does:nil]]);
+}
 - (void)editLayout {
     _editing = YES;                  // before the sheet is gone, so that the game stays covered
     [_over dismissViewControllerAnimated:YES completion:^{ [self settingsClosed]; [self startEditing]; }];
@@ -1583,6 +1711,7 @@ static const CGFloat smallest = .6, largest = 1.6;
     if (strong) { look.baseBackgroundColor = accent(); look.baseForegroundColor = ink(0x071018,1); }
     else look.baseForegroundColor = UIColor.whiteColor;
     UIButton *button = [UIButton buttonWithConfiguration:look primaryAction:nil];
+    button.preferredBehavioralStyle = UIBehavioralStylePad;      // the Mac would draw its own grey button
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return button;
 }
@@ -1602,6 +1731,7 @@ static const CGFloat smallest = .6, largest = 1.6;
     _editorName.textAlignment = NSTextAlignmentCenter;
     _editorName.adjustsFontSizeToFitWidth = YES;
     _editorSize = [UISlider new];
+    _editorSize.preferredBehavioralStyle = UIBehavioralStylePad;        // with the look of a Mac, UIKit throws for the colour below
     _editorSize.minimumValue = smallest; _editorSize.maximumValue = largest;
     _editorSize.minimumTrackTintColor = accent();
     _editorSize.accessibilityLabel = @"Size";
@@ -1616,11 +1746,13 @@ static const CGFloat smallest = .6, largest = 1.6;
         [self editorButton:@"Reset" action:@selector(resetLayout) strong:NO], [self editorButton:@"Done" action:@selector(finishEditing) strong:YES]]];
     ends.spacing = 8;
     ends.distribution = UIStackViewDistributionFillEqually;
-    UIStackView *rows = [[UIStackView alloc] initWithArrangedSubviews:@[_editorName,tools,ends]];
+    UIButton *more = [self editorButton:@"Add Trackpad or Keys" action:@selector(addToDeck) strong:NO];
+    UIStackView *rows = [[UIStackView alloc] initWithArrangedSubviews:@[_editorName,tools,more,ends]];
     rows.axis = UILayoutConstraintAxisVertical;
     rows.spacing = 8;
-    rows.frame = CGRectMake(14,10,272,108);
-    rows.distribution = UIStackViewDistributionFillEqually;
+    for (UIView *row in rows.arrangedSubviews) [row.heightAnchor constraintEqualToConstant:row == _editorName ? 20 : 34].active = YES;
+    _editorRows = rows;
+    _editorTools = tools;
     [_editor.contentView addSubview:rows];
     _outline = [CAShapeLayer layer];
     _outline.fillColor = nil;
@@ -1637,6 +1769,7 @@ static const CGFloat smallest = .6, largest = 1.6;
     [self reset];
     [self cover:YES];
     if (!_editor) [self buildEditor];
+    _deck.editing = YES;
     _shade.hidden = _editor.hidden = NO;
     _gear.alpha = _type.alpha = .4;  // they stay where they are, and on top of a control put there
     [self placeEditor];
@@ -1645,26 +1778,57 @@ static const CGFloat smallest = .6, largest = 1.6;
 }
 - (void)placeEditor {
     _shade.frame = self.bounds;
+    CGFloat own = _deckTools ? _deckTools.frame.size.height : 62, high = 10+own+8+34+8+34+12;
+    _editorRows.frame = _deckTools ? CGRectMake(14,10+own+8,272,76) : CGRectMake(14,10,272,own+84);
     // Above or below, wherever it covers less of the controls: what is behind it can't be dragged.
     CGRect best = CGRectZero;
     CGFloat least = CGFLOAT_MAX;
     for (int n=0; n<3; n++) {
-        CGFloat y = n == 0 ? CGRectGetMinY(_safe)+(_narrow ? 128 : 62) : n == 1 ? CGRectGetMaxY(_safe)-136 : CGRectGetMidY(_safe)-64;
-        CGRect panel = CGRectMake(CGRectGetMidX(_safe)-150,y,300,128);
+        CGFloat y = n == 0 ? CGRectGetMinY(_safe)+(_narrow ? 128 : 62) : n == 1 ? CGRectGetMaxY(_safe)-high-8 : CGRectGetMidY(_safe)-high/2;
+        CGRect panel = CGRectMake(CGRectGetMidX(_safe)-150,y,300,high);
         CGFloat covered = 0;
-        for (int i=0; i<Pieces; i++) {
+        for (int i=0; i<Pieces && self.drawn; i++) {
             CGRect r = CGRectIntersection(panel,[self frameOf:i]);
+            if (!CGRectIsNull(r)) covered += r.size.width*r.size.height;
+        }
+        for (UIView *v in _deck.subviews) {
+            CGRect r = v.hidden || v.bounds.size.width >= _safe.size.width ? CGRectNull : CGRectIntersection(panel,v.frame);
             if (!CGRectIsNull(r)) covered += r.size.width*r.size.height;
         }
         if (covered < least) { best = panel; least = covered; }
     }
-    _editor.frame = best;
+    _editor.frame = _deck.avoid = best;
+}
+// One of the deck's controls was picked, or none is any more: its own rows take the place of these.
+- (void)deckChose {
+    UIView *tools = _editing ? _deck.tools : nil;
+    if (tools) [self choose:-1];
+    if (tools == _deckTools) { if (tools) [self placeEditor]; return; }
+    if (_deckTools.superview == _editor.contentView) [_deckTools removeFromSuperview];
+    _deckTools = tools;
+    _editorName.hidden = _editorTools.hidden = tools != nil;
+    if (tools) {
+        tools.frame = CGRectMake(14,10,tools.frame.size.width,tools.frame.size.height);
+        [_editor.contentView addSubview:tools];
+    }
+    [self placeEditor];
+}
+- (void)addToDeck {
+    UIViewController *root = self.window.rootViewController;
+    if (!root || root.presentedViewController) return;
+    [self choose:-1];
+    [_deck unchoose];
+    [_deck addFrom:root];
+    UIView *over = root.presentedViewController.presentationController.containerView;       // the pad lies beside the game's view, so it could cover the list
+    while (over && over.superview != self.superview) over = over.superview;
+    [over.superview bringSubviewToFront:over];
 }
 - (void)choose:(int)piece {
     _chosen = piece;
+    if (piece >= 0) [_deck unchoose];
     BOOL any = piece >= 0;
     Place p = any ? _places[_narrow][piece] : (Place){0};
-    _editorName.text = any ? pieces[piece] : @"Drag to move. Tap to resize or hide.";
+    _editorName.text = any ? pieces[piece] : [_alone ? @"This game" : _profile.name stringByAppendingString:@": drag to move, tap to change"];
     _editorSize.enabled = _editorHide.enabled = any;
     _editorSize.value = p.size ?: 1;
     UIButtonConfiguration *look = _editorHide.configuration;
@@ -1701,26 +1865,37 @@ static const CGFloat smallest = .6, largest = 1.6;
 }
 - (void)resetLayout {
     memset(_places[_narrow],0,sizeof _places[_narrow]);
+    [_deck unchoose];
+    _deck.layout = [daisy_controls() profile:_profile.base].deck;       // the trackpad and keys that the profile began with
     [UIView animateWithDuration:.2 animations:^{ for (int i=0; i<Pieces; i++) [self place:i]; }];
     [self choose:-1];
     [self present];
 }
-- (void)cancelEditing { [self loadLayout]; [self endEditing]; }
-- (void)finishEditing { [self saveLayout]; [self endEditing]; }
+- (void)cancelEditing { [_deck unchoose]; [self readLayout]; _deck.layout = _profile.deck; [self endEditing]; }
+- (void)finishEditing {
+    [_deck unchoose];
+    DaisyProfile *p = [_profile copy];
+    p.layout = [self layoutNow];
+    p.deck = _deck.empty ? nil : _deck.layout;
+    if (![p same:_profile]) [self keep:p];
+    [self endEditing];
+}
 - (void)endEditing {
-    _editing = NO;
+    _editing = _deck.editing = _alone = NO;
+    [self deckChose];
     _chosen = -1;
     for (int i=0; i<Pieces; i++) [self place:i];
     [self outline];
     _shade.hidden = _editor.hidden = YES;
     [self cover:NO];
     [self wake];
-    if (_mode.selectedSegmentIndex == Touched) [self preview:2.5];
+    if (self.drawn && _mode.selectedSegmentIndex == Touched) [self preview:2.5];
 }
 - (void)grab:(CGPoint)at {
     int best = -1;
     CGFloat least = 16;
-    for (int i=0; i<Pieces; i++) {
+    [_deck unchoose];
+    for (int i=0; i<Pieces && self.drawn; i++) {
         CGRect r = [self frameOf:i];
         CGFloat gap = hypot(MAX(0,fabs(at.x-CGRectGetMidX(r))-r.size.width/2),MAX(0,fabs(at.y-CGRectGetMidY(r))-r.size.height/2));
         if (gap < least) { best = i; least = gap; }
@@ -1796,6 +1971,7 @@ static const CGFloat smallest = .6, largest = 1.6;
 
 static __weak DaisyTouchPad *installed;
 void daisy_touch_install(UIWindow *window) {
+    [installed reset];
     [installed removeFromSuperview];                // another game was chosen before (ios/Library.m)
     DaisyTouchPad *pad = [[DaisyTouchPad alloc] initWithFrame:window.bounds];
     [window addSubview:pad];

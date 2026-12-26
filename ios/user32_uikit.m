@@ -89,6 +89,8 @@ static uint32_t g_active_hwnd;
 static int32_t g_cursor_x, g_cursor_y;
 static bool g_lbtn_down, g_lbtn_pressed, g_rbtn_down, g_rbtn_pressed, g_mbtn_down;
 static int32_t g_cursor_show_count;
+static uint8_t g_button_by[5], g_key_by[256];        // held_by; keys by their scan code. Main thread.
+static int g_by = ByHand;
 static PointerSeen g_seen;            /* what the game's cursor calls ask for; under g_qlock */
 
 static GuestMessage g_queue[512];
@@ -102,8 +104,10 @@ static NSMutableDictionary<NSNumber *, UILabel *> *g_paint_labels;
 static CADisplayLink *g_display_link;
 
 static void postMessage(GuestMessage msg);
+static uint32_t mapKey(uint32_t code, uint32_t type);
 static void updatePointer(uint32_t handle, CGPoint point, uint32_t msg);
 static void turnPointer(uint32_t handle, double dx, double dy);
+static void movePointer(uint32_t handle, double dx, double dy, bool inside);
 static void turnWheel(uint32_t handle, int notches);
 uint32_t pe2_wait_handles(uint32_t n, const uint32_t *handles, int all, uint32_t ms);   /* k32_core.c */
 int pe2_child_wait(uint32_t n, const uint32_t *handles, uint32_t ms);   /* process.inc */
@@ -461,12 +465,18 @@ void pe2_ios_remove_windows(void) {
     pthread_mutex_lock(&g_qlock);
     g_qcount = 0;
     raw_enabled=false; raw_target=raw_flags=0;
+    memset(g_button_by, 0, sizeof g_button_by); memset(g_key_by, 0, sizeof g_key_by);
     cursorShape=0x30000+32512; g_seen=(PointerSeen){0};
     pthread_mutex_unlock(&g_qlock);
 }
 
 /* ---- Hardware keyboard (UIKey -> Windows VK + DirectInput scancode) ---- */
 static bool hidToWin(UIKeyboardHIDUsage code, uint8_t *vk, uint8_t *scan) {
+    static const struct { uint8_t code, vk, scan; } more[] = {
+        {0x39,0x14,58}, {0x46,0x2c,0xb7}, {0x47,0x91,70}, {0x48,0x13,0xc5}, {0x49,0x2d,0xd2}, {0x4a,0x24,0xc7}, {0x4b,0x21,0xc9},     // Caps Lock, Print Screen, Scroll Lock, Pause, Insert, Home, Page Up
+        {0x4c,0x2e,0xd3}, {0x4d,0x23,0xcf}, {0x4e,0x22,0xd1}, {0x65,0x5d,0xdd},                                                     // Delete, End, Page Down, Menu
+        {0x53,0x90,69}, {0x54,0x6f,0xb5}, {0x55,0x6a,55}, {0x56,0x6d,74}, {0x57,0x6b,78}, {0x58,0x0d,0x9c},                          // the keypad: Num Lock / * - + Enter, 1 to 9, 0 and the point
+        {0x59,0x61,79}, {0x5a,0x62,80}, {0x5b,0x63,81}, {0x5c,0x64,75}, {0x5d,0x65,76}, {0x5e,0x66,77}, {0x5f,0x67,71}, {0x60,0x68,72}, {0x61,0x69,73}, {0x62,0x60,82}, {0x63,0x6e,83}};
     if (code >= UIKeyboardHIDUsageKeyboardA && code <= UIKeyboardHIDUsageKeyboardZ) {
         static const uint8_t kScan[26] = {30,48,46,32,18,33,34,35,23,36,37,38,50,49,24,25,16,19,31,20,22,47,17,45,21,44};
         NSInteger idx = code - UIKeyboardHIDUsageKeyboardA;
@@ -508,13 +518,20 @@ static bool hidToWin(UIKeyboardHIDUsage code, uint8_t *vk, uint8_t *scan) {
                 *scan = (uint8_t)(idx < 10 ? 59 + idx : (idx == 10 ? 87 : 88));
                 return true;
             }
+            for (size_t i = 0; i < sizeof more / sizeof *more; i++) if (more[i].code == code) { *vk = more[i].vk; *scan = more[i].scan; return true; }
             return false;
     }
 }
 
-static uint32_t sendKey(uint8_t vk, uint8_t scan, BOOL down) {      // returns the message's lParam
+static uint32_t sendKey(uint8_t vk, uint8_t scan, BOOL down, int by) {      // returns the message's lParam
+    if (!held_by(&g_key_by[scan], by, down)) return 1u | ((uint32_t)(scan & 0x7f) << 16) | ((scan & 0x80) ? (1u << 24) : 0);
     pe2_dik[scan] = down ? 0x80 : 0;
-    pe2_vk[vk] = down ? 0x80 : 0;
+    if (vk >= 0x10 && vk <= 0x12) {            // Shift, Ctrl, Alt: one of the two keys, and either of them
+        static const uint8_t sides[3][2] = {{42,54},{29,0x9d},{56,0xb8}};
+        const uint8_t *s = sides[vk - 0x10];
+        pe2_vk[0xa0 + 2 * (vk - 0x10) + (scan == s[1])] = down ? 0x80 : 0;
+        pe2_vk[vk] = (pe2_dik[s[0]] | pe2_dik[s[1]]) & 0x80;
+    } else pe2_vk[vk] = down ? 0x80 : 0;
     pe2_dik_event(scan, down ? 1 : 0);
     uint32_t lp = 1u | ((uint32_t)(scan & 0x7f) << 16) | ((scan & 0x80) ? (1u << 24) : 0) | (down ? 0 : (3u << 30));
     if (g_active_hwnd) postMessage((GuestMessage){.window = g_active_hwnd, .message = down ? WM_KEYDOWN : WM_KEYUP, .wparam = vk, .lparam = lp});
@@ -525,25 +542,92 @@ static uint32_t sendKey(uint8_t vk, uint8_t scan, BOOL down) {      // returns t
    for a character no key has. TranslateMessage makes no characters here, so Ctrl's and Return's are made as well. */
 void daisy_key(int vk, int down, int ch) {
     if (vk == 1 || vk == 2) {
+        g_by = ByKeyboard;
         updatePointer(g_active_hwnd, CGPointMake(g_cursor_x, g_cursor_y),
                       vk == 1 ? (down ? WM_LBUTTONDOWN : WM_LBUTTONUP) : (down ? WM_RBUTTONDOWN : WM_RBUTTONUP));
+        g_by = ByHand;
         return;
     }
     if (vk >= 0x60 && vk <= 0x69) {
         static const uint8_t keypad[] = {82,79,80,81,75,76,77,71,72,73};
-        sendKey(vk, keypad[vk-0x60], down);
+        sendKey(vk, keypad[vk-0x60], down, ByKeyboard);
         return;
     }
     uint32_t lp = 1;
     for (int code = UIKeyboardHIDUsageKeyboardA; vk && code <= UIKeyboardHIDUsageKeyboardRightAlt; code++) {
         uint8_t key = 0, scan = 0;
         if (!hidToWin(code, &key, &scan) || key != vk) continue;
-        lp = sendKey(key, scan, down);
+        lp = sendKey(key, scan, down, ByKeyboard);
         break;
     }
     if (!ch && (vk == 8 || vk == 9 || vk == 13 || vk == 27)) ch = vk;
     if (!ch && vk >= 'A' && vk <= 'Z' && pe2_vk[0x11]) ch = vk - 64;
     if (down && ch && g_active_hwnd) postMessage((GuestMessage){.window = g_active_hwnd, .message = WM_CHAR, .wparam = (uint16_t)ch, .lparam = lp});
+}
+
+/* ---- the deck's trackpad, buttons and keys (ios/TouchDeck.m). Main thread. */
+static uint32_t deckWindow(void) { return windowFor(pointerWindow) ? pointerWindow : g_active_hwnd; }
+static UIView *deckCanvas(void) {
+    UIView *v = g_views[@(deckWindow())];
+    return [v isKindOfClass:DaisyGuestPanel.class] ? ((DaisyGuestPanel *)v).canvas : nil;
+}
+static void deckPlace(void) {                      // a pointer that never was anywhere starts in the middle, not under the corner of the glass
+    static bool placed;
+    UIView *canvas = placed ? nil : deckCanvas();
+    if (!canvas) return;
+    placed = true;
+    pthread_mutex_lock(&g_qlock);
+    if (!g_cursor_x && !g_cursor_y && !pointer_point(&g_seen)) { g_cursor_x = canvas.bounds.size.width / 2; g_cursor_y = canvas.bounds.size.height / 2; }
+    pthread_mutex_unlock(&g_qlock);
+}
+/* vk: a virtual key, 0xa0 to 0xa5 for the left and right Shift, Ctrl and Alt, 0x100 more for the keypad's Enter; 1, 2 and 4 are the
+   mouse's buttons. As with a real keyboard a key's character comes along. */
+void daisy_deck_key(int vk, int down, int twice) {
+    (void)twice;
+    if (vk == 1 || vk == 2 || vk == 4) {
+        deckPlace();
+        g_by = ByDeck;
+        updatePointer(deckWindow(), CGPointMake(g_cursor_x, g_cursor_y), vk == 1 ? (down ? WM_LBUTTONDOWN : WM_LBUTTONUP) :
+                      vk == 2 ? (down ? WM_RBUTTONDOWN : WM_RBUTTONUP) : (down ? WM_MBUTTONDOWN : WM_MBUTTONUP));
+        g_by = ByHand;
+        return;
+    }
+    static const uint8_t sides[] = {42,54,29,0x9d,56,0xb8};
+    uint8_t key = 0, scan = 0;
+    if (vk >= 0xa0 && vk <= 0xa5) { key = 0x10 + (vk - 0xa0) / 2; scan = sides[vk - 0xa0]; }
+    else if (vk == 0x5b) { key = vk; scan = 0xdb; }
+    else if (vk == 0x10d) { key = 0x0d; scan = 0x9c; }
+    else for (int code = UIKeyboardHIDUsageKeyboardA; code <= UIKeyboardHIDUsageKeyboardRightAlt; code++)
+        if (hidToWin(code, &key, &scan) && key == vk) break; else key = 0;
+    if (!key) return;
+    uint32_t lp = sendKey(key, scan, down, ByDeck);
+    if (!down || !g_active_hwnd) return;
+    BOOL shift = pe2_vk[0x10] != 0, letter = key >= 'A' && key <= 'Z';
+    uint32_t ch = key >= 0x60 && key <= 0x69 ? '0' + key - 0x60 : key >= 0x6a && key <= 0x6f ? (uint32_t)"*+\0-./"[key - 0x6a] : mapKey(key, shift && !letter ? 5 : 2);
+    if (letter && pe2_vk[0x11]) ch -= 64;
+    else if (letter && !shift) ch += 32;
+    if (ch) postMessage((GuestMessage){.window = g_active_hwnd, .message = WM_CHAR, .wparam = ch, .lparam = lp});
+}
+void daisy_deck_move(double dx, double dy) {       // points of the screen, as a finger that drags on the game
+    UIView *canvas = deckCanvas();
+    if (canvas) {
+        CGPoint from = [canvas convertPoint:CGPointZero fromView:nil], to = [canvas convertPoint:CGPointMake(dx, dy) fromView:nil];
+        dx = to.x - from.x; dy = to.y - from.y;
+    }
+    deckPlace();
+    movePointer(deckWindow(), dx, dy, true);
+}
+void daisy_deck_wheel(int notches) { turnWheel(deckWindow(), notches); }
+int daisy_deck_pointer(UIWindow *to, CGPoint *at) {        // 0: the game shows none, 1: it is at this point of the window, 2: the game holds it
+    if (pe2_mouse_captured || pointerLocked()) return 2;
+    UIView *canvas = deckCanvas();
+    pthread_mutex_lock(&g_qlock);
+    BOOL hidden = cursorHidden(g_cursor_show_count);
+    CGPoint p = CGPointMake(g_cursor_x, g_cursor_y);
+    pthread_mutex_unlock(&g_qlock);
+    if (hidden || !canvas.window || canvas.superview.hidden) return 0;
+    *at = [canvas convertPoint:p toView:to];
+    return 1;
 }
 
 int daisy_second(int on) { return [g_touched second:on]; }
@@ -565,7 +649,7 @@ NSSet<UIPress *> *pe2_ios_handle_presses(NSSet<UIPress *> *presses, BOOL down) {
         if (!hidToWin(k.keyCode, &vk, &scan)) continue;
         if (down && (k.modifierFlags & UIKeyModifierCommand)) continue;     // a shortcut of the system
         [others removeObject:p];
-        uint32_t lp = sendKey(vk, scan, down);
+        uint32_t lp = sendKey(vk, scan, down, ByHand);
         if (target) {
             if (down && k.characters.length == 1) {
                 unichar ch = [k.characters characterAtIndex:0];
@@ -621,6 +705,8 @@ static bool validatePaint(uint32_t handle) {
 static uint32_t heldButtons(void) { return (g_lbtn_down ? 1u : 0u) | (g_rbtn_down ? 2u : 0u) | (g_mbtn_down ? 16u : 0u); }
 static void updatePointer(uint32_t handle, CGPoint point, uint32_t msg) {
     int32_t x = (int32_t)point.x, y = (int32_t)point.y;
+    int which = msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ? 1 : msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP ? 2 : msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP ? 4 : 0;
+    if (which && !held_by(&g_button_by[which], g_by, msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN)) msg = WM_MOUSEMOVE;
     uint16_t button = msg==WM_LBUTTONDOWN?1:msg==WM_LBUTTONUP?2:msg==WM_RBUTTONDOWN?4:msg==WM_RBUTTONUP?8:msg==WM_MBUTTONDOWN?16:msg==WM_MBUTTONUP?32:0;
     if (button) mousePacket(handle,0,0,button,0);
     pthread_mutex_lock(&g_qlock);
@@ -658,7 +744,8 @@ static void turnWheel(uint32_t handle, int notches) {                 // up, awa
     });
 }
 
-static void turnPointer(uint32_t handle, double dx, double dy) {      // movement without a place, for a game that holds the pointer
+// Movement without a place, for a game that holds the pointer. inside: it may show the pointer too, which then stays in the window.
+static void movePointer(uint32_t handle, double dx, double dy, bool inside) {
     static double fx, fy;
     fx += dx; fy += dy;
     int x = (int)fx, y = (int)fy;
@@ -671,17 +758,21 @@ static void turnPointer(uint32_t handle, double dx, double dy) {      // movemen
     pointer_moved(&g_seen, CACurrentMediaTime());
     if (wasRecentering && g_seen.count<4) requestMouseMode();
     int32_t cx = g_cursor_x, cy = g_cursor_y;
-    if (pe2_mouse_captured) {                                          // DirectInput sees all of it, the place ends at the screen's edge
+    if (pe2_mouse_captured || inside) {                                // DirectInput sees all of it, the place ends at the screen's edge
+        GuestWindow *w = pe2_mouse_captured ? NULL : windowFor(handle);
+        int32_t wide = w && w->width > 0 ? w->width : (int32_t)g_display_w, high = w && w->height > 0 ? w->height : (int32_t)g_display_h;
         pe2_mouse_dx += x; pe2_mouse_dy += y;
         if (!held) {
-            cx = g_cursor_x = MAX(0, MIN((int32_t)g_display_w - 1, cx + x));
-            cy = g_cursor_y = MAX(0, MIN((int32_t)g_display_h - 1, cy + y));
+            cx = g_cursor_x = MAX(0, MIN(wide - 1, cx + x));
+            cy = g_cursor_y = MAX(0, MIN(high - 1, cy + y));
         }
     } else if (held) { pe2_mouse_dx += x; pe2_mouse_dy += y; }                // the pointer stays, DirectInput still sees movement
     else { cx += x; cy += y; }
     pthread_mutex_unlock(&g_qlock);
     updatePointer(handle, CGPointMake(cx, cy), WM_MOUSEMOVE);
 }
+
+static void turnPointer(uint32_t handle, double dx, double dy) { movePointer(handle, dx, dy, false); }
 
 static bool readMessage(GuestMessage *out, const uint32_t *args, bool remove, bool wait) {
     pthread_mutex_lock(&g_qlock);
@@ -1150,7 +1241,7 @@ static uint32_t mapKey(uint32_t code, uint32_t type) {
         uint8_t vk = 0, scan = 0;
         if (!hidToWin(hid, &vk, &scan)) continue;
         if ((type == 0 || type == 4) && (vk == code || (code >= 0xa0 && code <= 0xa5 && vk == 0x10 + (code - 0xa0) / 2))) return scan & 0x7f;
-        if ((type == 1 || type == 3) && (scan & 0x7f) == (code & 0x7f)) return vk;
+        if ((type == 1 || type == 3) && (scan & 0x7f) == (code & 0x7f) && vk != 0x2c && vk != 0x13) return vk;      // * and Num Lock have the same
     }
     return 0;
 }

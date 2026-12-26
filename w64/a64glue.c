@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/ucontext.h>
@@ -69,21 +70,40 @@ static vmf_map g_free0;   /* what was free when the app was loaded */
 static mach_port_t g_main;
 #if TARGET_OS_SIMULATOR
 static const vmf_range g_want[] = {{0x140000000, 0x180000000}, {0x10000000000, 0x10200000000}};
-#define LIBRARY_AT 0x10100000000ull
+#define LIBRARY_AT 0x10118000000ull
 #else
 static const vmf_range g_want[] = {{0x140000000, 0x180000000}, {0x7040000000, 0x7180000000}};
-#define LIBRARY_AT 0x7100000000ull
+#define LIBRARY_AT 0x7118000000ull
 #endif
+/* Up to PE2_HOSTALIAS (runtime/pe2.h), and 64 MB for the app's image, which goes there. */
+#define WINDOW_LEAST (0xa0000000ull + (64 << 20))
+/* For the app itself: all from there to a game's library. With only what was left around the held places, no memory was to be had
+   for 1.7 KB while a game of 59,000 files was added (Left 4 Dead 2), at 30 MB in use. With 384 MB an iPhone did not start it. */
+#define OWN_ROOM ((LIBRARY_AT & 0xffffffffull) + (1ull << 32) - WINDOW_LEAST)
+/* A start that did not come to its first picture left this file. The next one holds nothing: the app has to open. */
+static char g_starting[1024]; static int g_spared;
 __attribute__((constructor(101))) static void hold_places(void) {
     vmf_scan(&g_free0, FREE_FROM, 32 << 20, 0); g_main = mach_thread_self();
+    const char *home = getenv("HOME"); int f = -1;
+    if (home && snprintf(g_starting, sizeof g_starting, "%s/tmp/transplant-starts", home) < (int)sizeof g_starting) {
+        g_spared = !access(g_starting, F_OK);
+        if (!g_spared && (f = open(g_starting, O_CREAT | O_WRONLY, 0600)) >= 0) close(f);
+    }
+    if (g_spared) return;
+    places_window(WINDOW_LEAST);
     for (int k = 0; k < 2; k++) places_take(g_want[k].a, g_want[k].e, 1 << 20);
+    places_leave(LIBRARY_AT - OWN_ROOM, LIBRARY_AT);
 }
+/* The app is on the screen. */
+void w64_app_started(void) { if (g_starting[0]) unlink(g_starting); g_starting[0] = 0; }
 /* Around the signing and loading of a game's library: room for `bytes`, and with 0 no more. */
 void w64_library_room(uint64_t bytes) { if (bytes) places_open(bytes, LIBRARY_AT); else places_close(); }
 /* What is free, to the log: why a library did not load. */
-void w64_log_free(void) { static vmf_map now; static char t[4096]; vmf_scan(&now, FREE_FROM, 16 << 20, 0); vmf_text(t, sizeof t, &now, "\n"); fprintf(stderr, "vm: addresses end at %#llx, free in parts of 16 MB and more:\n%s", now.top, t); }
-/* All of it goes back, but for the places of the game's own modules. */
-void w64_let_go(void) {
+void w64_log_free(void) { if (g_window.e) fprintf(stderr, "vm: %#llx-%#llx is kept for a 32-bit game\n", g_window.a, g_window.e); else fprintf(stderr, "vm: nothing is kept for a 32-bit game%s\n", g_spared ? ": the last start did not finish" : ""); static vmf_map now; static char t[4096]; vmf_scan(&now, FREE_FROM, 16 << 20, 0); vmf_text(t, sizeof t, &now, "\n"); fprintf(stderr, "vm: addresses end at %#llx, free in parts of 16 MB and more:\n%s", now.top, t); }
+/* All of it goes back, but for the places of the game's own modules. A 32-bit game asks for its window: it stays taken, and is
+   the game's from now on. {0, 0}: there was none when the app started. */
+void w64_let_go(uint64_t window[2]) {
+    if (window) window[0] = g_window.a, window[1] = g_window.e;
     pthread_mutex_lock(&g_places);
     for (int k = 0; k < g_nheld; k++) for (uint64_t at = g_held[k].a, e = g_held[k].e; at < e; ) {
         uint64_t stop = e, next = e;
@@ -98,9 +118,15 @@ void w64_let_go(void) {
     pthread_mutex_unlock(&g_places);
 }
 static void take_images(void) {
+    if (g_window.e) places_hold(g_window);
+    g_window = (vmf_range){0, 0};
     for (int i = 0; app_a64[i].m && i < 256; i++) for (int k = 0; k < g_nheld; k++)
         if (app_a64[i].m->base >= g_held[k].a && app_a64[i].m->base + ((app_a64[i].m->size + 0x3fff) & ~0x3fffull) <= g_held[k].e) g_taken[i] = 1;
-    w64_let_go();
+    w64_let_go(0);
+    for (int i = 0; app_a64[i].m && i < 256; i++) if (!g_taken[i]) {     /* outside of what was held, and perhaps free */
+        vm_address_t dst = (vm_address_t)app_a64[i].m->base;
+        g_taken[i] = vm_allocate(mach_task_self(), &dst, (vm_size_t)((app_a64[i].m->size + 0x3fff) & ~0x3fffull), VM_FLAGS_FIXED) == KERN_SUCCESS;
+    }
 }
 #else
 __attribute__((constructor(101))) static void take_images(void) {

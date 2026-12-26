@@ -67,7 +67,7 @@ The game's libraries sit in `bin` and `portal2/bin`, so the settings list them. 
 
 On an iPhone Duo (A20 Pro) the game reaches its menu, loads a level and plays at 1024x768. The last 20 seconds of the measured session, after loading, averaged 48 fps in stretches from 38 to 54. The phone made 148 shaders during that session, which took 6.8 seconds in all and caused its longest pauses. Newer builds have shaders ready beforehand ([how](../docs/IOS.md)). How much that helps this game has not been measured. Longer play, saves and online play are untested.
 
-**Controller:** `+exec 360controller.cfg` loads the game's own gamepad settings: the right stick looks, the triggers shoot and shove, and the buttons and D-pad work. `+joystick 1` alone gave only the left stick. The file clears the keyboard and mouse controls, so take the option out to play with those. It can be changed on the phone, under [launch options](../docs/IOS.md#launch-options). The other options are those of Portal 2.
+**Controller:** `+exec 360controller.cfg` loads the game's own gamepad settings: the right stick looks, the triggers shoot and shove, and the buttons and D-pad work. `+joystick 1` alone gave only the left stick. The file clears the keyboard and mouse controls, so take the option out to play with those. The screen then starts with a trackpad and keys instead of a gamepad ([control profiles](../docs/IOS.md#control-profiles)). It can be changed on the phone, under [launch options](../docs/IOS.md#launch-options). The other options are those of Portal 2.
 
 That build used a modified copy with its own Steam files and a launcher, which are not part of these settings. **[These settings](left-4-dead.args), for an unmodified Steam copy, are untested.** Without those files the game crashed before its menu, because Transplant's Steam support does not handle an older call that this game makes.
 
@@ -77,7 +77,7 @@ On an M5 Max Mac, the Mac Catalyst build plays its videos, reaches the menu, loa
 
 On an iPhone (A20 Pro) it ran for two minutes at 1024x768, without a crash and without the phone getting warm. It used 1.2 GB of memory, and stopped for 1.3 to 2 seconds three times while things were made for the first time. An iPad, later chapters, saves and co-op are untested.
 
-**Controller:** the game starts with its keyboard and mouse settings, where it does not read a controller in play and its prompts name keys. In the game, open Options, then Controls, and change PC controller to Xbox controller. The game's code turns on the controller and its prompts together there. This has not been tried on a device yet.
+**Controller:** the game starts with its keyboard and mouse settings, where it does not read a controller in play and its prompts name keys. In the game, open Options, then Controls, and change PC controller to Xbox controller. The game's code turns on the controller and its prompts together there. This has not been tried on a device yet. Until you choose something else, the screen has a trackpad and keys (`--controls wasd`), also untested with this game. For the gamepad on the screen, choose it under [Controls](../docs/IOS.md#control-profiles).
 
 **Taps in the menu:** the game draws its own pointer, so these settings have a tap move it to your finger first (`--tap-pointer 2`). That number fits the game's default mouse sensitivity of 30, and taps miss at another one. This is also untested on a device.
 

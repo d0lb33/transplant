@@ -159,6 +159,9 @@ int pe2_reset_window(char *err, size_t errcap) {
     return 0;
 }
 
+/* A place the app has kept for the window since it started, [base, end), allocated and never used (w64/places.h). */
+static uint64_t kept_at, kept_end;
+void pe2_keep_window(uint64_t base, uint64_t end) { kept_at = base; kept_end = end; }
 int pe2_arm64_init_window(char *err, size_t errcap) {
     if (pe2_mem) return 0;
     uint64_t lo = 0, hi = 0;
@@ -171,19 +174,20 @@ int pe2_arm64_init_window(char *err, size_t errcap) {
     mach_port_t task = mach_task_self();
     /* On iOS/iPadOS, try 4 GB-aligned bases starting at 4 GiB upward using public vm_allocate/vm_remap. */
     int places = 0; kern_return_t refused = KERN_SUCCESS;
-    for (uint64_t mult = lent && getenv("PE2_ONE_WINDOW") ? 513 : 1; mult <= 512; mult++) {
-        vm_address_t base = (vm_address_t)(mult * WINDOW);
-        vm_address_t start = base;
-        if (vm_allocate(task, &start, PE2_HOSTALIAS, VM_FLAGS_FIXED) != KERN_SUCCESS) continue;
+    if (kept_end && kept_at + PE2_HOSTALIAS + img_sz > kept_end) { vm_deallocate(task, (vm_address_t)kept_at, (vm_size_t)(kept_end - kept_at)); kept_end = 0; }
+    for (uint64_t mult = kept_end ? 0 : lent && getenv("PE2_ONE_WINDOW") ? 513 : 1; mult <= 512; mult++) {
+        vm_address_t base = mult ? (vm_address_t)(mult * WINDOW) : (vm_address_t)kept_at;
+        vm_address_t start = base; vm_size_t ours = mult ? PE2_HOSTALIAS : (vm_size_t)(kept_end - kept_at);
+        if (mult) { if (vm_allocate(task, &start, PE2_HOSTALIAS, VM_FLAGS_FIXED) != KERN_SUCCESS) continue; }
         places++;
         if (mprotect((void *)base, 0x10000, PROT_NONE) != 0) {
-            vm_deallocate(task, base, PE2_HOSTALIAS);
+            vm_deallocate(task, base, ours);
             continue;
         }
         vm_address_t dst = base + PE2_HOSTALIAS;
         vm_prot_t cur = 0, max = 0;
-        if ((refused = vm_remap(task, &dst, img_sz, 0, VM_FLAGS_FIXED, task, (vm_address_t)lo, FALSE, &cur, &max, VM_INHERIT_SHARE)) != KERN_SUCCESS) {
-            vm_deallocate(task, base, PE2_HOSTALIAS);
+        if ((refused = vm_remap(task, &dst, img_sz, 0, mult ? VM_FLAGS_FIXED : VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, task, (vm_address_t)lo, FALSE, &cur, &max, VM_INHERIT_SHARE)) != KERN_SUCCESS) {
+            vm_deallocate(task, base, ours);
             continue;
         }
         int shared = 1;
@@ -196,7 +200,7 @@ int pe2_arm64_init_window(char *err, size_t errcap) {
         }
         if (!shared) {
             vm_deallocate(task, dst, img_sz);
-            vm_deallocate(task, base, PE2_HOSTALIAS);
+            vm_deallocate(task, base, ours);
             continue;
         }
         vm_address_t rest = (dst + img_sz + 0x3fffu) & ~(vm_address_t)0x3fffu;     /* no page is left between them */
@@ -204,7 +208,11 @@ int pe2_arm64_init_window(char *err, size_t errcap) {
         if (rest < base + WINDOW) {
             vm_address_t tail = rest;
             vm_size_t tlen = (vm_size_t)(base + WINDOW - rest);
-            if (vm_allocate(task, &tail, tlen, VM_FLAGS_FIXED) == KERN_SUCCESS) {
+            if (!mult && kept_end > rest) {                   /* that much is there already */
+                mprotect((void *)rest, (size_t)(kept_end - rest), PROT_NONE);
+                window_size = kept_end - base; tail = (vm_address_t)kept_end; tlen = (vm_size_t)(base + WINDOW - kept_end);
+            }
+            if (tlen && vm_allocate(task, &tail, tlen, VM_FLAGS_FIXED) == KERN_SUCCESS) {
                 mprotect((void *)tail, tlen, PROT_NONE);
                 window_size = WINDOW;
             }

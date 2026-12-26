@@ -32,6 +32,9 @@ typedef NS_ENUM(int, DaisyAnswerKind) { AnswerPlain, AnswerCancel, AnswerRemoves
 void daisy_ask(UIViewController *over, NSString *title, NSString *message, NSArray<DaisyAnswer *> *answers);
 void daisy_tell(UIViewController *over, NSString *title, NSString *message);
 
+/* One line for a game's launch options: nothing the keyboard would change by itself. */
+UITextField *daisy_options_field(void);
+
 /* A table whose rows can be reached without touch: up and down choose, A does what a tap does or turns a switch, left and
  * right change a choice or a slider, B goes back. */
 @interface DaisyPadTable : UITableViewController <DaisyPadMenu>

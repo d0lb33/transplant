@@ -268,6 +268,8 @@ struct Progress: Decodable {
         return [Parcel(kind: .game, file: URL(fileURLWithPath: f.file), game: id, version: version)]
             + (f.zip.isEmpty || !(Demo.on || FileManager.default.fileExists(atPath: f.zip)) ? [] : [Parcel(kind: .files, file: URL(fileURLWithPath: f.zip), game: id, version: version)])
     }
+    /// The game's name in the Transplant app on a device.
+    var appID: String? { made["library"]?.packageID }
     func finished(_ target: String) -> Finished? { made[target] }
     /// Whether there is something to open or show for the target that is picked.
     var hasResult: Bool { target == "mac" ? macApp != nil : finished(target) != nil }
@@ -278,10 +280,45 @@ struct Progress: Decodable {
 
     /// The cover is a copy in the port folder, which Git ignores. tools/port_setup.py gives it to the build.
     private var coverFile: URL { place.appending(path: "cover.jpg") }
+    /// When the cover was chosen, in ms since 1970, less than 0 if it was taken away then, and 0 if there never was one. The later
+    /// one wins between this Mac and a device (Nearby.covers). It is kept with the file's date, which tells of a cover that something else put there.
+    private struct CoverNote: Codable, Equatable { var at: Int64, file: Int64? }
+    private var coverNoteFile: URL { place.appending(path: "cover-changed.json") }
+    @ObservationIgnored private var coverNote: CoverNote?
+    var coverAt: Int64 { coverNote?.at ?? 0 }
+    private var coverPicture: URL? { ["cover.jpg", "cover.png", "cover.heic"].map { place.appending(path: $0) }.first { FileManager.default.fileExists(atPath: $0.path) } }
+    private func noteCover(_ at: Int64? = nil) {
+        let file = coverPicture.flatMap { (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.modificationDate] as? Date }.map { Int64($0.timeIntervalSince1970 * 1000) }
+        let was = coverNote ?? (try? Data(contentsOf: coverNoteFile)).flatMap { try? JSONDecoder().decode(CoverNote.self, from: $0) }
+        var note = was ?? CoverNote(at: file ?? 0, file: file)
+        if let at { note = CoverNote(at: at, file: file) } else if let was, was.file != file {
+            let now = max(Int64(Date.now.timeIntervalSince1970 * 1000), Int64(was.at.magnitude) + 1)
+            note = CoverNote(at: file == nil ? -now : now, file: file)
+        }
+        coverNote = note
+        if note != was, note.at != 0 { try? JSONEncoder().encode(note).write(to: coverNoteFile, options: .atomic) }
+    }
+    /// For a device: a JPEG, whatever the person put there.
+    var coverData: Data? {
+        guard let u = coverPicture, let d = try? Data(contentsOf: u) else { return nil }
+        return u.pathExtension == "jpg" && d.count < 2 << 20 ? d : Cover.jpeg(d)
+    }
+    /// The one a device has. The picture it replaces goes to the Trash.
+    func takeCover(_ data: Data?, at: Int64) {
+        if let data, Cover(data) == nil { return }
+        let kept = problem
+        removeCover()
+        if let data { do { try data.write(to: coverFile, options: .atomic) } catch { problem = "The cover from your device could not be saved: \(error.localizedDescription)"; return } }
+        problem = kept
+        noteCover(at)
+        coverDate = nil
+        lookForCover()
+    }
     func lookForCover() {
+        if !Demo.on { noteCover() }
         let file = ["cover.jpg", "cover.png", "cover.heic"].map { place.appending(path: $0) }.first { FileManager.default.fileExists(atPath: $0.path) }
         let date = file.flatMap { (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.modificationDate] as? Date }
-        guard date != coverDate else { return }
+        guard date != coverDate || (date == nil && cover != nil) else { return }
         coverDate = date
         cover = file.flatMap { try? Data(contentsOf: $0) }.flatMap(Cover.init)
     }
@@ -672,6 +709,10 @@ struct Progress: Decodable {
         games = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TRANSPLANT_GAMES"] ?? Tool.checkout + "/private/games")
         if Demo.on { ports = Demo.ports(); return }
         look()
+        let near = Nearby.shared
+        near.covers = { [weak self] in Dictionary((self?.ports ?? []).compactMap { p in p.appID.map { ($0, p.coverAt) } }) { a, _ in a } }
+        near.cover = { [weak self] id in self?.ports.first { $0.appID == id }?.coverData }
+        near.takeCover = { [weak self] id, data, at in self?.ports.first { $0.appID == id }?.takeCover(data, at: at) }
         Task { [weak self] in
             var count = 0
             while let self {

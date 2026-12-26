@@ -75,6 +75,11 @@ static NSURL *documents(void) {
         return [d writeToURL:_file error:error];
     }
 }
+- (unsigned long long)size {
+    NSNumber *n = nil;
+    [self.open getResourceValue:&n forKey:NSURLTotalFileAllocatedSizeKey error:nil];
+    return n.unsignedLongLongValue;
+}
 - (void)forget {
     @synchronized (self) {
         _saved = nil;

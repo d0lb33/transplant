@@ -49,7 +49,7 @@ static NSString *text(NSDictionary *m, NSString *key, NSUInteger longest) {
     return s;
 }
 static NSData *bytes(NSDictionary *m, NSString *key, NSUInteger size) {
-    NSString *s = text(m, key, 400);
+    NSString *s = text(m, key, MAX(400u, size * 2));
     NSData *d = s ? [[NSData alloc] initWithBase64EncodedString:s options:0] : nil;
     return d.length == size ? d : nil;
 }
@@ -169,6 +169,149 @@ static NSString *ownID(void) {
     return s;
 }
 
+// ---------------------------------------------------------------- files on their way
+
+static void dropped(NSString *sum);
+static NSURL *incoming(void) {
+    NSURL *u = [[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"Incoming" isDirectory:YES];
+#ifdef DAISY_NEARBY_TEST
+    u = [NSURL fileURLWithPath:@(getenv("DAISY_NEARBY_TEST_DIR")) isDirectory:YES];
+#endif
+    [NSFileManager.defaultManager createDirectoryAtURL:u withIntermediateDirectories:YES attributes:nil error:nil];
+    [u setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+    return u;
+}
+static void sweep(NSURL *folder, NSString *but) {           // parts that nobody came back for
+    for (NSURL *u in [NSFileManager.defaultManager contentsOfDirectoryAtURL:folder includingPropertiesForKeys:@[NSURLContentModificationDateKey] options:0 error:nil]) {
+        NSDate *d = nil;
+        [u getResourceValue:&d forKey:NSURLContentModificationDateKey error:nil];
+        if (![u.lastPathComponent.stringByDeletingPathExtension isEqual:but] && ![u.pathExtension isEqual:@"plist"] && -d.timeIntervalSinceNow > 7 * 86400) dropped(u.lastPathComponent.stringByDeletingPathExtension);
+    }
+}
+/* What is here of a file, by its sum: its bytes (.part), what it is (.plist), and how many of its pieces are good (.good). */
+static NSURL *hereOf(NSString *sum, NSString *ending) { return [incoming() URLByAppendingPathComponent:[sum stringByAppendingPathExtension:ending]]; }
+static void dropped(NSString *sum) { for (NSString *e in @[@"plist", @"good", @"part"]) [NSFileManager.defaultManager removeItemAtURL:hereOf(sum, e) error:nil]; }
+static BOOL settled(int fd) {                               // on the disk before what is written after it
+#ifdef F_BARRIERFSYNC
+    if (!fcntl(fd, F_BARRIERFSYNC)) return YES;
+#endif
+    return !fsync(fd);
+}
+static void sleeps(NSString *sum, BOOL yes) {               // one that the person stopped does not show again by itself
+    NSMutableDictionary *d = [[NSDictionary dictionaryWithContentsOfURL:hereOf(sum, @"plist") error:nil] mutableCopy];
+    if (!d || [d[@"asleep"] boolValue] == yes) return;
+    d[@"asleep"] = @(yes);
+    [d writeToURL:hereOf(sum, @"plist") error:nil];
+}
+
+/* A file that comes in. Its bytes go straight to the disk. */
+@interface DaisyPart : NSObject
+@property(nonatomic, readonly) unsigned long long have;     /* good bytes that are here */
+@property(nonatomic, readonly) BOOL bad;                    /* a piece was not what the Mac said */
+- (instancetype)initWith:(NSDictionary *)what from:(NSString *)mac piece:(unsigned long long)piece sums:(NSData *)sums;
+- (BOOL)write:(const uint8_t *)p length:(size_t)n;
+- (void)close;
+@end
+@implementation DaisyPart { int _fd, _good; unsigned long long _size, _piece, _in; NSData *_sums; CC_SHA256_CTX _x; }
+- (instancetype)initWith:(NSDictionary *)what from:(NSString *)mac piece:(unsigned long long)piece sums:(NSData *)sums {
+    if (!(self = [super init])) return nil;
+    NSString *sum = what[@"sha256"];
+    _size = [what[@"size"] unsignedLongLongValue];
+    _piece = piece;
+    _sums = sums;
+    _good = -1;
+    struct stat st;
+    NSURL *file = hereOf(sum, @"part"), *paper = hereOf(sum, @"plist");
+    unsigned long long there = !stat(file.fileSystemRepresentation, &st) ? (unsigned long long)st.st_size : 0;
+    _fd = open(file.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (_fd < 0) return nil;
+    if (!sums) _have = there > _size ? 0 : there;           // an older Mac: checked at the end
+    else {
+        NSMutableDictionary *was = [[NSDictionary dictionaryWithContentsOfURL:paper error:nil] mutableCopy];
+        BOOL known = [was[@"pieces"] isEqual:sums] && [was[@"piece"] unsignedLongLongValue] == piece;
+        _good = open(hereOf(sum, @"good").fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC | (known ? 0 : O_TRUNC), 0600);
+        uint64_t n = 0;
+        if (_good < 0) return nil;
+        if (known && pread(_good, &n, sizeof n, 0) != sizeof n) n = 0;
+        n = MIN(n, sums.length / 32);
+        while (n && (MIN(n * piece, _size) > there || ![self holds:n - 1])) n--;       // the disk is asked, not only the note about it
+        _have = MIN(n * piece, _size);
+        NSDictionary *now = @{@"what": what, @"from": mac ?: @"", @"piece": @(piece), @"pieces": sums};
+        if (![now writeToURL:paper error:nil]) return nil;
+    }
+    if (ftruncate(_fd, (off_t)_have) || lseek(_fd, (off_t)_have, SEEK_SET) < 0) return nil;
+    CC_SHA256_Init(&_x);
+    return self;
+}
+- (void)dealloc { [self close]; }
+- (void)close { if (_fd >= 0) close(_fd); if (_good >= 0) close(_good); _fd = _good = -1; }
+- (BOOL)holds:(uint64_t)i {
+    NSMutableData *b = [NSMutableData dataWithLength:CHUNK];
+    CC_SHA256_CTX x;
+    CC_SHA256_Init(&x);
+    for (unsigned long long at = i * _piece, end = MIN(at + _piece, _size); at < end;) {
+        ssize_t n = pread(_fd, b.mutableBytes, (size_t)MIN(end - at, (unsigned long long)CHUNK), (off_t)at);
+        if (n <= 0) return NO;
+        CC_SHA256_Update(&x, b.bytes, (CC_LONG)n);
+        at += (unsigned long long)n;
+    }
+    uint8_t h[32];
+    CC_SHA256_Final(h, &x);
+    return !memcmp(h, (const uint8_t *)_sums.bytes + 32 * i, 32);
+}
+- (BOOL)write:(const uint8_t *)p length:(size_t)n {
+    while (n) {
+        size_t k = _sums ? (size_t)MIN((unsigned long long)n, _piece - _in) : n;
+        for (size_t w = 0; w < k;) {
+            ssize_t r = write(_fd, p + w, k - w);
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) return NO;
+            w += (size_t)r;
+        }
+        _have += k; p += k; n -= k;
+        if (!_sums) continue;
+        CC_SHA256_Update(&_x, p - k, (CC_LONG)k);
+        _in += k;
+        if (_in < _piece && _have < _size) continue;
+        uint8_t h[32];
+        CC_SHA256_Final(h, &_x);
+        CC_SHA256_Init(&_x);
+        uint64_t done = (_have + _piece - 1) / _piece;
+        _in = 0;
+        if (memcmp(h, (const uint8_t *)_sums.bytes + 32 * (done - 1), 32)) { _bad = YES; return NO; }
+        if (!settled(_fd) || pwrite(_good, &done, sizeof done, 0) != sizeof done) return NO;
+    }
+    return YES;
+}
+@end
+static NSString *digestOf(NSURL *file, void (^news)(unsigned long long done)) {
+    int fd = open(file.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return nil;
+    CC_SHA256_CTX x;
+    CC_SHA256_Init(&x);
+    NSMutableData *b = [NSMutableData dataWithLength:CHUNK];
+    ssize_t n;
+    unsigned long long done = 0;
+    CFAbsoluteTime said = CFAbsoluteTimeGetCurrent();
+    while ((n = read(fd, b.mutableBytes, CHUNK)) > 0) {
+        CC_SHA256_Update(&x, b.bytes, (CC_LONG)n);
+        done += (unsigned long long)n;
+        if (CFAbsoluteTimeGetCurrent() - said > .15) { said = CFAbsoluteTimeGetCurrent(); news(done); }
+    }
+    close(fd);
+    uint8_t h[32];
+    CC_SHA256_Final(h, &x);
+    NSMutableString *s = [NSMutableString string];
+    for (int i = 0; i < 32; i++) [s appendFormat:@"%02x", h[i]];
+    return n ? nil : s;
+}
+
+/* A Mac that wants the same covers: what it has, and what it was last told. */
+@interface DaisyCovering : NSObject { @public nw_connection_t c; NSMutableDictionary<NSString *, NSNumber *> *its; NSDictionary *told; }
+@end
+@implementation DaisyCovering @end
+enum { BIGGEST_COVER = 8 << 20 };
+
 // ---------------------------------------------------------------- this device
 
 @implementation DaisyNearby {
@@ -176,11 +319,15 @@ static NSString *ownID(void) {
     nw_listener_t _pairs, _sends;
     nw_connection_t _asking, _sending;                      // one of each at a time
     NSString *_sender;
-    BOOL _taking, _receives;
+    BOOL _taking, _receives, _again;                        // the last: the Mac came back by itself
     NSMutableArray<nw_connection_t> *_watching;
+    NSMutableArray<DaisyCovering *> *_covering;
     NSString *_run, *_runBefore;                            // of the app: which log an offset is in
     CFAbsoluteTime _said, _began, _stoppedAt;                /* _began: this file, from _from0 bytes on */
     unsigned long long _from0;
+    NSString *_coming;                                      // the sum of the file that comes in, or did when it was held
+    NSMutableDictionary<NSString *, NSNumber *> *_bad;      // pieces that were wrong, by the file's sum
+    dispatch_block_t _on;                                   // answers the Mac that waits while this is paused
 }
 + (DaisyNearby *)shared {
     static DaisyNearby *one;
@@ -194,8 +341,11 @@ static NSString *ownID(void) {
     _name = @"This device";
     _model = @"";
     _watching = [NSMutableArray array];
+    _covering = [NSMutableArray array];
+    _bad = [NSMutableDictionary dictionary];
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     _runBefore = [d stringForKey:@"DaisyLogRun"];
+    _paused = [d boolForKey:@"DaisyNearbyPaused"];
     [d setObject:_run = NSUUID.UUID.UUIDString forKey:@"DaisyLogRun"];
     return self;
 }
@@ -209,7 +359,7 @@ static NSString *ownID(void) {
 }
 - (void)forget:(NSString *)ident {
     keep(ident, nil);
-    dispatch_async(_q, ^{ if ([self->_sender isEqual:ident] && self->_sending) nw_connection_cancel(self->_sending); for (nw_connection_t c in self->_watching) nw_connection_cancel(c); });
+    dispatch_async(_q, ^{ if ([self->_sender isEqual:ident] && self->_sending) nw_connection_cancel(self->_sending); for (nw_connection_t c in self->_watching) nw_connection_cancel(c); });     // listen ends the rest
     [self listen];                                          // the listener has the keys it began with
     [self tell:^{}];
 }
@@ -233,12 +383,20 @@ static NSString *ownID(void) {
     };
     nw_parameters_t p = nw_parameters_create_secure_tcp(tls, tcp);
     nw_parameters_set_include_peer_to_peer(p, true);
-    nw_listener_t l = nw_listener_create(p);
+    nw_listener_t l;
+#ifdef DAISY_NEARBY_TEST                                    // a device that is started again is where it was
+    const char *port = keys ? getenv("DAISY_NEARBY_TEST_PORT") : NULL;
+    nw_parameters_set_reuse_local_address(p, true);
+    l = port ? nw_listener_create_with_port(port, p) : nw_listener_create(p);
+#else
+    l = nw_listener_create(p);
+#endif
     if (!l) return nil;
     nw_advertise_descriptor_t ad = nw_advertise_descriptor_create_bonjour_service(name.UTF8String, service, NULL);
     nw_txt_record_t record = nw_txt_record_create_dictionary();
     NSString *ident = ownID();
     nw_txt_record_set_key(record, "id", (const uint8_t *)ident.UTF8String, strlen(ident.UTF8String));
+    if (_covers) nw_txt_record_set_key(record, "covers", (const uint8_t *)"1", 1);
     nw_advertise_descriptor_set_txt_record_object(ad, record);
 #ifndef DAISY_NEARBY_TEST                                   // the test connects to the port
     nw_listener_set_advertise_descriptor(l, ad);
@@ -282,6 +440,7 @@ static NSString *ownID(void) {
         self->_receives = on;
         if (!on && self->_sending) nw_connection_cancel(self->_sending);
         if (!logs) for (nw_connection_t c in self->_watching) nw_connection_cancel(c);
+        for (DaisyCovering *m in self->_covering) nw_connection_cancel(m->c);          // iOS may have ended it unseen. The Mac comes back at once
         __weak typeof(self) weak = self;
         if (keys.count) self->_sends = [self listenTo:sendService keys:keys name:name took:^(nw_connection_t c) { [weak receive:c]; }];
     });
@@ -371,45 +530,6 @@ static NSString *ownID(void) {
     });
 }
 
-// ---------------------------------------------------------------- receiving
-
-static NSURL *incoming(void) {
-    NSURL *u = [[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"Incoming" isDirectory:YES];
-#ifdef DAISY_NEARBY_TEST
-    u = [NSURL fileURLWithPath:@(getenv("DAISY_NEARBY_TEST_DIR")) isDirectory:YES];
-#endif
-    [NSFileManager.defaultManager createDirectoryAtURL:u withIntermediateDirectories:YES attributes:nil error:nil];
-    [u setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
-    return u;
-}
-static void sweep(NSURL *folder, NSString *but) {           // parts that nobody came back for
-    for (NSURL *u in [NSFileManager.defaultManager contentsOfDirectoryAtURL:folder includingPropertiesForKeys:@[NSURLContentModificationDateKey] options:0 error:nil]) {
-        NSDate *d = nil;
-        [u getResourceValue:&d forKey:NSURLContentModificationDateKey error:nil];
-        if (![u.lastPathComponent isEqual:but] && -d.timeIntervalSinceNow > 7 * 86400) [NSFileManager.defaultManager removeItemAtURL:u error:nil];
-    }
-}
-static NSString *digestOf(NSURL *file, void (^news)(unsigned long long done)) {
-    int fd = open(file.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return nil;
-    CC_SHA256_CTX x;
-    CC_SHA256_Init(&x);
-    NSMutableData *b = [NSMutableData dataWithLength:CHUNK];
-    ssize_t n;
-    unsigned long long done = 0;
-    CFAbsoluteTime said = CFAbsoluteTimeGetCurrent();
-    while ((n = read(fd, b.mutableBytes, CHUNK)) > 0) {
-        CC_SHA256_Update(&x, b.bytes, (CC_LONG)n);
-        done += (unsigned long long)n;
-        if (CFAbsoluteTimeGetCurrent() - said > .15) { said = CFAbsoluteTimeGetCurrent(); news(done); }
-    }
-    close(fd);
-    uint8_t h[32];
-    CC_SHA256_Final(h, &x);
-    NSMutableString *s = [NSMutableString string];
-    for (int i = 0; i < 32; i++) [s appendFormat:@"%02x", h[i]];
-    return n ? nil : s;
-}
 // ---------------------------------------------------------------- the log, read from the Mac
 
 static NSString *ownBuild(void) { return [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"0"; }
@@ -450,13 +570,137 @@ static NSString *ownBuild(void) { return [NSBundle.mainBundle objectForInfoDicti
     sendMessage(c, @{@"run": run, @"at": @(at), @"bytes": base64(d)}, ^{ [self feed:c file:file run:run from:at + (unsigned long long)n then:then]; });
 }
 
-- (void)clear { _item = nil; _last = nil; _problem = nil; [self tell:^{}]; }
-- (void)stop {
+// ---------------------------------------------------------------- covers
+
+- (void)coversChanged { dispatch_async(_q, ^{ for (DaisyCovering *m in self->_covering) [self cover:m]; }); }
+/* Says what is here if that changed, and sends each cover that is later than the Mac's. */
+- (void)cover:(DaisyCovering *)m {
+    NSDictionary *mine = _covers();
+    if (![mine isEqual:m->told]) { m->told = mine; sendMessage(m->c, @{@"op": @"covers", @"games": mine}, nil); }
+    for (NSString *game in m->its.allKeys) {
+        long long at = [mine[game] longLongValue];
+        if (llabs(at) <= llabs(m->its[game].longLongValue)) continue;
+        NSData *d = at > 0 ? _cover(game) : nil;
+        if (at > 0 && (!d.length || d.length > BIGGEST_COVER)) continue;
+        m->its[game] = @(at);
+        sendMessage(m->c, @{@"op": @"cover", @"game": game, @"at": @(at), @"size": @(d.length)}, nil);
+        if (d) nw_connection_send(m->c, dispatch_data_create(d.bytes, d.length, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT), NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT, true, ^(nw_error_t e) { (void)e; });
+    }
+}
+- (void)keepCovers:(nw_connection_t)c {
+    if (!_receives || !_covers || _covering.count > 3) { sendLast(c, @{@"error": @"The library is not open there", @"later": @YES}); return; }
+    DaisyCovering *m = [DaisyCovering new];
+    m->c = c;
+    m->its = [NSMutableDictionary dictionary];
+    [_covering addObject:m];
+    [self when:c over:^{ [self->_covering removeObject:m]; }];
+    sendMessage(c, @{@"v": @1}, nil);
+    [self cover:m];
+    [self covers:m];
+}
+- (void)covers:(DaisyCovering *)m {
+    message(m->c, ^(NSDictionary *d) {
+        NSDictionary *games = [d[@"games"] isKindOfClass:NSDictionary.class] ? d[@"games"] : nil;
+        if ([d[@"op"] isEqual:@"covers"] && games) {
+            [m->its removeAllObjects];
+            for (NSString *game in games) if ([games[game] isKindOfClass:NSNumber.class]) m->its[game] = games[game];
+            [self cover:m];
+            [self covers:m];
+            return;
+        }
+        NSString *game = text(d, @"game", 100);
+        NSNumber *at = [d[@"at"] isKindOfClass:NSNumber.class] ? d[@"at"] : nil, *size = [d[@"size"] isKindOfClass:NSNumber.class] ? d[@"size"] : nil;
+        long long n = size.longLongValue;
+        if (![d[@"op"] isEqual:@"cover"] || !game || !at.longLongValue || !size || n < 0 || n > BIGGEST_COVER || (at.longLongValue > 0) != (n > 0)) { nw_connection_cancel(m->c); return; }
+        void (^took)(NSData *) = ^(NSData *picture) {
+            m->its[game] = at;
+            if (self->_takeCover(game, picture, at.longLongValue)) for (DaisyCovering *other in self->_covering) [self cover:other];      // another Mac wants it too
+            [self covers:m];
+        };
+        if (!n) { took(nil); return; }
+        nw_connection_receive(m->c, (uint32_t)n, (uint32_t)n, ^(dispatch_data_t b, nw_content_context_t x, bool end, nw_error_t e) {
+            (void)x; (void)end;
+            if (e || !b || dispatch_data_get_size(b) != (size_t)n) { nw_connection_cancel(m->c); return; }
+            took(flat(b));
+        });
+    });
+}
+
+- (void)clear { _item = nil; _last = nil; _problem = nil; _held = nil; [self tell:^{}]; }
+- (void)setPaused:(BOOL)on { _paused = on; [NSUserDefaults.standardUserDefaults setBool:on forKey:@"DaisyNearbyPaused"]; }
+- (NSString *)waits:(NSString *)mac { return _paused ? @"Paused" : [NSString stringWithFormat:@"Waiting for %@", mac.length ? mac : @"your Mac"]; }
+/* The Mac takes the closed connection for a lost one, comes back, and is told. */
+- (void)pause {
+    if (!_item || (_what && ![_step isEqual:@"Receiving"])) return;
+    [self setPaused:YES];
+    dispatch_async(_q, ^{ if (self->_sending && !self->_taking) nw_connection_cancel(self->_sending); [self tell:^{ if (self->_item) self->_held = [self waits:self->_from]; }]; });
+}
+- (void)resume {
+    [self setPaused:NO];
     dispatch_async(_q, ^{
-        if (!self->_sending || self->_taking) return;
+        dispatch_block_t on = self->_on;
+        self->_on = nil;
+        [self tell:^{ if (self->_held) self->_held = [self waits:self->_from]; }];
+        if (on) on();
+    });
+}
+- (void)stop {
+    [self setPaused:NO];
+    dispatch_async(_q, ^{
+        if (self->_taking) return;
+        if (self->_coming) sleeps(self->_coming, YES);
+        self->_coming = nil;
+        self->_on = nil;
         self->_stoppedAt = CFAbsoluteTimeGetCurrent();
-        nw_connection_cancel(self->_sending);
-        [self tell:^{ self->_what = self->_step = self->_problem = nil; self->_item = nil; }];
+        if (self->_sending) nw_connection_cancel(self->_sending);
+        [self tell:^{ self->_what = self->_step = self->_problem = self->_held = nil; self->_item = nil; }];
+    });
+}
+- (void)discard {
+    NSString *sum = _item[@"sha256"];
+    [self stop];
+    dispatch_async(_q, ^{ if (sum && !self->_taking) dropped(sum); });
+}
+- (void)recall {
+    dispatch_async(_q, ^{
+        if (self->_sending || self->_taking) return;
+        sweep(incoming(), nil);
+        NSDictionary *last = nil;
+        NSDate *when = nil;
+        for (NSURL *u in [NSFileManager.defaultManager contentsOfDirectoryAtURL:incoming() includingPropertiesForKeys:nil options:0 error:nil]) {
+            if (![u.pathExtension isEqual:@"plist"]) continue;
+            NSDictionary *d = [NSDictionary dictionaryWithContentsOfURL:u error:nil];
+            NSString *sum = u.lastPathComponent.stringByDeletingPathExtension;
+            if (sum.length != 64) continue;
+            NSDate *at = [NSFileManager.defaultManager attributesOfItemAtPath:hereOf(sum, @"part").path error:nil].fileModificationDate;
+            if (![d[@"what"] isKindOfClass:NSDictionary.class] || !at) { dropped(sum); continue; }
+            if (![d[@"asleep"] boolValue] && (!when || [at compare:when] == NSOrderedDescending)) { last = d; when = at; }
+        }
+        if (!last) { [self tell:^{ [self setPaused:NO]; }]; return; }
+        NSDictionary *what = last[@"what"];
+        uint64_t good = 0;
+        [[NSData dataWithContentsOfURL:hereOf(what[@"sha256"], @"good")] getBytes:&good length:sizeof good];
+        unsigned long long size = [what[@"size"] unsignedLongLongValue], done = MIN(good * [last[@"piece"] unsignedLongLongValue], size);
+        self->_coming = what[@"sha256"];
+        [self tell:^{ if (self->_what || self->_item) return; self->_from = last[@"from"]; self->_item = what; self->_done = done; self->_total = size; self->_held = [self waits:self->_from]; }];
+    });
+}
+- (void)tellAbout:(nw_connection_t)c {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSMutableDictionary *me = [@{@"v": @1, @"name": self.name, @"build": ownBuild()} mutableCopy];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSDictionary *v = [incoming() resourceValuesForKeys:@[NSURLVolumeAvailableCapacityForImportantUsageKey, NSURLVolumeTotalCapacityKey] error:nil];
+            if (v[NSURLVolumeAvailableCapacityForImportantUsageKey]) me[@"free"] = v[NSURLVolumeAvailableCapacityForImportantUsageKey];
+            if (v[NSURLVolumeTotalCapacityKey]) me[@"size"] = v[NSURLVolumeTotalCapacityKey];
+            NSMutableDictionary *parts = [NSMutableDictionary dictionary];      // what is here of files that did not come in whole
+            for (NSURL *u in [NSFileManager.defaultManager contentsOfDirectoryAtURL:incoming() includingPropertiesForKeys:nil options:0 error:nil]) {
+                struct stat st;
+                if ([u.pathExtension isEqual:@"part"] && !stat(u.fileSystemRepresentation, &st)) parts[u.lastPathComponent.stringByDeletingPathExtension] = @((unsigned long long)st.st_size);
+            }
+            me[@"parts"] = parts;
+            if (self.stock) [me addEntriesFromDictionary:self.stock()];
+            sendLast(c, me);
+        });
     });
 }
 - (void)receive:(nw_connection_t)c {
@@ -464,8 +708,9 @@ static NSString *ownBuild(void) { return [NSBundle.mainBundle objectForInfoDicti
         if (self->_sending != c) return;
         self->_sending = nil;
         self->_sender = nil;
+        self->_on = nil;
         if (!self->_taking) [self tell:^{
-            if (self->_what) self->_problem = [NSString stringWithFormat:@"The connection to %@ ended. Send it again, and it goes on where it stopped.", self->_from];
+            if (self->_what) self->_held = [self waits:self->_from];         // the Mac comes back by itself
             self->_what = self->_step = nil;
         }];
     }];
@@ -473,32 +718,54 @@ static NSString *ownBuild(void) { return [NSBundle.mainBundle objectForInfoDicti
         NSString *who = text(hello, @"name", 80), *ident = text(hello, @"id", 80);
         if (!who || !ident || ![hello[@"v"] isEqual:@1]) { sendLast(c, @{@"error": @"This device has another version of Transplant. Update both"}); return; }
         if ([hello[@"for"] isEqual:@"watch"]) { [self watch:c hello:hello]; return; }
-        if (!self->_receives) { sendLast(c, @{@"error": @"A game is being played there. Open its library and send again"}); return; }
-        if (self->_taking || (self->_sending && ![self->_sender isEqual:ident])) { sendLast(c, @{@"error": @"This device is busy with another game. Try again in a moment"}); return; }
+        if ([hello[@"for"] isEqual:@"about"]) { [self tellAbout:c]; return; }
+        if ([hello[@"for"] isEqual:@"covers"]) { [self keepCovers:c]; return; }
+        if (!self->_receives) { sendLast(c, @{@"error": @"A game is being played there. It goes on when the library is open again", @"later": @YES}); return; }
+        if (self->_taking || (self->_sending && ![self->_sender isEqual:ident])) { sendLast(c, @{@"error": @"This device is busy with another file. It goes on after that", @"later": @YES}); return; }
         /* The Mac takes a lost connection for bad luck and comes back. This time it was the person here. */
         BOOL again = [hello[@"again"] isKindOfClass:NSNumber.class] ? [hello[@"again"] boolValue] : YES, was = CFAbsoluteTimeGetCurrent() - self->_stoppedAt < 15;
         self->_stoppedAt = 0;
+        BOOL fresh = [hello[@"new"] isEqual:@YES];         // the person there pressed Send, or tells something
         if (was && again) { sendLast(c, @{@"error": @"It was stopped on the device. Send it again, and it goes on where it stopped"}); return; }
         nw_connection_t old = self->_sending;
         self->_sending = c;                                 // the same Mac again: its old connection is lost
         self->_sender = ident;
+        self->_again = again;
         if (old) nw_connection_cancel(old);
-        [self tell:^{ self->_from = who; self->_problem = nil; }];
         dispatch_async(dispatch_get_main_queue(), ^{
-            NSMutableDictionary *me = [@{@"v": @1, @"name": self.name, @"model": self.model, @"takes": @[@"game", @"files", @"app"], @"build": ownBuild()} mutableCopy];
+            NSMutableDictionary *me = [@{@"v": @1, @"name": self.name, @"model": self.model, @"takes": @[@"game", @"files", @"app"], @"build": ownBuild(), @"pieces": @1} mutableCopy];
             if (self.about) [me addEntriesFromDictionary:self.about()];
-            dispatch_async(self->_q, ^{ sendMessage(c, me, nil); [self next:c]; });
+            BOOL waits = self->_paused && self->_item && !fresh && [hello[@"pieces"] isEqual:@1];
+            if (self->_paused && !waits) [self setPaused:NO];               // a new one, sent on purpose
+            dispatch_async(self->_q, ^{
+                if (self->_sending != c) return;
+                dispatch_block_t go = ^{ if (self->_sending != c) return; sendMessage(c, me, nil); [self next:c]; };
+                if (!waits) { go(); return; }
+                self->_on = go;
+                sendMessage(c, @{@"paused": @YES}, nil);
+            });
         });
     });
 }
 - (void)next:(nw_connection_t)c {
     message(c, ^(NSDictionary *m) {
+        BOOL halts = [m[@"op"] isEqual:@"pause"];
+        if (halts || [m[@"op"] isEqual:@"stop"]) {
+            if (!halts && self->_coming) sleeps(self->_coming, YES);
+            [self tell:^{ self->_what = self->_step = nil; if (!halts) self->_item = nil; self->_held = halts && self->_item ? @"Paused on your Mac" : nil; }];
+            sendLast(c, @{@"ok": @YES});
+            return;
+        }
         if (!m || ![m[@"op"] isEqual:@"put"]) { nw_connection_cancel(c); return; }
         NSString *name = text(m, @"name", 200), *kind = text(m, @"kind", 10), *sum = text(m, @"sha256", 64), *game = text(m, @"game", 100), *abi = text(m, @"abi", 40), *title = text(m, @"title", 200);
         unsigned long long size = [m[@"size"] isKindOfClass:NSNumber.class] && [m[@"size"] longLongValue] > 0 ? [m[@"size"] unsignedLongLongValue] : 0;
         NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"];
         if (!name || [name hasPrefix:@"."] || ![name isEqual:name.lastPathComponent] || !size || sum.length != 64 || [sum rangeOfCharacterFromSet:hex.invertedSet].length || !game ||
             ![name.pathExtension.lowercaseString isEqual:@{@"game": @"transplant", @"files": @"zip", @"app": @"ipa"}[kind ?: @""]]) { nw_connection_cancel(c); return; }
+        /* The sums of its pieces, which must be as many as the size says. */
+        unsigned long long piece = [m[@"piece"] isKindOfClass:NSNumber.class] && [m[@"piece"] longLongValue] > 0 ? [m[@"piece"] unsignedLongLongValue] : 0;
+        NSData *sums = piece >= 1 << 20 && piece <= 1ull << 32 && size <= 1ull << 50 ? bytes(m, @"pieces", (NSUInteger)((size + piece - 1) / piece) * 32) : nil;
+        if (m[@"pieces"] && !sums) { nw_connection_cancel(c); return; }
         NSMutableDictionary *what = [@{@"kind": kind, @"name": name, @"size": @(size), @"sha256": sum, @"game": game} mutableCopy];
         if (abi) what[@"abi"] = abi;
         if (title.length) what[@"title"] = title;
@@ -506,82 +773,121 @@ static NSString *ownBuild(void) { return [NSBundle.mainBundle objectForInfoDicti
         if (part >= 1 && part <= of && of < 100) { what[@"part"] = @(part); what[@"of"] = @(of); }
         BOOL more = part < of;                              // another one follows: it is not over between the two
         void (^no)(NSString *) = ^(NSString *why) {
-            [self tell:^{ self->_problem = why; self->_what = self->_step = nil; self->_item = what; }];
+            [self tell:^{ self->_problem = why; self->_what = self->_step = self->_held = nil; self->_item = what; }];
             sendMessage(c, @{@"error": why}, nil);
             [self next:c];
         };
         NSString *why = self.refuse ? self.refuse(what) : nil;
         if (why) { no(why); return; }
         if (self.already && self.already(what)) {
-            [self tell:^{ self->_last = name; self->_problem = nil; self->_item = what; self->_what = more ? name : nil; self->_step = more ? @"Next file" : nil; }];
+            dropped(sum);
+            [self tell:^{ self->_last = name; self->_problem = self->_held = nil; self->_item = what; self->_what = more ? name : nil; self->_step = more ? @"Next file" : nil; }];
             sendMessage(c, @{@"same": @YES}, nil);
             [self next:c];
             return;
         }
-        NSURL *folder = incoming(), *file = [folder URLByAppendingPathComponent:[sum stringByAppendingString:@".part"]];
-        sweep(folder, file.lastPathComponent);
-        struct stat st;
-        unsigned long long have = !stat(file.fileSystemRepresentation, &st) ? (unsigned long long)st.st_size : 0;
-        if (have > size) have = 0;
-        NSNumber *room = nil;
-        [folder getResourceValue:&room forKey:NSURLVolumeAvailableCapacityForImportantUsageKey error:nil];
-        if (room && room.unsignedLongLongValue < size - have + (200ull << 20)) {
-            no([NSString stringWithFormat:@"There is not enough room for %@. It needs %@ and %@ is free.", name,
-                [NSByteCountFormatter stringFromByteCount:(long long)(size - have) countStyle:NSByteCountFormatterCountStyleFile], [NSByteCountFormatter stringFromByteCount:room.longLongValue countStyle:NSByteCountFormatterCountStyleFile]]);
+        if (self->_again && [[NSDictionary dictionaryWithContentsOfURL:hereOf(sum, @"plist") error:nil][@"asleep"] boolValue]) {
+            sendLast(c, @{@"error": @"It was stopped on the device. Send it again, and it goes on where it stopped"});
             return;
         }
-        int fd = open(file.fileSystemRepresentation, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
-        if (fd < 0 || ftruncate(fd, (off_t)have) || lseek(fd, (off_t)have, SEEK_SET) < 0) { if (fd >= 0) close(fd); no(@"The file could not be written on this device."); return; }
-        [self tell:^{ self->_what = name; self->_step = @"Receiving"; self->_done = have; self->_total = size; self->_problem = nil; self->_item = what; self->_left = 0; }];
-        self->_began = CFAbsoluteTimeGetCurrent();
-        self->_from0 = have;
-        sendMessage(c, @{@"have": @(have)}, nil);
-        [self fill:fd from:have of:size on:c then:^(BOOL ok) {
-            close(fd);
-            if (!ok) { nw_connection_cancel(c); return; }
-            self->_taking = YES;
-            [self tell:^{ self->_step = @"Checking"; self->_done = 0; self->_left = 0; }];
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        if ([self->_bad[sum] intValue] > 1) { self->_bad[sum] = nil; no(@"The file changed on the Mac while it was sent. Send it again."); return; }
+        sweep(incoming(), sum);
+        NSString *mac = nil;
+        for (NSDictionary *d in knownMacs()) if ([d[@"id"] isEqual:self->_sender]) mac = d[@"name"];
+        NSURL *file = hereOf(sum, @"part");
+        /* From a whole file on. It is kept until it is taken in, so an error, or a crash, does not cost it. */
+        void (^whole)(NSURL *, BOOL) = ^(NSURL *u, BOOL checked) {
+            [self tell:^{ self->_what = name; self->_step = checked ? nil : @"Checking"; self->_item = what; self->_total = size; self->_done = 0; self->_left = 0; self->_held = self->_problem = nil; }];
+            NSString *wrong = nil;
+            if (!checked && ![digestOf(u, ^(unsigned long long n) { [self tell:^{ self->_done = n; }]; }) isEqual:sum]) { wrong = @"The file was damaged on the way. Send it again."; dropped(sum); }
+            else {
+                NSString *step = [kind isEqual:@"game"] ? @"Adding to your library" : [kind isEqual:@"app"] ? @"Saving" : @"Preparing the game files";
+                [self tell:^{ self->_step = step; self->_done = 0; self->_total = 0; }];
+                __block CFAbsoluteTime said = 0;
                 NSError *e = nil;
-                NSString *wrong = nil;
-                if (![digestOf(file, ^(unsigned long long n) { [self tell:^{ self->_done = n; }]; }) isEqual:sum]) wrong = @"The file was damaged on the way. Send it again.";
-                else {
-                    [self tell:^{ self->_step = [kind isEqual:@"game"] ? @"Adding to your library" : [kind isEqual:@"app"] ? @"Saving" : @"Preparing the game files"; self->_done = size; }];
-                    e = self.take ? self.take(what, file) : nil;
-                    wrong = e ? e.localizedDescription ?: @"It could not be added." : nil;
+                @try {
+                    e = self.take ? self.take(what, u, ^(unsigned long long done, unsigned long long total) {
+                        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+                        if (now - said < .2) return;
+                        said = now;
+                        [self tell:^{ self->_done = done; self->_total = total; }];
+                    }) : nil;
+                } @catch (NSException *x) {                 // it would end the app, and nobody would know why
+                    fprintf(stderr, "Transplant nearby: %s was not taken in: %s: %s\n", name.UTF8String, x.name.UTF8String, x.reason.UTF8String);
+                    wrong = [NSString stringWithFormat:@"%@ is here, but it could not be added (%@). Send it again, and it is tried again without sending it all.", name, x.name];
                 }
-                [NSFileManager.defaultManager removeItemAtURL:file error:nil];
-                dispatch_async(self->_q, ^{
-                    self->_taking = NO;
-                    if (wrong) { no(wrong); return; }
-                    [self tell:^{ self->_last = name; self->_what = more ? name : nil; self->_step = more ? @"Next file" : nil; self->_problem = nil; }];
-                    sendMessage(c, @{@"ok": @YES}, nil);
-                    [self next:c];
-                });
+                if (e) wrong = e.localizedDescription ?: @"It could not be added.";
+            }
+            dispatch_async(self->_q, ^{
+                self->_taking = NO;
+                if (wrong) { no(wrong); return; }
+                dropped(sum);
+                [self->_bad removeObjectForKey:sum];
+                self->_coming = nil;
+                [self tell:^{ self->_last = name; self->_what = more ? name : nil; self->_step = more ? @"Next file" : nil; self->_problem = nil; }];
+                sendMessage(c, @{@"ok": @YES}, nil);
+                [self next:c];
             });
-        }];
+        };
+        dispatch_block_t receive = ^{
+            struct stat st;
+            NSNumber *room = nil;
+            [incoming() getResourceValue:&room forKey:NSURLVolumeAvailableCapacityForImportantUsageKey error:nil];
+            unsigned long long here = !stat(file.fileSystemRepresentation, &st) ? MIN((unsigned long long)st.st_size, size) : 0;
+            unsigned long long all = [m[@"room"] isKindOfClass:NSNumber.class] && [m[@"room"] longLongValue] > 0 ? MAX(size, [m[@"room"] unsignedLongLongValue]) : size;
+            if (room && room.unsignedLongLongValue < all - here + (200ull << 20)) {
+                no([NSString stringWithFormat:@"There is not enough room for %@. It needs %@ and %@ is free.", name,
+                    [NSByteCountFormatter stringFromByteCount:(long long)(all - here) countStyle:NSByteCountFormatterCountStyleFile], [NSByteCountFormatter stringFromByteCount:room.longLongValue countStyle:NSByteCountFormatterCountStyleFile]]);
+                return;
+            }
+            DaisyPart *part = [[DaisyPart alloc] initWith:what from:mac piece:piece sums:sums];
+            if (!part) { no(@"The file could not be written on this device."); return; }
+            unsigned long long have = part.have;
+            self->_coming = sum;
+            [self tell:^{ self->_from = mac; self->_what = name; self->_step = @"Receiving"; self->_done = have; self->_total = size; self->_problem = self->_held = nil; self->_item = what; self->_left = 0; }];
+            self->_began = CFAbsoluteTimeGetCurrent();
+            self->_from0 = have;
+            sendMessage(c, @{@"have": @(have)}, nil);
+            [self fill:part of:size on:c then:^(BOOL ok) {
+                [part close];
+                if (part.bad) self->_bad[sum] = @([self->_bad[sum] intValue] + 1);
+                if (!ok) { nw_connection_cancel(c); return; }
+                self->_taking = YES;
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ whole(file, sums != nil); });
+            }];
+        };
+        NSArray<NSURL *> *maybe = self.find ? self.find(what) : nil;
+        if (!maybe.count) { receive(); return; }
+        self->_taking = YES;                                // reading them takes a while
+        [self tell:^{ self->_from = mac; self->_what = name; self->_step = @"Checking a copy that is here"; self->_done = 0; self->_total = size; self->_item = what; self->_held = self->_problem = nil; }];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            for (NSURL *u in maybe) {
+                if (![digestOf(u, ^(unsigned long long n) { [self tell:^{ self->_done = n; }]; }) isEqual:sum]) continue;
+                fprintf(stderr, "Transplant nearby: %s is here already and was not sent again\n", name.UTF8String);
+                whole(u, YES);
+                return;
+            }
+            dispatch_async(self->_q, ^{ self->_taking = NO; if (self->_sending == c) receive(); });
+        });
     });
 }
-- (void)fill:(int)fd from:(unsigned long long)at of:(unsigned long long)size on:(nw_connection_t)c then:(void (^)(BOOL))then {
-    if (at == size) { then(YES); return; }
-    nw_connection_receive(c, 1, (uint32_t)MIN(size - at, (unsigned long long)CHUNK), ^(dispatch_data_t d, nw_content_context_t x, bool end, nw_error_t e) {
+- (void)fill:(DaisyPart *)part of:(unsigned long long)size on:(nw_connection_t)c then:(void (^)(BOOL))then {
+    if (part.have == size) { then(YES); return; }
+    nw_connection_receive(c, 1, (uint32_t)MIN(size - part.have, (unsigned long long)CHUNK), ^(dispatch_data_t d, nw_content_context_t x, bool end, nw_error_t e) {
         (void)x; (void)end;
-        __block BOOL ok = d != nil;
-        size_t n = d ? dispatch_data_get_size(d) : 0;
-        if (d) dispatch_data_apply(d, ^bool(dispatch_data_t r, size_t from, const void *p, size_t len) {
-            (void)r; (void)from;
-            for (size_t w = 0; w < len;) { ssize_t k = write(fd, (const char *)p + w, len - w); if (k <= 0) { ok = NO; return false; } w += (size_t)k; }
-            return true;
-        });
-        if (!ok || !n) { then(NO); return; }
-        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-        if (now - self->_said > .15) {
-            self->_said = now;
-            double took = now - self->_began, rate = took > 2 ? (double)(at + n - self->_from0) / took : 0;
-            [self tell:^{ self->_done = at + n; self->_left = rate > 0 ? (double)(size - at - n) / rate : 0; }];
+        @autoreleasepool {                                  // the queue empties its own only when nothing comes
+            __block BOOL ok = d != nil;
+            if (d) dispatch_data_apply(d, ^bool(dispatch_data_t r, size_t from, const void *p, size_t len) { (void)r; (void)from; return ok = [part write:p length:len]; });
+            if (!ok || (e && part.have < size)) { then(NO); return; }
+            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            if (now - self->_said > .15) {
+                self->_said = now;
+                unsigned long long at = part.have;
+                double took = now - self->_began, rate = took > 2 ? (double)(at - self->_from0) / took : 0;
+                [self tell:^{ if (!self->_what) return; self->_done = at; self->_left = rate > 0 ? (double)(size - at) / rate : 0; }];
+            }
         }
-        if (e && at + n < size) { then(NO); return; }
-        [self fill:fd from:at + n of:size on:c then:then];
+        [self fill:part of:size on:c then:then];
     });
 }
 @end

@@ -43,6 +43,7 @@ import SwiftUI
         let there = NWEndpoint.hostPort(host: "127.0.0.1", port: 9), ipad = Device(id: "a", name: "Living Room iPad", model: "iPad", key: Data())
         var job = Nearby.Job(device: ipad, title: "The Long Orchard")
         job.name = "TheLongOrchard-files.zip"; job.phase = .sending; job.done = 1_530_000_000; job.total = 3_900_000_000; job.rate = 38e6
+        Nearby.shared.show(stock: Stock(free: 83_400_000_000, size: 256_000_000_000), of: ipad)
         Nearby.shared.show([ipad], new: [.init(id: "b", name: "iPhone 4F2A", endpoint: there)], here: ["a": there], job: sending ? job : nil,
                            pairing: pairing ? .init(name: "iPhone 4F2A", number: "482913") : nil)
     }

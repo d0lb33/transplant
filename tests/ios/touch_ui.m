@@ -339,7 +339,76 @@ static void checkPad(DaisyTouchPad *hud) {
     assert(![[[again valueForKey:@"_controls"] subviews][Back] isHidden]);
     [hud startEditing]; press(hud,@"Reset"); press(hud,@"Done");
     for (int i=0; i<Count; i++) assert(near(keys[i].center,was[i]) && !keys[i].hidden);
-    assert(![NSUserDefaults.standardUserDefaults objectForKey:@"DaisyPadLayout"]);
+    assert(!daisy_controls().global.layout);
+}
+
+// Profiles in play. One that comes with Transplant is not changed: the game gets a copy. Another one takes effect at once and
+// lets go of what was held, and a trackpad with keys needs no game that reads a controller. 951 x 669.
+extern DaisyControls *daisy_controls_kept;
+static void checkProfiles(void) {
+    DaisyControls *all = daisy_controls();
+    NSString *game = daisy_controls_playing().ident;
+    DaisyTouchPad *pad = [[DaisyTouchPad alloc] initWithFrame:CGRectMake(0,0,951,669)];
+    DaisyDeck *deck = [pad valueForKey:@"_deck"];
+    UIView *group = [pad valueForKey:@"_controls"], *gear = [pad valueForKey:@"_gear"];
+    UISlider *opacity = [pad valueForKey:@"_opacity"];
+    NSArray<DaisyKey *> *keys = group.subviews;
+    [pad appear]; [pad layoutIfNeeded];
+    assert(group.hidden && deck.empty && [pad.subviews indexOfObject:deck] > [pad.subviews indexOfObject:group] && [pad.subviews indexOfObject:deck] < [pad.subviews indexOfObject:gear]);
+    // The pad was not there and the game reads nothing: the deck is, after one choice
+    [all choose:@"preset.wasd" for:game title:@"Probe"]; [pad layoutIfNeeded];
+    assert(!deck.empty && !deck.hidden && deck.alpha == 1 && group.hidden && [pad hitTest:gear.center withEvent:nil] == gear);
+    [pad activate]; [pad layoutIfNeeded];
+    assert(group.hidden && ![[pad hitTest:keys[AKey].home withEvent:nil] isKindOfClass:DaisyKey.class] && ![pad hitTest:CGPointMake(300,300) withEvent:nil]);
+    // An option changed on it goes into a copy, and only the first change makes one
+    NSUInteger before = all.made.count;
+    opacity.value = .5; [pad changed]; opacity.value = .4; [pad changed];
+    DaisyProfile *own = daisy_controls_playing().used;
+    assert(all.made.count == before+1 && !own.fixed && fabs(own.opacity-.4) < .01 && [own.deck isEqual:deck.layout] && fabs([all profile:@"preset.wasd"].opacity-.84) < .01);
+    // Back to the gamepad while something is held
+    SamplePoint *touch = [SamplePoint new];
+    [all choose:DaisyGlobal for:game title:@"Probe"]; [pad layoutIfNeeded];
+    assert(!group.hidden && deck.empty && [pad hitTest:keys[AKey].center withEvent:nil] == keys[AKey]);
+    begin(pad,keys[AKey],touch,900,keys[AKey].center); assert(readPad().b == 4096);
+    [all choose:own.ident for:game title:@"Probe"]; [pad layoutIfNeeded];
+    assert(!readPad().b && !keys[AKey].down && group.hidden && !deck.empty);
+    // Cancel brings a changed deck back, Done keeps it, and Reset has the one the profile began with
+    NSDictionary *was = deck.layout;
+    [pad startEditing]; assert(deck.editing); deck.layout = nil; press(pad,@"Cancel");
+    assert([deck.layout isEqual:was] && !deck.editing);
+    [pad startEditing]; deck.layout = [DaisyDeck preset:@"mouse"]; NSDictionary *mouse = deck.layout; press(pad,@"Done");
+    assert([daisy_controls_playing().used.deck isEqual:mouse]);
+    [pad startEditing]; press(pad,@"Reset"); press(pad,@"Done");
+    assert([daisy_controls_playing().used.deck isEqual:was]);
+    // Edited for this game alone: a copy at Done, and none for Cancel or if nothing changed
+    NSUInteger count = all.made.count;
+    for (int how=0; how<3; how++) {
+        [pad setValue:@YES forKey:@"_alone"]; [pad startEditing];
+        if (how != 1) deck.layout = mouse;
+        press(pad,how ? @"Done" : @"Cancel");
+        assert(all.made.count == count+(how == 2) && [[pad valueForKey:@"_alone"] boolValue] == NO);
+    }
+    assert(![daisy_controls_playing().used.ident isEqual:own.ident] && [[all profile:own.ident].deck isEqual:was]);
+    [all choose:own.ident for:game title:@"Probe"];
+    // Off hides it, Auto fades it but it still works, and it survives a new pad
+    UISegmentedControl *mode = [pad valueForKey:@"_mode"];
+    mode.selectedSegmentIndex = Hidden; [pad changed]; assert(deck.hidden);
+    mode.selectedSegmentIndex = Fades; [pad changed]; [pad sleepPad]; assert(!deck.hidden && deck.alpha > .01 && deck.alpha < .05);
+    [pad wake]; assert(deck.alpha == 1);
+    DaisyTouchPad *again = [[DaisyTouchPad alloc] initWithFrame:pad.bounds];
+    assert([[[again valueForKey:@"_deck"] layout] isEqual:was] && [[again valueForKey:@"_mode"] selectedSegmentIndex] == Fades);
+    // Deleted: the game follows Global again
+    [all remove:own.ident]; [pad layoutIfNeeded];
+    assert([daisy_controls_playing().used.ident isEqual:DaisyGlobal] && !group.hidden && deck.empty);
+    // The pages have something in every row
+    for (DaisyPadTable *page in @[daisy_controls_picker(daisy_controls_playing()),daisy_controls_list()]) {
+        page.view.frame = CGRectMake(0,0,390,800);
+        [page viewWillAppear:NO];
+        assert(page.tableView.numberOfSections >= 3);
+        for (NSInteger s=0; s<page.tableView.numberOfSections; s++) for (NSInteger r=0; r<[page.tableView numberOfRowsInSection:s]; r++)
+            assert([page tableView:page.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:r inSection:s]]);
+    }
+    [pad reset];
 }
 
 extern const char *built_options;
@@ -387,18 +456,21 @@ static void launchOptions(void) {
 int main(void) {
     @autoreleasepool {
         launchOptions();
+        daisy_controls_kept = nil;
         for (NSString *key in NSUserDefaults.standardUserDefaults.dictionaryRepresentation)      // what an earlier run left
-            if ([key hasPrefix:@"DaisyPad"] || [key hasPrefix:@"DaisyRest"] || [key hasPrefix:@"DaisyPerf"] || [key hasPrefix:@"DaisyMetal"] || [key hasPrefix:@"DaisyFrame"])
+            if ([key hasPrefix:@"DaisyPad"] || [key hasPrefix:@"DaisyControl"] || [key hasPrefix:@"DaisyRest"] || [key hasPrefix:@"DaisyPerf"] || [key hasPrefix:@"DaisyMetal"] || [key hasPrefix:@"DaisyFrame"])
                 [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
 #if TARGET_OS_MACCATALYST
         DaisyTouchPad *first = [[DaisyTouchPad alloc] initWithFrame:CGRectMake(0,0,951,669)];
         assert([[first valueForKey:@"_mode"] selectedSegmentIndex] == Hidden);                // hidden on a Mac until the player wants them
         [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"DaisyPadShow"];     // as an earlier version saved it
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"DaisyControlProfiles"];
+        daisy_controls_kept = nil;
 #endif
         DaisyTouchPad *hud = [[DaisyTouchPad alloc] initWithFrame:CGRectMake(0,0,951,669)];
         [hud appear];                        // a game that reads no controller: the settings button alone
         [hud layoutIfNeeded];
-        assert(!hud.hidden && [hud settings].groups.count == 4);
+        assert(!hud.hidden && [hud settings].groups.count == 5);
         UIView *gear = [hud valueForKey:@"_gear"];
         UIView *type = [hud valueForKey:@"_type"];
         for (UIView *key in hud.subviews.firstObject.subviews) if (!CGRectContainsPoint(type.frame, key.center)) assert(![hud hitTest:key.center withEvent:nil]);
@@ -454,6 +526,7 @@ int main(void) {
         assert(readPad().b == 0 && readPad().rt == 255);
         checkPad(hud);
         checkTwoFingers(hud);
+        checkProfiles();
         [hud menu];                          // nothing to present it from here: the pad stays usable
         [hud reset];
         assert(!touch_bits(readPad()) && hud.userInteractionEnabled);
