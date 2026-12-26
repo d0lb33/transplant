@@ -308,7 +308,23 @@ the dates that a zip keeps, to two seconds. Do not unzip and zip it again with a
 `--plain-zip`, or `tools/game_data.py zip --plain`, stores the large files as they are. That zip is quicker to write and any zip
 program opens it, but it can be as large as the game. The app plays from it in the same way.
 
-On a Mac with 18 cores it packs about 140 MB of game files per second. One core unpacks 870 to 2000 MB/s, at most 0.4 ms for a
+When some files of a game change, a build makes a new zip but compresses only those. `--last-game-zip` of `tools/build_ios.py`, or
+`--last` of `tools/game_data.py zip`, names the older zip, and builds from the Transplant app give it themselves, for Mac, iPhone and iPad.
+
+- A file counts as the same when its contents are, whatever its date. The build has the SHA-256 of every file already, and a file in
+  blocks has the one it was made from in its header. Any other file is read out of the old zip to compare it.
+- The old zip is only read, never changed. The new one starts as an APFS clone, which takes no time or space. New files go
+  at its end, and its list is written again. On a disk without clones the entries are copied.
+- Files that are no longer listed stay in a clone as unused parts, and the app skips those. Above 10% of the zip the files are
+  copied one after another instead, which leaves nothing unused and still compresses nothing again.
+- Everything that was written is read back, and the whole list is compared with the game folder. The blocks of the files that
+  were kept are not read again here. The app checks each block as it uses it. If anything is wrong with the old zip or the new one, all files are
+  compressed again.
+- One changed byte in a large file means that this whole file is compressed again.
+
+Left 4 Dead, 6.3 GB in 16,586 files, took 6 seconds on a Mac with 18 cores with two files changed. Sending a new zip to a device still sends all of it.
+
+That Mac packs about 140 MB of game files per second. One core unpacks 870 to 2000 MB/s, at most 0.4 ms for a
 block. Hit & Run's first level loads in about 11 seconds on that Mac, from a compressed or an uncompressed zip. Speed and heat on
 an iPhone are not measured yet.
 

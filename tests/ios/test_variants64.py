@@ -372,7 +372,9 @@ class Variants(unittest.TestCase):
             if "--game-zip" in command:
                 path = Path(command[command.index("--game-zip") + 1])
                 self.assertFalse(path.exists())
-                game_data.write_zip(command[5], path)
+                last = command[command.index("--last-game-zip") + 1] if "--last-game-zip" in command else None
+                self.assertEqual(last is None, not wrote)            # the first one has nothing to start from
+                game_data.write_zip(command[5], path, last=last)
                 wrote.append(path)
             if any(str(c).endswith("build_ios.py") for c in command):
                 command = [sys.executable, "-c", "pass"]

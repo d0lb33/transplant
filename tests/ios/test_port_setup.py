@@ -490,6 +490,19 @@ class BuildTest(Case):
         self.assertEqual(port_setup.game_zip(dest, settings(self.game), self.game), (zips / "a.zip", False))
         self.assertEqual(port_setup.game_zip(dest, settings(self.game, game_files="plain"), self.game), (zips / "ProbeOne-plain-files.zip", True))
 
+    def test_the_zip_to_take_unchanged_files_from(self):
+        made = {}
+        for key in ("plain", "blocks-two", "blocks", "blocks-one"):
+            self.assertIsNone(port_setup.last_zip(self.tmp, "blocks", "one")) if key == "blocks-two" else None
+            made[key] = {"zip": str(self.tmp / f"{key}.zip"), "game": [1, 2, 3]}
+            Path(made[key]["zip"]).touch()
+            (self.tmp / "zip.json").write_text(json.dumps(made))
+        for gone, want in ((None, "blocks-one"), ("blocks-one", "blocks"), ("blocks", "blocks-two"), ("blocks-two", None)):
+            if gone:
+                Path(made[gone]["zip"]).unlink()
+            self.assertEqual(port_setup.last_zip(self.tmp, "blocks", "one"), want and made[want]["zip"])
+        self.assertEqual(port_setup.last_zip(self.tmp, "plain"), made["plain"]["zip"])
+
     def test_settings_from_before_the_choice_of_zip(self):
         for old, new in ((True, "blocks"), (False, "inside")):
             port = settings(self.game, external_data=old)
@@ -674,14 +687,14 @@ class ProgressTest(Case):
         said = []
         with mock.patch.object(port_setup, "tell_step", lambda *a: said.append(a)):
             p = port_setup.Progress(self.tmp, 1, "blocks")
-            for now, text in ((0, "small 0 10000"), (60, "small 1000 10000"), (60, "large 1000 10000"), (62, "large 2000 10000"),
+            for now, text in ((0, "reuse 500 10000"), (0, "small 0 10000"), (60, "small 1000 10000"), (60, "large 1000 10000"), (62, "large 2000 10000"),
                               (70, "large 6000 10000"), (120, "large 7000 10000"), (125, "check 0 8000"), (135, "check 4000 8000")):
                 p.step("@S " + text, now)
-        self.assertEqual([a[4] for a in said], [None, None, None, None, 8, None, None, 10])     # small files say nothing about large ones
+        self.assertEqual([a[4] for a in said], [None, None, None, None, None, 8, None, None, 10])     # small files say nothing about large ones
         self.assertEqual([a[0] for a in said], sorted(a[0] for a in said))
-        self.assertAlmostEqual(said[4][0], 0.85)
-        self.assertEqual({a[1] for a in said}, {"Compressing the game files", "Checking the game zip"})
-        self.assertEqual(said[4][2:4], (6000, 10000))
+        self.assertAlmostEqual(said[5][0], 0.85)
+        self.assertEqual({a[1] for a in said}, {"Reusing the last game zip", "Compressing the game files", "Checking the game zip"})
+        self.assertEqual(said[5][2:4], (6000, 10000))
         status = port_setup.Status(self.tmp / "progress.json", "library")
         with mock.patch.object(port_setup.Status, "now", status):
             port_setup.tell_step(0.85, "Compressing the game files", 6, 10, 8)

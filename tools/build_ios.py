@@ -1494,7 +1494,8 @@ def game_resources(args, gamedir, outdir, app_name, code):
             if os.environ.get("DAISY_STEPS") and (stage != last[1] or time.monotonic() - last[0] >= 1):
                 last[:] = time.monotonic(), stage
                 print(f"@S {stage} {done} {total}", flush=True)
-        game_data.write_zip(gamedir, args.game_zip, not args.plain_zip, told)
+        sums = {f["path"]: f["sha256"] for f in plistlib.loads(Path(manifest).read_bytes())["files"]}
+        game_data.write_zip(gamedir, args.game_zip, not args.plain_zip, told, args.last_game_zip, sums)
         print(f"Game zip for the app's first launch: {args.game_zip}", flush=True)
     return [(manifest, False)]
 
@@ -1588,6 +1589,8 @@ def main():
     p.add_argument("--external-data", action="store_true",
                    help="Leave the game files out of the app; it imports them once from a zip or folder")
     p.add_argument("--game-zip", type=Path, help="Also write the zip that an --external-data app imports")
+    p.add_argument("--last-game-zip", type=Path, metavar="ZIP",
+                   help="An older --game-zip of this game. Files that are the same in it are taken from there, not compressed again. It is only read")
     p.add_argument("--plain-zip", action="store_true",
                    help="Store large files in --game-zip as they are, not in compressed blocks. Quicker to write, and larger")
     p.add_argument("--movies-dir", help="Optional folder of pre-transcoded MP4 cutscenes to bundle")
@@ -1616,6 +1619,8 @@ def main():
         p.error("--app-version must have one to three numeric components")
     if args.build_number < 1:
         p.error("--build-number must be positive")
+    if args.last_game_zip and not args.game_zip:
+        p.error("--last-game-zip goes with --game-zip")
     if args.plain_zip and not args.game_zip:
         p.error("--plain-zip goes with --game-zip")
     if args.game_zip:

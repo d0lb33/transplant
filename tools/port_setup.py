@@ -784,6 +784,13 @@ def game_zip(dest, port, folder, variant=""):
         n += 1
 
 
+def last_zip(dest, kind, variant=""):
+    """An older zip to take unchanged files from: of this file set, of the game as it is, or of another file set."""
+    made = zips_made(dest)
+    keys = [zip_key(kind, variant), kind, *(k for k in made if k.startswith(kind + "-"))]
+    return next((made[k]["zip"] for k in keys if k in made and os.path.isfile(made[k]["zip"])), None)
+
+
 def package_of(dest, port):
     """The game's .transplant file. A new one takes its place: an older one may not fit the Transplant app any more."""
     home = dest.parent.parent if dest.parent.name == "work" else dest
@@ -817,7 +824,7 @@ class Progress:
         self.seen, self.stage = [], ""
 
     def step(self, text, now=None):
-        """A line of tools/build_ios.py about the game zip: "@S <small, large or check> <bytes done> <bytes in all>"."""
+        """A line of tools/build_ios.py about the game zip: "@S <reuse, small, large or check> <bytes done> <bytes in all>"."""
         stage, done, total = text.split()[1:]
         done, total, now = int(done), int(total), time.monotonic() if now is None else now
         if stage != self.stage:
@@ -827,8 +834,8 @@ class Progress:
         spent, went = now - self.seen[0][0], done - self.seen[0][1]
         left = round((total - done) * spent / went) if stage != "small" and spent >= 5 and went > 0 else None
         part = done / total if total else 1
-        words = "Checking the game zip" if stage == "check" else "Writing the game zip" if self.zipping == "plain" else "Compressing the game files"
-        tell_step(0.87 + 0.01 * part if stage == "check" else 0.82 + 0.05 * part, words, done, total, left)
+        words = "Checking the game zip" if stage == "check" else "Reusing the last game zip" if stage == "reuse" else "Writing the game zip" if self.zipping == "plain" else "Compressing the game files"
+        tell_step(0.87 + 0.01 * part if stage == "check" else 0.82 if stage == "reuse" else 0.82 + 0.05 * part, words, done, total, left)
 
     def line(self, text):
         if m := re.match(r"64-bit modules: (.+)", text):
@@ -1307,6 +1314,8 @@ def build_port(dest, target, folder=None, plan=None):
         zipped, make = game_zip(dest, port, folder, variant_id(plan["name"]) if plan else "")
         if make:
             command += ["--game-zip", str(zipped)] + (["--plain-zip"] if kind == "plain" else [])
+            if last := last_zip(dest, kind, variant_id(plan["name"]) if plan else ""):
+                command += ["--last-game-zip", last]
     if target == "mac":
         # its own bundle ID, so its files and saves are apart from other builds
         command += ["--sdk", "maccatalyst", "--bundle-id", f"local.daisy.{name}Mac", "--build"]

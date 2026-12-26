@@ -31,7 +31,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | The library of games in one app, its screens, and controller menus | `ios/Library.m`, `ios/LibraryUI.m`, `ios/PadMenu.m`, `ios/Glass.h`, `tools/build_library.py`, `tests/ios/library.sh` |
 | Launch, writable data and crash evidence | `ios/AppHost.m`, `ios/AppHost64.m`, `ios/seed_data.m`, `ios/Diagnostics.m` |
 | Asset overrides, profiles and adapters | `docs/IOS-MODS.md`, `runtime/ModFS.h`, `ios/Mods.m`, `ios/ModPackage.m`, `ios/ModsUI.m`, `tests/ios/test_mods.py` |
-| Launcher, slim apps, game zip, and playing from it | `tools/game_data.py`, `ios/Launcher.m`, `ios/game_import.m`, `ios/GameSource.m`, `ios/zip_stream.m`, `ios/zip_blocks.c`, `tools/pack_blocks.c`, `runtime/ZipFS.h` |
+| Launcher, slim apps, game zip, and playing from it | `tools/game_data.py`, `ios/Launcher.m`, `ios/game_import.m`, `ios/GameSource.m`, `ios/zip_stream.m`, `ios/zip_blocks.c`, `tools/pack_blocks.c`, `runtime/ZipFS.h`, `tests/ios/test_zip_reuse.py` |
 | Moving a game's files to a folder or drive and back | `tools/game_place.py`, `tools/port_setup.py` (`move`, `settle`), `app/transplant/Place.swift`, `ios/GameMove.m`, `ios/GameSource.m`, `ios/LibraryUI.m` (`DaisyFilesPage`), `tests/ios/test_game_place.py`, `tests/ios/test_game_move.py`, `docs/IOS.md`, `docs/WINDOWS-GAME-PORTING.md` |
 | Keeping only a game's compressed zip, and unzipping it for a build | `tools/game_kept.py`, `tools/port_setup.py` (`keep-zip`, `restore`), `tools/pack_blocks.c` (`from`), `app/transplant/Place.swift`, `tests/ios/test_game_kept.py`, `docs/WINDOWS-GAME-PORTING.md` |
 | D3D9 shaders in a build | `tools/find_d3d9_shaders.py`, `tools/d3d9_recipes.c`, `tools/ios_shaderlib.py`, `tests/ios/test_d3d9_shaders.py` |

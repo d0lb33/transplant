@@ -71,7 +71,7 @@ class ZipStreamTest(unittest.TestCase):
                 body = src.read(i)
                 dst.writestr(i, spoil(i.filename, body) if "big.pak" in i.filename.lower() else body, zipfile.ZIP_STORED)
         shutil.copytree(self.game, self.exe.parent / "data")          # what a full build has in its bundle
-        self.addCleanup(shutil.rmtree, self.exe.parent / "data")
+        self.addCleanup(shutil.rmtree, self.exe.parent / "data", True)
         r = subprocess.run([self.exe, self.manifest, self.tmp / "Root", self.zip, self.game], capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout), (0, "ok\n"), r.stderr)
         self.assertFalse(list(self.tmp.rglob("*.daisy-zip")))
@@ -105,6 +105,27 @@ class ZipStreamTest(unittest.TestCase):
         with zipfile.ZipFile(self.zip) as z:
             self.assertIn("Data/big.pak", z.namelist())
         self.run_all()
+
+    def test_made_from_the_last_zip(self):
+        """What is no longer listed leaves unused parts between the files."""
+        for blocks in (True, False):
+            with self.subTest(blocks=blocks):
+                last = self.tmp / f"last {blocks}.zip"
+                for k in range(40):                                  # so that what is replaced is a small part of the zip
+                    (self.game / f"Data/noise{k}.bin").write_bytes(os.urandom(game_data.STREAM_ABOVE))
+                (self.game / "settings.ini").write_bytes(b"q=1")
+                game_data.write_zip(self.game, last, blocks)
+                (self.game / "settings.ini").write_bytes(b"q=1 and more")
+                (self.game / "Data/big.pak").write_bytes(lifelike(2 * game_data.STREAM_ABOVE + 999, 2 + blocks))
+                game_data.write_manifest(self.game, self.manifest, "Test", ["Game.exe"])
+                self.zip = self.tmp / f"game {blocks}.zip"
+                game_data.write_zip(self.game, self.zip, blocks, last=last)
+                with zipfile.ZipFile(self.zip) as z:
+                    self.assertGreater(z.start_dir, sum(i.compress_size for i in z.infolist()) + 4096)
+                self.run_all()
+                shutil.rmtree(self.exe.parent / "data")
+                shutil.rmtree(self.tmp / "Root", ignore_errors=True)
+                (self.tmp / "again.zip").unlink()
 
     def test_folder_inside_the_zip(self):
         with zipfile.ZipFile(self.zip, "w") as z:
