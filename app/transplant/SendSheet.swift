@@ -15,7 +15,7 @@ struct SendSheet: View {
                 CoverView(port: port, radius: 5).frame(width: 40, height: 60)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Send to iPhone or iPad").font(.title2.bold())
-                    Text(port.settings.title).foregroundStyle(.secondary)
+                    Text(port.title).foregroundStyle(.secondary)
                 }
             }
             .padding([.horizontal, .top], 20)
@@ -79,7 +79,7 @@ struct SendSheet: View {
     private func chooseZip() {
         let p = NSOpenPanel()
         p.allowedContentTypes = [.zip]
-        p.message = "Choose a zip of \(port.settings.title)’s files"; p.prompt = "Use"
+        p.message = "Choose a zip of \(port.title)’s files"; p.prompt = "Use"
         if p.runModal() == .OK { chosen = p.url }
     }
 
@@ -90,7 +90,7 @@ struct SendSheet: View {
             ForEach(nearby.devices) { d in
                 row(d.symbol, d.name, words(d), about: AnyView(nearby.stocks[d.id].map { AfterText(stock: $0, parcels: parcels) })) {
                     if let job = nearby.job, job.device == d, !job.over { SendingButtons(job: job) }
-                    else { Button("Send") { if Demo.on { Demo.nearby(sending: true); return }; Task { await nearby.send(parcels, title: port.settings.title, to: d) } }.disabled(nearby.sending || nearby.here[d.id] == nil || parcels.isEmpty) }
+                    else { Button("Send") { if Demo.on { Demo.nearby(sending: true); return }; Task { await nearby.send(parcels, title: port.title, to: d) } }.disabled(nearby.sending || nearby.here[d.id] == nil || parcels.isEmpty) }
                     Menu { Button("Forget Device…") { forgetting = d } } label: { Image(systemName: "ellipsis") }.menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden).fixedSize().accessibilityLabel("More for \(d.name)")
                 }
                 if let job = nearby.job, job.device == d { SendingBar(job: job) }
@@ -102,8 +102,8 @@ struct SendSheet: View {
         } header: {
             HStack { Text("Nearby"); if !Demo.on { ProgressView().controlSize(.mini).accessibilityLabel("Looking for devices") } }
         } footer: {
-            Text(nearby.devices.isEmpty ? "To pair, open Transplant on your iPhone or iPad, tap +, then Get from Your Mac. No cable or shared network is needed, only Wi-Fi turned on."
-                 : "Open Transplant on the device to send. To add another, open + and Get from Your Mac there.")
+            Text(nearby.devices.isEmpty ? "To pair, open Transplant on your iPhone or iPad, then Settings, then Your Devices. No cable or shared network is needed, only Wi-Fi turned on."
+                 : "Open Transplant on the device to send. To add another, open Settings, then Your Devices there.")
                 .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -197,7 +197,7 @@ struct SendingNotice: View {
     var port: Port, library: Library
     var nearby = Nearby.shared
     var body: some View {
-        if let job = nearby.job, job.title == port.settings.title, library.sheet == nil {
+        if let job = nearby.job, job.title == port.title, library.sheet == nil {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(job.phase == .done ? "Sent to \(job.device.name)" : "Sending to \(job.device.name)").fontWeight(.semibold)

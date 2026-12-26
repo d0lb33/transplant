@@ -2,6 +2,7 @@
 #import "TouchDeck.h"
 #import "PadMenu.h"
 #import "LaunchOptions.h"
+#import "Launcher.h"
 
 #ifdef DAISY_LIBRARY_HOST
 static const BOOL many = YES;                               // games that could share a profile
@@ -32,7 +33,7 @@ DaisyControlGame *daisy_controls_playing(void) {
     DaisyControlGame *g = [DaisyControlGame new];
     NSBundle *b = NSBundle.mainBundle;                      // the chosen game's package in the library (runtime/game_library.h)
     g.ident = b.bundleIdentifier ?: @"game";
-    g.title = [b objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: @"This Game";
+    g.title = daisy_launch_name ?: [b objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: @"This Game";
     const char *built = daisy_built_options();
     NSString *why = nil, *exe = [b objectForInfoDictionaryKey:DaisyProgramKey] ?: [daisy_game_defaults() stringForKey:DaisyProgramKey];
     g.start = daisy_controls_start(exe, [b objectForInfoDictionaryKey:DaisyControlsStartKey], daisy_own_options() ?: built ? @(built) : nil, &why);

@@ -3,6 +3,8 @@
 //   TRANSPLANT_GAMES=<folder> SNAPSHOT_DIR=<folder> SNAPSHOT_OUTSIDE=<seconds to follow builds that something else starts>
 //   TRANSPLANT_DEMO=1 SNAPSHOT_DIR=<folder> SNAPSHOT_TOUR=1      every view with made-up games, light and dark, small and large
 //   With SNAPSHOT_GAME, SNAPSHOT_COVER=<picture>: only checks when a cover was chosen, which decides whose a device and the Mac keep
+//   TRANSPLANT_GAMES=<folder> TRANSPLANT_DEVICES=<file> TRANSPLANT_SYNC=<folder> TRANSPLANT_CONTAINERS=<folder> SNAPSHOT_SYNC=<file>
+//       with made-up games: does what each new line of the file says, and says what syncing shows for the first game
 import AppKit
 import Network
 
@@ -10,6 +12,7 @@ import Network
     static func run(_ library: Library) async {
         let env = ProcessInfo.processInfo.environment
         if let dir = env["SNAPSHOT_DIR"], env["SNAPSHOT_TOUR"] != nil, Demo.on { await tour(library, dir) }
+        if let file = env["SNAPSHOT_SYNC"] { await sync(library, file) }
         guard let dir = env["SNAPSHOT_DIR"], let game = env["SNAPSHOT_GAME"] ?? env["SNAPSHOT_OUTSIDE"] else { return }
         func shot(_ name: String) async {
             try? await Task.sleep(for: .milliseconds(700))
@@ -21,7 +24,7 @@ import Network
         if let seconds = env["SNAPSHOT_OUTSIDE"].flatMap(Int.init) {   // says every half second what the list shows, for builds started elsewhere
             var last = ""
             for _ in 0..<seconds * 2 {
-                let now = library.ports.map { "\($0.settings.title) for \($0.target): \($0.phase), outside \($0.outside != nil), \($0.words), \($0.log.count) lines, last \($0.log.last ?? "")" }.joined(separator: "\n")
+                let now = library.ports.map { "\($0.title) for \($0.target): \($0.phase), outside \($0.outside != nil), \($0.words), \($0.log.count) lines, last \($0.log.last ?? "")" }.joined(separator: "\n")
                 if now != last { last = now; print(now, terminator: "\n\n"); fflush(stdout); await shot("outside-\(library.ports.first?.outside != nil ? "building" : "over")") }
                 try? await Task.sleep(for: .milliseconds(500))
             }
@@ -46,6 +49,16 @@ import Network
             port.takeCover(Data("no picture".utf8), at: at + 1); now("no picture from a device", port.coverAt == at && port.cover != nil)
             port.takeCover(nil, at: -at - 2); now("taken away on a device", port.coverAt == -at - 2 && port.cover == nil)
             port.takeCover(picture, at: at + 9)
+            var before: Int64 = 0
+            func called(_ what: String, _ name: String, _ good: Bool = true) { print("\(good && port.title == name ? "ok" : "FAILED") name \(what): \(port.title), \(port.named?.at ?? 0)"); before = port.named?.at ?? 0 }
+            let first = port.settings.title
+            called("never changed", first, port.named == nil)
+            library.rename(port, "  A Better\nName "); called("changed", "A Better Name", port.named!.at > 0 && port.settings.title == first && port.renamed)
+            library.rename(port, "A Better Name"); called("the same again", "A Better Name", port.named!.at == before)
+            port.takeName(GameName(name: "Too Old", at: before - 1)); called("an older one from a device", "A Better Name")
+            port.takeName(GameName(name: "From the Phone", at: before + 5)); called("a later one from a device", "From the Phone", port.named!.at == before + 5)
+            called("after opening again", Library().ports.first { $0.place == port.place }?.title ?? "none")
+            library.rename(port, " "); called("emptied", first, !port.renamed && port.named!.at > before)
             let again = Library(); now("kept", again.ports.first { $0.place == port.place }?.coverAt == at + 9)
             exit(0)
         }
@@ -105,10 +118,10 @@ import Network
                 print("devices \(near.devices.map(\.name)) \(near.problem)"); fflush(stdout)
                 while !FileManager.default.fileExists(atPath: env["SNAPSHOT_SEND"] ?? "/") { try? await Task.sleep(for: .milliseconds(200)) }
                 let to = (try? String(contentsOfFile: env["SNAPSHOT_SEND"] ?? "", encoding: .utf8)).flatMap { NWEndpoint.Port($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-                if let to, let d = near.devices.first { await near.send(port.parcels, title: port.settings.title, to: d, at: .hostPort(host: "127.0.0.1", port: to)) }
+                if let to, let d = near.devices.first { await near.send(port.parcels, title: port.title, to: d, at: .hostPort(host: "127.0.0.1", port: to)) }
                 if let d = near.devices.first {
                     try? await Task.sleep(for: .seconds(2))          // again, and to the device as Bonjour finds it
-                    let began = Date.now; await near.send(port.parcels, title: port.settings.title, to: d); print("again in \(Date.now.timeIntervalSince(began)) s: \(String(describing: near.job?.phase))")
+                    let began = Date.now; await near.send(port.parcels, title: port.title, to: d); print("again in \(Date.now.timeIntervalSince(began)) s: \(String(describing: near.job?.phase))")
                 }
                 print("found by Bonjour: to pair \(near.new.map(\.name)), paired \(near.here.keys.count) \(near.problem)")
                 print("sent \(String(describing: near.job?.phase))"); await shot("11-sent")
@@ -137,6 +150,45 @@ import Network
         exit(0)
     }
 
+    static var port: NWEndpoint.Port?        // where a device on this Mac waits, for a test without a look at the network
+    private static func sync(_ library: Library, _ file: String) async -> Never {
+        let near = Nearby.shared, sync = SaveSync.shared
+        var done = 0, last = ""
+        func say(_ s: String) { print(s); fflush(stdout) }
+        near.look(true)
+        while true {
+            let lines = ((try? String(contentsOfFile: file, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+            for line in lines.dropFirst(done) {
+                done += 1
+                let w = line.split(separator: " ", maxSplits: 1).map(String.init), port = library.ports[0]
+                switch w[0] {
+                case "pair":
+                    guard let f = NWEndpoint.Port(w[1]).map({ .init(id: "", name: "Simulator", endpoint: .hostPort(host: "127.0.0.1", port: $0)) }) ?? near.new.first(where: { $0.name == w[1] }) else { say("not found, only \(near.new.map(\.name))"); continue }
+                    let pairing = Task { await near.pair(f) }
+                    while near.pairing != nil && near.pairing?.number == nil || near.pairing == nil && near.problem.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
+                    say("number \(near.pairing?.number ?? "none") \(near.problem)")
+                    near.same(true); await pairing.value
+                    say("devices \(near.devices.map(\.name)) \(near.problem)")
+                case "at": Self.port = NWEndpoint.Port(w[1])
+                case "here": sync.use(w[1] == "on", here: port)
+                case "keep": sync.keepMine(port)
+                case "take": sync.take(port, from: sync.state(port).peer)
+                case "launch": port.settings.launch = w[1] == "none" ? "" : w[1]
+                case "ready": let ok = await sync.ready(port); say("ready \(ok), asked \(library.choosing != nil)"); library.choosing = nil
+                case "closed": sync.closed(port)
+                case "forget": near.devices.forEach(near.forget)
+                case "quit": exit(0)
+                default: say("what is \(line)?")
+                }
+            }
+            if let port = library.ports.first {
+                let s = sync.state(port), now = "\(s.kind) with \(s.name), mine \(s.mine.files) of \(s.mine.on), folder \(sync.folders[port.appID ?? ""] ?? .unknown), launch '\(port.settings.launch)', linked \(sync.linked.count) \(port.problem) \(s.problem)"
+                if now != last { last = now; say(now) }
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+    }
+
     /// A picture of this app's own window as it is on the screen, with its materials. Needs no permission for a window of one's own.
     private static func picture(_ window: NSWindow) -> CGImage? {
         typealias Make = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
@@ -148,7 +200,7 @@ import Network
         try? await Task.sleep(for: .seconds(1))
         guard let window = NSApp.windows.first(where: { $0.isVisible && $0.toolbar != nil }) else { print("no window"); exit(1) }
         let all = library.ports
-        func game(_ name: String) -> Port { all.first { $0.settings.title == name }! }
+        func game(_ name: String) -> Port { all.first { $0.title == name }! }
         func shot(_ name: String) async {
             try? await Task.sleep(for: .milliseconds(900))
             let shown = window.attachedSheet ?? window
@@ -169,7 +221,7 @@ import Network
             await press(48, "\t")
             await press(124, "\u{F703}", [.function, .numericPad]); await press(124, "\u{F703}", [.function, .numericPad]); await shot("keyboard")
             await press(125, "\u{F701}", [.function, .numericPad]); await press(36, "\r")
-            print("after \(tabs) tabs: \(library.selected?.settings.title ?? "none")")
+            print("after \(tabs) tabs: \(library.selected?.title ?? "none")")
         }
         library.selected = nil
         let paper = game("Paper Kingdoms")
@@ -201,12 +253,16 @@ import Network
                 library.sheet = nil; try? await Task.sleep(for: .milliseconds(600))
                 library.sheet = .init(kind: .send, port: game("Station Nine")); await shot("send" + end)
                 library.sheet = nil; try? await Task.sleep(for: .milliseconds(600))
+                let old = game("Station Nine"); library.rename(old, "Station Nine: Night Shift"); library.renaming = old; await shot("rename" + end)
+                library.renaming = nil; library.rename(old, ""); try? await Task.sleep(for: .milliseconds(600))
                 library.gettingApp = true; await shot("phone-app" + end)
                 let making = Task { await PhoneApp.shared.make() }; await shot("phone-app-making" + end); await making.value; await shot("phone-app-made" + end)
                 library.gettingApp = false; try? await Task.sleep(for: .milliseconds(600))
                 Demo.nearby(sending: true); library.sheet = .init(kind: .send, port: game("The Long Orchard")); await shot("sending" + end)
                 Demo.nearby(pairing: true); await shot("pairing" + end)
-                library.sheet = nil; try? await Task.sleep(for: .milliseconds(600)); await devices()
+                library.sheet = nil; try? await Task.sleep(for: .milliseconds(600))
+                let split = game("The Long Orchard"); library.choosing = .init(port: split, state: SaveSync.shared.state(split), play: true); await shot("saves" + end)
+                library.choosing = nil; try? await Task.sleep(for: .milliseconds(600)); await devices()
                 Demo.nearby(sending: true); library.sheet = nil; library.selected = game("The Long Orchard"); await shot("orchard" + end); Demo.nearby()
             }
         }

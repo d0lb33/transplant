@@ -151,6 +151,14 @@ enum Pair {
     }
 }
 
+/// What a person calls a game, and when they chose that, in ms since 1970. Empty: its first name again.
+struct GameName: Codable, Equatable {
+    var name: String, at: Int64
+    static func clean(_ text: String) -> String {
+        String(text.components(separatedBy: .controlCharacters.union(.newlines)).joined(separator: " ").trimmingCharacters(in: .whitespaces).prefix(80)).trimmingCharacters(in: .whitespaces)
+    }
+}
+
 /// The sums of a file: of all of it, and of each piece, so that the device checks what it has as it comes. Reading 40 GB takes a
 /// while, so they are kept until the file changes.
 struct Sums: Codable {
@@ -299,7 +307,7 @@ enum Unpacked {
 @MainActor @Observable final class Nearby {
     static let shared = Nearby()
 
-    struct Found: Identifiable, Hashable { var id: String, name: String, endpoint: NWEndpoint, covers = false }
+    struct Found: Identifiable, Hashable { var id: String, name: String, endpoint: NWEndpoint, covers = false, saves = false }
     struct Pairing { var name: String, number: String? = nil, agreed = false }
     struct Job {
         /// waiting: it goes on by itself. paused: the person here did that.
@@ -313,6 +321,7 @@ enum Unpacked {
     private(set) var devices = Device.kept()
     private(set) var new = [Found]()                    // that wait to be paired
     private(set) var here = [String: NWEndpoint]()      // paired ones with their library open
+    private(set) var savers = Set<String>()             // of those, the ones that also keep saves the same (SaveSync.swift)
     private(set) var pairing: Pairing?
     private(set) var job: Job?
     var problem = ""
@@ -337,9 +346,10 @@ enum Unpacked {
         if !idly { near += on ? 1 : -1 }
         guard was != (lookers > 0, near > 0) else { return }
         browsers.forEach { $0.cancel() }; browsers = []
-        if lookers == 0 { new = []; here = [:]; return }
+        if lookers == 0 { new = []; here = [:]; savers = []; return }
         browsers = [browse("_transplant-pair._tcp", near > 0) { $0.new = $1 }, browse("_transplant._tcp", near > 0) { n, f in
             n.here = Dictionary(f.map { ($0.id, $0.endpoint) }) { a, _ in a }
+            n.savers = Set(f.filter(\.saves).map(\.id))
             f.filter(\.covers).forEach { n.keepCovers($0.id) }
         }]
     }
@@ -350,7 +360,7 @@ enum Unpacked {
         b.browseResultsChangedHandler = { [weak self, weak b] results, _ in
             let all = results.compactMap { r -> Found? in
                 guard case .service(let name, _, _, _) = r.endpoint, case .bonjour(let t) = r.metadata, let id = t["id"] else { return nil }
-                return Found(id: id, name: name, endpoint: r.endpoint, covers: t["covers"] == "1")
+                return Found(id: id, name: name, endpoint: r.endpoint, covers: t["covers"] == "1", saves: t["saves"] == "1")
             }.sorted { $0.name < $1.name }
             MainActor.assumeIsolated { if let self, let b, self.browsers.contains(where: { $0 === b }) { found(self, all) } }
         }
@@ -389,7 +399,7 @@ enum Unpacked {
             } agreed: { self.pairing?.agreed = true }
             try Device.keep(devices.filter { $0.id != device.id } + [device])
             devices = Device.kept()
-        } catch is CancellationError { } catch NearbyError.lost { problem = "Pairing with \(f.name) stopped. Keep Get from Your Mac open on the device, and try again" } catch { problem = error.localizedDescription }
+        } catch is CancellationError { } catch NearbyError.lost { problem = "Pairing with \(f.name) stopped. Keep Your Devices open there, and try again" } catch { problem = error.localizedDescription }
     }
     func same(_ yes: Bool) { answer?.resume(returning: yes); answer = nil; if !yes { wire?.close() } }
     func cancelPairing() { if answer != nil { same(false) } else { wire?.close() } }
@@ -570,13 +580,16 @@ enum Unpacked {
         }
     }
 
-    // MARK: covers
+    // MARK: covers and names
 
     /// The covers of the games here, by bundle ID: when each was chosen, in ms since 1970, less than 0 if it was taken away then.
     /// The app sets these, and take stores one that a device has later, or takes it away without data.
     @ObservationIgnored var covers: (() -> [String: Int64])?
     @ObservationIgnored var cover: (String) -> Data? = { _ in nil }
     @ObservationIgnored var takeCover: (String, Data?, Int64) -> Void = { _, _, _ in }
+    /// What the person calls each game that was ever renamed here, and what stores a later one from a device.
+    @ObservationIgnored var names: () -> [String: GameName] = { [:] }
+    @ObservationIgnored var takeName: (String, GameName) -> Void = { _, _ in }
     @ObservationIgnored private var covering = Set<String>()
 
     /// For as long as the device is near, so that a cover changed on one side is on the other within a second.
@@ -592,10 +605,13 @@ enum Unpacked {
     }
     private func shareCovers(_ d: Device, _ to: NWEndpoint) async {
         let w = Wire(to, Wire.parameters(d, mac: mac.id))
-        var its = [String: Int64](), told: [String: Int64]?
+        var its = [String: Int64](), told: [String: Int64]?, toldNames: [String: GameName]?
         func compare() async throws {
-            let mine = covers?() ?? [:]
-            if mine != told { told = mine; try await w.send(["op": "covers", "games": mine]) }
+            let mine = covers?() ?? [:], called = names()
+            if mine != told || called != toldNames {
+                told = mine; toldNames = called
+                try await w.send(["op": "covers", "games": mine, "names": called.mapValues { ["name": $0.name, "at": $0.at] as [String: Any] }])
+            }
             for (game, at) in mine where at.magnitude > (its[game] ?? at).magnitude {
                 let data = at > 0 ? cover(game) : nil
                 guard at < 0 || (data.map { !$0.isEmpty && $0.count <= 8 << 20 } ?? false) else { continue }
@@ -614,6 +630,11 @@ enum Unpacked {
         while let m = try? await w.message() {
             if m["op"] as? String == "covers", let games = m["games"] as? [String: NSNumber] {
                 its = games.mapValues(\.int64Value)
+                let mine = covers?() ?? [:], called = names()
+                for (game, n) in m["names"] as? [String: [String: Any]] ?? [:] {
+                    guard mine[game] != nil, let name = n["name"] as? String, name.count <= 200, let at = (n["at"] as? NSNumber)?.int64Value, at > called[game]?.at ?? 0 else { continue }
+                    takeName(game, GameName(name: name, at: at))
+                }
                 if (try? await compare()) == nil { break }
             } else if m["op"] as? String == "cover", let game = m["game"] as? String, let at = (m["at"] as? NSNumber)?.int64Value, at != 0,
                       let size = (m["size"] as? NSNumber)?.intValue, (0...(8 << 20)).contains(size), (size > 0) == (at > 0) {

@@ -94,7 +94,7 @@ RUNTIME_SKIP = {
     "main.c", "plughost.c", "steam32.c", "user32.m", "gl32.m",
     "gui32.m", "gui32_font.m", "gui32_more.m", "gui32_wapi.m", "w32glue.m",
 }
-IOS32_SKIP = {"AppHost64.m", "GuestLauncher.m", "Library.m", "LibraryUI.m", "GameSign.m", "Nearby.m", "Saves.m"}     # from Library.m on: tools/build_library.py
+IOS32_SKIP = {"AppHost64.m", "GuestLauncher.m", "Library.m", "LibraryUI.m", "GameSign.m", "Nearby.m", "NearbyOut.m", "SaveSync.m", "Saves.m", "SyncLink.m"}     # from Library.m on: tools/build_library.py
 # ios/ files that a launcher has a copy of its own of (ios/GuestHost.h), and names for their classes that differ from the app's
 LAUNCHER_IOS = ("GuestLauncher.m", "GuestRun.m", "gdi_uikit.m", "movies_uikit.m", "user32_uikit.m")
 LAUNCHER_CLASSES = ("DaisyGuestCanvas", "DaisyGuestPanel", "DaisyGdiPresenter")

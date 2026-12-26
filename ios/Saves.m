@@ -94,7 +94,7 @@ NSDictionary *daisy_save_info(NSURL *zip) {
     uint8_t h[30], own[64];
     uint32_t n = 0;
     NSMutableData *d = nil;
-    if (pread(fd, h, 30, 0) == 30 && !memcmp(h, "PK\3\4", 4) && !h[8] && !h[9] && (h[26] | h[27] << 8) == name.length && !h[28] && !h[29] &&
+    if (pread(fd, h, 30, 0) == 30 && !memcmp(h, "PK\3\4", 4) && !h[8] && !h[9] && (NSUInteger)(h[26] | h[27] << 8) == name.length && !h[28] && !h[29] &&
         pread(fd, own, name.length, 30) == (ssize_t)name.length && !memcmp(own, name.bytes, name.length)) {
         n = h[22] | h[23] << 8 | h[24] << 16 | (uint32_t)h[25] << 24;
         if (n && n < 64u << 20) d = [NSMutableData dataWithLength:n];
@@ -121,6 +121,7 @@ NSDictionary *daisy_save_info(NSURL *zip) {
     return self;
 }
 - (NSString *)under:(NSString *)rel { return [_root.path stringByAppendingPathComponent:rel]; }
+- (NSString *)at:(NSString *)path { return [self under:path]; }
 - (NSURL *)own:(NSString *)name { return [_root URLByAppendingPathComponent:name]; }
 
 - (NSDictionary<NSString *, NSArray *> *)files {
@@ -136,6 +137,8 @@ NSDictionary *daisy_save_info(NSURL *zip) {
         while (*rel == '/') rel++;
         /* Transplant's own notes, and shaders it met, are at the top. The registry of a 64-bit game is in data. */
         if (e->fts_level == 1 && (e->fts_name[0] == '.' || !strcmp(e->fts_name, "learn"))) { if (e->fts_info == FTS_D) fts_set(t, e, FTS_SKIP); continue; }
+        if (e->fts_level == 1 && !strcmp(e->fts_name, "pipelines.cache")) continue;
+        if (e->fts_info == FTS_D && (!strcasecmp(rel, "TEMP") || !strcasecmp(rel, "drive_c/TEMP"))) { fts_set(t, e, FTS_SKIP); continue; }
         if (e->fts_info != FTS_F || !*rel) continue;
         NSString *path = @(rel);
         if (!path || program(path) || [path hasSuffix:@".daisy-tmp"] || [path hasSuffix:@".daisy-zip"] || [path hasSuffix:@".w64tmp"] || [path.lastPathComponent isEqual:@".DS_Store"]) continue;
@@ -313,6 +316,11 @@ static BOOL folders(NSString *path) {
         struct timeval times[] = {{.tv_sec = when}, {.tv_sec = when}};       // games sort saves by it
         chmod(from, 0644);
         utimes(from, times);
+#ifdef DAISY_SAVES_TEST                                     // tests/ios/test_save_sync.py: the app ends, or the disk fails, after the first file
+        static int put;
+        if (put++ && getenv("DAISY_SAVES_TEST_DIE")) _exit(9);
+        if (put > 1 && getenv("DAISY_SAVES_TEST_FAIL")) { unsetenv("DAISY_SAVES_TEST_FAIL"); *error = fail(@"The disk failed"); return NO; }
+#endif
         if (!folders(to.stringByDeletingLastPathComponent) || rename(from, to.UTF8String)) { *error = fail(@"%@ could not be put back: %s", path.lastPathComponent, strerror(errno)); return NO; }
     }
     return YES;
@@ -342,3 +350,44 @@ static BOOL folders(NSString *path) {
     return ok;
 }
 @end
+
+BOOL daisy_zip_folder(NSURL *folder, NSURL *zip, NSSet<NSString *> *without, BOOL (^more)(unsigned long long), NSError **error) {
+    NSString *top = folder.URLByResolvingSymlinksInPath.path;
+    NSMutableArray<NSString *> *all = [NSMutableArray array];
+    NSDirectoryEnumerator *walk = [fm() enumeratorAtPath:top];
+    for (NSString *n in walk) if ([walk.fileAttributes[NSFileType] isEqual:NSFileTypeRegular] && ![without containsObject:n]) [all addObject:n];
+    [fm() removeItemAtURL:zip error:nil];
+    int out = open(zip.fileSystemRepresentation, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
+    if (out < 0 || !all.count || all.count > 60000) { *error = fail(@"The game could not be prepared: %s", out < 0 ? strerror(errno) : "its files cannot be read"); if (out >= 0) close(out); return NO; }
+    NSMutableData *directory = [NSMutableData data];
+    __block unsigned long long done = 0;
+    __block BOOL go = YES;
+    NSError *bad = nil;
+    for (NSString *path in [all sortedArrayUsingSelector:@selector(compare:)]) @autoreleasepool {
+        NSData *name = [path.precomposedStringWithCanonicalMapping dataUsingEncoding:NSUTF8StringEncoding];
+        off_t at = lseek(out, 0, SEEK_CUR);
+        int in = open([top stringByAppendingPathComponent:path].fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        part p = {.offset = (uint32_t)at, .when = 1 << 21 | 1 << 16, .method = 8};       // one date for all: a file has another each time it is unpacked
+        NSData *head = local(&p, name);
+        errno = 0;
+        BOOL ok = in >= 0 && at < UINT32_MAX && put(out, head.bytes, head.length) && deflateInto(out, in, &p, ^BOOL(size_t n) { done += n; return go = !more || more(done); });
+        if (ok) { head = local(&p, name); ok = pwrite(out, head.bytes, head.length, at) == (ssize_t)head.length; }
+        int why = at >= UINT32_MAX ? EFBIG : errno;
+        if (in >= 0) close(in);
+        if (!ok) { bad = !go ? [NSError errorWithDomain:@"DaisyImport" code:NSUserCancelledError userInfo:@{NSLocalizedDescriptionKey: @"Canceled."}] : why == EFBIG ? fail(@"The game is larger than 4 GB, which is too much to send from here.") : fail(@"The game could not be prepared: %s", strerror(why)); break; }
+        w32(directory, 0x02014b50); w16(directory, 20);
+        common(directory, &p, name.length);
+        w16(directory, 0); w16(directory, 0); w16(directory, 0); w32(directory, 0); w32(directory, p.offset);
+        [directory appendData:name];
+    }
+    off_t at = lseek(out, 0, SEEK_CUR);
+    if (!bad && at + (off_t)directory.length >= UINT32_MAX) bad = fail(@"The game is larger than 4 GB, which is too much to send from here.");
+    if (!bad) {
+        uint32_t size = (uint32_t)directory.length;
+        w32(directory, 0x06054b50); w16(directory, 0); w16(directory, 0); w16(directory, (unsigned)all.count); w16(directory, (unsigned)all.count); w32(directory, size); w32(directory, (uint32_t)at); w16(directory, 0);
+        if (!put(out, directory.bytes, directory.length)) bad = fail(@"The game could not be prepared: %s", strerror(errno));
+    }
+    if (close(out) && !bad) bad = fail(@"The game could not be prepared: %s", strerror(errno));
+    if (bad) { [fm() removeItemAtURL:zip error:nil]; *error = bad; }
+    return !bad;
+}

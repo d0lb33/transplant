@@ -1,7 +1,11 @@
-/* Games, and new versions of this app, that come from the Transplant app on a Mac over the air (app/transplant/Nearby.swift is the other end).
+/* Paired devices: a Mac with the Transplant app (app/transplant/Nearby.swift is that end), and other iPhones and iPads. They send games
+ * and new versions of this app over the air, and keep covers, names, launch options and saves (ios/SyncLink.h) the same.
  *
- * This device offers itself with Bonjour on the local network and, without one, straight to the Mac: Apple's peer-to-peer
- * Wi-Fi. A Mac is paired once. Both make a key together (ECDH on P-256) and show six digits taken from it, and the person
+ * An iPhone or iPad waits for the others, and looks for them as a Mac does (ios/NearbyOut.h). What is said here of a Mac goes for one
+ * of those as well: it is the side that connects. Two of them do not both connect to keep things the same, only the one with the lower ID.
+ *
+ * This device offers itself with Bonjour on the local network and, without one, straight to the other: Apple's peer-to-peer
+ * Wi-Fi, which needs Wi-Fi to be on but no network. A device is paired once. Both make a key together (ECDH on P-256) and show six digits taken from it, and the person
  * says on both that they are the same. The Mac binds itself to its half before it sees this one's, so somebody between the
  * two has one try in a million. After that every connection is TLS with the key they share, and no other Mac gets in.
  *
@@ -31,12 +35,15 @@
  * begins and when that changes: at is when the cover was chosen, in ms since 1970, less than 0 if it was taken away then, and 0
  * if there never was one. Whoever has the later one of a game that the other has too sends it: {"op":"cover","game","at","size"}
  * and then size bytes of a picture. The Mac answers for its games only, so a device gets no covers of others.
+ * What a person calls a game goes along in the first message, "names":{game: {"name","at"}}, with those that were ever changed.
+ * The later one wins there too. An empty name is the game's first one again. A side that does not know names leaves them out.
  *
  * A message is its length (4 bytes, big-endian) and a JSON object. After {"op":"put"} and the answer {"have":n} come the
  * file's bytes from n on, so a transfer that was cut off goes on where it stopped. A file is used only if its sums are right.
  * One that is here in full but could not be taken in is kept as well. */
 #pragma once
 #import <Foundation/Foundation.h>
+#import "NearbyOut.h"
 
 extern NSNotificationName const DaisyNearbyChanged;         /* posted on the main queue */
 
@@ -44,9 +51,21 @@ extern NSNotificationName const DaisyNearbyChanged;         /* posted on the mai
 @property(class, readonly) DaisyNearby *shared;
 /* All of these are for the main queue. */
 @property(nonatomic) NSString *name, *model;                /* of this device, as the Mac shows it */
-@property(nonatomic, readonly) NSArray<NSDictionary *> *macs;      /* id and name of the paired ones */
+@property(nonatomic, readonly) NSString *ident;             /* of this device, for those it is paired with */
+@property(nonatomic, readonly) NSArray<NSDictionary *> *macs;      /* id, name and model of the paired ones; model is "Mac" for a Mac */
 - (void)forget:(NSString *)mac;
-@property(nonatomic) BOOL pairing;                          /* new Macs can see this device */
+@property(nonatomic) BOOL pairing;                          /* new ones can see this device, and it looks for them */
+@property(nonatomic, readonly) NSArray<NSDictionary *> *strangers;     /* id and name of devices that wait to be paired */
+- (void)pairWith:(NSString *)stranger;                      /* asks as if the other had begun */
+@property(nonatomic, readonly) BOOL meeting;                /* that is going on */
+@property(nonatomic, readonly) NSArray<NSString *> *nearby; /* IDs of paired iPhones and iPads with their library open */
+@property(nonatomic) BOOL syncs;                            /* DaisySync is set up. Before open */
+@property(nonatomic, readonly) DaisySending *out;           /* what this device sends, or sent last until clearOut */
+- (void)send:(NSArray<DaisyParcel *> *)parcels title:(NSString *)title to:(NSString *)peer;
+- (void)clearOut;
+#ifdef DAISY_NEARBY_TEST
+- (void)pretend:(NSString *)ident port:(NSString *)port to:(BOOL)pair;
+#endif
 @property(nonatomic) BOOL open;                             /* paired Macs can send */
 @property(nonatomic) BOOL logs;                             /* paired Macs can read the log, also while a game runs */
 @property(nonatomic) NSURL *logFolder;                      /* with Current.log and Previous.log */
@@ -68,6 +87,9 @@ extern NSNotificationName const DaisyNearbyChanged;         /* posted on the mai
 @property(nonatomic, copy) NSDictionary<NSString *, NSNumber *> *(^covers)(void);
 @property(nonatomic, copy) NSData *(^cover)(NSString *game);
 @property(nonatomic, copy) BOOL (^takeCover)(NSString *game, NSData *data, long long at);
+/* Names, the same way (coversChanged tells of them too). takeName: NO if the one here is as new. Without these two, none. */
+@property(nonatomic, copy) NSDictionary<NSString *, NSDictionary *> *(^names)(void);
+@property(nonatomic, copy) BOOL (^takeName)(NSString *game, NSString *name, long long at);
 - (void)coversChanged;
 /* Files elsewhere on this device that may be the same one. They are read to check that before one is taken. */
 @property(nonatomic, copy) NSArray<NSURL *> *(^find)(NSDictionary *what);

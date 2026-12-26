@@ -5,11 +5,18 @@
 # The app runs tools/port_setup.py from this checkout, so keep the checkout where it is.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; root="$(cd "$here/../.." && pwd)"
-test=(); if [ "${1:-}" = --test ]; then shift; test=("$here/Snapshot.swift" -D SNAPSHOT); fi
+made=(); test=(); if [ "${1:-}" = --test ]; then shift; test=("$here/Snapshot.swift" -D SNAPSHOT); fi
 out="${1:-$root/build}"; app="$out/Transplant.app"
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+# The code that keeps saves the same, which is the device's own
+parts="$(mktemp -d)"; trap 'rm -r "$parts"' EXIT
+for f in SyncLink.m SaveSync.m Saves.m game_import.m zip_stream.m zip_blocks.c; do
+    xcrun --sdk macosx clang -O2 -fobjc-arc -fmodules -Wall -Wextra -Werror -target arm64-apple-macos14.0 -I "$root/ios" -I "$root/runtime" -c "$root/ios/$f" -o "$parts/$f.o" & made+=($!)
+done
+for p in "${made[@]}"; do wait "$p"; done
 xcrun --sdk macosx swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macos14.0 \
-    "$here"/{App,LibraryView,GamePage,SendSheet,Nearby,Devices,GameSettings,Cover,Port,PhoneApp,Demo}.swift ${test[@]+"${test[@]}"} -o "$app/Contents/MacOS/Transplant"
+    "$here"/{App,LibraryView,GamePage,SendSheet,Nearby,Devices,GameSettings,Cover,Port,PhoneApp,SaveSync,Demo}.swift ${test[@]+"${test[@]}"} \
+    -import-objc-header "$here/Engine.h" "$parts"/*.o -lz -lcompression -o "$app/Contents/MacOS/Transplant"
 plist="$app/Contents/Info.plist"
 plutil -create xml1 "$plist"
 put() { plutil -insert "$1" "-$2" "$3" "$plist"; }
@@ -22,7 +29,7 @@ put CFBundleVersion string 1
 put LSMinimumSystemVersion string 14.0
 put NSHighResolutionCapable bool YES
 put TransplantCheckout string "$root"
-put NSLocalNetworkUsageDescription string "Transplant finds your iPhone or iPad, sends games to it, and shows its log."
+put NSLocalNetworkUsageDescription string "Transplant finds your iPhone or iPad, sends games to it, keeps saves the same, and shows its log."
 put NSBonjourServices json '["_transplant._tcp","_transplant-pair._tcp"]'
 put CFBundleDocumentTypes json '[{"CFBundleTypeName":"Game folder","CFBundleTypeRole":"Viewer","LSHandlerRank":"None","LSItemContentTypes":["public.folder"]}]'
 codesign --force --sign - "$app" 2>/dev/null

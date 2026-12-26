@@ -696,6 +696,7 @@ static BOOL driveAway(void) {
 }
 
 void (^daisy_launch_home)(void);
+NSString *daisy_launch_name;
 #ifdef DAISY_LIBRARY_HOST
 void daisy_play_from(DaisyGameFiles *files, DaisyGameSource *source) { playing = files; playingFrom = source; }
 BOOL daisy_plays_from_zip(void) { return playing.streamedBytes > 0; }

@@ -192,6 +192,7 @@ struct Progress: Decodable {
         settings = old?.folder == scan.folder && old?.exe == scan.exe ? old! : Port.first(scan)
         target = scan.bits == 64 ? "library" : "mac"
         lookForCover()
+        lookForName()
         saveSoon()
     }
 
@@ -213,6 +214,7 @@ struct Progress: Decodable {
         if scan.bits == 64, made["library"] == nil, made["iphone"] != nil { target = "iphone" }      // built before the library took these
         else if scan.bits == 64, made["library"] == nil, macApp != nil { target = "mac" }
         lookForCover()
+        lookForName()
     }
 
     /// The settings in a port folder. They stay there when a game leaves the list.
@@ -276,6 +278,54 @@ struct Progress: Decodable {
     func finish(_ f: Finished) {
         phase = .done(f)
         made[f.target] = f
+    }
+
+    /// What the person calls the game. settings.title stays: builds are named after it, and a game keeps its saves under that name.
+    /// Kept with when it was chosen, as a cover is, and the later one wins between this Mac and a device (Nearby.names).
+    private(set) var named: GameName?
+    private var nameFile: URL { place.appending(path: "name.json") }
+    var title: String { named.flatMap { $0.name.isEmpty ? nil : $0.name } ?? settings.title }
+    var renamed: Bool { title != settings.title }
+    private func lookForName() { named = (try? Data(contentsOf: nameFile)).flatMap { try? JSONDecoder().decode(GameName.self, from: $0) } }
+    /// An empty name is the first one again.
+    func rename(_ text: String) {
+        let clean = GameName.clean(text), name = clean == settings.title ? "" : clean
+        guard name != named?.name ?? "" else { return }
+        keep(GameName(name: name, at: max(Int64(Date.now.timeIntervalSince1970 * 1000), (named?.at ?? 0) + 1)))
+    }
+    func takeName(_ n: GameName) { if n.at > named?.at ?? 0 { keep(GameName(name: GameName.clean(n.name), at: n.at)) } }
+    private func keep(_ n: GameName) {
+        do {
+            try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+            try JSONEncoder().encode(n).write(to: nameFile, options: .atomic)
+            named = n
+        } catch { problem = "The name could not be saved: \(error.localizedDescription)" }
+    }
+
+    /// When the launch options were changed, so that the later change wins between this Mac and a device (SaveSync.swift). They are in
+    /// what is built here, and a device can start its game with others. own: a device went back to the ones the game was built with.
+    private struct LaunchNote: Codable, Equatable { var line: String, at: Int64, own: Bool? = nil }
+    private var launchFile: URL { place.appending(path: "launch-changed.json") }
+    @ObservationIgnored private var launchNote: LaunchNote?
+    @ObservationIgnored private var typed: String?       // they were these a second ago, so the person is done typing
+    /// Asked every second. nil: never changed.
+    func launchChange() -> (line: String?, at: Int64)? {
+        let line = settings.launch
+        var note = launchNote ?? (try? Data(contentsOf: launchFile)).flatMap { try? JSONDecoder().decode(LaunchNote.self, from: $0) } ?? LaunchNote(line: line, at: 0)
+        if note.line != line, typed == line { note = LaunchNote(line: line, at: max(Int64(Date.now.timeIntervalSince1970 * 1000), note.at + 1)) }
+        typed = line
+        keep(note)
+        return note.at > 0 ? (note.own == true ? nil : note.line, note.at) : nil
+    }
+    func takeLaunch(_ line: String?, at: Int64) {
+        guard launchNote != nil, at > launchNote!.at, !building else { return }        // it comes again
+        if let line { settings.launch = line }
+        typed = nil
+        keep(LaunchNote(line: settings.launch, at: at, own: line == nil ? true : nil))
+    }
+    private func keep(_ note: LaunchNote) {
+        if note != launchNote { try? JSONEncoder().encode(note).write(to: launchFile, options: .atomic) }
+        launchNote = note
     }
 
     /// The cover is a copy in the port folder, which Git ignores. tools/port_setup.py gives it to the build.
@@ -347,7 +397,7 @@ struct Progress: Decodable {
     func chooseCover() {
         let p = NSOpenPanel()
         p.allowedContentTypes = [.image]
-        p.message = "Choose a cover for \(settings.title). Transplant keeps its own copy"; p.prompt = "Use as Cover"
+        p.message = "Choose a cover for \(title). Transplant keeps its own copy"; p.prompt = "Use as Cover"
         if p.runModal() == .OK, let url = p.url { setCover(try? Data(contentsOf: url)) }
     }
     func pasteCover() { setCover(Cover.pasted()) }
@@ -427,7 +477,8 @@ struct Progress: Decodable {
     private var watch: Task<Void, Never>?
 
     func open() async {
-        guard let app = macApp else { return }
+        guard let app = macApp, !playing else { return }
+        guard await SaveSync.shared.ready(self) else { return }
         ending = nil; closed = false; problem = ""
         if Demo.on { playing = true; try? await Task.sleep(for: .seconds(3)); playing = false; closed = true; return }
         do {
@@ -442,8 +493,9 @@ struct Progress: Decodable {
                     if Task.isCancelled { return }
                 }
                 self?.playing = false; self?.closed = true
+                if let self { SaveSync.shared.closed(self) }
             }
-        } catch { problem = "The game could not be opened: \(error.localizedDescription)" }
+        } catch { SaveSync.shared.closed(self); problem = "The game could not be opened: \(error.localizedDescription)" }
     }
 
     /// Reads the game's log. macOS can ask first, since that is another app's data, so this waits for the person's click.
@@ -626,7 +678,7 @@ struct Progress: Decodable {
     func stop() {
         if let build = outside {
             let ask = NSAlert()
-            ask.messageText = "Stop this build of \(settings.title)?"
+            ask.messageText = "Stop this build of \(title)?"
             ask.informativeText = "A terminal or an agent started it, and may be waiting for it. Finished parts are kept."
             ask.addButton(withTitle: "Keep building"); ask.addButton(withTitle: "Stop")
             if ask.runModal() == .alertSecondButtonReturn, outside?.id == build.id { kill(build.pid, SIGTERM) }
@@ -639,7 +691,7 @@ struct Progress: Decodable {
         if Demo.on { return }
         let p = NSSavePanel()
         let day = Date.now.formatted(.iso8601.year().month().day())
-        p.nameFieldStringValue = settings.title.replacing("/", with: "-").replacing(":", with: "-") + " report " + day + ".zip"
+        p.nameFieldStringValue = title.replacing("/", with: "-").replacing(":", with: "-") + " report " + day + ".zip"
         p.allowedContentTypes = [.zip]
         p.message = "Settings and logs, without game files"; p.prompt = "Export"
         guard p.runModal() == .OK, let url = p.url else { return }
@@ -700,6 +752,7 @@ struct Progress: Decodable {
     var search = ""
     var removing: Port?      // the one being asked about
     var sheet: Sheet?
+    var choosing: SaveSync.Choice?       // the saves that the person is asked about
     var gettingApp = false   // the sheet with the app for iPhone and iPad
     var adding: String?      // the folder being looked through
     var problem: String?
@@ -712,16 +765,27 @@ struct Progress: Decodable {
         let near = Nearby.shared
         near.covers = { [weak self] in Dictionary((self?.ports ?? []).compactMap { p in p.appID.map { ($0, p.coverAt) } }) { a, _ in a } }
         near.cover = { [weak self] id in self?.ports.first { $0.appID == id }?.coverData }
+        near.names = { [weak self] in Dictionary((self?.ports ?? []).compactMap { p in p.appID.flatMap { id in p.named.map { (id, $0) } } }) { a, _ in a } }
+        near.takeName = { [weak self] id, n in self?.ports.first { $0.appID == id }?.takeName(n); self?.sort() }
         near.takeCover = { [weak self] id, data, at in self?.ports.first { $0.appID == id }?.takeCover(data, at: at) }
         Task { [weak self] in
             var count = 0
+            if let self { SaveSync.shared.start(self) }
             while let self {
                 self.ports.forEach { $0.follow() }
+                SaveSync.shared.tick()
                 try? await Task.sleep(for: .seconds(1))
                 count += 1
                 if count % 3 == 0 { self.look(); self.ports.forEach { $0.lookForCover() } }
             }
         }
+    }
+
+    var renaming: Port?      // the one being asked about
+    func rename(_ port: Port, _ name: String) { port.rename(name); sort() }
+    private func sort() {
+        let now = ports.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        if now != ports { ports = now }
     }
 
     /// Lists the games that are set up, also those that a terminal or an agent added since.
@@ -731,7 +795,7 @@ struct Progress: Decodable {
         let known = Set(ports.map { $0.place.standardizedFileURL.path })
         let new = titles.map { $0.appending(path: "work/app") }.filter { !known.contains($0.standardizedFileURL.path) }.compactMap { Port(saved: $0) }
         if new.isEmpty { return }
-        ports = (ports + new).sorted { $0.settings.title.localizedStandardCompare($1.settings.title) == .orderedAscending }
+        ports = (ports + new).sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
     func add(_ url: URL) async {
@@ -743,7 +807,7 @@ struct Progress: Decodable {
             let found = try JSONDecoder().decode(Scan.self, from: try await Tool.run(["scan", url.path]))
             if let known = ports.first(where: { $0.place.path == found.port }) {
                 selected = known
-                if known.settings.folder != found.folder { problem = "\(known.settings.title) is already here, from \(known.settings.folder)" }
+                if known.settings.folder != found.folder { problem = "\(known.title) is already here, from \(known.settings.folder)" }
                 return
             }
             let port = Port(scan: found)
@@ -758,7 +822,7 @@ struct Progress: Decodable {
             try await port.remove(trash: trash)
             ports.removeAll { $0 == port }
             if selected == port { selected = nil }
-        } catch { problem = "\(port.settings.title) could not be removed: \(error.localizedDescription)" }
+        } catch { problem = "\(port.title) could not be removed: \(error.localizedDescription)" }
     }
 
     func choose() {

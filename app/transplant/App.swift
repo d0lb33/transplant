@@ -25,7 +25,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         }
         guard phone || !busy.isEmpty else { return .terminateNow }
         let ask = NSAlert()
-        ask.messageText = "Stop building \(busy.first?.settings.title ?? "Transplant for iPhone and iPad")?"
+        ask.messageText = "Stop building \(busy.first?.title ?? "Transplant for iPhone and iPad")?"
         ask.informativeText = "Finished parts are kept, so the next build continues from there."
         ask.addButton(withTitle: "Keep Building"); ask.addButton(withTitle: "Stop and Quit")
         guard ask.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
@@ -72,6 +72,7 @@ struct GameCommands: View {
             Button("Open") { Task { await port.open() } }.keyboardShortcut("r").disabled(port.macApp == nil || port.playing || port.building)
             Button("Find Out Why It Closed") { Task { await port.findOut() } }.disabled(port.macApp == nil || port.asking || port.playing || port.building)
             Divider()
+            Button("Rename…") { library.renaming = port }
             CoverCommands(port: port)
             Divider()
             Button("Show Log") { library.sheet = .init(kind: .log, port: port) }.keyboardShortcut("l")

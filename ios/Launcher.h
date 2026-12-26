@@ -6,6 +6,7 @@
 void daisy_launch(UIViewController *host, NSURL *root, dispatch_block_t start);
 /* Where there are several games, the way back to them from the settings sheet of the one that runs. NULL otherwise. */
 extern void (^daisy_launch_home)(void);
+extern NSString *daisy_launch_name;                  /* what the player calls the game that runs, in the library; else nil */
 #ifdef DAISY_LIBRARY_HOST
 /* There, no screen comes before the game: the library has its files ready (daisy_game_ready) and says where they are. */
 @class DaisyGameFiles, DaisyGameSource;

@@ -57,6 +57,20 @@ int main(void) {
         [[NSString stringWithFormat:@"%lld", at] writeToFile:path(game, @".at") atomically:YES encoding:NSUTF8StringEncoding error:nil];
         return YES;
     };
+    /* Names: <game>.name has the time, a space and the name. */
+    n.names = ^{
+        NSMutableDictionary *all = [NSMutableDictionary dictionary];
+        for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) if ([f hasSuffix:@".name"]) {
+            NSString *t = [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:f] encoding:NSUTF8StringEncoding error:nil];
+            NSUInteger at = [t rangeOfString:@" "].location;
+            all[f.stringByDeletingPathExtension] = @{@"at": @(t.longLongValue), @"name": [[t substringFromIndex:at + 1] stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]};
+        }
+        return all;
+    };
+    n.takeName = ^BOOL(NSString *game, NSString *name, long long at) {
+        if (!DaisyNearby.shared.covers()[game] || at <= [DaisyNearby.shared.names()[game][@"at"] longLongValue]) return NO;
+        return [[NSString stringWithFormat:@"%lld %@\n", at, name] writeToFile:path(game, @".name") atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    };
     n.logFolder = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"logs"]];
     n.logs = getenv("DAISY_NEARBY_TEST_LOGS") != NULL;
     n.open = !getenv("DAISY_NEARBY_TEST_PLAYS");

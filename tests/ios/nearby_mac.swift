@@ -63,6 +63,10 @@ import Network
                     if let d { try? d.write(to: u) } else { try? m.removeItem(at: u) }
                     try? String(at).write(to: dir.appending(path: game + ".at"), atomically: true, encoding: .utf8)
                 }
+                near.names = { Dictionary(uniqueKeysWithValues: ((try? m.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasSuffix(".name") }.compactMap {
+                    let t = ((try? String(contentsOf: dir.appending(path: $0), encoding: .utf8)) ?? "").split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
+                    return t.count == 2 ? (String($0.dropLast(5)), GameName(name: t[1].trimmingCharacters(in: .newlines), at: Int64(t[0]) ?? 0)) : nil }) }
+                near.takeName = { game, n in try? "\(n.at) \(n.name)\n".write(to: dir.appending(path: game + ".name"), atomically: true, encoding: .utf8) }
                 near.keepCovers(Device.kept()[0].id, at: to)
                 try await Task.sleep(for: .seconds(Double(a[4])!))
             case "unpacked": print(Unpacked.of(Parcel(kind: .init(rawValue: a[4])!, file: URL(fileURLWithPath: a[3]), game: "", version: "")))

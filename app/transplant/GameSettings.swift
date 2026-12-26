@@ -1,12 +1,49 @@
 // A game's settings: the everyday ones, and the program, launcher and libraries under Advanced.
 import SwiftUI
 
+/// Takes a name when Return is pressed or the field is left, so that half of one is never on a device. Emptied, it goes back to the first.
+struct NameField: View {
+    var port: Port
+    @State private var text = ""
+    @FocusState private var typing: Bool
+    var body: some View {
+        TextField("Name", text: $text, prompt: Text(port.settings.title)).focused($typing).onSubmit(keep)
+            .onChange(of: typing) { if !typing { keep() } }
+            .onChange(of: port.title, initial: true) { if !typing { text = port.title } }
+            .onDisappear(perform: keep)
+    }
+    private func keep() { if text != port.title { Delegate.library.rename(port, text) }; text = port.title }
+}
+
+struct RenameSheet: View {
+    var library: Library, port: Port
+    @State private var text = ""
+    @FocusState private var typing: Bool
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Rename Game").font(.headline)
+            TextField("Name", text: $text, prompt: Text(port.settings.title)).focused($typing).onSubmit(keep).frame(width: 320)
+            Text("Paired devices show this name too. Builds, files and saves stay as they are.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                if port.renamed { Button("Use Original Name") { library.rename(port, ""); dismiss() } }
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Rename", action: keep).keyboardShortcut(.defaultAction).disabled(GameName.clean(text).isEmpty)
+            }
+        }
+        .padding(20).frame(width: 360)
+        .onAppear { text = port.title; typing = true }
+    }
+    private func keep() { guard !GameName.clean(text).isEmpty else { return }; library.rename(port, text); dismiss() }
+}
+
 struct EverydaySettings: View {
     @Bindable var port: Port
     var body: some View {
         Form {
             Section {
-                TextField("Name", text: $port.settings.title)
+                NameField(port: port)
                 if let offer = port.offer {
                     HStack {
                         Label("\(offer.launcher) looks like a launcher for \(offer.game)", systemImage: "arrow.turn.down.right").foregroundStyle(.secondary)
@@ -15,6 +52,7 @@ struct EverydaySettings: View {
                     }
                 }
             }
+            SavesSection(port: port)
             SteamSection(port: port)
             if port.scan.bits == 32 {
                 Section("Controls") {

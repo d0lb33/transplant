@@ -13,7 +13,7 @@ import SwiftUI
         let name = title.filter { $0.isLetter || $0.isNumber }, there = home.path + "/"
         return Finished(app: target == "mac" ? there + name + ".app" : "", ipa: target == "iphone" ? there + name + "-3.ipa" : "", zip: there + name + "-files.zip",
                         steam: "Transplant's stand-in", added: ["d3dx9_43.dll"], zipBytes: Int64(gigabytes * 1e9), gameFiles: "blocks",
-                        package: target == "library" ? there + title + ".transplant" : nil, packageBytes: 48_300_000, packageID: "demo", packageVersion: "")
+                        package: target == "library" ? there + title + ".transplant" : nil, packageBytes: 48_300_000, packageID: "demo." + name, packageVersion: "")
     }
 
     static func build(_ port: Port) async {
@@ -63,6 +63,8 @@ import SwiftUI
         moth.phase = .building; moth.fraction = 0.46; moth.words = "Compiled 168 of 360 parts"
         moth.log = (1...60).map { "\($0)/360 compiled m_engine_\($0).c" }
         rally.phase = .failed("Could not translate physics.dll. Switch it off if the game can do without it, then build again")
+        let day = Date.now.addingTimeInterval(-86_400), split = SaveSync.State(kind: .split, peer: "a", name: "Living Room iPad", mine: .init(files: 14, bytes: 2_600_000, at: day, on: "This Mac"), theirs: .init(files: 12, bytes: 2_400_000, at: .now, on: "Living Room iPad"))
+        SaveSync.shared.show(["demo.TheLongOrchard": split], linked: ["a"], here: ["demo.TheLongOrchard"])
         nearby()
         Nearby.shared.showLog(Nearby.shared.devices[0], (0..<220).map { String(format: "[%8.3f] perf: 60.0 fps, frame %.1f ms, GPU %.1f ms, processor %.1f ms", Double($0) * 1.02, 16.6, 6 + Double($0 % 7) * 0.4, 9 + Double($0 % 5) * 0.3) })
         return [copper, harbor, moth, paper, rally, nine, orchard, tide]

@@ -11,6 +11,8 @@
  * close, because iOS lets no app start itself again; the other game then opens when the player opens Transplant. */
 #pragma once
 #import <UIKit/UIKit.h>
+#import "NearbyOut.h"
+#import "SyncLink.h"
 
 /* Shows the library over the window. chosen: on the main queue, once a game is loaded and the runtime knows it. */
 void daisy_library(UIWindow *over, dispatch_block_t chosen);
@@ -28,6 +30,7 @@ typedef NS_ENUM(int, DaisyGameState) { GameReady, GameNeedsFiles, GameDriveAway,
 @interface DaisyGame : NSObject
 @property(nonatomic) NSURL *folder;                 /* its unpacked package; nil for a sample */
 @property(nonatomic) NSString *name, *ident, *problem;
+@property(nonatomic) BOOL ownName;                  /* the player, here or on the Mac, chose it */
 @property(nonatomic) UIImage *cover, *backdrop;     /* two by three with the name on it, and what fills the screen behind it */
 @property(nonatomic) BOOL ownCover;                 /* the player chose it */
 @property(nonatomic) BOOL ready;                    /* signed with the certificate that is kept now */
@@ -78,6 +81,11 @@ NSURL *daisy_saves_keep(DaisyGame *game, DaisyProgress progress, NSError **error
 BOOL daisy_saves_restore(DaisyGame *game, NSURL *zip, DaisyProgress progress, NSError **error);
 /* left: files that came with the game and that it changed, which stay because the zip they came from is not at hand. */
 BOOL daisy_saves_delete(DaisyGame *game, NSUInteger *left, DaisyProgress progress, NSError **error);
+NSArray<DaisySyncGame *> *daisy_sync_games(void);                    /* not on the main queue */
+NSDictionary<NSString *, NSDictionary *> *daisy_options_all(void);  /* DaisySync.options */
+void daisy_options_take(NSString *ident, NSString *line, long long at);
+/* To send the game. lacks: what it has to say if the files cannot go along. Not on the main queue. */
+NSArray<DaisyParcel *> *daisy_game_parcels(DaisyGame *game, NSString **lacks);
 BOOL daisy_game_load(DaisyGame *game, NSError **error);             /* not on the main queue: signing takes time */
 void daisy_game_remove(DaisyGame *game);                            /* the package; files and saves stay */
 BOOL daisy_game_set_cover(DaisyGame *game, UIImage *cover);         /* nil: the package's own again */
@@ -85,6 +93,11 @@ BOOL daisy_game_set_cover(DaisyGame *game, UIImage *cover);         /* nil: the 
 NSDictionary<NSString *, NSNumber *> *daisy_covers(void);
 NSData *daisy_cover_data(NSString *ident);
 BOOL daisy_cover_take(NSString *ident, NSData *data, long long at); /* the Mac's, or none without data */
+/* What the player calls a game. Its package, its folder and its saves keep the name they were made with. An empty name is the
+ * package's own again. Kept the same on a Mac as covers are: {game: {"name", "at"}}, only of games that are here and were renamed. */
+void daisy_game_rename(DaisyGame *game, NSString *name);
+NSDictionary<NSString *, NSDictionary *> *daisy_names(void);
+BOOL daisy_name_take(NSString *ident, NSString *name, long long at);
 UIImage *daisy_drawn_cover(NSString *name, BOOL lettered);          /* for a game without art */
 NSString *daisy_running(void);                                      /* the game this process belongs to, or nil */
 BOOL daisy_running_ended(void);

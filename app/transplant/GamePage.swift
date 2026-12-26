@@ -28,7 +28,7 @@ struct GamePage: View {
             }
             .ignoresSafeArea(.container, edges: .top)
         }
-        .navigationTitle(port.settings.title)
+        .navigationTitle(port.title)
         .modifier(PageToolbar())
         .toolbar {
             ToolbarItem(placement: .navigation) {
@@ -75,7 +75,7 @@ struct Hero: View {
         HStack(alignment: .bottom, spacing: small ? 20 : 30) {
             cover.frame(width: small ? 128 : 190)
             VStack(alignment: .leading, spacing: 0) {
-                Text(port.settings.title)
+                Text(port.title)
                     .font(.system(size: small ? 28 : 42, weight: .black).width(.expanded)).lineLimit(3).minimumScaleFactor(0.6)
                     .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                 Text(kind).foregroundStyle(field.ink.opacity(0.75)).padding(.top, 6)
@@ -213,6 +213,7 @@ struct Notices: View {
             }
         }
         if case .done(let f) = port.phase { Done(port: port, f: f) }
+        SavesNotice(port: port, library: library)
         SendingNotice(port: port, library: library)
     }
 }
@@ -292,7 +293,7 @@ struct LogSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Build Log").font(.title2.bold())
-                Text(port.settings.title).foregroundStyle(.secondary).lineLimit(1)
+                Text(port.title).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
                 TextField("Filter", text: $search, prompt: Text("Filter")).textFieldStyle(.roundedBorder).frame(width: 180)
             }

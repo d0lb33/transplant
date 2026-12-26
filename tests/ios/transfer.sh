@@ -7,7 +7,7 @@ part="${1:-all}"
 cd "$(dirname "$0")"; top="$(cd ../.. && pwd)"
 d=$(mktemp -d); pid=; mac=
 trap 'for p in $pid $mac; do kill -9 "$p" 2>/dev/null || true; done; defaults delete transplant-hard-$part-mac 2>/dev/null || true; defaults delete transplant-hard-$part-device 2>/dev/null || true; rm -r "$d"' EXIT
-clang -fobjc-arc -fmodules -Wall -Wextra -Werror -DDAISY_NEARBY_TEST nearby.m "$top/ios/Nearby.m" -framework Foundation -framework Network -framework Security -o "$d/transplant-hard-$part-device" &
+clang -fobjc-arc -fmodules -Wall -Wextra -Werror -DDAISY_NEARBY_TEST -I "$top/ios" -I "$top/runtime" nearby.m "$top"/ios/{Nearby,NearbyOut,SyncLink,SaveSync,Saves,game_import,zip_stream}.m "$top/ios/zip_blocks.c" -lz -lcompression -framework Foundation -framework Network -framework Security -o "$d/transplant-hard-$part-device" &
 swiftc -O -swift-version 5 -target arm64-apple-macos14.0 -parse-as-library "$top/app/transplant/Nearby.swift" nearby_mac.swift -o "$d/transplant-hard-$part-mac" & wait %1; wait %2
 defaults delete transplant-hard-$part-mac 2>/dev/null || true; defaults delete transplant-hard-$part-device 2>/dev/null || true
 in="$d/in"; mkdir "$in" "$d/hands"
@@ -42,7 +42,7 @@ go drive "$to" "$d/Big.zip" Big; some $((300 * m)); touch "$in/pause"; until_say
 one=$(stat -f %z "$in"/*.part); sleep 1; [ "$one" = "$(stat -f %z "$in"/*.part)" ] || fail "bytes came while it was paused"
 stop; start; until_says "$d/log" "shows Paused"; sleep 3; touch "$in/resume"; came "paused on the device" Big.zip; resumed $((250 * m)); echo "paused on the device, also over a restart"
 
-go drive "$to" "$d/Big.zip" Big; some $((300 * m)); touch "$d/hands/pause"; until_says "$d/out" "phase paused"; until_says "$d/log" "shows Paused on your Mac"
+go drive "$to" "$d/Big.zip" Big; some $((300 * m)); touch "$d/hands/pause"; until_says "$d/out" "phase paused"; until_says "$d/log" "shows Paused on Test Mac"
 kill -9 "$mac"; wait "$mac" 2>/dev/null || true; go restore "$to"; until_says "$d/out" "phase paused"; touch "$d/hands/resume"; came "paused on the Mac" Big.zip; resumed $((250 * m))
 go drive "$to" "$d/Big.zip" Big; some $((300 * m)); kill -9 "$mac"; wait "$mac" 2>/dev/null || true; until_says "$d/log" "shows Waiting for Test Mac"
 go restore "$to"; came "the Mac's app was ended" Big.zip; resumed $((250 * m)); echo "paused on the Mac, and its app ended: goes on"

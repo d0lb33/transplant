@@ -1,108 +1,20 @@
 #import "Nearby.h"
-#import <CommonCrypto/CommonCrypto.h>
-#import <Network/Network.h>
-#import <Security/Security.h>
-#include <arpa/inet.h>
+#import "NearbyWire.h"
+#import "SyncLink.h"
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 NSNotificationName const DaisyNearbyChanged = @"DaisyNearbyChanged";
 static const char *const pairService = "_transplant-pair._tcp", *const sendService = "_transplant._tcp";
-enum { LONGEST = 256 << 10, CHUNK = 1 << 20, KEY = 32 };
-typedef void (^Got)(NSDictionary *message);                 /* nil: the connection is over */
 
-// ---------------------------------------------------------------- messages
-
-static void sendMessage(nw_connection_t c, NSDictionary *message, dispatch_block_t then) {
-    NSData *j = [NSJSONSerialization dataWithJSONObject:message options:0 error:nil];
-    uint32_t n = htonl((uint32_t)j.length);
-    NSMutableData *d = [NSMutableData dataWithBytes:&n length:4];
-    [d appendData:j];
-    dispatch_data_t out = dispatch_data_create(d.bytes, d.length, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
-    nw_connection_send(c, out, NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT, true, ^(nw_error_t e) { (void)e; if (then) then(); });
-}
-static void sendLast(nw_connection_t c, NSDictionary *message) { sendMessage(c, message, ^{ nw_connection_cancel(c); }); }
-static NSData *flat(dispatch_data_t d) {
-    NSMutableData *all = [NSMutableData data];
-    if (d) dispatch_data_apply(d, ^bool(dispatch_data_t r, size_t at, const void *p, size_t n) { (void)r; (void)at; [all appendBytes:p length:n]; return true; });
-    return all;
-}
-static void message(nw_connection_t c, Got got) {
-    nw_connection_receive(c, 4, 4, ^(dispatch_data_t d, nw_content_context_t x, bool end, nw_error_t e) {
-        (void)x; (void)end;
-        if (e || !d || dispatch_data_get_size(d) != 4) { got(nil); return; }
-        uint32_t n;
-        [flat(d) getBytes:&n length:4];
-        n = ntohl(n);
-        if (!n || n > LONGEST) { got(nil); return; }
-        nw_connection_receive(c, n, n, ^(dispatch_data_t body, nw_content_context_t x2, bool end2, nw_error_t e2) {
-            (void)x2; (void)end2;
-            id m = !e2 && body && dispatch_data_get_size(body) == n ? [NSJSONSerialization JSONObjectWithData:flat(body) options:0 error:nil] : nil;
-            got([m isKindOfClass:NSDictionary.class] ? m : nil);
-        });
-    });
-}
-static NSString *text(NSDictionary *m, NSString *key, NSUInteger longest) {
-    NSString *s = [m[key] isKindOfClass:NSString.class] ? m[key] : nil;
-    if (!s.length || s.length > longest || [s rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].length) return nil;
-    return s;
-}
-static NSData *bytes(NSDictionary *m, NSString *key, NSUInteger size) {
-    NSString *s = text(m, key, MAX(400u, size * 2));
-    NSData *d = s ? [[NSData alloc] initWithBase64EncodedString:s options:0] : nil;
-    return d.length == size ? d : nil;
-}
-static NSString *base64(NSData *d) { return [d base64EncodedStringWithOptions:0]; }
-
-// ---------------------------------------------------------------- the key both make
-
-static NSData *sha(NSArray<NSData *> *parts) {
-    CC_SHA256_CTX x;
-    CC_SHA256_Init(&x);
-    for (NSData *p in parts) {                              // each with its length, so no two lists look the same
-        uint32_t n = htonl((uint32_t)p.length);
-        CC_SHA256_Update(&x, &n, 4);
-        CC_SHA256_Update(&x, p.bytes, (CC_LONG)p.length);
-    }
-    NSMutableData *d = [NSMutableData dataWithLength:32];
-    CC_SHA256_Final(d.mutableBytes, &x);
-    return d;
-}
-static NSData *mac(NSData *key, NSData *d) {
-    NSMutableData *out = [NSMutableData dataWithLength:32];
-    CCHmac(kCCHmacAlgSHA256, key.bytes, key.length, d.bytes, d.length, out.mutableBytes);
-    return out;
-}
-static NSData *utf(NSString *s) { return [s dataUsingEncoding:NSUTF8StringEncoding]; }
-static BOOL same(NSData *a, NSData *b) { return a.length == b.length && a.length && !timingsafe_bcmp(a.bytes, b.bytes, a.length); }
-static NSData *randomBytes(size_t n) {
-    NSMutableData *d = [NSMutableData dataWithLength:n];
-    return SecRandomCopyBytes(kSecRandomDefault, n, d.mutableBytes) ? nil : d;
-}
-static NSDictionary *curve(void) {
-    static NSDictionary *d;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ d = @{(__bridge id)kSecAttrKeyType: (__bridge id)kSecAttrKeyTypeECSECPrimeRandom, (__bridge id)kSecAttrKeySizeInBits: @256}; });
-    return d;
-}
-static NSData *agree(SecKeyRef mine, NSData *theirs) {
-    NSMutableDictionary *kind = [curve() mutableCopy];
-    kind[(__bridge id)kSecAttrKeyClass] = (__bridge id)kSecAttrKeyClassPublic;
-    SecKeyRef other = SecKeyCreateWithData((__bridge CFDataRef)theirs, (__bridge CFDictionaryRef)kind, NULL);
-    if (!other) return nil;                                 // not a point of the curve
-    NSData *d = CFBridgingRelease(SecKeyCopyKeyExchangeResult(mine, kSecKeyAlgorithmECDHKeyExchangeStandard, other, (__bridge CFDictionaryRef)@{}, NULL));
-    CFRelease(other);
-    return d;
-}
-
-// ---------------------------------------------------------------- the Macs this device knows
+// ---------------------------------------------------------------- the devices this one knows
 
 #ifdef DAISY_NEARBY_TEST                                    // tests/ios/nearby.m: a command line has no keychain of its own
 static NSMutableDictionary<NSString *, NSData *> *kept;
 static NSURL *keptIn(void) { return [NSURL fileURLWithPath:[@(getenv("DAISY_NEARBY_TEST_DIR")) stringByAppendingPathComponent:@"kept.plist"]]; }
-static BOOL keep(NSString *ident, NSData *d) { kept = kept ?: [NSMutableDictionary dictionary]; kept[ident] = d; return [kept writeToURL:keptIn() error:nil]; }
-static NSArray<NSData *> *keptOnes(void) { kept = kept ?: [[NSDictionary dictionaryWithContentsOfURL:keptIn() error:nil] mutableCopy]; return kept.allValues ?: @[]; }
+static BOOL keep(NSString *ident, NSData *d) { @synchronized (DaisyNearby.class) { kept = kept ?: [NSMutableDictionary dictionary]; kept[ident] = d; return [kept writeToURL:keptIn() error:nil]; } }
+static NSArray<NSData *> *keptOnes(void) { @synchronized (DaisyNearby.class) { kept = kept ?: [[NSDictionary dictionaryWithContentsOfURL:keptIn() error:nil] mutableCopy]; return kept.allValues ?: @[]; } }
 #else
 static NSDictionary *item(NSString *ident) {
     NSMutableDictionary *q = [@{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword, (__bridge id)kSecAttrService: @"Transplant paired Mac"} mutableCopy];
@@ -327,6 +239,10 @@ enum { BIGGEST_COVER = 8 << 20 };
     unsigned long long _from0;
     NSString *_coming;                                      // the sum of the file that comes in, or did when it was held
     NSMutableDictionary<NSString *, NSNumber *> *_bad;      // pieces that were wrong, by the file's sum
+    nw_browser_t _looks, _looksNew;
+    NSDictionary<NSString *, NSDictionary *> *_here, *_strange;      // id -> to, name, covers, saves: paired ones, and those that can be
+    NSMutableSet<NSString *> *_sharing;                     // that covers are shared with, or will be again
+    dispatch_block_t _stopMeeting;                          // main queue
     dispatch_block_t _on;                                   // answers the Mac that waits while this is paused
 }
 + (DaisyNearby *)shared {
@@ -337,12 +253,16 @@ enum { BIGGEST_COVER = 8 << 20 };
 }
 - (instancetype)init {
     self = [super init];
-    _q = dispatch_queue_create("daisy.nearby", DISPATCH_QUEUE_SERIAL);
+    _q = DaisySync.shared.queue;                            // a connection can become one of its
     _name = @"This device";
     _model = @"";
     _watching = [NSMutableArray array];
     _covering = [NSMutableArray array];
     _bad = [NSMutableDictionary dictionary];
+    _sharing = [NSMutableSet set];
+    _here = _strange = @{};
+    _nearby = @[];
+    _strangers = @[];
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     _runBefore = [d stringForKey:@"DaisyLogRun"];
     _paused = [d boolForKey:@"DaisyNearbyPaused"];
@@ -351,7 +271,7 @@ enum { BIGGEST_COVER = 8 << 20 };
 }
 - (NSArray<NSDictionary *> *)macs {
     NSMutableArray *all = [NSMutableArray array];
-    for (NSDictionary *m in knownMacs()) [all addObject:@{@"id": m[@"id"], @"name": m[@"name"] ?: @"Mac"}];
+    for (NSDictionary *m in knownMacs()) [all addObject:@{@"id": m[@"id"], @"name": m[@"name"] ?: @"Mac", @"model": m[@"model"] ?: @"Mac"}];
     return all;
 }
 - (void)tell:(void (^)(void))change {
@@ -359,30 +279,14 @@ enum { BIGGEST_COVER = 8 << 20 };
 }
 - (void)forget:(NSString *)ident {
     keep(ident, nil);
+    [DaisySync.shared forget:ident];
     dispatch_async(_q, ^{ if ([self->_sender isEqual:ident] && self->_sending) nw_connection_cancel(self->_sending); for (nw_connection_t c in self->_watching) nw_connection_cancel(c); });     // listen ends the rest
     [self listen];                                          // the listener has the keys it began with
     [self tell:^{}];
 }
 
 - (nw_listener_t)listenTo:(const char *)service keys:(NSArray<NSDictionary *> *)keys name:(NSString *)name took:(void (^)(nw_connection_t))took {
-    nw_parameters_configure_protocol_block_t tcp = ^(nw_protocol_options_t o) {
-        nw_tcp_options_set_enable_keepalive(o, true);       // a Mac that is gone does not keep the place
-        nw_tcp_options_set_keepalive_idle_time(o, 10);
-        nw_tcp_options_set_keepalive_interval(o, 5);
-        nw_tcp_options_set_keepalive_count(o, 4);
-    };
-    nw_parameters_configure_protocol_block_t tls = !keys ? NW_PARAMETERS_DISABLE_PROTOCOL : ^(nw_protocol_options_t o) {
-        sec_protocol_options_t s = nw_tls_copy_sec_protocol_options(o);
-        for (NSDictionary *m in keys) {
-            NSData *k = m[@"key"], *i = utf(m[@"id"]);
-            sec_protocol_options_add_pre_shared_key(s, dispatch_data_create(k.bytes, k.length, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT),
-                dispatch_data_create(i.bytes, i.length, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT));
-        }
-        sec_protocol_options_append_tls_ciphersuite(s, (tls_ciphersuite_t)TLS_PSK_WITH_AES_128_GCM_SHA256);
-        sec_protocol_options_set_min_tls_protocol_version(s, tls_protocol_version_TLSv12);
-    };
-    nw_parameters_t p = nw_parameters_create_secure_tcp(tls, tcp);
-    nw_parameters_set_include_peer_to_peer(p, true);
+    nw_parameters_t p = parameters(keys, nil);
     nw_listener_t l;
 #ifdef DAISY_NEARBY_TEST                                    // a device that is started again is where it was
     const char *port = keys ? getenv("DAISY_NEARBY_TEST_PORT") : NULL;
@@ -397,6 +301,7 @@ enum { BIGGEST_COVER = 8 << 20 };
     NSString *ident = ownID();
     nw_txt_record_set_key(record, "id", (const uint8_t *)ident.UTF8String, strlen(ident.UTF8String));
     if (_covers) nw_txt_record_set_key(record, "covers", (const uint8_t *)"1", 1);
+    if (_syncs) nw_txt_record_set_key(record, "saves", (const uint8_t *)"1", 1);
     nw_advertise_descriptor_set_txt_record_object(ad, record);
 #ifndef DAISY_NEARBY_TEST                                   // the test connects to the port
     nw_listener_set_advertise_descriptor(l, ad);
@@ -418,17 +323,32 @@ enum { BIGGEST_COVER = 8 << 20 };
 }
 - (void)setPairing:(BOOL)on {
     _pairing = on;
+    if (!on && _stopMeeting) _stopMeeting();
     if (on) _problem = nil;
     NSString *name = _name;
     dispatch_async(_q, ^{
         if (self->_pairs) nw_listener_cancel(self->_pairs);
         self->_pairs = nil;
+        if (self->_looksNew) nw_browser_cancel(self->_looksNew);
+        self->_looksNew = nil;
+        self->_strange = @{};
+        [self tell:^{ self->_strangers = @[]; }];
         if (!on) { if (self->_asking) nw_connection_cancel(self->_asking); return; }
         __weak typeof(self) weak = self;
         self->_pairs = [self listenTo:pairService keys:nil name:name took:^(nw_connection_t c) { [weak meet:c]; }];
+        self->_looksNew = [self browse:pairService found:^(NSDictionary<NSString *, NSDictionary *> *all) {
+            typeof(self) me = weak;
+            if (!me) return;
+            me->_strange = all.copy;
+            NSMutableArray *new = [NSMutableArray array];
+            for (NSString *i in all) if (![me known:i]) [new addObject:@{@"id": i, @"name": all[i][@"name"]}];
+            [new sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) { return [a[@"name"] localizedStandardCompare:b[@"name"]]; }];
+            [me tell:^{ me->_strangers = new; }];
+        }];
     });
 }
-- (void)setOpen:(BOOL)on { _open = on; [self listen]; }
+- (void)setOpen:(BOOL)on { _open = on; [self listen]; if (!on) [DaisySync.shared leave]; }
+- (NSString *)ident { return ownID(); }
 - (void)setLogs:(BOOL)on { _logs = on; [self listen]; }
 - (void)listen {
     BOOL on = _open, logs = _logs;
@@ -440,7 +360,8 @@ enum { BIGGEST_COVER = 8 << 20 };
         self->_receives = on;
         if (!on && self->_sending) nw_connection_cancel(self->_sending);
         if (!logs) for (nw_connection_t c in self->_watching) nw_connection_cancel(c);
-        for (DaisyCovering *m in self->_covering) nw_connection_cancel(m->c);          // iOS may have ended it unseen. The Mac comes back at once
+        for (DaisyCovering *m in self->_covering) nw_connection_cancel(m->c);          // iOS may have ended it unseen. The other one comes back at once
+        [self look:on && keys.count];
         __weak typeof(self) weak = self;
         if (keys.count) self->_sends = [self listenTo:sendService keys:keys name:name took:^(nw_connection_t c) { [weak receive:c]; }];
     });
@@ -466,7 +387,7 @@ enum { BIGGEST_COVER = 8 << 20 };
     [self start:c over:^{
         if (self->_asking == c) self->_asking = nil;
         if (began && !answered) dispatch_async(dispatch_get_main_queue(), ^{ if (self.withdrawn) self.withdrawn(); });
-        if (waits) [self tell:^{ self->_problem = @"The Mac did not finish pairing. Try again."; }];
+        if (waits) [self tell:^{ self->_problem = @"The other device did not finish pairing. Try again."; }];
         answered = YES;
     }];
     [self after:10 do:^{ if (!began) nw_connection_cancel(c); }];
@@ -474,7 +395,8 @@ enum { BIGGEST_COVER = 8 << 20 };
         NSString *who = text(hello, @"name", 80), *ident = text(hello, @"id", 80);
         NSData *bound = bytes(hello, @"commit", 32);
         if (!who || !ident || !bound || ![hello[@"v"] isEqual:@1]) { sendLast(c, @{@"error": @"This device has another version of Transplant. Update both"}); return; }
-        if (self->_asking) { sendLast(c, @{@"error": @"This device is being paired with another Mac"}); return; }
+        NSString *model = text(hello, @"model", 40);        // a Mac does not say
+        if (self->_asking || self->_meeting) { sendLast(c, @{@"error": @"That device is being paired with another one"}); return; }
         self->_asking = c;
         began = YES;
         answered = YES;                                     // nothing is shown yet
@@ -500,9 +422,10 @@ enum { BIGGEST_COVER = 8 << 20 };
             dispatch_block_t both = ^{
                 if (!here || !there) return;
                 waits = NO;
-                BOOL ok = keep(ident, [NSPropertyListSerialization dataWithPropertyList:@{@"id": ident, @"name": who, @"key": mac(root, utf(@"key"))} format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil]);
-                if (ok) fprintf(stderr, "Transplant nearby: paired with a Mac\n");
-                [self tell:^{ if (!ok) self->_problem = @"The pairing could not be saved on this device. Forget it on the Mac and try again."; [self listen]; }];       // with the new key
+                if (self->_asking == c) self->_asking = nil;      // another can be next
+                BOOL ok = keep(ident, [NSPropertyListSerialization dataWithPropertyList:@{@"id": ident, @"name": who, @"model": model ?: @"Mac", @"key": mac(root, utf(@"key"))} format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil]);
+                if (ok) fprintf(stderr, "Transplant nearby: paired with %s\n", model ? "another device" : "a Mac");
+                [self tell:^{ if (!ok) self->_problem = @"The pairing could not be saved on this device. Forget it on the other one and try again."; [self listen]; }];       // with the new key
                 [self after:1 do:^{ nw_connection_cancel(c); }];
             };
             answered = NO;
@@ -575,8 +498,8 @@ static NSString *ownBuild(void) { return [NSBundle.mainBundle objectForInfoDicti
 - (void)coversChanged { dispatch_async(_q, ^{ for (DaisyCovering *m in self->_covering) [self cover:m]; }); }
 /* Says what is here if that changed, and sends each cover that is later than the Mac's. */
 - (void)cover:(DaisyCovering *)m {
-    NSDictionary *mine = _covers();
-    if (![mine isEqual:m->told]) { m->told = mine; sendMessage(m->c, @{@"op": @"covers", @"games": mine}, nil); }
+    NSDictionary *mine = _covers(), *say = _names ? @{@"op": @"covers", @"games": mine, @"names": _names()} : @{@"op": @"covers", @"games": mine};
+    if (![say isEqual:m->told]) { m->told = say; sendMessage(m->c, say, nil); }
     for (NSString *game in m->its.allKeys) {
         long long at = [mine[game] longLongValue];
         if (llabs(at) <= llabs(m->its[game].longLongValue)) continue;
@@ -587,14 +510,14 @@ static NSString *ownBuild(void) { return [NSBundle.mainBundle objectForInfoDicti
         if (d) nw_connection_send(m->c, dispatch_data_create(d.bytes, d.length, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT), NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT, true, ^(nw_error_t e) { (void)e; });
     }
 }
-- (void)keepCovers:(nw_connection_t)c {
+- (void)keepCovers:(nw_connection_t)c come:(BOOL)come {      // come: the other one connected
     if (!_receives || !_covers || _covering.count > 3) { sendLast(c, @{@"error": @"The library is not open there", @"later": @YES}); return; }
     DaisyCovering *m = [DaisyCovering new];
     m->c = c;
     m->its = [NSMutableDictionary dictionary];
     [_covering addObject:m];
     [self when:c over:^{ [self->_covering removeObject:m]; }];
-    sendMessage(c, @{@"v": @1}, nil);
+    if (come) sendMessage(c, @{@"v": @1}, nil);
     [self cover:m];
     [self covers:m];
 }
@@ -604,6 +527,14 @@ static NSString *ownBuild(void) { return [NSBundle.mainBundle objectForInfoDicti
         if ([d[@"op"] isEqual:@"covers"] && games) {
             [m->its removeAllObjects];
             for (NSString *game in games) if ([games[game] isKindOfClass:NSNumber.class]) m->its[game] = games[game];
+            NSDictionary *names = [d[@"names"] isKindOfClass:NSDictionary.class] ? d[@"names"] : nil;
+            BOOL took = NO;
+            for (NSString *game in self->_takeName ? names : nil) {
+                NSDictionary *n = [names[game] isKindOfClass:NSDictionary.class] ? names[game] : nil;
+                if (![n[@"name"] isKindOfClass:NSString.class] || ![n[@"at"] isKindOfClass:NSNumber.class] || [n[@"name"] length] > 200) continue;
+                if (self->_takeName(game, n[@"name"], [n[@"at"] longLongValue])) took = YES;
+            }
+            if (took) for (DaisyCovering *other in self->_covering) if (other != m) [self cover:other];      // another Mac wants it too
             [self cover:m];
             [self covers:m];
             return;
@@ -626,9 +557,142 @@ static NSString *ownBuild(void) { return [NSBundle.mainBundle objectForInfoDicti
     });
 }
 
+// ---------------------------------------------------------------- other devices
+
+/* The one with the lower ID connects, for covers and for saves, so the two do not both do it. A Mac always does. */
+- (void)look:(BOOL)on {                                     // on _q
+#ifdef DAISY_NEARBY_TEST
+    return;                                                 // pretend: says who is there
+#endif
+    if (_looks) nw_browser_cancel(_looks);
+    _looks = nil;
+    _here = @{};
+    if (on) _looks = [self browse:sendService found:^(NSDictionary *all) { [self found:all]; }];
+    if (!on) [self found:@{}];
+}
+- (nw_browser_t)browse:(const char *)service found:(void (^)(NSDictionary<NSString *, NSDictionary *> *))found {
+    nw_parameters_t p = nw_parameters_create();
+    nw_parameters_set_include_peer_to_peer(p, true);
+    nw_browse_descriptor_t d = nw_browse_descriptor_create_bonjour_service(service, NULL);
+    nw_browse_descriptor_set_include_txt_record(d, true);
+    nw_browser_t b = nw_browser_create(d, p);
+    nw_browser_set_queue(b, _q);
+    NSMutableDictionary<NSString *, NSDictionary *> *all = [NSMutableDictionary dictionary];
+    NSString *(^txt)(nw_browse_result_t, const char *) = ^NSString *(nw_browse_result_t r, const char *key) {
+        nw_txt_record_t t = nw_browse_result_copy_txt_record_object(r);
+        __block NSString *s = nil;
+        if (t) nw_txt_record_access_key(t, key, ^bool(const char *k, nw_txt_record_find_key_t f, const uint8_t *v, size_t n) { (void)k; if (f == nw_txt_record_find_key_non_empty_value) s = [[NSString alloc] initWithBytes:v length:MIN(n, (size_t)80) encoding:NSUTF8StringEncoding]; return true; });
+        return s;
+    };
+    nw_browser_set_browse_results_changed_handler(b, ^(nw_browse_result_t old, nw_browse_result_t now, bool complete) {
+        nw_browse_result_change_t c = nw_browse_result_get_changes(old, now);
+        NSString *was = old ? txt(old, "id") : nil, *ident = now ? txt(now, "id") : nil;
+        if (was && (c & nw_browse_result_change_result_removed || ![was isEqual:ident])) [all removeObjectForKey:was];
+        if (ident && !(c & nw_browse_result_change_result_removed) && ![ident isEqual:ownID()]) {
+            nw_endpoint_t e = nw_browse_result_copy_endpoint(now);
+            all[ident] = @{@"to": e, @"name": @(nw_endpoint_get_bonjour_service_name(e) ?: ""), @"covers": @(txt(now, "covers") != nil), @"saves": @(txt(now, "saves") != nil)};
+        }
+        if (complete) found(all);
+    });
+    nw_browser_start(b);
+    return b;
+}
+- (void)found:(NSDictionary<NSString *, NSDictionary *> *)all {
+    NSMutableDictionary *here = [NSMutableDictionary dictionary], *mine = [NSMutableDictionary dictionary];
+    for (NSDictionary *k in knownMacs()) {
+        NSDictionary *f = all[k[@"id"]];
+        if (!f) continue;
+        here[k[@"id"]] = f;
+        if ([ownID() compare:k[@"id"]] != NSOrderedAscending) continue;
+        if ([f[@"saves"] boolValue] && _syncs) mine[k[@"id"]] = @{@"to": f[@"to"], @"key": k[@"key"], @"name": k[@"name"] ?: @""};
+        if ([f[@"covers"] boolValue] && _covers) [self shareCovers:k];
+    }
+    _here = here;
+    [DaisySync.shared near:mine];
+    NSArray *ids = here.allKeys;
+    [self tell:^{ self->_nearby = ids; }];
+}
+- (void)shareCovers:(NSDictionary *)k {
+    NSString *ident = k[@"id"];
+    if ([_sharing containsObject:ident]) return;
+    [_sharing addObject:ident];
+    __block BOOL in = NO;
+    dispatch_block_t again = ^{ [self after:2 do:^{ [self->_sharing removeObject:ident]; if (self->_here[ident]) [self shareCovers:k]; }]; };
+    nw_endpoint_t to = _here[ident][@"to"];
+    if (!to) { again(); return; }
+    nw_connection_t c = nw_connection_create(to, parameters(@[k], ownID()));
+    nw_connection_set_queue(c, _q);
+    nw_connection_set_state_changed_handler(c, ^(nw_connection_state_t s, nw_error_t e) {
+        (void)e;
+        if (s == nw_connection_state_failed || s == nw_connection_state_waiting) nw_connection_cancel(c);
+        else if (s == nw_connection_state_cancelled) { nw_connection_set_state_changed_handler(c, NULL); again(); }
+        else if (s == nw_connection_state_ready) {
+            sendMessage(c, @{@"v": @1, @"id": ownID(), @"name": self->_name, @"for": @"covers"}, nil);
+            message(c, ^(NSDictionary *m) {
+                if (![m[@"v"] isEqual:@1]) { nw_connection_cancel(c); return; }
+                in = YES;
+                [self keepCovers:c come:NO];
+                __weak nw_connection_t weak = c;
+                dispatch_block_t gone = ^{ for (DaisyCovering *o in self->_covering.copy) if (o->c == weak) [self->_covering removeObject:o]; again(); };
+                [self when:c over:gone];
+            });
+        }
+    });
+    [self after:20 do:^{ if (!in) nw_connection_cancel(c); }];
+    nw_connection_start(c);
+}
+- (NSDictionary *)known:(NSString *)ident { for (NSDictionary *k in knownMacs()) if ([k[@"id"] isEqual:ident]) return k; return nil; }
+- (void)pairWith:(NSString *)ident {                        // main queue
+    if (_meeting) return;
+    _meeting = YES;
+    _problem = nil;
+    NSString *name = _name, *model = _model;
+    dispatch_async(_q, ^{
+        nw_endpoint_t to = self->_strange[ident][@"to"];
+        if (!to || self->_asking) { [self tell:^{ self->_meeting = NO; self->_problem = @"That device is no longer there. Keep Your Devices open on both."; }]; return; }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSString *why = nil;
+            NSDictionary *d = daisy_pair(to, ownID(), name, model, ^BOOL(NSString *other, NSString *number) {
+                dispatch_semaphore_t s = dispatch_semaphore_create(0);
+                __block BOOL match = NO;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (!self.ask) { dispatch_semaphore_signal(s); return; }
+                    __block BOOL once = NO;
+                    self.ask(other, number, ^(BOOL yes) { if (once) return; once = YES; match = yes; dispatch_semaphore_signal(s); });
+                });
+                if (dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 115 * NSEC_PER_SEC))) dispatch_async(dispatch_get_main_queue(), ^{ if (self.withdrawn) self.withdrawn(); });
+                return match;
+            }, ^{}, ^(dispatch_block_t stop) { dispatch_async(dispatch_get_main_queue(), ^{ self->_stopMeeting = stop; }); }, &why);
+            BOOL ok = d && keep(d[@"id"], [NSPropertyListSerialization dataWithPropertyList:d format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil]);
+            if (d && !ok) why = @"The pairing could not be saved on this device. Forget it on the other one and try again.";
+            if (ok) fprintf(stderr, "Transplant nearby: paired with another device\n");
+            [self tell:^{ self->_meeting = NO; self->_stopMeeting = nil; self->_problem = ok || !why.length ? nil : why; [self listen]; }];
+        });
+    });
+}
+- (void)send:(NSArray<DaisyParcel *> *)parcels title:(NSString *)title to:(NSString *)ident {
+    NSDictionary *k = [self known:ident];
+    if (!k || (_out && !_out.over)) return;
+    dispatch_queue_t q = _q;
+    _out = [[DaisySending alloc] initWith:parcels title:title to:k as:ownID() called:_name at:^nw_endpoint_t {
+        __block nw_endpoint_t to = nil;
+        dispatch_sync(q, ^{ to = self->_here[ident][@"to"]; });
+        return to;
+    } changed:^{ [NSNotificationCenter.defaultCenter postNotificationName:DaisyNearbyChanged object:self]; }];
+    [self tell:^{}];
+}
+- (void)clearOut { if (_out.over) _out = nil; [self tell:^{}]; }
+#ifdef DAISY_NEARBY_TEST
+- (void)pretend:(NSString *)ident port:(NSString *)port to:(BOOL)pair {      // what Bonjour would have found
+    dispatch_async(_q, ^{
+        NSDictionary *all = @{ident: @{@"to": nw_endpoint_create_host("127.0.0.1", port.UTF8String), @"name": @"Found", @"covers": @YES, @"saves": @YES}};
+        if (pair) { self->_strange = all; dispatch_async(dispatch_get_main_queue(), ^{ [self pairWith:ident]; }); } else [self found:all];
+    });
+}
+#endif
 - (void)clear { _item = nil; _last = nil; _problem = nil; _held = nil; [self tell:^{}]; }
 - (void)setPaused:(BOOL)on { _paused = on; [NSUserDefaults.standardUserDefaults setBool:on forKey:@"DaisyNearbyPaused"]; }
-- (NSString *)waits:(NSString *)mac { return _paused ? @"Paused" : [NSString stringWithFormat:@"Waiting for %@", mac.length ? mac : @"your Mac"]; }
+- (NSString *)waits:(NSString *)mac { return _paused ? @"Paused" : [NSString stringWithFormat:@"Waiting for %@", mac.length ? mac : @"the other device"]; }
 /* The Mac takes the closed connection for a lost one, comes back, and is told. */
 - (void)pause {
     if (!_item || (_what && ![_step isEqual:@"Receiving"])) return;
@@ -719,7 +783,12 @@ static NSString *ownBuild(void) { return [NSBundle.mainBundle objectForInfoDicti
         if (!who || !ident || ![hello[@"v"] isEqual:@1]) { sendLast(c, @{@"error": @"This device has another version of Transplant. Update both"}); return; }
         if ([hello[@"for"] isEqual:@"watch"]) { [self watch:c hello:hello]; return; }
         if ([hello[@"for"] isEqual:@"about"]) { [self tellAbout:c]; return; }
-        if ([hello[@"for"] isEqual:@"covers"]) { [self keepCovers:c]; return; }
+        if ([hello[@"for"] isEqual:@"covers"]) { [self keepCovers:c come:YES]; return; }
+        if ([hello[@"for"] isEqual:@"saves"]) {
+            if (!self->_receives || !self->_syncs) sendLast(c, @{@"error": @"The library is not open there", @"later": @YES});
+            else [DaisySync.shared joined:c peer:ident called:who];
+            return;
+        }
         if (!self->_receives) { sendLast(c, @{@"error": @"A game is being played there. It goes on when the library is open again", @"later": @YES}); return; }
         if (self->_taking || (self->_sending && ![self->_sender isEqual:ident])) { sendLast(c, @{@"error": @"This device is busy with another file. It goes on after that", @"later": @YES}); return; }
         /* The Mac takes a lost connection for bad luck and comes back. This time it was the person here. */
@@ -752,7 +821,7 @@ static NSString *ownBuild(void) { return [NSBundle.mainBundle objectForInfoDicti
         BOOL halts = [m[@"op"] isEqual:@"pause"];
         if (halts || [m[@"op"] isEqual:@"stop"]) {
             if (!halts && self->_coming) sleeps(self->_coming, YES);
-            [self tell:^{ self->_what = self->_step = nil; if (!halts) self->_item = nil; self->_held = halts && self->_item ? @"Paused on your Mac" : nil; }];
+            [self tell:^{ self->_what = self->_step = nil; if (!halts) self->_item = nil; self->_held = halts && self->_item ? [@"Paused on " stringByAppendingString:self->_from ?: @"the other device"] : nil; }];
             sendLast(c, @{@"ok": @YES});
             return;
         }
@@ -790,7 +859,7 @@ static NSString *ownBuild(void) { return [NSBundle.mainBundle objectForInfoDicti
             sendLast(c, @{@"error": @"It was stopped on the device. Send it again, and it goes on where it stopped"});
             return;
         }
-        if ([self->_bad[sum] intValue] > 1) { self->_bad[sum] = nil; no(@"The file changed on the Mac while it was sent. Send it again."); return; }
+        if ([self->_bad[sum] intValue] > 1) { self->_bad[sum] = nil; no(@"The file changed on the other device while it was sent. Send it again."); return; }
         sweep(incoming(), sum);
         NSString *mac = nil;
         for (NSDictionary *d in knownMacs()) if ([d[@"id"] isEqual:self->_sender]) mac = d[@"name"];

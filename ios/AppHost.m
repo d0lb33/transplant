@@ -51,6 +51,9 @@ void pe2_ios_report_status(NSString *message) {
 }
 
 static NSString *appDisplayName(void) {
+#ifdef DAISY_LIBRARY_HOST       // only to say it: files are kept elsewhere
+    if (daisy_launch_name) return daisy_launch_name;
+#endif
     if (pe2_ios_app_name && pe2_ios_app_name[0]) return [NSString stringWithUTF8String:pe2_ios_app_name];
     NSString *name = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleDisplayName"]
                   ?: [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleName"];

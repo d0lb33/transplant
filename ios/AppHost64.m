@@ -67,6 +67,9 @@ UIView *w64_ios_host_view(void) { return g_host_view; }
 UIViewController *w64_ios_root_vc(void) { return g_root_vc; }
 
 static NSString *appDisplayName(void) {
+#ifdef DAISY_LIBRARY_HOST       // only to say it: files are kept elsewhere
+    if (daisy_launch_name) return daisy_launch_name;
+#endif
     if (daisy64_ios_app_name && daisy64_ios_app_name[0]) {
         return [NSString stringWithUTF8String:daisy64_ios_app_name];
     }

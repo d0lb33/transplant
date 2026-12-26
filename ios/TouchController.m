@@ -1027,7 +1027,7 @@ static const CGFloat smallest = .6, largest = 1.6;
         if (!self.hidden) [rows insertObject:list.resume = [self row:@"Resume Game" icon:@"play.fill"] atIndex:0];
         __weak typeof(self) weak = self;
         list.leave = ^(BOOL home) { [weak closeSettings:home ? daisy_launch_home : nil]; };
-        [groups addObject:@[[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: @"Game", rows,
+        [groups addObject:@[daisy_launch_name ?: [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: @"Game", rows,
             self.hidden ? @"" : @"The game waits where it is while you are in the library. With a controller, hold View and Menu together to open this."]];
     }
     if (self.hidden && daisy_built_options()) [groups addObject:[self optionsFor:list]];

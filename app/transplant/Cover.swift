@@ -178,17 +178,17 @@ struct CoverView: View {
         Color.clear.aspectRatio(2 / 3, contentMode: .fit)
             .overlay {
                 if let cover = port.cover { Image(decorative: cover.image, scale: 1).resizable().interpolation(.high).scaledToFill() }
-                else { DrawnCover(title: port.settings.title) }
+                else { DrawnCover(title: port.title) }
             }
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             .overlay { RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(.white.opacity(0.14), lineWidth: 1) }
             .accessibilityElement()
-            .accessibilityLabel("Cover of \(port.settings.title)")
+            .accessibilityLabel("Cover of \(port.title)")
             .accessibilityAddTraits(.isImage)
     }
 }
 
-extension Port { var field: Field { cover?.field ?? DrawnCover.field(settings.title) } }
+extension Port { var field: Field { cover?.field ?? DrawnCover.field(title) } }
 
 /// Takes a picture dropped on a game's cover. A folder dropped there is a game to add, as anywhere in the window.
 struct CoverDrop: ViewModifier {

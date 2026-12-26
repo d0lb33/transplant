@@ -48,7 +48,9 @@ static NSString *const daisyBuiltKey = @"DaisyBuiltOptions";
 // The player's line, or nil while the build's options are used.
 static inline NSString *daisy_own_options(void) { return [daisy_game_defaults() stringForKey:daisyOptionsKey]; }
 // A line that says the same as the build is not kept, so the options of a later build are used.
+static NSString *const daisyOptionsAtKey = @"DaisyLaunchOptionsChanged";       // ms since 1970: the later change wins between devices (ios/SyncLink.h)
 static inline void daisy_keep_options_in(NSUserDefaults *settings, NSArray<NSString *> *built, NSString *line) {
+    [settings setObject:@(MAX((long long)(NSDate.date.timeIntervalSince1970 * 1000), [[settings objectForKey:daisyOptionsAtKey] longLongValue] + 1)) forKey:daisyOptionsAtKey];
     if (!line || [daisy_split_options(line) isEqual:built]) [settings removeObjectForKey:daisyOptionsKey];
     else [settings setObject:line forKey:daisyOptionsKey];
 }

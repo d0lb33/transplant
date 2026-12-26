@@ -94,7 +94,7 @@ struct NewDevicePage: View {
                 if !nearby.problem.isEmpty { Label(nearby.problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.secondary).symbolRenderingMode(.multicolor) }
             } header: { Text("Ready to pair") }
             Section("How to pair") {
-                Text("1. Open Transplant on your iPhone or iPad, tap +, then Get from Your Mac.")
+                Text("1. Open Transplant on your iPhone or iPad, then Settings, then Your Devices.")
                 Text("2. Press Pair here, next to its name.")
                 Text("3. Both show a number. Say on both that it is the same.")
                 Text("No cable or shared network is needed, only Wi-Fi turned on.").foregroundStyle(.secondary)
@@ -168,6 +168,13 @@ struct DevicePage: View {
 
     private func send(_ here: Bool) -> some View {
         Form {
+            Section {
+                Toggle(isOn: Binding { !SaveSync.shared.off.contains(device.id) } set: { SaveSync.shared.sync($0, with: device) }) {
+                    Text("Sync saves with this device")
+                    Text(here && !nearby.savers.contains(device.id) && !Demo.on ? "The Transplant on it is too old for this. Send it the latest one and install it."
+                         : "Saves and launch options of games that are on both.").fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Section { PhoneAppRow(to: device) } header: { Text("The Transplant app") } footer: {
                 Text("It is saved in Transplant’s folder on the device. Install it from there with the tool you use, such as SideStore.").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -177,13 +184,13 @@ struct DevicePage: View {
                     HStack(spacing: 12) {
                         CoverView(port: port, radius: 3).frame(width: 26, height: 39).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(port.settings.title).lineLimit(1)
+                            Text(port.title).lineLimit(1)
                             Text(size(port)).font(.callout).foregroundStyle(.secondary)
                             if let s = nearby.stocks[device.id] { AfterText(stock: s, parcels: port.parcels) }
                         }
                         Spacer(minLength: 8)
-                        Button("Send") { if Demo.on { Demo.nearby(sending: true) } else { Task { await nearby.send(port.parcels, title: port.settings.title, to: device) } } }
-                            .disabled(!here || nearby.sending).accessibilityLabel("Send \(port.settings.title)")
+                        Button("Send") { if Demo.on { Demo.nearby(sending: true) } else { Task { await nearby.send(port.parcels, title: port.title, to: device) } } }
+                            .disabled(!here || nearby.sending).accessibilityLabel("Send \(port.title)")
                     }
                 }
                 if all.isEmpty { Text("Nothing to send yet").foregroundStyle(.secondary) }
@@ -259,7 +266,7 @@ struct LogView: View {
     private var title: String { log.state == .notAllowed ? "Turn It On There" : log.state == .tooOld ? "Update Transplant There" : "No Log Yet" }
     private var help: String {
         switch log.state {
-        case .notAllowed: "In Transplant on \(log.device.name), open Settings, then Paired Macs, and turn on Live Log."
+        case .notAllowed: "In Transplant on \(log.device.name), open Settings, then Your Devices, and turn on Live Log."
         case .tooOld: "Send it the latest Transplant app and install it."
         default: "What Transplant and the game write on \(log.device.name) shows here, also while you play."
         }

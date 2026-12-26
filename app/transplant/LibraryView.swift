@@ -63,8 +63,10 @@ struct Main: View {
             case .send: SendSheet(port: sheet.port)
             }
         }
+        .sheet(item: $library.renaming) { RenameSheet(library: library, port: $0) }
+        .sheet(item: $library.choosing) { SavesSheet(choice: $0) }
         .sheet(isPresented: $library.gettingApp) { PhoneAppSheet() }
-        .confirmationDialog("Remove \(library.removing?.settings.title ?? "")?", isPresented: Binding { library.removing != nil } set: { if !$0 { library.removing = nil } }, presenting: library.removing) { port in
+        .confirmationDialog("Remove \(library.removing?.title ?? "")?", isPresented: Binding { library.removing != nil } set: { if !$0 { library.removing = nil } }, presenting: library.removing) { port in
             Button("Remove from Library") { Task { await library.remove(port, trash: false) } }
             if port.hasBuild {
                 Button("Remove and Move Builds to Trash", role: .destructive) { Task { await library.remove(port, trash: true) } }
@@ -83,7 +85,7 @@ struct Main: View {
 }
 
 extension Library {
-    var found: [Port] { search.isEmpty ? ports : ports.filter { $0.settings.title.localizedStandardContains(search) } }
+    var found: [Port] { search.isEmpty ? ports : ports.filter { $0.title.localizedStandardContains(search) } }
 }
 
 struct SidebarRow: View {
@@ -92,13 +94,13 @@ struct SidebarRow: View {
         HStack(spacing: 8) {
             CoverView(port: port, radius: 3).frame(width: 22, height: 33).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(port.settings.title).lineLimit(1)
+                Text(port.title).lineLimit(1)
                 if port.building { ProgressView(value: port.fraction).controlSize(.mini) }
             }
             Spacer(minLength: 0)
             if port.status == .attention { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityLabel("Needs attention") }
         }
-        .help(port.settings.title)
+        .help(port.title)
     }
 }
 
@@ -111,6 +113,7 @@ struct GameMenu: View {
         else { Button(["mac": "Build for This Mac", "library": "Build for iPhone and iPad"][port.target] ?? "Build Separate App") { Task { await port.build() } }.disabled(!port.canBuild) }
         Button("Send to iPhone or iPad…") { library.sheet = .init(kind: .send, port: port) }
         Divider()
+        Button("Rename…") { library.renaming = port }
         CoverCommands(port: port)
         Divider()
         Button("Show Game Folder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: port.settings.folder) }
@@ -184,12 +187,12 @@ struct Tile: View {
             CoverView(port: port)
                 .overlay { if focused { RoundedRectangle(cornerRadius: 14, style: .continuous).inset(by: -5).stroke(Color.accentColor, lineWidth: 4) } }
                 .shadow(color: .black.opacity(0.28), radius: 7, y: 4).padding(.bottom, 6)
-            Text(port.settings.title).font(.headline).lineLimit(1)
+            Text(port.title).font(.headline).lineLimit(1)
             StatusLine(port: port)
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(port.settings.title), \(port.status.rawValue)\(port.building ? ", \(Int(port.fraction * 100)) percent" : "")")
+        .accessibilityLabel("\(port.title), \(port.status.rawValue)\(port.building ? ", \(Int(port.fraction * 100)) percent" : "")")
     }
 }
 

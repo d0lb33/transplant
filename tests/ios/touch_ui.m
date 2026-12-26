@@ -5,6 +5,7 @@
 #include <assert.h>
 
 dispatch_block_t daisy_launch_home;                       // ios/Launcher.m: set in an app of many games
+NSString *daisy_launch_name;
 static int held;
 void daisy_hold(int on) { held = on; }                    // ios/Background.m
 
