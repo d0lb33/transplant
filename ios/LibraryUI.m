@@ -380,6 +380,9 @@ static void install(UIViewController *over, UIView *from, NSURL *ipa) {
     [over presentViewController:a animated:YES completion:nil];
 }
 static DaisyGame *gameNamed(NSString *ident) { for (DaisyGame *g in daisy_games(NO)) if ([g.ident isEqual:ident]) return g; return nil; }
+/* UI only. The shelf already has the pictures. Reading the library from disk also
+ * checks every game's signature, which must stay out of progress notifications. */
+static NSArray<DaisyGame *> *shelfGames(void);
 /* The sum of the package that a Mac sent, in the game's folder: another package takes it away with the rest. */
 static NSURL *sentPackage(DaisyGame *g) { return [g.folder URLByAppendingPathComponent:@"TransplantSent.txt"]; }
 /* Tells syncing which games are here and which one is open. It looks at what they wrote since. */
@@ -608,11 +611,14 @@ static NSString *leftText(double s) {
     if ([want isEqual:_shown]) return;
     _shown = want;
     BOOL app = [item[@"kind"] isEqual:@"app"];
-    DaisyGame *g = app || symbol ? nil : gameNamed(item[@"game"]);
+    UIImage *cover = nil;
+    if (!app && !symbol) for (DaisyGame *g in shelfGames()) {
+        if ([g.ident isEqual:item[@"game"]]) { cover = g.cover; break; }
+    }
     _picture.backgroundColor = symbol ? UIColor.clearColor : [UIColor colorWithRed:.07 green:.30 blue:.25 alpha:1];
     _picture.tintColor = [symbol hasPrefix:@"check"] ? UIColor.systemGreenColor : [symbol hasPrefix:@"excl"] ? UIColor.systemOrangeColor : UIColor.whiteColor;
-    _picture.contentMode = g.cover ? UIViewContentModeScaleAspectFill : UIViewContentModeCenter;
-    _picture.image = symbol ? [UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:32 weight:UIImageSymbolWeightSemibold]] : g.cover ?: daisy_mark(26, UIColor.whiteColor);
+    _picture.contentMode = cover ? UIViewContentModeScaleAspectFill : UIViewContentModeCenter;
+    _picture.image = symbol ? [UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:32 weight:UIImageSymbolWeightSemibold]] : cover ?: daisy_mark(26, UIColor.whiteColor);
 }
 - (void)showOut {
     DaisySending *o = nearby().out;
@@ -762,15 +768,21 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
 @interface DaisyDevicePage : DaisyRows
 @property(nonatomic) NSDictionary *peer;
 @end
-@implementation DaisyDevicePage
+@implementation DaisyDevicePage { BOOL _sending; }
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = _peer[@"name"];
-    for (NSNotificationName n in @[DaisyNearbyChanged, DaisySyncChanged]) [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(look) name:n object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(news) name:DaisyNearbyChanged object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(look) name:DaisySyncChanged object:nil];
+    [self look];
+}
+- (void)news {
+    if (_sending && nearby().out && !nearby().out.over) return;
     [self look];
 }
 - (void)look {
     __weak typeof(self) weak = self;
+    _sending = nearby().out && !nearby().out.over;
     NSString *ident = _peer[@"id"], *name = _peer[@"name"];
     BOOL mac = [_peer[@"model"] hasPrefix:@"Mac"], near = isNear(_peer);
     NSMutableArray *off = [NSMutableArray arrayWithArray:[prefs() stringArrayForKey:syncOffKey] ?: @[]];
@@ -790,8 +802,8 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
         @[@"", @[sync], @"Saves and launch options of the games that both have. Saves of a game go over once it is closed. Frame rate, resolution and controls stay each device’s own, except what a game keeps among its saves."]]];
     if (!mac) {
         NSMutableArray *games = [NSMutableArray array];
-        BOOL busy = nearby().out && !nearby().out.over, there = [nearby().nearby containsObject:ident];
-        for (DaisyGame *g in daisy_games(NO)) if (!g.problem) {
+        BOOL busy = _sending, there = [nearby().nearby containsObject:ident];
+        for (DaisyGame *g in shelfGames()) if (!g.sample && !g.problem) {
             DaisyRow *row = [DaisyRow named:g.name detail:nil symbol:@"gamecontroller" does:busy || !there ? nil : ^{ if (weak) sendGame(weak, g, weak.peer); }];
             row.more = !busy && there;
             [games addObject:row];
@@ -908,7 +920,7 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
 @interface DaisySendTo : DaisyRows
 @property(nonatomic) DaisyGame *game;
 @end
-@implementation DaisySendTo
+@implementation DaisySendTo { DaisyArrival *_sending; }
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = [@"Send " stringByAppendingString:_game.name];
@@ -918,8 +930,10 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
 - (void)look {
     __weak typeof(self) weak = self;
     DaisyNearby *n = nearby();
-    NSMutableArray *rows = [NSMutableArray array];
     BOOL busy = n.out && !n.out.over;
+    if (busy && _sending) { [_sending show]; return; }
+    _sending = nil;
+    NSMutableArray *rows = [NSMutableArray array];
     for (NSDictionary *m in n.macs) if (![m[@"model"] hasPrefix:@"Mac"]) {
         BOOL near = [n.nearby containsObject:m[@"id"]];
         DaisyRow *row = [DaisyRow named:m[@"name"] detail:busy ? nil : near ? @"Nearby" : @"Not nearby" symbol:deviceMark(m[@"model"]) does:busy || !near ? nil : ^{ if (weak) sendGame(weak, weak.game, m); }];
@@ -930,6 +944,7 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
     if (n.out) {
         DaisyRow *row = [DaisyRow new];
         DaisyArrival *a = [[DaisyArrival alloc] initWithCard:NO over:self];
+        if (busy) _sending = a;
         a.sends = YES;
         [a show];
         row.view = a;
@@ -1599,6 +1614,7 @@ static void ring(UIView *v, BOOL on, UIColor *ink) {
 @property(nonatomic, weak) DaisyShelf *shelf;
 @end
 @interface DaisyShelf : UIViewController <DaisyPadMenu, UICollectionViewDataSource, UICollectionViewDelegate>
+@property(nonatomic, readonly) NSArray<DaisyGame *> *games;
 @property(nonatomic, copy) dispatch_block_t chosen, resume;
 @property(nonatomic) NSString *next, *said;                 /* play this at once; tell this at once */
 - (void)look;
@@ -2560,6 +2576,7 @@ static UIImage *nothingYet(UIColor *ink) {
 static dispatch_block_t whenChosen;
 static NSString *howItEnded;
 static __weak DaisyShelf *shelfHere;
+static NSArray<DaisyGame *> *shelfGames(void) { return shelfHere.games; }
 static DaisyShelf *shelfOver(UIWindow *over) {
     DaisyShelf *shelf = [DaisyShelf new];
     __weak UIWindow *game = over;

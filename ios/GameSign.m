@@ -135,59 +135,82 @@ static NSDate *endOf(NSData *cert) {
 
 static uint32_t be(const uint8_t *p) { return OSReadBigInt32(p, 0); }
 
-/* The signature in a file: nil without one. */
-static NSData *signatureIn(const char *path) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    struct mach_header_64 h;
-    NSData *found = nil;
-    if (fd >= 0 && pread(fd, &h, sizeof h, 0) == sizeof h && h.magic == MH_MAGIC_64 && h.sizeofcmds < 1 << 20) {
-        NSMutableData *cmds = [NSMutableData dataWithLength:h.sizeofcmds];
-        if (pread(fd, cmds.mutableBytes, cmds.length, sizeof h) == (ssize_t)cmds.length) {
-            const uint8_t *p = cmds.bytes, *stop = p + cmds.length;
-            for (uint32_t i = 0; i < h.ncmds && stop - p >= 8; i++) {
-                const struct linkedit_data_command *lc = (const void *)p;
-                if (lc->cmdsize < 8 || lc->cmdsize > stop - p) break;
-                if (lc->cmd == LC_CODE_SIGNATURE && lc->cmdsize >= sizeof *lc && lc->datasize < 64 << 20) {
-                    NSMutableData *d = [NSMutableData dataWithLength:lc->datasize];
-                    if (pread(fd, d.mutableBytes, d.length, lc->dataoff) == (ssize_t)d.length) found = d;
-                }
-                p += lc->cmdsize;
-            }
+/* A translated game's CodeDirectory has 32 bytes for every 4 KB of code. The library
+ * needs the two names, never that array of hashes. Read just the metadata from the
+ * same open file, even when the directory is larger than a free range of addresses. */
+@interface DaisySignature : NSObject
+@property(nonatomic) NSString *identifier, *team;
+@property(nonatomic) NSData *entitlements, *cms;
+@end
+@implementation DaisySignature
+@end
+
+static NSString *signatureName(int fd, off_t base, uint32_t size, uint32_t offset) {
+    if (!offset || offset >= size) return nil;
+    char text[1024];
+    size_t n = MIN(sizeof text, size - offset);
+    if (pread(fd, text, n, base + offset) != (ssize_t)n || !memchr(text, 0, n)) return nil;
+    return [NSString stringWithUTF8String:text];
+}
+
+static DaisySignature *signatureAt(int fd, off_t base, uint32_t length) {
+    uint8_t head[12];
+    struct stat st;
+    if (length < sizeof head || fstat(fd, &st) || st.st_size < base + length ||
+        pread(fd, head, sizeof head, base) != sizeof head || be(head) != 0xfade0cc0) return nil;
+    uint32_t size = be(head + 4), n = be(head + 8);
+    if (size < sizeof head || size > length || n > (size - sizeof head) / 8 || n > 1024) return nil;
+    DaisySignature *sig = [DaisySignature new];
+    for (uint32_t i = 0; i < n; i++) {
+        uint8_t entry[8], blob[8];
+        if (pread(fd, entry, sizeof entry, base + 12 + 8 * i) != sizeof entry) return nil;
+        uint32_t slot = be(entry), off = be(entry + 4);
+        if (slot != 0 && slot != 5 && slot != 0x10000) continue;
+        off_t at = base + off;
+        if (off < 12 + 8 * n || off > size - sizeof blob || pread(fd, blob, sizeof blob, at) != sizeof blob) return nil;
+        uint32_t len = be(blob + 4);
+        if (len < sizeof blob || len > size - off) return nil;
+        if (slot == 0) {
+            uint8_t cd[52];
+            size_t bytes = MIN(sizeof cd, len);
+            if (sig.identifier || bytes < 44 || be(blob) != 0xfade0c02 || pread(fd, cd, bytes, at) != (ssize_t)bytes) return nil;
+            sig.identifier = signatureName(fd, at, len, be(cd + 20));
+            if (bytes >= 52 && be(cd + 8) >= 0x20200) sig.team = signatureName(fd, at, len, be(cd + 48));
+        } else {
+            // Only the entitlements and CMS, both small. Never allocate a directory-sized buffer.
+            if (len > (1 << 20)) return nil;
+            NSMutableData *part = [NSMutableData dataWithLength:len];
+            if (pread(fd, part.mutableBytes, len, at) != len) return nil;
+            if (slot == 5) sig.entitlements = part;
+            else sig.cms = part;
         }
     }
-    if (fd >= 0) close(fd);
+    return sig.identifier ? sig : nil;
+}
+
+static DaisySignature *signatureIn(const char *path) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return nil;
+    struct mach_header_64 h;
+    DaisySignature *found = nil;
+    if (pread(fd, &h, sizeof h, 0) == sizeof h && h.magic == MH_MAGIC_64 && h.sizeofcmds < 1 << 20) {
+        off_t at = sizeof h, end = at + h.sizeofcmds;
+        for (uint32_t i = 0; i < h.ncmds && end - at >= 8; i++) {
+            struct linkedit_data_command lc;
+            if (pread(fd, &lc, 8, at) != 8 || lc.cmdsize < 8 || lc.cmdsize > end - at) break;
+            if (lc.cmd == LC_CODE_SIGNATURE && lc.cmdsize >= sizeof lc) {
+                if (pread(fd, &lc, sizeof lc, at) == sizeof lc && lc.datasize < 64 << 20)
+                    found = signatureAt(fd, lc.dataoff, lc.datasize);
+                break;
+            }
+            at += lc.cmdsize;
+        }
+    }
+    close(fd);
     return found;
 }
-/* The part of a signature in slot, header included. */
-static NSData *slotOf(NSData *signature, uint32_t slot) {
-    const uint8_t *p = signature.bytes;
-    if (signature.length < 12 || be(p) != 0xfade0cc0) return nil;
-    uint32_t n = be(p + 8);
-    for (uint32_t i = 0; i < n && 12 + 8 * (i + 1) <= signature.length; i++) {
-        uint32_t off = be(p + 16 + 8 * i);
-        if (be(p + 12 + 8 * i) != slot || off > signature.length - 8) continue;
-        uint32_t size = be(p + off + 4);
-        return size >= 8 && size <= signature.length - off ? [signature subdataWithRange:NSMakeRange(off, size)] : nil;
-    }
-    return nil;
-}
-static NSString *teamIn(NSData *signature) {
-    NSData *cd = slotOf(signature, 0);
-    const uint8_t *p = cd.bytes;
-    if (cd.length < 52 || be(p + 8) < 0x20200) return nil;
-    uint32_t off = be(p + 48);
-    return off && off < cd.length && memchr(p + off, 0, cd.length - off) ? @((const char *)p + off) : nil;
-}
-static NSString *identifierIn(NSData *signature) {
-    NSData *cd = slotOf(signature, 0);
-    const uint8_t *p = cd.bytes;
-    if (cd.length < 44) return nil;
-    uint32_t off = be(p + 20);
-    return off && off < cd.length && memchr(p + off, 0, cd.length - off) ? @((const char *)p + off) : nil;
-}
 /* The app ID that a signature's entitlements name, without the team. nil without one, or when it stands for many. */
-static NSString *appIdentifierIn(NSData *signature) {
-    NSData *blob = slotOf(signature, 5);
+static NSString *appIdentifierIn(NSData *blob) {
     if (blob.length <= 8) return nil;
     NSDictionary *e = [NSPropertyListSerialization propertyListWithData:[blob subdataWithRange:NSMakeRange(8, blob.length - 8)] options:0 format:NULL error:NULL];
     NSString *full = [e isKindOfClass:NSDictionary.class] ? e[@"application-identifier"] : nil;
@@ -195,8 +218,8 @@ static NSString *appIdentifierIn(NSData *signature) {
     if (dot.location == NSNotFound || [full hasSuffix:@"*"] || NSMaxRange(dot) == full.length) return nil;
     return [full substringFromIndex:NSMaxRange(dot)];
 }
-static NSArray<NSData *> *certificatesIn(NSData *signature) {
-    NSData *cms = slotOf(signature, 0x10000);
+static NSArray<NSData *> *certificatesIn(DaisySignature *signature) {
+    NSData *cms = signature.cms;
     NSMutableArray *out = [NSMutableArray array];
     item info, x, sd;
     const uint8_t *p = cms.bytes;
@@ -208,8 +231,8 @@ static NSArray<NSData *> *certificatesIn(NSData *signature) {
     return out;
 }
 /* This app's file, also when the process is another's (LiveContainer). */
-static NSData *ownSignature(void) {
-    static NSData *own;
+static DaisySignature *ownSignature(void) {
+    static DaisySignature *own;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         Dl_info di = {0};
@@ -222,14 +245,14 @@ NSString *daisy_sign_team(void) {
     const char *test = getenv("DAISY_TEST_TEAM");
     if (test) return @(test);
 #endif
-    return teamIn(ownSignature());
+    return ownSignature().team;
 }
 
 /* The name a library is signed under. iOS looks for a provisioning profile whose app ID is the team and this name, and a free
  * account's profile is for one app ID: this app's. A game's own name got "non-matching application-identifier" from amfid. */
 static NSString *signingName(NSString *game) {
     if (!daisy_sign_team()) return game;
-    return appIdentifierIn(ownSignature()) ?: identifierIn(ownSignature()) ?: game;
+    return appIdentifierIn(ownSignature().entitlements) ?: ownSignature().identifier ?: game;
 }
 
 // ---------------------------------------------------------------- the certificate that is kept
@@ -431,10 +454,11 @@ static NSArray<NSData *> *chainOf(NSData *cert, NSArray<NSData *> *from) {
 }
 
 BOOL daisy_signed(NSURL *library) {
-    NSData *signature = signatureIn(library.fileSystemRepresentation), *cert = keptCertificate();
+    DaisySignature *signature = signatureIn(library.fileSystemRepresentation);
+    NSData *cert = keptCertificate();
     if (!daisy_sign_team()) return signature != nil;
-    NSString *name = identifierIn(signature);
-    return cert && name && [signingName(name) isEqual:name] && [daisy_sign_team() isEqual:teamIn(signature)] && [certificatesIn(signature) containsObject:cert];
+    NSString *name = signature.identifier;
+    return cert && name && [signingName(name) isEqual:name] && [daisy_sign_team() isEqual:signature.team] && [certificatesIn(signature) containsObject:cert];
 }
 
 enum { PAGE = 4096, HEAD = 88 };
