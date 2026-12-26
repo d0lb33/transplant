@@ -252,6 +252,46 @@ class ImportTest(unittest.TestCase):
 
 
 class PackerTest(unittest.TestCase):
+    def test_tells_how_far_it_is(self):
+        """Bytes of the game as it is, also in the middle of a large file and of one that does not shrink."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            game = tmp / "Game"
+            game.mkdir()
+            part = 256 * (256 << 10)                       # what tools/pack_blocks.c reads at once
+            (game / "large.bin").write_bytes(bytes(range(256)) * ((part + part // 2) // 256))
+            (game / "noise.bin").write_bytes(os.urandom(BIG))
+            (game / "small.txt").write_bytes(b"map " * 9999)
+            (game / "empty").write_bytes(b"")
+            total, before = sum(p.stat().st_size for p in game.iterdir()), {p.name: game_data.sha256(p) for p in game.iterdir()}
+            for blocks in (True, False):
+                with self.subTest(blocks=blocks):
+                    told, zipped = [], tmp / f"{blocks}.zip"
+                    game_data.write_zip(game, zipped, blocks, lambda *a: told.append(a))
+                    stages = [s for s, _, _ in told]
+                    self.assertEqual(sorted(set(stages), key=stages.index), ["small", "large", "check"])
+                    for stage in ("small", "large"):
+                        self.assertTrue(all(all_of == total for s, _, all_of in told if s == stage))
+                    large, check = [d for s, d, _ in told if s == "large"], [(d, t) for s, d, t in told if s == "check"]
+                    self.assertEqual(large, sorted(large))
+                    self.assertEqual(large[-1], total)
+                    self.assertIn(39996 + part, large) if blocks else self.assertGreater(len(large), 10)
+                    self.assertEqual(check[-1][0], check[-1][1])
+                    game_data.unzip(zipped, tmp / f"out {blocks}")
+                    self.assertEqual({p.name: game_data.sha256(p) for p in (tmp / f"out {blocks}").iterdir()}, before)
+
+    def test_damage_is_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a.zip"
+            with zipfile.ZipFile(path, "w") as z:
+                z.writestr("good", b"1" * 5000)
+                z.writestr("bad", b"2" * 5000)
+            data = bytearray(path.read_bytes())
+            data[data.index(b"2222") + 9] ^= 1
+            path.write_bytes(data)
+            with zipfile.ZipFile(path) as z:
+                self.assertEqual(game_data.damaged(z, lambda n: None), z.testzip())
+
     def test_refuses(self):
         with tempfile.TemporaryDirectory() as t:
             tmp = Path(t)

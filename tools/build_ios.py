@@ -19,6 +19,7 @@ import re
 import struct
 import subprocess
 import sys
+import time
 
 
 def ensure_capstone():
@@ -1065,7 +1066,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         steam_files = [p for p in files if Path(p).name.lower() in STEAM64]
         print("Steam: no host implementation. Guest files: " + (", ".join(steam_files) or "none"), flush=True)
     else:
-        print("Steam: Transplant's stand-in, with no Steam account", flush=True)
+        print("Steam: No Steam. Transplant answers without an account", flush=True)
 
     order, seen, cef_out = [], set(), []
 
@@ -1302,7 +1303,7 @@ def steam_choice(choice, dlls, have):
             raise SystemExit("--steam game: this game folder has no steam_api.dll")
         # last, so the addresses of the other modules and their finished translations stay as they are
         return rest + (listed or ["steam_api.dll"])[:1], "the game's own steam_api.dll, as it is in the game folder"
-    said = {"none": "Transplant's stand-in, with no Steam account",
+    said = {"none": "No Steam. Transplant answers without an account",
             "account": "Transplant's Steam support, with ownership checked on this Mac"}[choice]
     return rest, said + (". The game's own steam_api.dll is not translated" if have else "")
 
@@ -1487,7 +1488,13 @@ def game_resources(args, gamedir, outdir, app_name, code):
                                            [c.replace(os.sep, "/") for c in code])
     print(f"Game files stay out of the app: {count} files, {size} bytes listed in {manifest}", flush=True)
     if args.game_zip and not args.game_zip.exists():   # --sdk both comes here twice for PE32
-        game_data.write_zip(gamedir, args.game_zip, not args.plain_zip)
+        last = [0.0, ""]
+
+        def told(stage, done, total):       # for tools/port_setup.py, which keeps these lines out of the log
+            if os.environ.get("DAISY_STEPS") and (stage != last[1] or time.monotonic() - last[0] >= 1):
+                last[:] = time.monotonic(), stage
+                print(f"@S {stage} {done} {total}", flush=True)
+        game_data.write_zip(gamedir, args.game_zip, not args.plain_zip, told)
         print(f"Game zip for the app's first launch: {args.game_zip}", flush=True)
     return [(manifest, False)]
 

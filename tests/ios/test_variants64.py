@@ -52,16 +52,142 @@ class Variants(unittest.TestCase):
             with self.subTest(bad), self.assertRaises(game_place.Problem):
                 variants64.logical(bad)
 
-    def test_32_bit_stays_out(self):
+    def small(self, **more):
+        """A 32-bit game with two libraries, one of them switched off."""
+        self.dll("game.exe", wide=False)
+        for name in ("first.dll", "second.dll", "spare.dll", "steam_api.dll"):
+            self.dll(name, wide=False)
+        self.settings.update({"bits": 32, "exe": "game.exe", "files": ["second.dll", "first.dll"], **more})
+        port_setup.save(self.port, self.settings)
+        return self.port / "modules.args", self.port / "options.args"
+
+    def test_32_bit_original_stays_the_same(self):
         for steam, launcher in [("game", ""), ("game", "Launcher.exe"), ("account", "")]:
-            port_setup.save(self.port, {**self.settings, "bits": 32, "steam": steam, "steam_app_id": 550,
-                                        "files": ["first.dll", "second.dll"], "launcher": launcher})
-            before = (self.port / "modules.args").read_bytes()
-            with self.assertRaisesRegex(game_place.Problem, "64-bit"):
-                self.edit("new", "Separate")
-            self.assertEqual((self.port / "modules.args").read_bytes(), before)
-            self.assertEqual(b"steam_api.dll" in before, steam == "game")
-            self.assertFalse((self.port / variants64.SETTINGS).exists())
+            with self.subTest(steam=steam, launcher=launcher):
+                args = self.small(steam=steam, steam_app_id=550, launcher=launcher)
+                before = [p.read_bytes() for p in args]
+                self.assertEqual(b"steam_api.dll" in before[0], steam == "game")
+                source = self.base / "new.dll"
+                shutil.copyfile(self.game / "first.dll", source)
+                self.assertEqual(self.edit("import", source)["problem"], "")
+                self.assertEqual([p.read_bytes() for p in args], before)
+                self.edit("use")
+                port_setup.save(self.port, self.settings)
+                self.assertEqual([p.read_bytes() for p in args], before)
+
+    def test_32_bit_added_files(self):
+        self.small()
+        mod = self.base / "mod"
+        (mod / "a/b/c").mkdir(parents=True)
+        for name in ("first.dll", "extra.dll", "a/b/c/deep.dll"):
+            shutil.copyfile(self.game / "first.dll", mod / name)
+        shutil.copyfile(ROOT / "tests/ipados64/data/probe64.exe", mod / "wide.dll")
+        (mod / "mod.ini").write_text("on")
+        plan = self.edit("import", mod)["plan"]
+        self.assertEqual(plan["names"], ["second.dll", "first.dll", "extra.dll"])
+        self.assertEqual([m["path"] for m in plan["modules"] if m["supplied"]], ["first.dll", "extra.dll"])
+        self.assertEqual(len(plan["limits"]), 2)             # deep.dll and wide.dll are said to be data only
+        self.assertIn("two folders deep", self.edit("provider", "guest", "a/b/c/deep.dll")["problem"])
+        self.edit("provider", "auto", "a/b/c/deep.dll")
+        self.assertIn("not a 32-bit", self.edit("provider", "guest", "wide.dll")["problem"])
+        self.edit("provider", "auto", "wide.dll")
+        self.assertEqual(self.edit("provider", "data", "second.dll")["plan"]["names"], ["first.dll", "extra.dll"])
+        self.assertEqual(self.edit("provider", "guest", "spare.dll")["plan"]["names"], ["first.dll", "extra.dll", "spare.dll"])
+        self.assertEqual(self.edit("steam", "game")["plan"]["modules"][-1]["path"], "steam_api.dll")
+        for op, value, path in (("steam", "off", ""), ("provider", "absent", "first.dll"), ("provider", "guest", "steam_api.dll"), ("exe", "other.exe", "")):
+            with self.subTest(op=op, value=value), self.assertRaises(game_place.Problem):
+                self.edit(op, value, path)
+
+    def test_32_bit_same_name_twice_is_said(self):
+        self.small()
+        (self.game / "bin").mkdir()
+        source = self.base / "first.dll"
+        shutil.copyfile(self.game / "second.dll", source)
+        self.assertIn("finds first.dll first", self.edit("import", source, "bin/first.dll")["problem"])
+
+    def test_32_bit_build(self):
+        """The builder gets a copy of the game with the added files, and the game's own files keep their order."""
+        args = self.small(steam="account", steam_app_id=550, prepared_shaders=False, game_files="inside")
+        (self.port / "scan.json").write_text("{}")
+        source, commands, popen = self.base / "extra.dll", [], subprocess.Popen
+        shutil.copyfile(self.game / "first.dll", source)
+        self.edit("import", source)
+        self.edit("steam", "game")
+
+        def builder(command, **kwargs):
+            if any(str(c).endswith("build_ios.py") for c in command):
+                commands.append(command)
+                self.assertEqual((Path(command[5]) / "extra.dll").is_file(), active == "Custom")
+                command = [sys.executable, "-c", "pass"]
+            return popen(command, **kwargs)
+        for active in ("Custom", ""):
+            self.edit("use", active)
+            with mock.patch.object(subprocess, "Popen", builder), \
+                    mock.patch.object(port_setup, "intake", return_value=(0, "", "")), \
+                    mock.patch.object(port_setup, "runtime_files", return_value=([], [])), \
+                    mock.patch.object(port_setup, "videos_for", return_value=([], 0)), \
+                    self.assertRaisesRegex(game_place.Problem, "without making the app"):
+                port_setup.build(self.port, "iphone")
+        added, original = commands
+        self.assertEqual(added[7:12], ["game.exe", "second.dll", "first.dll", "extra.dll", "steam_api.dll"])
+        self.assertEqual(added[added.index("--steam") + 1], "game")
+        self.assertNotIn("--providers64", added)
+        self.assertIn("builds64", added[6])
+        self.assertEqual(original[5:11], [str(self.game), str(self.port / "iphone"), "game.exe", "second.dll", "first.dll", f"@{args[1]}"])
+
+    def test_steam_choice_makes_one_set(self):
+        """From Original, the same Steam choice is the same set each time, and the one with builds if there are more."""
+        first = self.edit("steam", "game")["active"]
+        self.edit("use")
+        self.assertEqual(self.edit("steam", "game")["active"], first)
+        self.edit("use")
+        off = self.edit("steam", "off")["active"]
+        self.assertNotEqual(off, first)
+        self.assertEqual(self.edit("steam", "game")["active"], first)
+        self.assertEqual(set(self.edit("show")["sets"]), {first, off})
+        # As older versions left them: three that are the same, and the last one was built
+        p, sets = port_setup.config.load(self.port)
+        sets["variants"] = {n: dict(sets["variants"][first]) for n in ("Custom", "Custom 2", "Custom 3")}
+        p["activeFileSet"] = "Original"
+        port_setup.config.commit(self.port, port_setup.rendered(self.port, p, sets))
+        (self.port / "builds64" / variants64.variant_id("Custom 3")).mkdir(parents=True)
+        self.assertEqual(self.edit("steam", "game")["active"], "Custom 3")
+        # One with a file of the person's own is not taken over
+        note = self.base / "note.ini"
+        note.write_text("1")
+        self.edit("import", note)
+        self.edit("use")
+        self.assertNotEqual(self.edit("steam", "game")["active"], "Custom 3")
+        self.edit("use", "Custom 3")
+        self.assertEqual(self.edit("steam", "off")["active"], "Custom 3")
+
+    def test_rename_duplicate_and_delete(self):
+        note = self.base / "note.ini"
+        note.write_text("1")
+        for op in ("rename", "duplicate", "delete"):
+            with self.assertRaises(game_place.Problem):
+                self.edit(op, "X")
+        self.edit("new", "A")
+        files = self.edit("import", note)["files"]
+        renamed = self.edit("rename", "With mods")
+        self.assertEqual((renamed["active"], renamed["sets"]["A"]["label"]), ("A", "With mods"))     # builds are kept under A
+        for taken in ("with MODS", "Original", " "):
+            with self.subTest(taken), self.assertRaises(game_place.Problem):
+                self.edit("new", taken)
+        copy = self.edit("duplicate", "B")
+        self.assertEqual((copy["active"], copy["files"], "label" in copy["sets"]["B"]), ("B", files, False))
+        self.edit("remove", "note.ini")
+        self.assertEqual(self.edit("use", "A")["files"], files)
+        with self.assertRaises(game_place.Problem):
+            self.edit("rename", "b")
+        self.assertNotIn("label", self.edit("rename", "A")["sets"]["A"])
+        stamp = port_setup.config.snapshots(self.port)
+        gone = self.edit("delete")
+        self.assertEqual((gone["active"], gone["names"]), ("", ["B"]))
+        self.assertTrue(variants64.given(self.port, files["note.ini"]).is_file())
+        latest = next(x for x in port_setup.config.snapshots(self.port) if x not in stamp)
+        port_setup.configuration(self.port, restore=latest)
+        self.assertEqual(self.edit("show")["files"], files)
 
     def test_away_and_untrusted_inputs(self):
         self.game.rename(self.base / "unplugged")
@@ -233,6 +359,57 @@ class Variants(unittest.TestCase):
         self.assertFalse(list(self.port.glob("view64-*")))
         self.assertEqual(game_data.sha256(path), digest)
         self.assertFalse(self.game.exists())
+
+    @unittest.skipUnless(capstone, "needs capstone")
+    def test_zip_is_kept_until_the_files_change(self):
+        """Through build_port, with a builder that only writes the zip and the package it was asked for."""
+        (self.port / "scan.json").write_text("{}")
+        self.settings["prepared_shaders"] = False
+        port_setup.save(self.port, self.settings)
+        wrote, popen = [], subprocess.Popen
+
+        def builder(command, **kwargs):
+            if "--game-zip" in command:
+                path = Path(command[command.index("--game-zip") + 1])
+                self.assertFalse(path.exists())
+                game_data.write_zip(command[5], path)
+                wrote.append(path)
+            if any(str(c).endswith("build_ios.py") for c in command):
+                command = [sys.executable, "-c", "pass"]
+            return popen(command, **kwargs)
+
+        def build():
+            before = len(wrote)
+            with mock.patch.object(subprocess, "Popen", builder), \
+                    mock.patch.object(port_setup, "intake", return_value=(0, "", "")), \
+                    self.assertRaisesRegex(game_place.Problem, "without making the app"):
+                port_setup.build(self.port, "iphone")
+            return wrote[before:]
+
+        data = self.base / "extra.ini"
+        data.write_text("one")
+        self.edit("new", "A")
+        self.edit("import", data)
+        self.assertEqual(len(build()), 1)
+        self.assertEqual(build(), [])
+        # Same length and an older date: only the contents tell these apart.
+        old = variants64.given(self.port, self.edit("show")["files"]["extra.ini"])
+        data.write_text("two")
+        self.edit("import", data)
+        os.utime(variants64.given(self.port, self.edit("show")["files"]["extra.ini"]), ns=(old.stat().st_mtime_ns,) * 2)
+        changed, = build()
+        with zipfile.ZipFile(changed) as z:
+            self.assertEqual(z.read("extra.ini"), b"two")
+        self.assertEqual(build(), [])
+        self.edit("new", "B")
+        self.assertEqual(len(build()), 1)
+        self.edit("use", "A")
+        self.assertEqual(build(), [])
+        (self.game / "more.txt").write_text("new in the game")
+        self.assertEqual(len(build()), 1)
+        self.edit("use")
+        self.assertEqual(len(build()), 1)
+        self.assertEqual(build(), [])
 
 
 if __name__ == "__main__":

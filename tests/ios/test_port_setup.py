@@ -135,7 +135,7 @@ class ScanTest(Case):
         dest = port_setup.save(self.tmp / "port" / "work" / "app", settings(
             self.game, exe=PROBE64.name, bits=64, files=[], steam="none"))
         with mock.patch.object(port_setup.steamstub, "inspect", return_value=stub):
-            with self.assertRaisesRegex(port_setup.Problem, "Choose My Steam account"):
+            with self.assertRaisesRegex(port_setup.Problem, "Choose Transplant's Steam"):
                 port_setup.build_port(dest, "iphone")
         port_setup.save(dest, settings(self.game, exe=PROBE64.name, bits=64, files=[], steam="account", steam_app_id=228980))
         with mock.patch.object(port_setup.steamstub, "inspect", return_value=stub):
@@ -669,6 +669,26 @@ class ProgressTest(Case):
             self.assertEqual(said[-1][2], "Compressing the game files")
             p.line("Generated 64-bit Xcode project: /x/Game.xcodeproj")
             self.assertEqual(said[-1][2], "Building the app")
+
+    def test_a_long_step_has_its_own_progress(self):
+        said = []
+        with mock.patch.object(port_setup, "tell_step", lambda *a: said.append(a)):
+            p = port_setup.Progress(self.tmp, 1, "blocks")
+            for now, text in ((0, "small 0 10000"), (60, "small 1000 10000"), (60, "large 1000 10000"), (62, "large 2000 10000"),
+                              (70, "large 6000 10000"), (120, "large 7000 10000"), (125, "check 0 8000"), (135, "check 4000 8000")):
+                p.step("@S " + text, now)
+        self.assertEqual([a[4] for a in said], [None, None, None, None, 8, None, None, 10])     # small files say nothing about large ones
+        self.assertEqual([a[0] for a in said], sorted(a[0] for a in said))
+        self.assertAlmostEqual(said[4][0], 0.85)
+        self.assertEqual({a[1] for a in said}, {"Compressing the game files", "Checking the game zip"})
+        self.assertEqual(said[4][2:4], (6000, 10000))
+        status = port_setup.Status(self.tmp / "progress.json", "library")
+        with mock.patch.object(port_setup.Status, "now", status):
+            port_setup.tell_step(0.85, "Compressing the game files", 6, 10, 8)
+            self.assertEqual(json.loads(status.path.read_text())["step"], {"done": 6, "total": 10, "left": 8})
+            port_setup.say("app", 0.9, "Packing the game")
+            now = json.loads(status.path.read_text())
+        self.assertEqual((now["step"], now["fraction"], now["words"]), (None, 0.9, "Packing the game"))
 
     def test_finishes(self):
         p = self.start()

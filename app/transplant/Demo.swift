@@ -12,14 +12,15 @@ import SwiftUI
     static func finished(_ target: String, _ title: String, gigabytes: Double = 1.3) -> Finished {
         let name = title.filter { $0.isLetter || $0.isNumber }, there = home.path + "/"
         return Finished(app: target == "mac" ? there + name + ".app" : "", ipa: target == "iphone" ? there + name + "-3.ipa" : "", zip: there + name + "-files.zip",
-                        steam: "Transplant's stand-in", added: ["d3dx9_43.dll"], zipBytes: Int64(gigabytes * 1e9), gameFiles: "blocks",
+                        steam: "No Steam", added: ["d3dx9_43.dll"], zipBytes: Int64(gigabytes * 1e9), gameFiles: "blocks",
                         package: target == "library" ? there + title + ".transplant" : nil, packageBytes: 48_300_000, packageID: "demo." + name, packageVersion: "")
     }
 
     static func build(_ port: Port) async {
         for i in 0...50 where port.building {
             port.fraction = Double(i) / 50
-            port.words = i < 12 ? "Translated engine\(i).dll" : i < 40 ? "Compiled \(i * 9) of 360 parts" : "Building the app"
+            port.step = i < 40 ? nil : Step(done: Int64(i - 40) * 420_000_000, total: 4_200_000_000, left: i < 43 ? nil : (50 - i) * 20)
+            port.words = i >= 40 && i < 50 ? "Compressing the game files" : i < 12 ? "Translated engine\(i).dll" : i < 40 ? "Compiled \(i * 9) of 360 parts" : "Building the app"
             port.log.append("[\(i)] \(port.words)")
             try? await Task.sleep(for: .milliseconds(120))
         }

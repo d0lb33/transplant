@@ -106,8 +106,9 @@ def packer(tmp):
     return out
 
 
-def packed(root, files, tmp):
-    """(name, file in blocks or None) for each of files, in order. The next one replaces a packed file."""
+def packed(root, files, tmp, more=lambda n: None):
+    """(name, file in blocks or None) for each of files, in order. The next one replaces a packed file. more: is given the
+    bytes of a file that are done, part by part."""
     def send():
         for i, rel in enumerate(files):
             tool.stdin.write(f"{root / rel}\t{Path(tmp) / f'{i}{BLOCKS}'}\n")
@@ -117,7 +118,9 @@ def packed(root, files, tmp):
     tool = subprocess.Popen([str(packer(tmp)), "pack", "-", "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     threading.Thread(target=send, daemon=True).start()
     for i, rel in enumerate(files):
-        said, out = tool.stdout.readline().strip(), Path(tmp) / f"{i}{BLOCKS}"
+        while (said := tool.stdout.readline().strip()).startswith("+"):
+            more(int(said[1:]))
+        out = Path(tmp) / f"{i}{BLOCKS}"
         if said not in ("packed", "raw"):
             raise SystemExit(f"Could not pack {rel}")
         yield rel, out if said == "packed" else None
@@ -127,8 +130,31 @@ def packed(root, files, tmp):
         raise SystemExit("Packing failed")
 
 
-def write_zip(gamedir, dest, blocks=True):
-    """blocks: files above 1 MB go into compressed blocks. Else they are stored as they are. The app can play from either."""
+def store(z, path, name, more):
+    """ZipFile.write() of a large file as it is, part by part."""
+    info = zipfile.ZipInfo.from_file(path, name, strict_timestamps=False)
+    info.compress_type = zipfile.ZIP_STORED
+    with open(path, "rb") as source, z.open(info, "w") as out:
+        while part := source.read(8 << 20):
+            out.write(part)
+            more(len(part))
+
+
+def damaged(z, more):
+    """ZipFile.testzip(), part by part."""
+    for info in z.infolist():
+        try:
+            with z.open(info) as f:
+                while part := f.read(1 << 20):
+                    more(len(part))
+        except zipfile.BadZipFile:
+            return info.filename
+    return None
+
+
+def write_zip(gamedir, dest, blocks=True, told=lambda stage, done, total: None):
+    """blocks: files above 1 MB go into compressed blocks. Else they are stored as they are. The app can play from either.
+    told: is given the stage ("small", "large" or "check") and how many of its bytes are done."""
     root, dest = Path(gamedir).resolve(), Path(dest).resolve()
     if os.path.lexists(dest):
         raise SystemExit(f"{dest} already exists")
@@ -143,18 +169,29 @@ def write_zip(gamedir, dest, blocks=True):
                 z.writestr(zipfile.ZipInfo(rel + "/"), b"")
             sizes = {rel: (root / rel).stat().st_size for rel in files}
             big = [rel for rel in files if sizes[rel] > STREAM_ABOVE]
+            total, done, stage = sum(sizes.values()), 0, "small"
+
+            def more(n):
+                nonlocal done
+                done += n
+                told(stage, done, total)
             for rel in files:
                 if sizes[rel] <= STREAM_ABOVE:
                     z.write(root / rel, rel, zipfile.ZIP_DEFLATED, 9)
-            for rel, small in packed(root, big, tmp) if blocks else ((rel, None) for rel in big):
+                    more(sizes[rel])
+            stage = "large"
+            more(0)
+            for rel, small in packed(root, big, tmp, more) if blocks else ((rel, None) for rel in big):
                 if small:
                     st = (root / rel).stat()
                     os.utime(small, (st.st_atime, st.st_mtime))
                     sizes[rel + BLOCKS] = small.stat().st_size
                     del sizes[rel]
-                z.write(small or root / rel, rel + BLOCKS if small else rel, zipfile.ZIP_STORED)
+                # the packer has counted this file already
+                store(z, small or root / rel, rel + BLOCKS if small else rel, more if not blocks else lambda n: None)
         with zipfile.ZipFile(part) as z:
-            if sizes != {i.filename: i.file_size for i in z.infolist() if not i.is_dir()} or z.testzip() is not None:
+            stage, done, total = "check", 0, sum(sizes.values())
+            if sizes != {i.filename: i.file_size for i in z.infolist() if not i.is_dir()} or damaged(z, more) is not None:
                 raise SystemExit("The zip failed verification")
         os.link(part, dest)   # never replaces an existing file
     return len(files), dest.stat().st_size

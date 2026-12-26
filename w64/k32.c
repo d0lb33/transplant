@@ -137,8 +137,14 @@ int w64_fullpath(const char *n, char *o, int c) { char t[2300]; if (!strncmp(n, 
     o[0] = t[0]; o[1] = ':'; k = 2; char *p = t + 2, *seg; while ((seg = strsep(&p, "\\"))) { if (!*seg || !strcmp(seg, ".")) continue; if (!strcmp(seg, "..")) { while (k > 2 && o[--k] != '\\') ; if (k < 2) k = 2; continue; } if (k + (int)strlen(seg) + 2 >= c) break; o[k++] = '\\'; strcpy(o + k, seg); k += strlen(seg); } if (k == 2 || slash) o[k++] = '\\'; o[k] = 0; return k; }
 static void nar(const uint16_t *w, char *b, int n) { int i = 0; for (; w[i] && i < n - 1; i++) b[i] = (char)w[i]; b[i] = 0; }
 K(GetModuleHandleW, void *, const uint16_t *n) { if (!n) return (void *)(w64_main ? w64_main->base : 0); char b[128]; nar(n, b, 128); return w64_module(b); }
-K(LoadLibraryExW, void *, const uint16_t *n, void *f, uint32_t fl) { char b[1024]; nar(n, b, 1024); void *h = w64_module(b); if (!h && !w64_has_providers()) err(126); return h; }
-K(LoadLibraryExA, void *, const char *n, void *f, uint32_t fl) { void *h = w64_module(n); if (!h && !w64_has_providers()) err(126); return h; }
+/* LOAD_LIBRARY_SEARCH_SYSTEM32 alone leaves the game's folder out, so a proxy gets the library it stands in for */
+static void *load_from(const char *n, uint32_t fl) {
+    char s[1100];
+    if (w64_has_providers() && (fl & 0x1f00) == 0x800 && !strpbrk(n, "/\\")) { snprintf(s, sizeof s, "C:\\Windows\\System32\\%s", n); n = s; }
+    return w64_module(n);
+}
+K(LoadLibraryExW, void *, const uint16_t *n, void *f, uint32_t fl) { char b[1024]; nar(n, b, 1024); void *h = load_from(b, fl); if (!h && !w64_has_providers()) err(126); return h; }
+K(LoadLibraryExA, void *, const char *n, void *f, uint32_t fl) { void *h = load_from(n, fl); if (!h && !w64_has_providers()) err(126); return h; }
 K(FreeLibrary, int, void *h) { return 1; }
 /* a module's file name with the case it has on disk. Module names are kept in lower case (Windows finds a DLL
    whatever its case), but a program builds paths from its own file name: Unity takes "<exe>_Data" from it, and a

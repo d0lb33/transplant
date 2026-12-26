@@ -526,7 +526,7 @@ def main():
         raise SystemExit(f"{out} is not a build of tools/build_ios.py" + (f"; there is one in: {', '.join(built)}" if built else ""))
     if a.what == "record":
         return (record if wide else record32)(out)
-    if wide and (out / build_ios.variants64.MANIFEST).exists():
+    if (out / "variant-build.json").exists() or wide and (out / build_ios.variants64.MANIFEST).exists():
         if a.what != "build":
             raise SystemExit("Change the file set in Transplant first. Replacing just one object would leave its provider plan stale")
         if (out / "variant-build.json").exists():

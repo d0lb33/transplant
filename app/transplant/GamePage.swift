@@ -121,6 +121,11 @@ struct Hero: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(port.words).lineLimit(1)
+                    if let step = port.step {
+                        Bar(value: step.fraction, ink: field.ink).frame(maxWidth: 300).frame(height: 3).padding(.vertical, 2)
+                            .accessibilityLabel(port.words)
+                        Text(step.words).monospacedDigit().lineLimit(1)
+                    }
                     if port.outside != nil { Text("Started outside this app, by a terminal or an agent") }
                 }
                 .font(.callout).foregroundStyle(field.ink.opacity(0.75))
@@ -328,7 +333,7 @@ struct Done: View {
     private var details: [String] {
         var out = [String]()
         if let n = f.packageBytes, f.target == "library" { out.append("\(n.formatted(.byteCount(style: .file))). Transplant on your iPhone or iPad signs it when it arrives") }
-        if let variant = f.variant { out.append("File set “\(variant)”") }
+        if let variant = f.variant, !port.plain(variant) { out.append("With the added files of “\(port.setTitle(variant))”") }
         if !f.steam.isEmpty { out.append("Steam: \(f.steam)") }
         if f.zipBytes > 0 { out.append("Game zip: \(f.zipBytes.formatted(.byteCount(style: .file))), from \(port.scan.bytes.formatted(.byteCount(style: .file))) of files") }
         if f.gameFiles == "none" { out.append(f.target == "library" ? "It still needs a zip of the game’s files" : "When it opens, give it a zip you made before or the game's folder") }

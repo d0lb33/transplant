@@ -70,14 +70,14 @@ def upgrade(port, sets):
     name, variants = p.get("activeFileSet"), s.get("variants")
     if not isinstance(variants, dict) or not isinstance(name, str) or not name:
         raise Problem("Invalid file set selection")
-    if name != "Original" and (name not in variants or p["architecture"] != "x64"):
-        raise Problem("The selected 64-bit file set is missing or incompatible")
+    if name != "Original" and name not in variants:
+        raise Problem("The selected file set is missing")
     for label, value in variants.items():
         if (not label or label.lower() == "original" or not isinstance(value, dict)
                 or not isinstance(value.get("exe"), str) or not isinstance(value.get("files"), dict)
                 or not isinstance(value.get("choices"), dict)
                 or value.get("steam") not in ("game", "none", "account", "off", "bridge", "custom")
-                or type(value.get("appID", 0)) is not int
+                or type(value.get("appID", 0)) is not int or not isinstance(value.get("label", ""), str)
                 or any(mode not in ("guest", "host", "data", "absent") for mode in value["choices"].values())
                 or any(not isinstance(sha, str) or not re.fullmatch("[a-f0-9]{64}", sha) for sha in value["files"].values())):
             raise Problem(f"Invalid settings for file set {label}")
@@ -183,8 +183,10 @@ def legacy(dest, files, out):
     p = json.loads(files[PORT])
     s = json.loads(files[SETS]) if SETS in files else {"variants": {}}
     if (p.keys() - KNOWN or p["steam"].keys() - {"mode"} or s.keys() - {"schemaVersion", "variants"}
-            or any(v.keys() - {"exe", "steam", "appID", "files", "choices"} for v in s["variants"].values())):
+            or any(v.keys() - {"exe", "steam", "appID", "files", "choices", "label"} for v in s["variants"].values())):
         raise Problem("The older engine may not understand additional settings. Nothing was exported.")
+    if p["architecture"] == "x86" and s["variants"]:
+        raise Problem("The older engine has file sets for 64-bit games only. Nothing was exported.")
     if any(v["files"] for v in s["variants"].values()):
         raise Problem("Imported files need this port’s private copies. They cannot be included in a settings export.")
     files[PORT] = encode(flat(p))

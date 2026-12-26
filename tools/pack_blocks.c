@@ -5,7 +5,8 @@
  *   pack_blocks from <zip>            reads "<offset>\t<length>\t<out>" lines from stdin, answers each with the file's SHA-256, and
  *                                     writes it to <out> unless that is empty (tools/game_kept.py)
  *   pack_blocks speed <in.daisyz>     one core, from memory
- * pack reads "<in>\t<out>" lines from stdin when both names are "-", and answers each with a line. Every block is unpacked
+ * pack reads "<in>\t<out>" lines from stdin when both names are "-", and answers each with a line, after a "+<bytes>" line for
+ * each part of the file it is done with. Every block is unpacked
  * again and compared with the file before it is written. */
 #include "../ios/zip_blocks.h"
 #include <CommonCrypto/CommonDigest.h>
@@ -37,6 +38,7 @@ static daisy_block_room **rooms(size_t n) {
 }
 static size_t length(const daisy_blocks *h, uint32_t i) { return i + 1 < h->count ? h->block : (size_t)(h->size - (uint64_t)i * h->block); }
 
+static int telling;
 static int pack(const char *from, const char *to) {     /* 1 packed, 0 not worth it */
     int in = open(from, O_RDONLY);
     struct stat st;
@@ -72,6 +74,7 @@ static int pack(const char *from, const char *to) {     /* 1 packed, 0 not worth
             all(1, out, packed + (size_t)i * DAISY_BLOCK, b->packed, end, to);
             end += b->packed;
         }
+        if (telling) { printf("+%zu\n", bytes); fflush(stdout); }
     }
     CC_SHA256_Final(h.sha256, shap);
     h.crc = (uint32_t)crc;
@@ -163,6 +166,7 @@ int main(int argc, char **argv) {
         if (strcmp(argv[2], "-")) { puts(pack(argv[2], argv[3]) ? "packed" : "raw"); return 0; }
         char *line = NULL, *tab;
         size_t cap = 0;
+        telling = 1;
         for (ssize_t n; (n = getline(&line, &cap, stdin)) > 0;) {
             line[n - 1] = 0;
             if (!(tab = strchr(line, '\t'))) return 2;

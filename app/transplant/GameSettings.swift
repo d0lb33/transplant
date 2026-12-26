@@ -45,7 +45,8 @@ struct EverydaySettings: View {
                     }
                 }
             }
-            LaunchSettings(port: port)
+            SteamSection(port: port)
+            AddedFilesSection(port: port)
             SavesSection(port: port)
             if port.scan.bits == 32 {
                 Section("Controls") {
@@ -93,6 +94,7 @@ struct AdvancedSettings: View {
                         ForEach(port.scan.programs.filter { $0.exe != port.settings.launcher }, id: \.exe) { Text($0.exe).tag($0.exe) }
                     }
                 }
+                if port.scan.bits == 64 { ProgramPicker(port: port) }
                 if port.settings.launcher != nil {
                     Toggle(isOn: Binding { port.settings.skipLauncher == true } set: { skip in Task { await port.look(skip: skip) } }) {
                         Text("Skip the launcher")
@@ -120,9 +122,10 @@ struct AdvancedSettings: View {
                 Section {
                     if let files = port.launcherGroup { GroupRow(port: port, group: files, launcher: true) }
                     ForEach(port.scan.groups) { GroupRow(port: port, group: $0) }
-                    if port.settings.steam == "game" { SteamFiles(port: port) }
+                    if port.steamMode == "game" { SteamFiles(port: port) }
                 } header: {
                     Text("Files to Translate")
+                    if port.customized { Text("“\(port.setTitle(port.activeSet))” can add to these or leave some out").font(.callout).foregroundStyle(.secondary) }
                 } footer: {
                     HStack {
                         Text("\(port.total) \(port.total == 1 ? "file" : "files"), with the program\(port.launcher.isEmpty ? "" : "s")").foregroundStyle(.secondary)

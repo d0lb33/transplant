@@ -1,6 +1,8 @@
-"""Opt-in 64-bit file sets. Only the port knows where the game and the imported originals live."""
+"""Opt-in file sets, for 64-bit and 32-bit games. Only the port knows where the game and the imported originals live."""
 from contextlib import contextmanager
+import copy
 from functools import lru_cache
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -18,6 +20,7 @@ import steamstub
 SETTINGS = port_config.SETS
 MANIFEST = "Providers64.json"
 STEAM = {"steam_api64.dll", "steamclient64.dll", "steamclient.dll"}
+STEAM32 = "steam_api.dll"
 # Only replace Windows libraries whose calls can all go through the import table or GetProcAddress.
 ROUTABLE = {"version.dll", "winmm.dll", "xinput1_3.dll", "xinput1_4.dll", "xinput9_1_0.dll"}
 ALIASES = {"kernel32.dll", "kernelbase.dll", "ntdll.dll", "msvcrt.dll", "ucrtbase.dll",
@@ -82,19 +85,61 @@ def add(dest, choice, source, into):
         choice["files"][old] = sha
 
 
+def variant_id(name):
+    """Builds and zips are kept under this, so a set's first name stays in the settings and a new one is only its label."""
+    return hashlib.sha256(name.encode()).hexdigest()[:16]
+
+
+def plain(name, choice, port):
+    """A set that was made only to hold a Steam choice: the game's own program and files, and nothing else."""
+    return (port["bits"] == 64 and re.fullmatch(r"Custom( \d+)?", name) and not choice.get("label")
+            and choice["steam"] in ("game", "off", "bridge") and not choice["files"] and not choice["choices"]
+            and key(choice["exe"]) == key(port["exe"]))
+
+
+def built(dest, name):
+    try:
+        return (dest / "builds64" / variant_id(name)).stat().st_mtime
+    except OSError:
+        return 0
+
+
 def edit(dest, port, request):
     state = read(dest)
-    if port["bits"] != 64:
-        raise Problem("File sets are for 64-bit games only")
-    variants = state["variants"]
+    variants, wide = state["variants"], port["bits"] == 64
     op, value = request.get("op", "show"), request.get("value", "")
     if "expected" in request and request["expected"] != state["active"]:
         raise Problem("The file set changed. Reopen the file list before editing.")
     # The first edit from Original and its new set are a single write under the port lock.
     # A failed import or an invalid choice must leave the selection alone.
+    active_set = variants.get(state["active"])
+    if op == "steam" and wide and (not active_set or plain(state["active"], active_set, port)):
+        # The same Steam choice again is the same set again, with what was built from it.
+        same = [n for n, v in variants.items() if plain(n, v, port) and v["steam"] == value]
+        if same:
+            state["active"] = max(same, key=lambda n: (n == state["active"], built(dest, n)))
+            return state
+        if value in ("game", "off", "bridge"):
+            state["active"] = ""
     automatic = not state["active"] and op in ("steam", "provider", "import")
-    if op == "new" or automatic:
-        taken = {key(n) for n in variants} | {"original"}
+    taken = {key(n) for n in variants} | {key(v["label"]) for v in variants.values() if v.get("label")} | {"original"}
+    if op in ("rename", "duplicate", "delete") and not state["active"]:
+        raise Problem("Choose the file set first")
+    if op == "rename":
+        label = value.strip()
+        mine = {key(state["active"]), key(active_set.get("label", ""))}
+        if not label or not label.isprintable() or key(label) in taken - mine:
+            raise Problem("Choose a name that no other file set has")
+        active_set["label"] = label
+        if label == state["active"]:
+            del active_set["label"]
+        return state
+    if op == "delete":
+        # Imported copies and builds stay, so an earlier configuration still works when it is restored.
+        del variants[state["active"]]
+        state["active"] = ""
+        return state
+    if op in ("new", "duplicate") or automatic:
         name = value.strip() if not automatic else "Custom"
         if automatic:
             i = 2
@@ -103,20 +148,26 @@ def edit(dest, port, request):
                 i += 1
         if not name or not name.isprintable() or key(name) in taken:
             raise Problem("Choose a new name for the file set")
-        variants[name] = {"exe": port["exe"], "files": {}, "choices": {}, "steam": port["steam"],
-                          "appID": port["steam_app_id"]}
+        if op == "duplicate":
+            variants[name] = {**copy.deepcopy(active_set)}
+            variants[name].pop("label", None)
+        else:
+            variants[name] = {"exe": port["exe"], "files": {}, "choices": {}, "steam": port["steam"],
+                              "appID": port["steam_app_id"]}
         state["active"] = name
     if op == "use":
         if value and value not in variants:
             raise Problem("Unknown file set")
         state["active"] = value
-    elif op not in ("new", "show", "check"):
+    elif op not in ("new", "duplicate", "show", "check"):
         if not state["active"]:
             raise Problem("Create a file set first")
         v = variants[state["active"]]
         if op == "import":
             add(dest, v, value, request.get("path", ""))
         elif op == "exe":
+            if not wide:
+                raise Problem("The program of a 32-bit game is the same for all of its file sets")
             v["exe"] = logical(value)
         elif op == "appid":
             if not re.fullmatch(r"[0-9]{1,10}", str(value)) or not 0 < int(value) <= 0xffffffff:
@@ -126,13 +177,16 @@ def edit(dest, port, request):
             v["files"].pop(value, None)
         elif op == "provider" and value in ("host", "guest", "absent", "auto", "data"):
             path = key(logical(request["path"]))
+            if not wide and (value in ("host", "absent") or Path(path).name == STEAM32):
+                raise Problem("The Steam choice decides about steam_api.dll" if Path(path).name == STEAM32
+                              else "Choose to use this file or to keep it as data")
             if value == "auto":
                 v["choices"].pop(path, None)
             else:
                 v["choices"][path] = value
-            if Path(path).name in STEAM:
+            if wide and Path(path).name in STEAM:
                 v["steam"] = "custom"
-        elif op == "steam" and value in ("off", "game", "account", "none", "bridge"):
+        elif op == "steam" and value in (("off", "game", "account", "none", "bridge") if wide else ("game", "account", "none")):
             v["steam"] = value
             v["choices"] = {p: c for p, c in v["choices"].items() if Path(p).name not in STEAM}
         else:
@@ -301,7 +355,7 @@ def resolve(view, name, choice):
             if paths:
                 selected[dll] = paths
         if "steam_api64.dll" not in selected:
-            raise Problem("The game’s Steam files need steam_api64.dll. Add it in Edit Files or choose another Steam option.")
+            raise Problem("The game’s Steam files need steam_api64.dll. Add it under Added Files, or choose another Steam option.")
     for dll in selected:
         if dll in STEAM and steam in ("game", "custom", "bridge") and not any(
                 Path(p).name == dll and mode == "absent" for p, mode in modes.items()):
@@ -413,6 +467,65 @@ def resolve(view, name, choice):
                         for p in order],
             "files": choice["files"], "choices": modes,
             "limits": limits, "suggestions": suggestions}
+
+
+def resolve32(view, name, choice, port, near=False):
+    """What a file set of a 32-bit game translates: the files that are on for the game, with the set's own ones. The builder
+    finds a library by its file name (tools/build.py, lib_index), so this says which copy of a name that is.
+    near: the program's folder goes first, as in a build with a launcher."""
+    from anticheat import AC
+    exe = key(logical(port["exe"]))
+    if exe not in view:
+        raise Problem(f"Missing {port['exe']}")
+    parent, supplied, limits = str(Path(exe).parent), {key(p) for p in choice["files"]}, []
+
+    def reach(p):
+        folders = Path(p).parts[:-1]
+        return (near and str(Path(p).parent) == parent) or (
+            len(folders) < 3 and not {"x64", "linux64", "osx64", "_commonredist", "redist", "sdk"} & set(folders))
+
+    def is32(p):
+        with view[p][1].open("rb") as f:
+            head = f.read(64)
+            if len(head) < 64 or head[:2] != b"MZ":
+                return False
+            f.seek(struct.unpack_from("<I", head, 60)[0])
+            return f.read(6) == b"PE\0\0\x4c\x01"
+    first = {}
+    for p in sorted((p for p in view if p.endswith((".dll", ".asi", ".mfx")) and reach(p)),
+                    key=lambda p: (not (near and str(Path(p).parent) == parent), len(Path(p).parts), Path(p).parts)):
+        first.setdefault(Path(p).name, p)
+    names = [n.lower() for n in port["files"] if n.lower() != STEAM32]
+    for p in sorted(supplied | set(choice["choices"])):
+        base, mode, rel = Path(p).name, choice["choices"].get(p, "auto"), view.get(p, (p,))[0]
+        if not base.endswith((".dll", ".asi", ".mfx")) or base == STEAM32:
+            continue
+        if mode == "data":
+            names = [n for n in names if n != base]
+            continue
+        if p not in view:
+            raise Problem(f"Missing selected module {p}")
+        why = ("it is not a 32-bit Windows library" if not is32(p) else
+               "32-bit builds look for libraries at most two folders deep" if not reach(p) else
+               f"the build finds {view[first[base]][0]} first" if first[base] != p else "")
+        if why:
+            if mode == "guest" or base in names:
+                raise Problem(f"{rel} cannot be used: {why}")
+            limits.append(f"{rel} is kept as data only: {why}.")
+            continue
+        if AC.search(base):
+            raise Problem(f"{rel} is unsupported by the translator")
+        if base not in names:
+            names.append(base)
+    if choice["steam"] == "game" and STEAM32 not in first:
+        raise Problem("The game has no steam_api.dll of its own. Add it, or choose another Steam option.")
+    used = [first[n] for n in names if n in first]
+    if choice["steam"] == "game":
+        used.append(first[STEAM32])
+    return {"version": 1, "name": name, "steam": choice["steam"], "exe": view[exe][0], "absent": [], "host": [], "protected": [],
+            "modules": [{"path": view[p][0], "reason": "program" if p == exe else "library", "supplied": p in supplied,
+                         "forwards": {}} for p in [exe, *used]],
+            "names": names, "files": choice["files"], "choices": choice["choices"], "limits": limits, "suggestions": []}
 
 
 def resolve_folder(folder, name, choice):

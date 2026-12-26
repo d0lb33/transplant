@@ -348,7 +348,7 @@ def scan(folder, exe=None, launcher="", dest=None):
     choice = "account" if handled_stub or (tested and (tested.provision_steam or int(tested.steam_appid or 0))) else "none"
     choices = steam_choices(bits, steam)
     if handled_stub:
-        choices["none"] = ("This game is protected with SteamStub. Choose My Steam account so Steam can verify "
+        choices["none"] = ("This game is protected with SteamStub. Choose Transplant's Steam so Steam can verify "
                            "ownership and Transplant can unpack a working copy.")
         choices["game"] = choices["none"]
     args = tested.args.split(",") if tested and tested.args else SOURCE_ARGS if source and not tested else []
@@ -541,7 +541,7 @@ def save(dest, port, scan=None):
             incoming["steam"].update(port["steam"])
             incoming["activeFileSet"] = port["activeFileSet"]
         elif old:
-            incoming["activeFileSet"] = old["activeFileSet"] if values["bits"] == 64 else "Original"
+            incoming["activeFileSet"] = old["activeFileSet"]
         p = config.merge(old, incoming)
         files = rendered(dest, p, sets, scan=scan)
         config.commit(dest, files)
@@ -602,8 +602,16 @@ def free_jobs(cores=None, free=None):
 
 def say(stage, fraction, words):
     if status := Status.now:                         # one variable: a thread of Progress can still be here as the build ends
-        status.set(fraction=max(fraction, status.values["fraction"]), words=words)
+        status.set(fraction=max(fraction, status.values["fraction"]), words=words, step=None)
     print(f"@P {stage} {fraction:.3f} {words}", flush=True)
+
+
+def tell_step(fraction, words, done, total, left=None):
+    """How far one long part of the build is, beside the whole build. left: seconds, once they can be told."""
+    step = {"done": done, "total": total, "left": left}
+    if status := Status.now:
+        status.set(fraction=max(fraction, status.values["fraction"]), words=words, step=step)
+    print("@S " + json.dumps({"fraction": fraction, "words": words, **step}), flush=True)
 
 
 class Status:
@@ -751,12 +759,18 @@ def zips_made(dest):
         return {}
 
 
+def zip_key(kind, variant=""):
+    return f"{kind}-{variant}" if variant else kind
+
+
 def game_zip(dest, port, folder, variant=""):
-    """(zip, True if the build must write it). Kept from build to build while the game folder and the kind of zip stay the same."""
+    """(zip, True if the build must write it). Kept from build to build while the game folder and the kind of zip stay the same.
+    variant: a file set's ID. port["overlay"] has the hashes of its imported files, and the zip must hold the same ones."""
     home = dest.parent.parent if dest.parent.name == "work" else dest
     home = Path(game_place.note_of(dest).get("place") or home)      # with the rest of the game's files, if they were moved
-    last = zips_made(dest).get(port["game_files"], {})
-    if not variant and last.get("game") in game_place.marks(folder) and Path(last["zip"]).is_file():
+    last = zips_made(dest).get(zip_key(port["game_files"], variant), {})
+    same = last.get("files") == port.get("overlay", {}) if variant else True
+    if same and last.get("game") in game_place.marks(folder) and Path(last["zip"]).is_file():
         return Path(last["zip"]), False
     name, n = app_name(port["title"]) + ("-plain" if port["game_files"] == "plain" else ""), 1
     if variant:
@@ -799,6 +813,21 @@ class Progress:
         self.lifted = self.total = 0
         self.began = time.time()
         self.stop = threading.Event()
+        self.seen, self.stage = [], ""
+
+    def step(self, text, now=None):
+        """A line of tools/build_ios.py about the game zip: "@S <small, large or check> <bytes done> <bytes in all>"."""
+        stage, done, total = text.split()[1:]
+        done, total, now = int(done), int(total), time.monotonic() if now is None else now
+        if stage != self.stage:
+            self.stage, self.seen = stage, []
+        self.seen = [s for s in self.seen if now - s[0] <= 30] + [(now, done)]
+        # Small files go one by one and many times slower than large ones, so their speed says nothing about the rest.
+        spent, went = now - self.seen[0][0], done - self.seen[0][1]
+        left = round((total - done) * spent / went) if stage != "small" and spent >= 5 and went > 0 else None
+        part = done / total if total else 1
+        words = "Checking the game zip" if stage == "check" else "Writing the game zip" if self.zipping == "plain" else "Compressing the game files"
+        tell_step(0.87 + 0.01 * part if stage == "check" else 0.82 + 0.05 * part, words, done, total, left)
 
     def line(self, text):
         if m := re.match(r"64-bit modules: (.+)", text):
@@ -860,6 +889,8 @@ def variant(dest, request):
         migrate(dest)
         game_kept.settle(dest)
         port = checked(config.flat(config.read(dest / PORT)))
+        if request.get("op") == "report" and port["bits"] == 32:
+            raise Problem("Only 64-bit games log which files they load")
         if request.get("op") == "report":
             log = container(app_name(port["title"])) / "Documents/DAISY Logs/Current.log"
             note = dest / "built-mac.json"
@@ -877,7 +908,7 @@ def variant(dest, request):
             p["activeFileSet"] = name or "Original"
             sets["variants"] = state["variants"]
             config.commit(dest, rendered(dest, p, sets))
-        answer = {"active": name, "names": list(state["variants"]), "candidates": [], "problem": ""}
+        answer = {"active": name, "names": list(state["variants"]), "sets": state["variants"], "candidates": [], "problem": ""}
         if not name and request.get("op") not in ("show", "check"):
             return answer
         choice = state["variants"].get(name)
@@ -904,18 +935,24 @@ def variant(dest, request):
                     paths = [p for p in originals if p.lower().endswith((".exe", ".dll", ".asi"))]
                     game_place.write(candidates, paths)
                     if choice:
-                        answer["plan"] = variants64.resolve(view, name, choice)
+                        answer["plan"] = resolved(view, name, choice, port)
         except (SystemExit, OSError) as e:
             answer["problem"] = str(e)
         if choice:
             paths = [*choice["choices"], *paths, *choice["files"]]
         names = {variants64.key(p): p for p in paths}
         answer["candidates"] = sorted(names.values(), key=variants64.key)
+        # What Transplant can answer in place of a file, so that only these offer it
+        answer["builtin"] = [p for p in answer["candidates"] if port["bits"] == 64 and variants64.windows(os.path.basename(p).lower())]
         return answer
 
 
-def variant_id(name):
-    return hashlib.sha256(name.encode()).hexdigest()[:16]
+variant_id = variants64.variant_id
+
+
+def resolved(view, name, choice, port):
+    return variants64.resolve(view, name, choice) if port["bits"] == 64 else \
+        variants64.resolve32(view, name, choice, port, bool(launcher_of(port)))
 
 
 def build(dest, target):
@@ -930,7 +967,8 @@ def build(dest, target):
             config.commit(dest, rendered(dest, p, sets))
             settings = checked(config.flat(p))
             folder = settings.get("folder", "")
-            name, choice = variants64.active(dest) if settings.get("bits") == 64 else ("", None)
+            name, choice = variants64.active(dest)
+            wide = settings["bits"] == 64
             with contextlib.ExitStack() as after:
                 if choice or game_place.state(dest, folder)[0] == "zip":
                     Status.now = Status(dest / "progress.json", "mac" if target == "desktop" else target)
@@ -939,11 +977,11 @@ def build(dest, target):
                 if choice:
                     if target != "desktop" and choice["steam"] == "bridge":
                         raise Problem("The Steam client bridge needs the desktop Mac builder (--for desktop)")
-                    if target == "desktop" and choice["steam"] in ("none", "account"):
+                    if target == "desktop" and wide and choice["steam"] in ("none", "account"):
                         raise Problem("Use This Mac (Mac Catalyst) for Transplant’s Steam support")
                     here(dest, settings)
                     say("start", 0.0, "Checking " + name)
-                    plan = variants64.resolve(variants64.inputs(dest, real, choice)[0], name, choice)
+                    plan = resolved(variants64.inputs(dest, real, choice)[0], name, choice, settings)
                     if choice["steam"] == "account" and not choice.get("appID", settings["steam_app_id"]):
                         raise Problem("Enter the Steam App ID before building")
                     say("start", 0.0, "Preparing a separate copy of the game")
@@ -1146,7 +1184,11 @@ def build_port(dest, target, folder=None, plan=None):
     folder = folder or settings["folder"]
     port = {**settings, "folder": folder}
     if plan:
-        port.update(exe=plan["exe"], overlay=plan["files"], steam="account" if plan["steam"] == "account" else "none")
+        port.update(exe=plan["exe"], overlay=plan["files"], steam=plan["steam"])
+        if port["bits"] == 32:
+            port["files"] = plan["names"]
+        elif port["steam"] != "account":
+            port["steam"] = "none"          # the plan says who answers Steam, not this option
         if port["steam"] == "account":
             port["steam_app_id"] = variants64.active(dest)[1].get("appID", port["steam_app_id"])
         if target != "desktop" and plan["files"] and port["game_files"] == "none":
@@ -1160,7 +1202,7 @@ def build_port(dest, target, folder=None, plan=None):
             raise Problem(f"This game is protected with SteamStub: {stub_problem}")
         if handled_stub:
             if port["steam"] != "account":
-                raise Problem("This game is protected with SteamStub. Choose My Steam account so Steam can verify "
+                raise Problem("This game is protected with SteamStub. Choose Transplant's Steam so Steam can verify "
                               "ownership and Transplant can unpack working copies")
             if port["steam_app_id"] != stub_app_id:
                 raise Problem(f"This game's Steam App ID is {port['steam_app_id']}, but its SteamStub header says "
@@ -1217,7 +1259,10 @@ def build_port(dest, target, folder=None, plan=None):
         (out / "data").unlink()   # the game folder moved, or a copy took its place
     modules = (dest / "modules.args").read_text().splitlines()
     flags = [f"@{dest / 'options.args'}"]
-    if plan:
+    if plan and port["bits"] == 32:
+        modules = module_list(port, modules[1:])         # the files of the game itself keep their addresses
+        flags = options(port)
+    elif plan:
         modules = [plan["exe"]]
         flags = [*options(port), "--providers64", str(out / "selection.json")]
     command = [sys.executable, "-I", "-B", "-u", str(HERE / "tools" / "build_ios.py"), folder, str(out), *modules, *flags]
@@ -1231,7 +1276,7 @@ def build_port(dest, target, folder=None, plan=None):
         nonlocal child
         child = search
     prepared = port.get("prepared_shaders", True)
-    shader_home = out if plan else dest
+    shader_home = out if plan and port["bits"] == 64 else dest       # one folder has all the shaders of a 32-bit game
     if prepared:
         game_shaders(shader_home, port, started, target)
     else:       # what is prepared stays in the port folder, for when this is on again
@@ -1265,18 +1310,18 @@ def build_port(dest, target, folder=None, plan=None):
         ipa, number = next_ipa(dest, port)
         command += ["--sdk", "iphoneos", "--build-number", str(number), "--ipa", str(ipa)]
     jobs = free_jobs()
-    env = dict(os.environ, DAISY_JOBS=str(jobs))
+    env = dict(os.environ, DAISY_JOBS=str(jobs), DAISY_STEPS="1")
     env.setdefault("DAISY_BUILD_CACHE", build_cache(dest))
     print("$ " + shlex.join(command), flush=True)
     print(f"Compile jobs: {jobs}, for the memory that is free now", flush=True)
     mark = fingerprint(folder)
     tail = []
     count = len(modules) + len(added) + (1 + len(port.get("launcher_files", [])) + len(added) if launcher_of(port) else 0)
-    progress = Progress(out, len(plan["modules"]) if plan else count, kind if make else "")
+    progress = Progress(out, len(plan["modules"]) if plan and port["bits"] == 64 else count, kind if make else "")
     record = {"for": target, "started": now(), "transplant": transplant_version(), "settings": settings, "modules": modules,
               "options": (dest / "options.args").read_text().splitlines(), "added": added, "missing": without, "videos": len(videos), "videos_without_copy": silent, "jobs": jobs, "result": "stopped before the end"}
     if plan:
-        record.update(providers=plan, modules=[m["path"] for m in plan["modules"]], options=options(port))
+        record.update(providers=plan, modules=[m["path"] for m in plan["modules"]] if port["bits"] == 64 else modules, options=options(port))
     note = dest / f"built-{target}.json"      # what this build used. The settings may change after it
     note.write_text(json.dumps(record, indent=1, ensure_ascii=False))
     fresh = package and package.with_name(f".{package.stem}.new.transplant")
@@ -1291,6 +1336,9 @@ def build_port(dest, target, folder=None, plan=None):
             child = subprocess.Popen(step, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
                                      env=env, start_new_session=True)
             for text in child.stdout:
+                if text.startswith("@S "):
+                    progress.step(text)
+                    continue
                 log.write(text)
                 log.flush()
                 text = text.rstrip("\n")
@@ -1308,8 +1356,8 @@ def build_port(dest, target, folder=None, plan=None):
     if failed:
         raise Problem(explain(tail))
     if make:
-        zip_key = kind if not plan else kind + "-" + variant_id(plan["name"])
-        game_place.write(dest / "zip.json", {**zips_made(dest), zip_key: {"zip": str(zipped), "game": mark}})
+        made = {"zip": str(zipped), "game": mark, **({"files": plan["files"]} if plan else {})}
+        game_place.write(dest / "zip.json", {**zips_made(dest), zip_key(kind, variant_id(plan["name"]) if plan else ""): made})
     app = out / "Derived" / "Build" / "Products" / "Release-maccatalyst" / f"{name}.app"
     done = {"for": target, "app": str(app) if target == "mac" else "", "ipa": str(ipa or ""), "package": str(package or ""),
             "package_bytes": package.stat().st_size if package else 0, "zip": str(zipped or ""),
@@ -1560,14 +1608,14 @@ def translated_files(folder, modules, near=None):
 
 
 def describe(port, plan=None):
-    steam = {"none": "No Steam: Transplant's stand-in", "account": f"My Steam account, App ID {port['steam_app_id']}: Transplant's Steam support",
+    steam = {"none": "No Steam", "account": f"Transplant's Steam, App ID {port['steam_app_id']}",
              "game": "The game's own steam_api.dll"}[port["steam"]]
     files = {"blocks": "Compressed zip (DAISYZ)", "plain": "Plain zip", "none": "No zip", "inside": "Inside the app"}[port["game_files"]]
     rows = [("Program", port["exe"]), ("Kind", f"{port['bits']}-bit"), ("Steam", steam), ("Game files", files),
             ("Launch options", port["launch"] or "none"), ("Touch controls", port["touch"]), ("Menu sends Escape", "yes" if port["menu_escape"] else "no"),
             ("Prepared shaders", "yes" if port.get("prepared_shaders", True) else "no")]
     if plan:
-        rows[:3] = [("File set", plan["name"]), ("Program", plan["exe"]), ("Kind", "64-bit"),
+        rows[:3] = [("File set", plan["name"]), ("Program", plan["exe"]), ("Kind", f"{port['bits']}-bit"),
                     ("Steam", plan["steam"]), ("Guest", ", ".join(m["path"] for m in plan["modules"])),
                     ("Host", ", ".join(plan["host"])), ("Absent", ", ".join(plan["absent"]))]
     if port.get("launcher"):
@@ -1684,7 +1732,7 @@ def export(dest, out, replace=False):
         ran = [f"The Mac app's last run, {last['when']}", f"  {last['title']}. {last['detail']}", *([f"  The game's own words: {last['said']}"] if last["said"] else []), ""]
     except (Problem, OSError, ValueError):
         ran = []
-    active = variants64.active(dest)[0] if port["bits"] == 64 else ""
+    active = variants64.active(dest)[0]
     heading = f"Original settings (selected file set is {active})" if active else "Settings now"
     coverage = "Files that are not translated" if off else "Every file that was found is translated"
     if port["bits"] == 64:

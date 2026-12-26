@@ -1,7 +1,15 @@
-// A port keeps its own imported copies. The editor never writes into the game's folder.
+// What answers a game's Steam calls, and the files that someone adds to a game or puts in place of its own.
+// A port keeps its own imported copies. Nothing here writes into the game's folder.
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct FileSet: Decodable {
+    struct Selection: Decodable {
+        let exe, steam: String
+        let appID: Int?
+        let files, choices: [String: String]
+        let label: String?
+    }
     struct Plan: Decodable {
         struct Module: Decodable {
             let path, reason: String
@@ -19,20 +27,18 @@ struct FileSet: Decodable {
     let exe, steam: String?
     let files, choices: [String: String]?
     let plan: Plan?
+    let sets: [String: Selection]?
+    let builtin: [String]?
     var programs: [String] { candidates.filter { $0.lowercased().hasSuffix(".exe") } }
-    var modules: [String] { candidates.filter { ["dll", "asi"].contains(($0 as NSString).pathExtension.lowercased()) } }
+    var modules: [String] { candidates.filter { Self.library($0) } }
+    static func library(_ path: String) -> Bool { ["dll", "asi"].contains((path as NSString).pathExtension.lowercased()) }
 }
 
 extension FileSet {
     // Read only the small saved settings on launch. Scanning a game waits until the
-    // user opens Edit Files, especially when the game is on a removable drive.
+    // user opens the list of files, especially when the game is on a removable drive.
     @MainActor static func kept(at place: URL, scan: Scan, settings: Settings) -> FileSet? {
         struct Saved: Decodable {
-            struct Selection: Decodable {
-                let exe, steam: String
-                let appID: Int?
-                let files, choices: [String: String]
-            }
             let active: String?
             let variants: [String: Selection]
         }
@@ -47,19 +53,32 @@ extension FileSet {
         if let v { paths.formUnion(v.files.keys); paths.insert(v.exe) }
         return FileSet(active: active, names: state.variants.keys.sorted(), candidates: paths.sorted(),
                        problem: "", deferred: nil, appID: v?.appID ?? settings.steamAppID, exe: v?.exe,
-                       steam: v?.steam, files: v?.files, choices: v?.choices, plan: nil)
+                       steam: v?.steam, files: v?.files, choices: v?.choices, plan: nil, sets: state.variants, builtin: nil)
     }
 }
 
 extension Port {
     var original: Bool { activeSet.isEmpty }
     var steamMode: String { fileSet?.steam ?? settings.steam }
-    var selectedProgram: String { fileSet?.exe ?? settings.exe }
+    var selectedProgram: String { scan.bits == 32 ? settings.exe : fileSet?.exe ?? settings.exe }
+
+    /// A set that only holds a Steam choice is no set to the person: the choice itself shows it (tools/variants64.py, plain).
+    func plain(_ name: String) -> Bool {
+        guard scan.bits == 64, let v = fileSet?.sets?[name], (v.label ?? "").isEmpty else { return false }
+        return name.range(of: "^Custom( [0-9]+)?$", options: .regularExpression) != nil && ["game", "off", "bridge"].contains(v.steam)
+            && v.files.isEmpty && v.choices.isEmpty && v.exe.lowercased() == settings.exe.lowercased()
+    }
+    var customSets: [String] { (fileSet?.names ?? []).filter { !plain($0) }.sorted { setTitle($0).localizedStandardCompare(setTitle($1)) == .orderedAscending } }
+    /// The game has files of the person's own, or choices about single files.
+    var customized: Bool { !original && !plain(activeSet) }
+    func setTitle(_ name: String) -> String { fileSet?.sets?[name]?.label ?? name }
 
     func chooseSteam(_ mode: String) async {
-        guard mode != steamMode else { return }
-        if scan.bits == 32 || (original && (mode == "none" || mode == "account")) {
+        guard mode != steamMode, !Demo.on || scan.bits == 32 else { return }
+        if original && (scan.bits == 32 || mode == "none" || mode == "account") {
             settings.steam = mode
+        } else if plain(activeSet) && (mode == "none" || mode == "account") {
+            if await changeSet("use") { settings.steam = mode }
         } else {
             await changeSet("steam", mode)
         }
@@ -84,126 +103,224 @@ extension Port {
     }
 }
 
-/// One control for each setting, whether this game is using automatic discovery or a named set.
-struct LaunchSettings: View {
+/// The same three choices for every game.
+struct SteamSection: View {
     @Bindable var port: Port
-    @State private var opened = false
-    @State private var creating = false
-    @State private var name = ""
     @State private var appID = ""
     private var wide: Bool { port.scan.bits == 64 }
     private var requiresAccount: Bool {
-        wide && port.selectedProgram == port.settings.exe && port.scan.steam.choices["none"]?.isEmpty == false
+        wide && port.selectedProgram.lowercased() == port.settings.exe.lowercased() && port.scan.steam.choices["none"]?.isEmpty == false
     }
-    private var programs: [String] {
-        let paths = port.original ? port.scan.programs.map(\.exe) : port.fileSet?.programs ?? []
-        return paths.contains(port.selectedProgram) ? paths : [port.selectedProgram] + paths
+    /// Why the game's own files cannot be used, or nothing.
+    private var without: String {
+        if requiresAccount || port.steamMode == "game" || port.fileSet?.files?.keys.contains(where: { ($0 as NSString).lastPathComponent.lowercased() == "steam_api.dll" }) == true { return "" }
+        return port.scan.steam.choices["game"] ?? "This game folder has no steam_api.dll"
     }
 
     var body: some View {
         Section {
-            if wide { files }
-            steam
+            choice("account", "Transplant’s Steam", "Steam on this Mac confirms that you own the game when you build. The game then plays offline."
+                   + (port.launcher.isEmpty ? "" : " The launcher runs without Steam."))
+            if port.steamMode == "account" { account }
+            choice("none", "No Steam", "The game runs without an account. Some games do not start this way.").disabled(requiresAccount)
+            choice("game", "The game’s own files", without.isEmpty ? "The game uses the Steam files that came with it, unchanged. If they look for the Windows Steam app, the game may not start."
+                   : without + ".").disabled(requiresAccount || !without.isEmpty)
+            if let other { choice(port.steamMode, other.0, other.1) }
+            if requiresAccount {
+                Label("This game is protected by Steam, so it needs Transplant’s Steam.", systemImage: "lock").font(.callout).foregroundStyle(.secondary)
+            }
             if !port.setError.isEmpty { Label(port.setError, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
         } header: {
             HStack {
-                Text(wide ? "Program and Steam" : "Steam")
+                Text("Steam")
+                if port.customized { Text("for “\(port.setTitle(port.activeSet))”").foregroundStyle(.secondary) }
                 if port.editingSet { ProgressView().controlSize(.small) }
             }
         }
         .disabled(port.editingSet)
-        .sheet(isPresented: $opened) { FileSetEditor(port: port) }
-        .alert("New File Set", isPresented: $creating) {
-            TextField("Name", text: $name)
-            Button("Cancel", role: .cancel) {}
-            Button("Create") { let title = name; Task { await port.changeSet("new", title) } }
-                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        } message: {
-            Text("Start with the original program and Steam settings. You can switch back to Original at any time.")
+    }
+
+    private func choice(_ id: String, _ title: String, _ detail: String) -> Choice {
+        Choice(picked: Binding { port.steamMode } set: { mode in Task { await port.chooseSteam(mode) } }, id: id, title: title, detail: detail)
+    }
+
+    /// Set under Advanced, or by choices about single Steam files.
+    private var other: (String, String)? {
+        switch port.steamMode {
+        case "off": ("Steam files left out", "Chosen under Advanced. The game finds no Steam files at all.")
+        case "bridge": ("Mac client bridge", "Chosen under Advanced. Only the command line can build this.")
+        case "custom": ("Chosen file by file", "You decided about single Steam files. Pick one of the choices above to undo that.")
+        default: nil
         }
     }
 
-    @ViewBuilder private var files: some View {
-        HStack {
-            Picker("File set", selection: Binding { port.activeSet } set: { value in
-                Task { await port.changeSet("use", value) }
-            }) {
-                Text("Original").tag("")
-                ForEach(port.fileSet?.names.sorted() ?? [], id: \.self) { Text($0).tag($0) }
+    @ViewBuilder private var account: some View {
+        if port.original {
+            TextField("Steam App ID", value: $port.settings.steamAppID, format: .number.grouping(.never)).padding(.leading, 24)
+        } else {
+            let saved = port.fileSet?.appID ?? 0
+            HStack {
+                TextField("Steam App ID", text: $appID, prompt: Text("Required"))
+                    .onSubmit { if Int(appID) != saved { Task { await port.changeSet("appid", appID) } } }
+                Button("Apply") { Task { await port.changeSet("appid", appID) } }
+                    .disabled(Int(appID) == saved || appID.isEmpty)
             }
-            Button("New…") { name = ""; creating = true }
-            Button("Edit Files…") { opened = true }
-        }.disabled(Demo.on)
+            .padding(.leading, 24)
+            .onChange(of: saved, initial: true) { appID = saved > 0 ? String(saved) : "" }
+            .id(port.activeSet)
+        }
+    }
+}
+
+/// Mods, fixed libraries and other files on top of the game. Without any, this is one line.
+struct AddedFilesSection: View {
+    @Bindable var port: Port
+    enum Naming: Identifiable { case new, rename, duplicate; var id: Self { self } }
+    @State private var opened = false
+    @State private var naming: Naming?
+    @State private var deleting = false
+    @State private var name = ""
+
+    var body: some View {
+        Section {
+            if !port.customSets.isEmpty {
+                Picker("Build with", selection: Binding { port.customized ? port.activeSet : "" } set: { value in
+                    if value != (port.customized ? port.activeSet : "") { Task { await port.changeSet("use", value) } }
+                }) {
+                    Text("Only the game’s files").tag("")
+                    Divider()
+                    ForEach(port.customSets, id: \.self) { Text(port.setTitle($0)).tag($0) }
+                }
+            }
+            LabeledContent {
+                HStack {
+                    Button(port.customized ? "Edit Files…" : "Add Files…") { opened = true }
+                    if !port.customSets.isEmpty {
+                        Menu {
+                            Button("New Set…") { ask(.new, "") }
+                            if port.customized {
+                                Button("Rename…") { ask(.rename, port.setTitle(port.activeSet)) }
+                                Button("Duplicate…") { ask(.duplicate, port.setTitle(port.activeSet) + " copy") }
+                                Divider()
+                                Button("Delete…", role: .destructive) { deleting = true }
+                            }
+                        } label: { Image(systemName: "ellipsis.circle") }
+                        .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.borderless).fixedSize()
+                        .help("New, rename, duplicate or delete").accessibilityLabel("Manage Sets")
+                    }
+                }
+            } label: {
+                Text(summary)
+                Text(port.customized ? "Your game folder stays as it is" : "Add mods or replace a file. Your game folder stays as it is")
+            }
+        } header: { Text("Added Files") }
+        .disabled(port.editingSet || Demo.on)
+        .sheet(isPresented: $opened) { FileSetEditor(port: port) }
+        .alert(title, isPresented: Binding { naming != nil } set: { if !$0 { naming = nil } }, presenting: naming) { what in
+            TextField("Name", text: $name)
+            Button("Cancel", role: .cancel) {}
+            Button(what == .rename ? "Rename" : "Create") {
+                let text = name
+                Task { await port.changeSet(what == .new ? "new" : what == .rename ? "rename" : "duplicate", text) }
+            }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        } message: { what in
+            Text(what == .new ? "It starts with only the game’s files." : what == .rename ? "Finished builds stay with it." : "It starts with the same files and choices.")
+        }
+        .alert("Delete “\(port.setTitle(port.activeSet))”?", isPresented: $deleting) {
+            Button("Delete", role: .destructive) { Task { await port.changeSet("delete") } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The game goes back to only its own files. Builds and zips made from this set stay on the disk. You can bring the set back under Advanced, Configuration, Restore.")
+        }
+    }
+
+    private var title: String { naming == .rename ? "Rename Set" : naming == .duplicate ? "Duplicate Set" : "New Set" }
+    private func ask(_ what: Naming, _ first: String) { name = first; naming = what }
+    private var summary: String {
+        guard port.customized else { return "None" }
+        let files = port.fileSet?.files?.count ?? 0, choices = port.fileSet?.choices?.count ?? 0
+        var parts = [String]()
+        if files > 0 { parts.append("\(files) \(files == 1 ? "file" : "files") added or replaced") }
+        if choices > 0 { parts.append("\(choices) \(choices == 1 ? "library" : "libraries") set by you") }
+        return parts.isEmpty ? "No files yet" : parts.joined(separator: ", ")
+    }
+}
+
+/// The program of a 64-bit game, and the Steam choices that hardly any game needs. Under Advanced.
+struct ProgramPicker: View {
+    @Bindable var port: Port
+    private var programs: [String] {
+        let paths = port.original || port.fileSet?.programs.isEmpty != false ? port.scan.programs.map(\.exe) : port.fileSet?.programs ?? []
+        return paths.contains(port.selectedProgram) ? paths : [port.selectedProgram] + paths
+    }
+    var body: some View {
         Picker("Program", selection: Binding { port.selectedProgram } set: { value in
             Task {
-                if port.original { await port.look(program: value) }
-                else { await port.changeSet("exe", value) }
+                if !port.customized {
+                    if !port.original { guard await port.changeSet("use") else { return } }
+                    await port.look(program: value)
+                } else { await port.changeSet("exe", value) }
             }
         }) {
             ForEach(programs, id: \.self) { Text($0).tag($0) }
-        }.disabled(port.original && (port.away != nil || port.zipOnly))
-    }
-
-    @ViewBuilder private var steam: some View {
-        Picker(wide ? "Steam" : "Steam support", selection: Binding { port.steamMode } set: { value in
-            Task { await port.chooseSteam(value) }
+        }.disabled(port.editingSet || !port.customized && (port.away != nil || port.zipOnly))
+        Picker(selection: Binding { ["off", "bridge"].contains(port.steamMode) ? port.steamMode : "" } set: { mode in
+            Task { await port.chooseSteam(mode.isEmpty ? "none" : mode) }
         }) {
-            Text("Transplant stand-in").tag("none").disabled(requiresAccount)
-            Text("My Steam account").tag("account")
-            if wide || port.scan.steam.choices["game"] == "" || port.steamMode == "game" {
-                Text("Game’s own files").tag("game").disabled(requiresAccount)
-            }
-            if wide {
-                Divider()
-                Text("No Steam support").tag("off").disabled(requiresAccount)
-                Text("Mac client bridge (command line only)").tag("bridge").disabled(requiresAccount)
-                if port.steamMode == "custom" { Text("Custom file choices").tag("custom") }
-            }
-        }
-        if port.steamMode == "account" {
-            if port.original {
-                TextField("Steam App ID", value: $port.settings.steamAppID, format: .number.grouping(.never))
-            } else {
-                let saved = port.fileSet?.appID ?? 0
-                HStack {
-                    TextField("Steam App ID", text: $appID, prompt: Text("Required"))
-                        .onSubmit { if Int(appID) != saved { Task { await port.changeSet("appid", appID) } } }
-                    Button("Apply") { Task { await port.changeSet("appid", appID) } }
-                        .disabled(Int(appID) == saved || appID.isEmpty)
-                }
-                .onChange(of: saved, initial: true) { appID = saved > 0 ? String(saved) : "" }
-                .id(port.activeSet)
-            }
-        }
-        Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("As chosen under Steam").tag("")
+            Text("Leave out completely").tag("off")
+            Text("Mac client bridge (command line only)").tag("bridge")
+        } label: {
+            Text("Steam files")
+        }.disabled(port.editingSet || port.scan.steam.choices["none"]?.isEmpty == false)
     }
+}
 
-    private var detail: String {
-        if requiresAccount { return "This program requires Steam on this Mac to verify ownership during the build." }
-        switch port.steamMode {
-        case "account":
-            return "Steam on this Mac verifies ownership during the build. The game then plays offline." +
-                (port.launcher.isEmpty ? "" : " The launcher runs without Steam.")
-        case "game":
-            let dll = wide ? "steam_api64.dll" : "steam_api.dll"
-            return "Uses the game’s \(dll). Games that need the Windows Steam client may fail to start."
-        case "off": return "Steam libraries are excluded. Use this only if the game runs without them."
-        case "custom": return "Individual file choices control Steam. Choosing another option resets those choices."
-        case "bridge": return "The Mac client bridge requires the desktop command-line builder."
-        default: return "Transplant answers Steam calls without signing in. Some games require an account."
+/// A file or folder that was picked or dropped, and where in the game it can go.
+struct Incoming: Identifiable {
+    struct Spot: Hashable { var title: String, path: String }
+    let id = UUID()
+    var url: URL, folder: Bool, spots: [Spot]
+
+    @MainActor static func look(_ url: URL, for port: Port) async -> Incoming {
+        let folder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true, name = url.lastPathComponent
+        let beside = (port.selectedProgram as NSString).deletingLastPathComponent
+        var spots = [Spot]()
+        if folder {
+            spots.append(.init(title: "Top of the game folder", path: ""))
+            if !beside.isEmpty { spots.append(.init(title: "Next to the program, in \(beside)", path: beside)) }
+        } else {
+            let known = port.fileSet?.candidates.filter { ($0 as NSString).lastPathComponent.lowercased() == name.lowercased() } ?? []
+            let there = port.zipOnly || port.away != nil ? [] : await found(name, in: port.settings.folder)
+            var seen = Set<String>()
+            for path in (known + there).sorted(by: { ($0.count, $0) < ($1.count, $1) }) where seen.insert(path.lowercased()).inserted { spots.append(.init(title: "Replace \(path)", path: path)) }
+            for (title, path) in [("Next to the program" + (beside.isEmpty ? "" : ", in \(beside)"), beside.isEmpty ? name : beside + "/" + name), ("Top of the game folder", name)]
+                where seen.insert(path.lowercased()).inserted { spots.append(.init(title: title, path: path)) }
         }
+        return Incoming(url: url, folder: folder, spots: spots)
+    }
+    /// Files of the game with this name. Read away from the window, because a game can have tens of thousands.
+    private nonisolated static func found(_ name: String, in folder: String) async -> [String] {
+        await Task.detached {
+            var out = [String]()
+            guard let all = FileManager.default.enumerator(atPath: folder) else { return out }
+            while let path = all.nextObject() as? String, out.count < 8 { if (path as NSString).lastPathComponent.lowercased() == name.lowercased() { out.append(path) } }
+            return out
+        }.value
     }
 }
 
 struct FileSetEditor: View {
     @Bindable var port: Port
     @Environment(\.dismiss) private var dismiss
-    @State private var destination = ""
-    @State private var importing = false
+    @State private var waiting = [URL]()
+    @State private var incoming: Incoming?
+    @State private var over = false
     @State private var filter = ""
     @State private var preview = false
     @State private var runtime = [String]()
     @State private var loaded = false
+    private var wide: Bool { port.scan.bits == 64 }
 
     private func readRun() async {
         do {
@@ -212,65 +329,71 @@ struct FileSetEditor: View {
         } catch { runtime = [error.localizedDescription] }
     }
 
-    private func add(_ folder: Bool) {
+    private func pick() {
         let panel = NSOpenPanel()
-        panel.canChooseDirectories = folder
-        panel.canChooseFiles = !folder
-        panel.prompt = "Import"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        importing = false
-        Task {
-            if await port.changeSet("import", url.path, path: destination) {
-                destination = ""
-                filter = ""
-            }
-        }
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.message = "Choose files, or a folder whose contents go into the game"
+        panel.prompt = "Choose"
+        if panel.runModal() == .OK { take(panel.urls) }
+    }
+    private func take(_ urls: [URL]) {
+        waiting += urls.filter(\.isFileURL)
+        next()
+    }
+    /// One after the other, because each can go to another place.
+    private func next() {
+        guard incoming == nil, !waiting.isEmpty else { return }
+        let url = waiting.removeFirst()
+        Task { incoming = await Incoming.look(url, for: port) }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Edit Files").font(.title2.bold())
-                    Text("\(port.title) · \(port.original ? "Original" : port.activeSet)")
+                    Text("Added Files").font(.title2.bold())
+                    Text(port.customized ? "\(port.title) · \(port.setTitle(port.activeSet))" : port.title)
                         .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
                 Spacer()
                 if port.editingSet { ProgressView().controlSize(.small) }
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
-            if port.original {
-                Label("Your first edit creates a separate file set. The original game folder stays unchanged.",
-                      systemImage: "doc.on.doc").font(.callout).foregroundStyle(.secondary)
-            } else {
+            if port.customized {
                 Picker("View", selection: $preview) {
                     Text("Files").tag(false)
-                    Text("Build Preview").tag(true)
+                    Text("What Gets Built").tag(true)
                 }.labelsHidden().pickerStyle(.segmented)
             }
             if !port.setError.isEmpty { warning(port.setError) }
-            if let set = port.fileSet, !set.problem.isEmpty { warning(set.problem) }
+            if let set = port.fileSet, !set.problem.isEmpty {
+                HStack {
+                    warning(set.problem)
+                    Spacer()
+                    Button("Check Again") { Task { loaded = await port.changeSet("check") } }.disabled(port.away != nil)
+                }
+            }
             if !loaded && port.editingSet {
                 ProgressView("Reading files…").frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if preview, let set = port.fileSet {
+            } else if preview, port.customized, let set = port.fileSet {
                 report(set)
             } else {
+                drop
                 browser
             }
-            HStack {
-                Button { importing.toggle() } label: { Label("Import…", systemImage: "plus") }
-                    .popover(isPresented: $importing) { importForm }
-                    .disabled(preview || !loaded)
-                Spacer()
-                Button("Check Files") { Task { loaded = await port.changeSet("check") } }
-                    .disabled(port.away != nil)
-            }
         }
-        .padding(20).frame(width: 620, height: 500)
+        .padding(20).frame(width: 640, height: 560)
         .background(Color(nsColor: .windowBackgroundColor))
         .disabled(port.editingSet || port.building || port.moving)
         .interactiveDismissDisabled(port.editingSet)
         .task { loaded = await port.changeSet("show") }
+        .sheet(item: $incoming, onDismiss: next) { what in
+            PlaceSheet(what: what) { path in
+                incoming = nil
+                Task { await port.changeSet("import", what.url.path, path: path); filter = "" }
+            } cancel: { waiting = []; incoming = nil }
+        }
     }
 
     private func warning(_ text: String) -> some View {
@@ -278,85 +401,92 @@ struct FileSetEditor: View {
             .foregroundStyle(.orange).font(.callout).lineLimit(4).help(text).textSelection(.enabled)
     }
 
-    private var importForm: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Import Copies").font(.headline)
-            Text("Only import files you trust. Leave the destination blank to put a file or a folder’s contents at the top of the game folder.")
-            TextField("Destination", text: $destination, prompt: Text("Optional, e.g. Bin/plug.dll or Bin"))
-            HStack {
-                Button("Add File…") { add(false) }
-                Button("Import Folder…") { add(true) }
+    private var drop: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "plus.rectangle.on.folder").font(.title2).foregroundStyle(.tint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Drop files or a folder here")
+                Text("They are copied. Your game folder stays as it is. Only add files you trust.").font(.callout).foregroundStyle(.secondary)
             }
-        }.padding().frame(width: 340)
+            Spacer()
+            Button("Choose…", action: pick)
+        }
+        .padding(12)
+        .background(over ? AnyShapeStyle(.tint.opacity(0.15)) : AnyShapeStyle(.quaternary.opacity(0.5)), in: RoundedRectangle(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(over ? AnyShapeStyle(.tint) : AnyShapeStyle(.separator), style: StrokeStyle(lineWidth: 1, dash: [5, 4])) }
+        .dropDestination(for: URL.self) { urls, _ in take(urls); return !urls.isEmpty } isTargeted: { over = $0 }
+        .disabled(!loaded)
     }
 
     private var browser: some View {
-        let paths = port.fileSet?.candidates.filter { filter.isEmpty || $0.localizedCaseInsensitiveContains(filter) } ?? []
-        return VStack(spacing: 8) {
-            HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Filter files", text: $filter).textFieldStyle(.plain)
-                if !filter.isEmpty {
-                    Button { filter = "" } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain).accessibilityLabel("Clear filter")
-                }
-                Text(paths.count.formatted()).monospacedDigit().foregroundStyle(.secondary)
+        let set = port.fileSet, added = (set?.files ?? [:]).keys.sorted()
+        // The libraries of a 32-bit game are switched on and off under Advanced
+        let own = wide ? (set?.candidates ?? []).filter { set?.files?[$0] == nil && (filter.isEmpty || $0.localizedCaseInsensitiveContains(filter)) } : []
+        return List {
+            Section(added.isEmpty ? "Nothing added yet" : "Added or replaced") {
+                if let set { ForEach(added, id: \.self) { row($0, set) } }
             }
-            .padding(8).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-            List(paths, id: \.self) { path in
-                if let set = port.fileSet { row(path, set) }
-            }
-            .listStyle(.inset).clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay {
-                if paths.isEmpty {
-                    Text(filter.isEmpty ? "No program or library files to show" : "No matching files").foregroundStyle(.secondary)
+            if wide, let set {
+                Section {
+                    ForEach(own, id: \.self) { row($0, set) }
+                } header: {
+                    HStack {
+                        Text("From the game")
+                        Spacer()
+                        TextField("Filter", text: $filter, prompt: Text("Filter")).textFieldStyle(.roundedBorder).frame(width: 160)
+                    }
                 }
+            } else {
+                Section { Text("The game’s own libraries are switched on and off under Advanced, Files to Translate.").foregroundStyle(.secondary) }
             }
         }
+        .listStyle(.inset).clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     private func row(_ path: String, _ set: FileSet) -> some View {
-        let own = set.files?[path] != nil
-        let ext = (path as NSString).pathExtension.lowercased()
-        let library = ["dll", "asi"].contains(ext)
-        let steam = ["steam_api64.dll", "steamclient64.dll", "steamclient.dll"].contains((path as NSString).lastPathComponent.lowercased())
+        let own = set.files?[path] != nil, library = FileSet.library(path), choice = set.choices?[path.lowercased()] ?? "auto"
+        let steam = ["steam_api64.dll", "steamclient64.dll", "steamclient.dll", "steam_api.dll"].contains((path as NSString).lastPathComponent.lowercased())
+        let idle = own && library && choice == "auto" && !steam && set.plan.map { p in !p.modules.contains { $0.path.lowercased() == path.lowercased() } } == true
         return HStack(spacing: 10) {
-            Image(systemName: library ? "puzzlepiece.extension" : ext == "exe" ? "app" : "doc")
+            Image(systemName: library ? "puzzlepiece.extension" : path.lowercased().hasSuffix(".exe") ? "app" : "doc")
                 .foregroundStyle(.secondary).frame(width: 18)
-            Text(path).lineLimit(1).truncationMode(.middle).help(path)
-            if own { Text("Imported").font(.caption).foregroundStyle(.tint) }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(path).lineLimit(1).truncationMode(.middle).help(path)
+                if idle { Text("The game does not load this by itself").font(.caption).foregroundStyle(.orange) }
+            }
             Spacer()
-            if library {
-                Picker("Use \(path)", selection: Binding { set.choices?[path.lowercased()] ?? "auto" } set: { value in
+            if idle { Button("Use It") { Task { await port.changeSet("provider", "guest", path: path) } }.controlSize(.small) }
+            if library && !(steam && !wide) {
+                Picker("Use \(path)", selection: Binding { choice } set: { value in
                     Task { await port.changeSet("provider", value, path: path) }
                 }) {
-                    Text(steam && port.steamMode != "custom" ? "Steam setting" : "Automatic").tag("auto")
-                    Text("Translate").tag("guest")
-                    if !steam { Text("Transplant").tag("host") }
-                    Text("Data only").tag("data")
-                    Text("Absent").tag("absent")
-                }.labelsHidden().frame(width: 132)
-            } else if path == port.selectedProgram {
-                Text("Selected program").font(.callout).foregroundStyle(.secondary)
+                    Text(steam && port.steamMode != "custom" ? "Steam choice" : "Automatic").tag("auto")
+                    Text("Use this file").tag("guest")
+                    if !steam && set.builtin?.contains(path) == true || choice == "host" { Text("Use Transplant’s").tag("host") }
+                    Text("Keep as data").tag("data")
+                    if wide { Text("Leave out").tag("absent") }
+                }.labelsHidden().frame(width: 140)
+            } else if path.lowercased() == port.selectedProgram.lowercased() {
+                Text("The program").font(.callout).foregroundStyle(.secondary)
             }
             if own {
                 Button { Task { await port.changeSet("remove", path) } } label: { Image(systemName: "minus.circle") }
-                    .buttonStyle(.borderless).help("Remove this copy and reveal any original at this path")
-                    .accessibilityLabel("Remove imported copy of \(path)")
+                    .buttonStyle(.borderless).help("Take this file out. The game’s own file at this place, if it has one, is used again")
+                    .accessibilityLabel("Remove \(path)")
             }
-        }.padding(.vertical, 4)
+        }.padding(.vertical, 3)
     }
 
     private func report(_ set: FileSet) -> some View {
         Form {
             if let plan = set.plan {
-                ForEach(["program", "import", "delay", "forward", "plug-in"], id: \.self) { reason in
+                ForEach(["program", "library", "import", "delay", "forward", "plug-in"], id: \.self) { reason in
                     let modules = plan.modules.filter { $0.reason == reason }
                     if !modules.isEmpty {
-                        Section(["program": "Program", "import": "Required imports", "delay": "Delay imports",
-                                 "forward": "Forward destinations", "plug-in": "Selected plug-ins"][reason] ?? reason) {
+                        Section(["program": "Program", "library": "Libraries", "import": "Required imports", "delay": "Delay imports",
+                                 "forward": "Forward destinations", "plug-in": "Used because you chose it"][reason] ?? reason) {
                             ForEach(modules, id: \.path) { m in
-                                LabeledContent(m.path, value: m.supplied ? "Imported" : "Original")
+                                LabeledContent(m.path, value: m.supplied ? "Added" : "The game’s")
                                 if !m.forwards.isEmpty {
                                     DisclosureGroup("Forwarded exports (\(m.forwards.count))") {
                                         ForEach(m.forwards.keys.sorted(), id: \.self) { key in
@@ -368,17 +498,44 @@ struct FileSetEditor: View {
                         }
                     }
                 }
-                Section("Other libraries") {
+                if !(plan.host + plan.absent + plan.suggestions + plan.limits).isEmpty { Section("Other libraries") {
                     if !plan.host.isEmpty { LabeledContent("Transplant", value: plan.host.formatted()) }
-                    if !plan.absent.isEmpty { LabeledContent("Absent", value: plan.absent.formatted()) }
-                    if !plan.suggestions.isEmpty { LabeledContent("Mentioned by name, unselected", value: plan.suggestions.formatted()) }
-                    Text(plan.limits.formatted()).foregroundStyle(.secondary)
+                    if !plan.absent.isEmpty { LabeledContent("Left out", value: plan.absent.formatted()) }
+                    if !plan.suggestions.isEmpty { LabeledContent("Mentioned by name, not used", value: plan.suggestions.formatted()) }
+                    ForEach(plan.limits, id: \.self) { Text($0).foregroundStyle(.secondary) }
+                } }
+            }
+            if wide {
+                Section("Last run on this Mac") {
+                    Button("Show Which Files It Loaded") { Task { await readRun() } }
+                    ForEach(runtime, id: \.self) { Text($0).font(.caption.monospaced()) }
                 }
             }
-            Section("Last run on this Mac") {
-                Button("Read Loader Log") { Task { await readRun() } }
-                ForEach(runtime, id: \.self) { Text($0).font(.caption.monospaced()) }
-            }
         }.formStyle(.grouped)
+    }
+}
+
+/// Asks where one added file or folder goes. The likely place is picked already.
+struct PlaceSheet: View {
+    var what: Incoming, add: (String) -> Void, cancel: () -> Void
+    @State private var spot = 0
+    @State private var other = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Add “\(what.url.lastPathComponent)”").font(.headline).lineLimit(2)
+            if what.folder { Text("What is in this folder goes there. Files with the same name replace the game’s.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            Picker("Where", selection: $spot) {
+                ForEach(what.spots.indices, id: \.self) { Text(what.spots[$0].title).tag($0) }
+                Text("Another place").tag(-1)
+            }.labelsHidden().pickerStyle(.radioGroup)
+            if spot == -1 { TextField("Place", text: $other, prompt: Text(what.folder ? "Folder in the game, such as mods" : "Such as mods/" + what.url.lastPathComponent)) }
+            HStack {
+                Spacer()
+                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
+                Button("Add") { add(spot == -1 ? other.trimmingCharacters(in: .whitespaces) : what.spots[spot].path) }
+                    .keyboardShortcut(.defaultAction).disabled(spot == -1 && other.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(20).frame(width: 420)
     }
 }

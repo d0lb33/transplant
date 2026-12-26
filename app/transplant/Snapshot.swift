@@ -1,5 +1,6 @@
 // Only in a test build (build.sh --test): opens a game, tries the choices, builds, and writes pictures of its own window.
 //   SNAPSHOT_CONFIG=1 with SNAPSHOT_GAME set to a synthetic 64-bit game with steam_api64.dll
+//   SNAPSHOT_FILE_SET=<file> with SNAPSHOT_GAME set to a made-up 32-bit or 64-bit game: the Steam choices, and adding that file
 //   TRANSPLANT_GAMES=<empty folder> SNAPSHOT_DIR=<folder> SNAPSHOT_GAME=<game folder> [SNAPSHOT_BUILD=mac|iphone] [SNAPSHOT_LAUNCHER=1]
 //   TRANSPLANT_GAMES=<folder> SNAPSHOT_DIR=<folder> SNAPSHOT_OUTSIDE=<seconds to follow builds that something else starts>
 //   TRANSPLANT_DEMO=1 SNAPSHOT_DIR=<folder> SNAPSHOT_TOUR=1      every view with made-up games, light and dark, small and large
@@ -41,6 +42,37 @@ import Network
         await adding.value
         guard let port = library.selected else { print("FAILED \(library.problem ?? "")"); exit(1) }
         await shot("3-found")
+        if let file = env["SNAPSHOT_FILE_SET"].map(URL.init(fileURLWithPath:)) {
+            guard port.place.path.hasPrefix(dir + "/games/") else { exit(1) }
+            var good = true
+            func now(_ what: String, _ ok: Bool) { good = good && ok; print("\(ok ? "ok" : "FAILED") \(what): set '\(port.activeSet)', Steam \(port.steamMode), sets \(port.customSets.map(port.setTitle)) \(port.setError) \(port.problem)") }
+            func sheet(_ view: some View, _ name: String) async {
+                let window = NSWindow(contentViewController: NSHostingController(rootView: view))
+                window.orderFront(nil)
+                try? await Task.sleep(for: .seconds(1.5))
+                try? drawn(window)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/" + name + ".png"))
+                window.close()
+            }
+            NSApp.windows.first { $0.isVisible }?.setContentSize(NSSize(width: 1020, height: 1000))
+            await shot("a-first")
+            for _ in 0..<3 { await port.chooseSteam("game"); await port.chooseSteam("none") }
+            now("three times there and back", port.original && port.steamMode == "none" && port.customSets.isEmpty && (port.fileSet?.names.count ?? 0) <= 1)
+            await port.chooseSteam("game"); now("the game's own files", !port.customized && port.steamMode == "game"); await shot("a-own")
+            await port.chooseSteam("none")
+            let what = await Incoming.look(file, for: port)
+            print("places: \(what.spots.map(\.title))")
+            await sheet(PlaceSheet(what: what, add: { _ in }, cancel: {}), "a-place")
+            await port.changeSet("import", file.path, path: what.spots[0].path); now("added", port.customized && port.customSets.count == 1 && port.fileSet?.problem == "")
+            await port.changeSet("rename", "With mods"); now("renamed", port.customSets.map(port.setTitle) == ["With mods"]); await shot("a-added")
+            await sheet(FileSetEditor(port: port), "a-files")
+            await port.chooseSteam("game"); now("Steam of the set", port.customized && port.steamMode == "game" && port.settings.steam == "none")
+            now("opened again", Port(saved: port.place).map { $0.customized && $0.steamMode == "game" && $0.customSets.map($0.setTitle) == ["With mods"] } == true)
+            await port.changeSet("use"); now("only the game's files", !port.customized && port.steamMode == "none" && port.canBuild)
+            await port.changeSet("use", port.customSets[0]); await port.changeSet("delete"); now("deleted", !port.customized && port.customSets.isEmpty)
+            port.phase = .building; port.fraction = 0.84; port.words = "Compressing the game files"
+            port.step = Step(done: 24_400_000_000, total: 40_400_000_000, left: 170); await shot("a-step")
+            exit(good ? 0 : 1)
+        }
         if env["SNAPSHOT_CONFIG"] != nil {
             guard port.scan.bits == 64, port.original, port.place.path.hasPrefix(dir + "/games/") else { exit(1) }
             NSApp.windows.first { $0.isVisible }?.setContentSize(NSSize(width: 1020, height: 940))

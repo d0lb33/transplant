@@ -142,11 +142,22 @@ enum Tool {
     }
 }
 
+/// One long part of a build, such as compressing the game's files.
+struct Step: Decodable, Equatable {
+    var done: Int64, total: Int64, left: Int?
+    var fraction: Double { total > 0 ? min(1, Double(done) / Double(total)) : 0 }
+    var words: String {
+        let size = "\(done.formatted(.byteCount(style: .file))) of \(total.formatted(.byteCount(style: .file)))"
+        guard let left else { return size }
+        return size + (left < 60 ? ", less than a minute left" : ", about \((left + 30) / 60) min left")
+    }
+}
+
 /// progress.json in a port folder (tools/port_setup.py, Status): how far a build is, whoever started it, and how it ended.
 struct Progress: Decodable {
     var target: String, pid: Int32, started: String, fraction: Double, words: String, log: Bool
-    var done: Finished?, error: String?, stopped: Bool?
-    enum CodingKeys: String, CodingKey { case target = "for", pid, started, fraction, words, log, done, error, stopped }
+    var done: Finished?, error: String?, stopped: Bool?, step: Step?
+    enum CodingKeys: String, CodingKey { case target = "for", pid, started, fraction, words, log, done, error, stopped, step }
 
     var id: String { "\(pid) \(started)" }
     var ended: Bool { done != nil || error != nil || stopped == true }
@@ -172,7 +183,6 @@ struct Progress: Decodable {
     var editingSet = false
     var fileSet: FileSet?
     private func readActiveSet() {
-        guard scan.bits == 64 else { fileSet = nil; return }
         fileSet = FileSet.kept(at: place, scan: scan, settings: settings)
     }
     var settings: Settings { didSet { if settings != oldValue, !reading { saveSoon() } } }
@@ -180,6 +190,7 @@ struct Progress: Decodable {
     var phase = Phase.idle
     var fraction = 0.0
     var words = ""
+    var step: Step?
     var log = [String]()
     var problem = ""       // the settings cannot be saved as they are
     var looking = false
@@ -377,12 +388,12 @@ struct Progress: Decodable {
     }
     var buildProblem: String {
         if activeSet.isEmpty { return scan.stop }
-        if fileSet?.steam == "bridge" { return "This file set needs the desktop Mac builder (--for desktop)." }
+        if fileSet?.steam == "bridge" { return "The Mac client bridge needs the desktop Mac builder (--for desktop). Choose another Steam option to build here." }
         if let set = fileSet, set.active == activeSet {
             if set.steam == "account" && (set.appID ?? 0) <= 0 { return "Enter the Steam App ID in Settings." }
             if set.deferred != true && !set.problem.isEmpty { return set.problem }
         }
-        if settings.gameFiles == "none", fileSet?.files?.isEmpty == false { return "Choose a zip or Inside the app to include imported files." }
+        if settings.gameFiles == "none", fileSet?.files?.isEmpty == false { return "Under Game Files, choose a zip or Inside the app, so that the added files go along." }
         return ""
     }
     var canBuild: Bool { !configurationLocked && !editingSet && !building && !looking && !moving && away == nil && buildProblem.isEmpty }
@@ -748,7 +759,7 @@ struct Progress: Decodable {
             outside = now
         }
         guard outside != nil else { return }
-        fraction = now.fraction; words = now.words
+        fraction = now.fraction; words = now.words; step = now.step
         if now.log { readLog(now.target) }
         if let done = now.done { over(.done(done)) }
         else if let why = now.error { over(.failed(why)) }
@@ -785,7 +796,7 @@ struct Progress: Decodable {
     func build() async {
         guard !building, !moving else { return }
         saving?.cancel()
-        phase = .building; fraction = 0; words = "Reading the game"; log = []; stopped = false; ending = nil; closed = false
+        phase = .building; fraction = 0; words = "Reading the game"; step = nil; log = []; stopped = false; ending = nil; closed = false
         guard await save() else { phase = .failed(problem); return }
         if stopped { phase = .idle; return }
         if Demo.on { await Demo.build(self); if stopped { phase = .idle } else { finish(Demo.finished(target, settings.title)) }; return }
@@ -798,7 +809,11 @@ struct Progress: Decodable {
             for try await line in pipe.fileHandleForReading.bytes.lines {
                 if line.hasPrefix("@P ") {
                     let part = line.split(separator: " ", maxSplits: 3).map(String.init)
-                    if part.count == 4 { fraction = max(fraction, Double(part[2]) ?? 0); words = part[3] }
+                    if part.count == 4 { fraction = max(fraction, Double(part[2]) ?? 0); words = part[3]; step = nil }
+                } else if line.hasPrefix("@S ") {
+                    struct Now: Decodable { var fraction: Double, words: String }
+                    let data = Data(line.dropFirst(3).utf8)
+                    if let now = try? JSONDecoder().decode(Now.self, from: data) { fraction = max(fraction, now.fraction); words = now.words; step = try? JSONDecoder().decode(Step.self, from: data) }
                 } else if line.hasPrefix("@DONE ") {
                     finished = try? JSONDecoder().decode(Finished.self, from: Data(line.dropFirst(6).utf8))
                 } else {
