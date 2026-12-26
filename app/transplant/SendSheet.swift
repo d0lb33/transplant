@@ -12,7 +12,7 @@ struct SendSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 14) {
-                CoverView(port: port, radius: 5).frame(width: 40, height: 60)
+                CoverView(port: port, radius: 7).frame(width: 44, height: 66)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Send to iPhone or iPad").font(.title2.bold())
                     Text(port.title).foregroundStyle(.secondary)
@@ -28,15 +28,11 @@ struct SendSheet: View {
                 separate
             }
             .formStyle(.grouped).scrollBounceBehavior(.basedOnSize)
-            HStack {
-                if nearby.sending { Text("Sending goes on when you close this, and after you quit and open Transplant again").font(.callout).foregroundStyle(.secondary) }
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
-            }
-            .padding(20)
+            if nearby.sending { Text("Sending goes on when you close this, and after you quit and open Transplant again").font(.callout).foregroundStyle(.secondary).padding(.horizontal, 24).padding(.vertical, 8) }
         }
-        .frame(width: 560, height: 600)
-        .overlay { if let p = nearby.pairing { PairingCard(pairing: p, nearby: nearby) } }
+        .frame(width: 560, height: 560)
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        .modifier(PairingAsk())
         .onAppear { if !Demo.on { nearby.look(true) } }
         .task(id: nearby.here.keys.sorted()) { if !Demo.on { for d in nearby.devices where nearby.job?.device != d || nearby.job?.over == true { await nearby.ask(d) } } }
         .onDisappear { if !Demo.on { nearby.cancelPairing(); nearby.look(false); nearby.clear() } }
@@ -205,37 +201,50 @@ struct SendingNotice: View {
                 }
                 SendingButtons(job: job)
             }
-            .padding(12).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .card()
         }
     }
 }
 
-/// Over the sheet while a device is paired: the number, and whether it is the same there.
-struct PairingCard: View {
+/// While a device is paired: the number, and whether it is the same there. A sheet over the page or sheet that began it.
+struct PairingAsk: ViewModifier {
+    var here = true, nearby = Nearby.shared       // here: no, while a sheet over the page asks
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: Binding { here && nearby.pairing != nil } set: { if !$0, nearby.pairing != nil { if Demo.on { Demo.nearby() } else { nearby.cancelPairing() } } }) { PairingSheet() }
+    }
+}
+
+struct PairingSheet: View {
+    var nearby = Nearby.shared
+    @State private var last: Nearby.Pairing?        // while the sheet goes away
+    var body: some View {
+        if let pairing = nearby.pairing ?? last { PairingWords(pairing: pairing, nearby: nearby).onAppear { last = pairing }.onChange(of: nearby.pairing?.number) { last = nearby.pairing ?? last }.onChange(of: nearby.pairing?.agreed) { last = nearby.pairing ?? last } }
+    }
+}
+struct PairingWords: View {
     var pairing: Nearby.Pairing, nearby: Nearby
     var body: some View {
-        ZStack {
-            Color.black.opacity(0.25)
-            VStack(spacing: 14) {
-                if let n = pairing.number, !pairing.agreed {
-                    Text("Does \(pairing.name) show this number?").font(.headline)
-                    Text(n.prefix(3) + " " + n.suffix(3)).font(.system(size: 44, weight: .bold, design: .rounded)).monospacedDigit().textSelection(.enabled)
-                        .accessibilityLabel(n.map(String.init).joined(separator: " "))
-                    Text("If the numbers differ, something else is answering. Cancel and try again.").font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    HStack {
-                        Button("Cancel", role: .cancel) { if Demo.on { Demo.nearby() } else { nearby.same(false) } }.keyboardShortcut(.cancelAction)
-                        Button("It Matches") { if Demo.on { Demo.nearby() } else { nearby.same(true) } }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                    }
-                    .controlSize(.large)
-                } else {
-                    ProgressView()
-                    Text(pairing.agreed ? "Choose It Matches on \(pairing.name)" : "Connecting to \(pairing.name)").font(.headline)
-                    Button("Cancel", role: .cancel) { nearby.cancelPairing() }.keyboardShortcut(.cancelAction)
-                }
+        VStack(spacing: 14) {
+            Image(systemName: Device.symbol(pairing.name)).font(.system(size: 34)).foregroundStyle(.tint).accessibilityHidden(true)
+            if let n = pairing.number, !pairing.agreed {
+                Text("Does \(pairing.name) show this number?").font(.headline)
+                Text(n.prefix(3) + " " + n.suffix(3)).font(.system(size: 52, weight: .bold, design: .rounded)).monospacedDigit().textSelection(.enabled)
+                    .accessibilityLabel(n.map(String.init).joined(separator: " "))
+                Text("If the numbers differ, something else is answering. Cancel and try again.").font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(pairing.agreed ? "Choose It Matches on \(pairing.name)" : "Connecting to \(pairing.name)").font(.headline)
+                ProgressView().frame(height: 62)
             }
-            .padding(28).frame(width: 380)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous)).shadow(radius: 20)
         }
-        .accessibilityAddTraits(.isModal)
+        .padding(28).frame(width: 400)
+        .interactiveDismissDisabled()
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel", role: .cancel) { if Demo.on { Demo.nearby() } else if pairing.number != nil, !pairing.agreed { nearby.same(false) } else { nearby.cancelPairing() } }
+            }
+            if pairing.number != nil, !pairing.agreed {
+                ToolbarItem(placement: .confirmationAction) { Button("It Matches") { if Demo.on { Demo.nearby() } else { nearby.same(true) } } }
+            }
+        }
     }
 }

@@ -27,7 +27,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Microsoft libraries a game lacks, and why a game closed | `tools/ms_runtime.py`, `tools/port_setup.py` (`why`), `docs/IOS.md` |
 | Xcode projects, SDK selection, build identity and export | `tools/build_ios.py`, `tools/rebuild_ios.py`, `tools/ios_shaderlib.py`, `tools/package_ios.py` |
 | Backups of saves, restoring and deleting them | `ios/Saves.m`, `ios/LibraryUI.m` (`DaisySavesPage`), `tests/ios/test_saves.py`, `docs/IOS.md` (Saves) |
-| The library of games in one app, its screens, and controller menus | `ios/Library.m`, `ios/LibraryUI.m`, `ios/PadMenu.m`, `tools/build_library.py`, `tests/ios/library.sh` |
+| The library of games in one app, its screens, and controller menus | `ios/Library.m`, `ios/LibraryUI.m`, `ios/PadMenu.m`, `ios/Glass.h`, `tools/build_library.py`, `tests/ios/library.sh` |
 | Launch, writable data and crash evidence | `ios/AppHost.m`, `ios/AppHost64.m`, `ios/seed_data.m`, `ios/Diagnostics.m` |
 | Asset overrides, profiles and adapters | `docs/IOS-MODS.md`, `runtime/ModFS.h`, `ios/Mods.m`, `ios/ModPackage.m`, `ios/ModsUI.m`, `tests/ios/test_mods.py` |
 | Launcher, slim apps, game zip, and playing from it | `tools/game_data.py`, `ios/Launcher.m`, `ios/game_import.m`, `ios/GameSource.m`, `ios/zip_stream.m`, `ios/zip_blocks.c`, `tools/pack_blocks.c`, `runtime/ZipFS.h` |

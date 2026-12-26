@@ -5,7 +5,7 @@ struct Main: View {
     @Bindable var library: Library
     @State private var over = false
 
-    enum Place: Hashable { case shelf(Library.Shelf), game(Port) }
+    enum Place: Hashable { case shelf(Library.Shelf), game(Port) }        // the devices are a list of their own, under this one
     private var place: Binding<Place?> {
         Binding { library.device != nil ? nil : library.selected.map(Place.game) ?? .shelf(library.shelf) } set: { new in
             switch new {
@@ -34,9 +34,9 @@ struct Main: View {
                     }
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { DevicesPanel(library: library) }
+            .modifier(BottomBar { DevicesPanel(library: library) })
             .onDeleteCommand { if let port = library.selected, !port.building { library.removing = port } }
-            .navigationSplitViewColumnWidth(min: 180, ideal: 220, max: 320)
+            .navigationSplitViewColumnWidth(min: 190, ideal: 232, max: 320)
         } detail: {
             Group {
                 if case .new? = library.device { NewDevicePage(library: library) }
@@ -54,7 +54,7 @@ struct Main: View {
         } isTargeted: { over = $0 }
         .overlay {
             if over {
-                RoundedRectangle(cornerRadius: 12).strokeBorder(.tint, lineWidth: 3).padding(4).allowsHitTesting(false)
+                RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.tint, lineWidth: 3).padding(6).allowsHitTesting(false)
             }
         }
         .sheet(item: $library.sheet) { sheet in
@@ -63,7 +63,7 @@ struct Main: View {
             case .send: SendSheet(port: sheet.port)
             }
         }
-        .sheet(item: $library.renaming) { RenameSheet(library: library, port: $0) }
+        .modifier(RenameAlert(library: library))
         .sheet(item: $library.choosing) { SavesSheet(choice: $0) }
         .sheet(isPresented: $library.gettingApp) { PhoneAppSheet() }
         .confirmationDialog("Remove \(library.removing?.title ?? "")?", isPresented: Binding { library.removing != nil } set: { if !$0 { library.removing = nil } }, presenting: library.removing) { port in
@@ -92,7 +92,7 @@ struct SidebarRow: View {
     var port: Port
     var body: some View {
         HStack(spacing: 8) {
-            CoverView(port: port, radius: 3).frame(width: 22, height: 33).accessibilityHidden(true)
+            CoverView(port: port, radius: 4).frame(width: 22, height: 33).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(port.title).lineLimit(1)
                 if port.building { ProgressView(value: port.fraction).controlSize(.mini) }
@@ -126,13 +126,13 @@ struct GameMenu: View {
 struct Shelf: View {
     @Bindable var library: Library
     @FocusState private var focus: Port?
-    private let gap: CGFloat = 24, small: CGFloat = 148
+    private let gap: CGFloat = 26, small: CGFloat = 164
 
     var body: some View {
         let ports = library.found.filter(library.shelf.holds)
         Group {
             if library.ports.isEmpty {
-                if let name = library.adding { Looking(name: name) } else { Welcome(library: library) }
+                if let name = library.adding { Looking(name: name) } else { Welcome(library: library).modifier(ClearToolbar()) }
             } else if ports.isEmpty && library.adding == nil {
                 if library.search.isEmpty {
                     ContentUnavailableView("No Games Here", systemImage: library.shelf.symbol, description: Text(["Ready": "A game moves here when its build is finished.", "Not Built": "Every game in the library has been built."][library.shelf.rawValue] ?? "Nothing needs your attention."))
@@ -141,12 +141,12 @@ struct Shelf: View {
                 GeometryReader { g in
                     let columns = max(2, Int((g.size.width - 2 * 28 + gap) / (small + gap)))
                     ScrollView {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(maximum: 220), spacing: gap, alignment: .top), count: columns), alignment: .leading, spacing: 28) {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(maximum: 240), spacing: gap, alignment: .top), count: columns), alignment: .leading, spacing: 30) {
                             ForEach(ports) { port in
-                                Tile(port: port, focused: focus == port).modifier(Lift())
+                                Tile(port: port, focused: focus == port)
                                     .onTapGesture { library.selected = port }
                                     .accessibilityAddTraits(.isButton).accessibilityAction { library.selected = port }
-                                    .modifier(CoverDrop(port: port))
+                                    .modifier(CoverDrop(port: port, radius: Tile.radius))
                                     .contextMenu { GameMenu(library: library, port: port) }
                                     .focusable().focusEffectDisabled().focused($focus, equals: port)
                                     .onKeyPress(.return) { library.selected = port; return .handled }
@@ -154,8 +154,9 @@ struct Shelf: View {
                             }
                             if let name = library.adding, library.search.isEmpty { AddingTile(name: name) }
                         }
-                        .padding(28)
+                        .padding(.horizontal, 28).padding(.top, 14).padding(.bottom, 32)
                     }
+                    .modifier(SoftEdge())
                     .onMoveCommand { way in
                         let step = [MoveCommandDirection.left: -1, .right: 1, .up: -columns, .down: columns][way] ?? 0
                         let i = focus.flatMap(ports.firstIndex) ?? -step
@@ -181,12 +182,13 @@ struct Shelf: View {
 }
 
 struct Tile: View {
+    static let radius: CGFloat = 16
     var port: Port, focused = false
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            CoverView(port: port)
-                .overlay { if focused { RoundedRectangle(cornerRadius: 14, style: .continuous).inset(by: -5).stroke(Color.accentColor, lineWidth: 4) } }
-                .shadow(color: .black.opacity(0.28), radius: 7, y: 4).padding(.bottom, 6)
+            CoverView(port: port, radius: Tile.radius).modifier(Lift())
+                .overlay { if focused { RoundedRectangle(cornerRadius: Tile.radius + 5, style: .continuous).inset(by: -5).stroke(Color.accentColor, lineWidth: 3) } }
+                .padding(.bottom, 8)
             Text(port.title).font(.headline).lineLimit(1)
             StatusLine(port: port)
         }
@@ -201,8 +203,9 @@ struct Lift: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var still
     func body(content: Content) -> some View {
         content
-            .scaleEffect(over && !still ? 1.025 : 1)
-            .animation(.easeOut(duration: 0.15), value: over)
+            .shadow(color: .black.opacity(over ? 0.30 : 0.20), radius: over ? 16 : 7, y: over ? 9 : 3)
+            .scaleEffect(over && !still ? 1.02 : 1)
+            .animation(still ? nil : .smooth(duration: 0.22), value: over)
             .onHover { over = $0 }
     }
 }
@@ -250,7 +253,7 @@ struct AddingTile: View {
     var name: String
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.quaternary).aspectRatio(2 / 3, contentMode: .fit).overlay { ProgressView() }.padding(.bottom, 6)
+            RoundedRectangle(cornerRadius: Tile.radius, style: .continuous).fill(.quaternary).aspectRatio(2 / 3, contentMode: .fit).overlay { ProgressView() }.padding(.bottom, 6)
             Text(name).font(.headline).lineLimit(1)
             Text("Looking through it").font(.subheadline).foregroundStyle(.secondary)
         }
@@ -281,8 +284,42 @@ struct Welcome: View {
             Text("Add Your First Game").font(.system(size: 26, weight: .black).width(.expanded))
             Text("Drop the folder of an installed Windows game here, or choose it. Transplant reads the folder and leaves it as it is.")
                 .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 400)
-            Button("Choose Folder…") { library.choose() }.buttonStyle(.borderedProminent).controlSize(.large).padding(.top, 6)
+            Button("Choose Folder…") { library.choose() }.modifier(MainButton()).padding(.top, 6)
         }
         .padding(30)
     }
+}
+
+// MARK: what macOS 26 has, and what stands in for it before that
+
+/// Under a list, over what scrolls there.
+struct BottomBar<Bar: View>: ViewModifier {
+    @ViewBuilder var bar: Bar
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *) { content.safeAreaBar(edge: .bottom, spacing: 0) { bar } }
+        else { content.safeAreaInset(edge: .bottom, spacing: 0) { bar.background(.bar) } }
+    }
+}
+/// What scrolls fades under the toolbar.
+struct SoftEdge: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *) { content.scrollEdgeEffectStyle(.soft, for: .top) } else { content }
+    }
+}
+/// For a page where nothing scrolls under the toolbar.
+struct ClearToolbar: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *) { content.toolbarBackgroundVisibility(.hidden, for: .windowToolbar) } else { content }
+    }
+}
+/// The one thing to do on a page.
+struct MainButton: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *) { content.buttonStyle(.glassProminent).controlSize(.extraLarge) }
+        else { content.buttonStyle(.borderedProminent).controlSize(.large) }
+    }
+}
+/// The ground of a note, the same as a section of a grouped form has.
+extension View {
+    func card() -> some View { padding(14).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12, style: .continuous)) }
 }

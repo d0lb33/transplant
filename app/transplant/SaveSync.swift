@@ -250,13 +250,12 @@ struct SavesSheet: View {
                 side(mine == "this Mac" ? "This Mac" : mine, mine == "this Mac" ? "macbook" : Device.symbol(mine), s.mine) { SaveSync.shared.keepMine(choice.port) }
                 side(s.name, Device.symbol(s.name), s.theirs) { SaveSync.shared.take(choice.port, from: s.peer) }
             }
-            HStack {
-                if choice.play { Button("Play and Choose Later") { dismiss(); SaveSync.shared.playFirst(choice.port) } }
-                Spacer()
-                Button("Not Now", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-            }
         }
         .padding(20).frame(width: 500)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Not Now", role: .cancel) { dismiss() } }
+            if choice.play { ToolbarItem(placement: .automatic) { Button("Play and Choose Later") { dismiss(); SaveSync.shared.playFirst(choice.port) } } }
+        }
     }
     private func side(_ name: String, _ symbol: String, _ head: SaveSync.Head, _ use: @escaping () -> Void) -> some View {
         VStack(spacing: 10) {
@@ -265,8 +264,7 @@ struct SavesSheet: View {
             Text(head.words).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).monospacedDigit()
             Button("Use These") { use(); dismiss() }.controlSize(.large).accessibilityLabel("Use the saves of \(name)")
         }
-        .frame(maxWidth: .infinity).padding(16)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .frame(maxWidth: .infinity).card()
         .accessibilityElement(children: .contain)
     }
 }

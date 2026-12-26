@@ -8,69 +8,60 @@ extension Device {
     static func symbol(_ model: String) -> String { model.localizedCaseInsensitiveContains("iphone") ? "iphone.gen3" : model.localizedCaseInsensitiveContains("mac") ? "macbook" : "ipad" }
 }
 
-/// Under the games in the sidebar, always there.
+/// Under the games in the sidebar, always there. It is a list like the one above it, so a device is chosen like a game.
 struct DevicesPanel: View {
     @Bindable var library: Library
     var nearby = Nearby.shared
+    @ScaledMetric private var row: CGFloat = 42
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Divider().padding(.bottom, 6)
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("Devices").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button { library.show(.new) } label: { Image(systemName: "plus") }.buttonStyle(.borderless).help("Pair an iPhone or iPad").accessibilityLabel("Pair a device")
             }
-            .padding(.horizontal, 16).padding(.bottom, 2)
-            if nearby.devices.isEmpty {
-                line(.new, "iphone.gen3", "Pair iPhone or iPad", nil, near: false)
-            } else if nearby.devices.count > 4 {
-                ScrollView { rows }.frame(height: 4 * 44)
-            } else { rows }
+            .padding(.horizontal, 18).padding(.top, 10)
+            List(selection: Binding { library.device } set: { if let to = $0 { library.show(to) } }) {
+                if nearby.devices.isEmpty { Label("Pair iPhone or iPad", systemImage: "iphone.gen3").frame(height: row - 8).tag(Library.Place.new) }
+                ForEach(nearby.devices) { d in
+                    DeviceLine(device: d, words: words(d), near: nearby.here[d.id] != nil, part: part(d)).frame(height: row - 8).tag(Library.Place.one(d.id))
+                        .contextMenu {
+                            Button("Show Device") { library.show(.one(d.id)) }
+                            Button("Forget Device…") { library.forgetting = d }
+                        }
+                }
+            }
+            .listStyle(.sidebar).scrollContentBackground(.hidden).scrollDisabled(nearby.devices.count <= 4)
+            .environment(\.defaultMinListRowHeight, row)
+            .frame(height: CGFloat(min(max(nearby.devices.count, 1), 4)) * row + 20)
         }
-        .padding(.bottom, 10)
-        .background(.bar)
         .onAppear { if !Demo.on { nearby.look(true, idly: true) } }
         .onDisappear { if !Demo.on { nearby.look(false, idly: true) } }
     }
-    private var rows: some View {
-        VStack(spacing: 2) {
-            ForEach(nearby.devices) { d in
-                line(.one(d.id), d.symbol, d.name, words(d), near: nearby.here[d.id] != nil)
-                    .contextMenu {
-                        Button("Show Device") { library.show(.one(d.id)) }
-                        Button("Forget Device…") { library.forgetting = d }
-                    }
-            }
-        }
+    private func part(_ d: Device) -> Double? {
+        guard let j = nearby.job, j.device == d, !j.over, j.phase == .sending || j.phase == .paused else { return nil }
+        return Double(j.done) / Double(max(j.total, 1))
     }
     private func words(_ d: Device) -> String {
         if let j = nearby.job, j.device == d, !j.over { let part = "\(Int(100 * Double(j.done) / Double(max(j.total, 1))))%"
             switch j.phase { case .sending: return "Sending, " + part; case .paused: return "Paused"; case .waiting: return "Waiting to go on"; default: return "Sending" } }
         return nearby.here[d.id] == nil ? "Not nearby" : "Nearby"
     }
-    private func line(_ to: Library.Place, _ symbol: String, _ title: String, _ detail: String?, near: Bool) -> some View {
-        let on = library.device == to
-        return Button { library.show(to) } label: {
-            HStack(spacing: 8) {
-                Image(systemName: symbol).font(.title3).foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.tint)).frame(width: 22)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).lineLimit(1)
-                    if let detail {
-                        HStack(spacing: 5) {
-                            if near { Circle().fill(on ? .white : .green).frame(width: 6, height: 6).accessibilityHidden(true) }
-                            Text(detail).font(.caption).foregroundStyle(on ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.secondary)).monospacedDigit()
-                        }
-                    }
+}
+struct DeviceLine: View {
+    var device: Device, words: String, near: Bool, part: Double?
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(device.name).lineLimit(1)
+                HStack(spacing: 5) {
+                    if near { Circle().fill(.green).frame(width: 6, height: 6).accessibilityHidden(true) }
+                    Text(words).font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                    if let part { ProgressView(value: part).controlSize(.mini).accessibilityHidden(true) }
                 }
-                Spacer(minLength: 0)
             }
-            .foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-            .padding(.horizontal, 8).padding(.vertical, 5).frame(minHeight: 30)
-            .background(on ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).padding(.horizontal, 10).help(title)
-        .accessibilityAddTraits(on ? .isSelected : [])
+        } icon: { Image(systemName: device.symbol) }
+        .help(device.name).accessibilityElement(children: .combine)
     }
 }
 
@@ -103,7 +94,7 @@ struct NewDevicePage: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Pair a Device").navigationSubtitle("")
-        .overlay { if let p = nearby.pairing { PairingCard(pairing: p, nearby: nearby) } }
+        .modifier(PairingAsk(here: library.sheet == nil && !library.gettingApp))
         .onAppear { if !Demo.on { nearby.look(true) } }
         .onDisappear { if !Demo.on { nearby.cancelPairing(); nearby.look(false) } }
     }
@@ -134,11 +125,10 @@ struct DevicePage: View {
                     }
                     .font(.callout)
                 }
-                Spacer(minLength: 8)
-                Picker("Show", selection: $library.deviceTab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue) } }.pickerStyle(.segmented).labelsHidden().fixedSize()
-                Menu { Button("Forget Device…") { library.forgetting = device } } label: { Image(systemName: "ellipsis") }.menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden).fixedSize().accessibilityLabel("More for \(device.name)")
+                Spacer(minLength: 12)
+                if let s = nearby.stocks[device.id], s.size > 0 { Storage(stock: s) }
             }
-            .padding(20)
+            .frame(maxWidth: 706).padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 18).frame(maxWidth: .infinity)
             if let job = nearby.job, job.device == device {
                 HStack(spacing: 14) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -147,20 +137,21 @@ struct DevicePage: View {
                     }
                     SendingButtons(job: job)
                 }
-                .padding(12).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous)).padding([.horizontal, .bottom], 20)
+                .card().frame(maxWidth: 706).padding(.horizontal, 20).padding(.bottom, 14).frame(maxWidth: .infinity)
             }
-            if let s = nearby.stocks[device.id], s.size > 0 {
-                VStack(alignment: .leading, spacing: 4) {
-                    ProgressView(value: Double(s.size - s.free), total: Double(s.size))
-                    Text("\(s.free.formatted(.byteCount(style: .file))) free of \(s.size.formatted(.byteCount(style: .file)))").font(.callout).foregroundStyle(.secondary).monospacedDigit()
-                }
-                .accessibilityElement(children: .combine).padding([.horizontal, .bottom], 20)
-            }
-            Divider()
             if library.deviceTab == .send { send(here) } else { LogView(log: nearby.log(of: device)) }
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)     // text that wraps asks for a great height otherwise, and the window gives it
         .navigationTitle(device.name).navigationSubtitle("")
+        .modifier(NoTitle()).modifier(ClearToolbar())            // the page has it, with more
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker("Show", selection: $library.deviceTab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue) } }.pickerStyle(.segmented).labelsHidden().fixedSize()
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Menu { Button("Forget Device…", systemImage: "minus.circle") { library.forgetting = device } } label: { Label("More", systemImage: "ellipsis") }.menuIndicator(.hidden).help("More for \(device.name)").accessibilityLabel("More for \(device.name)")
+            }
+        }
         .onAppear { if !Demo.on { nearby.look(true) } }
         .onDisappear { if !Demo.on { nearby.look(false) } }
         .task(id: "\(device.id) \(here)") { if !Demo.on, here, nearby.job?.device != device || nearby.job?.over == true { await nearby.ask(device) } }
@@ -206,6 +197,24 @@ struct DevicePage: View {
     }
 }
 
+struct NoTitle: ViewModifier {
+    func body(content: Content) -> some View { if #available(macOS 15, *) { content.toolbar(removing: .title) } else { content } }
+}
+
+/// How full the device is.
+struct Storage: View {
+    var stock: Stock
+    var body: some View {
+        let used = Double(stock.size - stock.free) / Double(stock.size)
+        VStack(alignment: .trailing, spacing: 6) {
+            Text("\(stock.free.formatted(.byteCount(style: .file))) free of \(stock.size.formatted(.byteCount(style: .file)))").font(.callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+            Gauge(value: used) { Text("Storage") }.gaugeStyle(.accessoryLinearCapacity).labelsHidden().tint(used > 0.92 ? .orange : .accentColor).accessibilityHidden(true)
+        }
+        .accessibilityElement(children: .combine)
+        .frame(minWidth: 130, maxWidth: 230)
+    }
+}
+
 /// Under a game: what is free on the device once it is there.
 struct AfterText: View {
     var stock: Stock, parcels: [Parcel]
@@ -239,7 +248,7 @@ struct LogView: View {
                 ContentUnavailableView(title, systemImage: "text.alignleft", description: Text(help)).frame(maxHeight: .infinity)
             } else {
                 LogText(lines: log.lines, total: log.total, search: search)
-                    .clipShape(RoundedRectangle(cornerRadius: 8)).overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.separator) }
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.separator) }
             }
             HStack {
                 Button(log.on ? "Stop" : "Follow") { log.follow(!log.on) }
@@ -249,7 +258,7 @@ struct LogView: View {
                 Button("Show File") { if let f = log.file { NSWorkspace.shared.activateFileViewerSelecting([f]) } }.disabled(log.file == nil).help("Everything that came, as a file on this Mac")
             }
         }
-        .padding(20)
+        .padding(.horizontal, 20).padding(.bottom, 20)
         .onAppear { if !Demo.on { log.follow(true) } }           // it goes on when another page is open
     }
     private var words: String {

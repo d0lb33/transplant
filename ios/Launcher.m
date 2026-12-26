@@ -12,6 +12,7 @@
 #import "game_import.h"
 #import "zip_stream.h"
 #import "PadMenu.h"
+#import "Glass.h"
 #ifdef DAISY_MODS
 #import "Mods.h"
 #import "ModsUI.h"
@@ -158,16 +159,12 @@ typedef NS_ENUM(NSInteger, State) { Checking, Working, Empty, Ready, Away };
     return l;
 }
 - (UIButton *)button:(NSString *)title icon:(NSString *)icon solid:(BOOL)solid action:(SEL)action {
-    UIButtonConfiguration *c = solid ? UIButtonConfiguration.filledButtonConfiguration : UIButtonConfiguration.plainButtonConfiguration;
+    UIButtonConfiguration *c = solid ? daisy_glass_main(_ink, _field) : daisy_glass_button(_ink);
     c.title = title;
     c.image = icon ? [UIImage systemImageNamed:icon withConfiguration:[UIImageSymbolConfiguration configurationWithScale:UIImageSymbolScaleMedium]] : nil;
     c.imagePadding = 8;
-    c.cornerStyle = UIButtonConfigurationCornerStyleFixed;
-    c.background.cornerRadius = 10;
     c.titleLineBreakMode = NSLineBreakByTruncatingMiddle;
-    c.baseForegroundColor = solid ? _field : _ink;
     if (solid) {
-        c.baseBackgroundColor = _ink;
         c.contentInsets = NSDirectionalEdgeInsetsMake(13, 30, 13, 34);
         c.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *a) {
             NSMutableDictionary *m = [a mutableCopy];
@@ -175,9 +172,7 @@ typedef NS_ENUM(NSInteger, State) { Checking, Working, Empty, Ready, Away };
             return m;
         };
     } else {
-        c.background.strokeColor = [_ink colorWithAlphaComponent:.45];
-        c.background.strokeWidth = 1.5;
-        c.contentInsets = NSDirectionalEdgeInsetsMake(13, 16, 13, 16);
+        c.contentInsets = NSDirectionalEdgeInsetsMake(13, 20, 13, 20);
     }
     UIButton *b = [UIButton buttonWithConfiguration:c primaryAction:nil];
     b.preferredBehavioralStyle = UIBehavioralStylePad;    // the Mac would draw its own small grey button
@@ -217,8 +212,12 @@ static void retitle(UIButton *b, NSString *title, NSString *icon) {
     [logo setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     UILabel *brand = [self label:[UIFont systemFontOfSize:16 weight:UIFontWeightSemibold] alpha:1];
     brand.text = @"Transplant";
-    UIButton *gear = [UIButton systemButtonWithImage:[UIImage systemImageNamed:@"gearshape.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:19]]
-                                              target:self action:@selector(settings)];
+    UIButtonConfiguration *round = daisy_glass_button(_ink);
+    round.image = [UIImage systemImageNamed:@"gearshape" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightMedium]];
+    round.contentInsets = NSDirectionalEdgeInsetsZero;
+    UIButton *gear = [UIButton buttonWithConfiguration:round primaryAction:nil];
+    gear.preferredBehavioralStyle = UIBehavioralStylePad;
+    [gear addTarget:self action:@selector(settings) forControlEvents:UIControlEventTouchUpInside];
     gear.accessibilityLabel = @"Settings";
     [gear.widthAnchor constraintEqualToConstant:44].active = YES;
     [gear.heightAnchor constraintEqualToConstant:44].active = YES;

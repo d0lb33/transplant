@@ -7,6 +7,7 @@
 #import "TouchState.h"
 #import "PerfMonitor.h"
 #import "PadMenu.h"
+#import "Glass.h"
 #import "Launcher.h"
 #import "ControlsUI.h"
 #import "TouchDeck.h"
@@ -1720,10 +1721,8 @@ static const CGFloat smallest = .6, largest = 1.6;
     _shade.backgroundColor = ink(0x05090f,.62);
     _shade.userInteractionEnabled = NO;
     [self insertSubview:_shade atIndex:0];
-    _editor = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThickMaterialDark]];
+    _editor = daisy_glass_card(28);                          // only while the layout is edited: glass over a game that runs costs it frames
     _editor.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    _editor.layer.cornerRadius = 20;
-    _editor.clipsToBounds = YES;
     [self insertSubview:_editor aboveSubview:_shade];
     _editorName = [UILabel new];
     _editorName.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];

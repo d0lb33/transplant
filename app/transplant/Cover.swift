@@ -171,14 +171,22 @@ struct DrawnCover: View {
     }
 }
 
+/// The picture alone, or the one drawn from the title.
+struct CoverArt: View {
+    var port: Port
+    var body: some View {
+        if let cover = port.cover { Image(decorative: cover.image, scale: 1).resizable().interpolation(.high).scaledToFill() }
+        else { DrawnCover(title: port.title) }
+    }
+}
+
 /// The game's cover at 2:3, whichever it has. A picture of another shape is cut at its longer sides.
 struct CoverView: View {
     var port: Port, radius: CGFloat = 10
     var body: some View {
         Color.clear.aspectRatio(2 / 3, contentMode: .fit)
             .overlay {
-                if let cover = port.cover { Image(decorative: cover.image, scale: 1).resizable().interpolation(.high).scaledToFill() }
-                else { DrawnCover(title: port.title) }
+                CoverArt(port: port)
             }
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             .overlay { RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(.white.opacity(0.14), lineWidth: 1) }

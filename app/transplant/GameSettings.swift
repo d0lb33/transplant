@@ -15,27 +15,20 @@ struct NameField: View {
     private func keep() { if text != port.title { Delegate.library.rename(port, text) }; text = port.title }
 }
 
-struct RenameSheet: View {
-    var library: Library, port: Port
+struct RenameAlert: ViewModifier {
+    @Bindable var library: Library
     @State private var text = ""
-    @FocusState private var typing: Bool
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Rename Game").font(.headline)
-            TextField("Name", text: $text, prompt: Text(port.settings.title)).focused($typing).onSubmit(keep).frame(width: 320)
-            Text("Paired devices show this name too. Builds, files and saves stay as they are.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                if port.renamed { Button("Use Original Name") { library.rename(port, ""); dismiss() } }
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Rename", action: keep).keyboardShortcut(.defaultAction).disabled(GameName.clean(text).isEmpty)
-            }
-        }
-        .padding(20).frame(width: 360)
-        .onAppear { text = port.title; typing = true }
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: library.renaming) { if let port = library.renaming { text = port.title } }
+            .alert("Rename Game", isPresented: Binding { library.renaming != nil } set: { if !$0 { library.renaming = nil } }, presenting: library.renaming) { port in
+                TextField("Name", text: $text, prompt: Text(port.settings.title))
+                Button("Rename") { if !GameName.clean(text).isEmpty { library.rename(port, text) } }
+                    .keyboardShortcut(.defaultAction).disabled(GameName.clean(text).isEmpty)
+                if port.renamed { Button("Use Original Name") { library.rename(port, "") } }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in Text("Paired devices show this name too. Builds, files and saves stay as they are.") }
     }
-    private func keep() { guard !GameName.clean(text).isEmpty else { return }; library.rename(port, text); dismiss() }
 }
 
 struct EverydaySettings: View {

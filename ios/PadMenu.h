@@ -24,12 +24,15 @@ NSArray<UIKeyCommand *> *daisy_pad_keys(void);      /* arrows, Return and Escape
 @property(nonatomic) UIColor *ink;
 @end
 
-/* A question with its answers as buttons. The first answer that takes nothing away is chosen to begin with. */
+/* A question in the system's own alert. The first answer that takes nothing away is chosen to begin with. A controller moves
+ * the choice, which the alert shows as its preferred answer. A title without a letter is a number to compare, and gets a sheet. */
 typedef NS_ENUM(int, DaisyAnswerKind) { AnswerPlain, AnswerCancel, AnswerRemoves };
 @interface DaisyAnswer : NSObject
 + (instancetype)named:(NSString *)title kind:(DaisyAnswerKind)kind does:(dispatch_block_t)does;
 @end
 void daisy_ask(UIViewController *over, NSString *title, NSString *message, NSArray<DaisyAnswer *> *answers);
+/* Several things to do with what was chosen: a menu that opens from that row or button. Without one, and for a controller, it is an alert. */
+void daisy_choose(UIViewController *over, UIView *from, NSString *title, NSString *message, NSArray<DaisyAnswer *> *answers);
 void daisy_tell(UIViewController *over, NSString *title, NSString *message);
 
 /* One line for a game's launch options: nothing the keyboard would change by itself. */

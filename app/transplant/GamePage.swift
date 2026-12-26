@@ -19,13 +19,14 @@ struct GamePage: View {
                         }
                         .pickerStyle(.segmented).labelsHidden().fixedSize().padding(.top, 8)
                     }
-                    .frame(maxWidth: 706).padding(.horizontal, 20).padding(.top, 16)
+                    .frame(maxWidth: 706).padding(.horizontal, 20).padding(.top, 4)
                     Group { if advanced { AdvancedSettings(port: port) } else { EverydaySettings(port: port) } }
                         .formStyle(.grouped).scrollDisabled(true).fixedSize(horizontal: false, vertical: true)
                         .disabled(port.building || port.looking)
                 }
                 .frame(maxWidth: .infinity)
             }
+            .modifier(SoftEdge())
             .ignoresSafeArea(.container, edges: .top)
         }
         .navigationTitle(port.title)
@@ -84,18 +85,17 @@ struct Hero: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .foregroundStyle(field.ink)
-        .padding(.horizontal, small ? 24 : 36).padding(.bottom, small ? 22 : 32).padding(.top, top + (small ? 12 : 22))
+        .padding(.horizontal, small ? 24 : 36).padding(.bottom, HeroArt.melt + (small ? 6 : 12)).padding(.top, top + (small ? 12 : 22))
         .background {
-            LinearGradient(colors: [field.color, field.shade(0.82)], startPoint: .top, endPoint: .bottom)
-                .padding(.top, -600)       // pulling the page down shows more of it
+            HeroArt(port: port, field: field)
         }
         .environment(\.colorScheme, field.scheme)
     }
 
     private var cover: some View {
-        CoverView(port: port, radius: 12)
-            .shadow(color: .black.opacity(0.35), radius: 14, y: 7)
-            .modifier(CoverDrop(port: port, radius: 12))
+        CoverView(port: port, radius: 16)
+            .shadow(color: .black.opacity(0.35), radius: 18, y: 9)
+            .modifier(CoverDrop(port: port, radius: 16))
             .overlay(alignment: .bottomTrailing) {
                 Menu { CoverCommands(port: port) } label: { Image(systemName: "photo.badge.plus") }
                     .menuStyle(.button).menuIndicator(.hidden).buttonStyle(CoverButton()).fixedSize().padding(8)
@@ -125,7 +125,7 @@ struct Hero: View {
                 }
                 .font(.callout).foregroundStyle(field.ink.opacity(0.75))
                 Spacer()
-                Button("Stop") { port.stop() }.buttonStyle(Plate(field: field, main: false))
+                HeroButton(title: "Stop", field: field) { port.stop() }
             }
         }
         .frame(maxWidth: 520)
@@ -136,18 +136,18 @@ struct Hero: View {
             let targets = Picker("Build for", selection: $port.target) { ForEach(port.targets, id: \.self) { Text(Port.name($0)).tag($0) } }.labelsHidden()
             ViewThatFits(in: .horizontal) { targets.pickerStyle(.segmented).fixedSize(); targets.pickerStyle(.menu).fixedSize() }
             .help("iPhone and iPad: a game for the library of the Transplant app. Separate App: an app of its own that you sign")
-            HStack(spacing: 10) {
+            GlassRow {
                 if !port.hasResult {
-                    Button("Build") { Task { await port.build() } }.buttonStyle(Plate(field: field, main: true)).disabled(!port.canBuild)
+                    HeroButton(title: "Build", symbol: "hammer.fill", main: true, field: field) { Task { await port.build() } }.disabled(!port.canBuild)
                 } else {
                     if port.target == "mac" {
-                        Button(port.playing ? "Playing" : "Open") { Task { await port.open() } }.buttonStyle(Plate(field: field, main: true)).disabled(port.playing)
+                        HeroButton(title: port.playing ? "Playing" : "Open", symbol: "play.fill", main: true, field: field) { Task { await port.open() } }.disabled(port.playing)
                     } else if port.target == "library" {
-                        Button("Send…") { library.sheet = .init(kind: .send, port: port) }.buttonStyle(Plate(field: field, main: true))
+                        HeroButton(title: "Send…", symbol: "paperplane.fill", main: true, field: field) { library.sheet = .init(kind: .send, port: port) }
                     } else if let f = port.finished("iphone") {
-                        Button("Show IPA") { NSWorkspace.shared.selectFile(f.ipa, inFileViewerRootedAtPath: "") }.buttonStyle(Plate(field: field, main: true))
+                        HeroButton(title: "Show IPA", symbol: "folder.fill", main: true, field: field) { NSWorkspace.shared.selectFile(f.ipa, inFileViewerRootedAtPath: "") }
                     }
-                    Button("Build Again") { Task { await port.build() } }.buttonStyle(Plate(field: field, main: false)).disabled(!port.canBuild)
+                    HeroButton(title: "Build Again", field: field) { Task { await port.build() } }.disabled(!port.canBuild)
                 }
                 if port.looking { ProgressView().controlSize(.small).accessibilityLabel("Reading the game") }
             }
@@ -185,6 +185,76 @@ struct CoverButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size: 14, weight: .medium)).foregroundStyle(.white).frame(width: 30, height: 30)
             .background(.black.opacity(configuration.isPressed ? 0.75 : 0.5), in: Circle()).contentShape(Circle())
+    }
+}
+/// Glass that lies side by side is drawn together.
+struct GlassRow<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        if #available(macOS 26, *) { GlassEffectContainer(spacing: 10) { HStack(spacing: 10) { content } } }
+        else { HStack(spacing: 10) { content } }
+    }
+}
+
+/// A button on the game's colours: glass, and the main one in the ink.
+struct HeroButton: View {
+    var title: String, symbol: String? = nil, main = false, field: Field, action: () -> Void
+    @Environment(\.isEnabled) private var on
+    @Environment(\.controlActiveState) private var window          // behind other windows the main button loses its colour, so its words take the ink
+    var body: some View {
+        if #available(macOS 26, *) {
+            if main { Button(action: action) { words.foregroundStyle(window == .inactive ? field.ink : field.shade(field.light ? 1 : 0.8)).opacity(on ? 1 : 0.6) }.buttonStyle(.glassProminent).tint(field.ink).controlSize(.extraLarge) }
+            else { Button(action: action) { words }.buttonStyle(.glass).controlSize(.extraLarge) }
+        } else { Button(title, action: action).buttonStyle(Plate(field: field, main: main)) }
+    }
+    private var words: some View {
+        HStack(spacing: 7) { if let symbol { Image(systemName: symbol).imageScale(.small) }; Text(title) }
+            .font(.system(size: 14, weight: .semibold)).padding(.horizontal, main ? 10 : 4)
+    }
+}
+
+/// The cover, large and out of focus, behind everything at the top of the page. It goes over into the page at its lower end.
+/// Its own colour lies over it, more of it where the words are, so that they are as easy to read as on the plain colour.
+struct HeroArt: View {
+    static let melt: CGFloat = 84           // the part that fades. Nothing in the ink stands on it
+    /// A drawn cover as a picture: the parts of a drawing, blurred one by one, show their edges.
+    private static var drawn = [String: CGImage]()
+    private static func picture(of port: Port) -> CGImage {
+        if let cover = port.cover { return cover.image }
+        if let made = drawn[port.title] { return made }
+        let made = ImageRenderer(content: DrawnCover(title: port.title).frame(width: 120, height: 180)).cgImage
+        if let made { drawn[port.title] = made }
+        return made ?? CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!.makeImage()!
+    }
+    var port: Port, field: Field
+    @Environment(\.accessibilityReduceTransparency) private var plain
+    var body: some View {
+        field.color
+            .overlay {
+                if !plain {
+                    GeometryReader { g in
+                        Image(decorative: Self.picture(of: port), scale: 1).resizable().interpolation(.high).scaledToFill().frame(width: g.size.width).frame(height: g.size.height, alignment: .center)
+                            .blur(radius: 46, opaque: true).clipped()
+                    }
+                    .overlay { LinearGradient(colors: [field.color.opacity(0.86), field.color.opacity(0.74), field.color.opacity(0.34)], startPoint: .leading, endPoint: .trailing) }
+                    .overlay { LinearGradient(colors: [field.color.opacity(0), field.color.opacity(0.4)], startPoint: .center, endPoint: .bottom) }
+                }
+            }
+            .modifier(UnderSidebar())
+            .mask(alignment: .bottom) {
+                VStack(spacing: 0) {
+                    Rectangle().padding(.horizontal, -400)
+                    LinearGradient(stops: (0...8).map { let t = Double($0) / 8; return .init(color: .black.opacity(1 - t * t * (3 - 2 * t)), location: t) }, startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.melt).padding(.horizontal, -400)
+                }
+            }
+            .background(alignment: .top) { field.color.frame(height: 600).offset(y: -600) }     // pulling the page down shows more of it
+            .accessibilityHidden(true)
+    }
+}
+struct UnderSidebar: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *) { content.backgroundExtensionEffect() } else { content }
     }
 }
 
@@ -231,7 +301,7 @@ struct Notice<Actions: View>: View {
             .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             actions
         }
-        .padding(12).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .card()
         .accessibilityElement(children: .contain)
     }
 }
@@ -279,7 +349,7 @@ struct EndingView: View {
             .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             Button { port.ending = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help("Close").accessibilityLabel("Close")
         }
-        .padding(12).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .card()
     }
 }
 
@@ -306,20 +376,21 @@ struct LogSheet: View {
                             .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10)
                         Color.clear.frame(height: 1).id("end")
                     }
-                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.separator) }
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.separator) }
                     .onChange(of: port.log.count) { view.scrollTo("end") }
                     .onAppear { view.scrollTo("end") }
                 }
             }
-            HStack {
-                Button("Copy") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(port.log.joined(separator: "\n"), forType: .string) }.disabled(port.log.isEmpty)
-                Button("Export Settings and Logs…") { Task { await port.export() } }.disabled(port.exporting)
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
-            }
         }
         .padding(20).frame(minWidth: 560, idealWidth: 700, minHeight: 360, idealHeight: 460)
+        .toolbar {
+            ToolbarItemGroup(placement: .automatic) {
+                Button("Copy") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(port.log.joined(separator: "\n"), forType: .string) }.disabled(port.log.isEmpty)
+                Button("Export Settings and Logs…") { Task { await port.export() } }.disabled(port.exporting)
+            }
+            ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+        }
         .onAppear { port.openLog() }
     }
 }

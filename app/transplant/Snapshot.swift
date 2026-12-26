@@ -2,6 +2,7 @@
 //   TRANSPLANT_GAMES=<empty folder> SNAPSHOT_DIR=<folder> SNAPSHOT_GAME=<game folder> [SNAPSHOT_BUILD=mac|iphone] [SNAPSHOT_LAUNCHER=1]
 //   TRANSPLANT_GAMES=<folder> SNAPSHOT_DIR=<folder> SNAPSHOT_OUTSIDE=<seconds to follow builds that something else starts>
 //   TRANSPLANT_DEMO=1 SNAPSHOT_DIR=<folder> SNAPSHOT_TOUR=1      every view with made-up games, light and dark, small and large
+//   With SNAPSHOT_TOUR, SNAPSHOT_ONLY=library,ready: only these pictures
 //   With SNAPSHOT_GAME, SNAPSHOT_COVER=<picture>: only checks when a cover was chosen, which decides whose a device and the Mac keep
 //   TRANSPLANT_GAMES=<folder> TRANSPLANT_DEVICES=<file> TRANSPLANT_SYNC=<folder> TRANSPLANT_CONTAINERS=<folder> SNAPSHOT_SYNC=<file>
 //       with made-up games: does what each new line of the file says, and says what syncing shows for the first game
@@ -196,15 +197,25 @@ import Network
         return unsafeBitCast(f, to: Make.self)(.null, 1 << 3, UInt32(window.windowNumber), 1)?.takeRetainedValue()
     }
 
+    /// The system gives no picture of an alert, so it draws itself, without its material.
+    private static func drawn(_ window: NSWindow) -> NSBitmapImageRep? {
+        guard let view = window.contentView?.superview, let map = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: map)
+        return map
+    }
+
     private static func tour(_ library: Library, _ dir: String) async -> Never {
         try? await Task.sleep(for: .seconds(1))
         guard let window = NSApp.windows.first(where: { $0.isVisible && $0.toolbar != nil }) else { print("no window"); exit(1) }
+        let only = ProcessInfo.processInfo.environment["SNAPSHOT_ONLY"]?.split(separator: ",").map(String.init)      // names of pictures, by their beginning
         let all = library.ports
         func game(_ name: String) -> Port { all.first { $0.title == name }! }
         func shot(_ name: String) async {
-            try? await Task.sleep(for: .milliseconds(900))
-            let shown = window.attachedSheet ?? window
-            guard let image = picture(shown), let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { print("no picture of \(name)"); return }
+            if let only, !only.contains(where: { name.hasPrefix($0) }) { return }
+            try? await Task.sleep(for: .milliseconds(only == nil ? 900 : 600))
+            var shown = window
+            while let over = shown.attachedSheet { shown = over }          // a pairing is over the sheet it began in
+            guard let map = picture(shown).map(NSBitmapImageRep.init(cgImage:)) ?? drawn(shown), let data = map.representation(using: .png, properties: [:]) else { print("no picture of \(name)"); return }
             try? data.write(to: URL(fileURLWithPath: dir + "/" + name + ".png"))
         }
         // The keyboard: Tab to the grid, two to the right, one down, Return
@@ -254,6 +265,12 @@ import Network
                 library.sheet = .init(kind: .send, port: game("Station Nine")); await shot("send" + end)
                 library.sheet = nil; try? await Task.sleep(for: .milliseconds(600))
                 let old = game("Station Nine"); library.rename(old, "Station Nine: Night Shift"); library.renaming = old; await shot("rename" + end)
+                if let alert = window.attachedSheet {
+                    func buttons(_ v: NSView) -> [NSButton] { ((v as? NSButton).map { [$0] } ?? []) + v.subviews.flatMap(buttons) }
+                    let all = alert.contentView.map(buttons) ?? []
+                    print("rename: \(all.map(\.title))"); all.first { $0.title == "Use Original Name" }?.performClick(nil)
+                    try? await Task.sleep(for: .milliseconds(600)); print("original name: \(old.title), over: \(library.renaming == nil)")
+                }
                 library.renaming = nil; library.rename(old, ""); try? await Task.sleep(for: .milliseconds(600))
                 library.gettingApp = true; await shot("phone-app" + end)
                 let making = Task { await PhoneApp.shared.make() }; await shot("phone-app-making" + end); await making.value; await shot("phone-app-made" + end)

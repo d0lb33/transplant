@@ -119,14 +119,10 @@ struct PhoneAppSheet: View {
                 }
             }
             .formStyle(.grouped).scrollBounceBehavior(.basedOnSize)
-            HStack {
-                if PhoneApp.shared.making || nearby.sending { Text("This goes on when you close the window").font(.callout).foregroundStyle(.secondary) }
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
-            }
-            .padding(20)
+            if PhoneApp.shared.making || nearby.sending { Text("This goes on when you close the window").font(.callout).foregroundStyle(.secondary).padding(.horizontal, 24).padding(.vertical, 8) }
         }
-        .frame(width: 560, height: 420)
+        .frame(width: 560, height: 390)
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         .onAppear { if !Demo.on { nearby.look(true) } }
         .onDisappear { if !Demo.on { nearby.look(false); if nearby.job?.app == true { nearby.clear() } } }
     }

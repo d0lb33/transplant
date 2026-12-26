@@ -12,11 +12,14 @@
 #include "PerfMonitor.h"
 #import "LaunchOptions.h"
 #import "PadMenu.h"
+#import "Glass.h"
 #import "ControlsUI.h"
 #import "Diagnostics.h"
 #import "../runtime/Background.h"
 #import <PhotosUI/PhotosUI.h>
+#import <CoreImage/CoreImage.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <objc/runtime.h>
 #include <stdatomic.h>
 #include <unistd.h>
 #undef mainBundle
@@ -84,10 +87,9 @@ static NSString *chipText(DaisyGame *g) {
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:.35];
-    UIVisualEffectView *card = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThickMaterial]];
-    card.layer.cornerRadius = 24;
-    card.clipsToBounds = YES;
+    self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:.2];
+    self.view.accessibilityViewIsModal = YES;
+    UIVisualEffectView *card = daisy_glass_card(32);
     UIActivityIndicatorView *spin = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     [spin startAnimating];
     UILabel *l = [UILabel new];
@@ -103,7 +105,11 @@ static NSString *chipText(DaisyGame *g) {
     _bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
     [_bar.widthAnchor constraintGreaterThanOrEqualToConstant:260].active = YES;
     __weak typeof(self) weak = self;
-    _cancel = [UIButton buttonWithConfiguration:UIButtonConfiguration.grayButtonConfiguration primaryAction:[UIAction actionWithTitle:@"Cancel" image:nil identifier:nil handler:^(UIAction *x) { (void)x; [weak cancel]; }]];
+    UIButtonConfiguration *cancel = UIButtonConfiguration.tintedButtonConfiguration;
+    cancel.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    cancel.buttonSize = UIButtonConfigurationSizeLarge;
+    cancel.baseForegroundColor = cancel.baseBackgroundColor = UIColor.labelColor;
+    _cancel = [UIButton buttonWithConfiguration:cancel primaryAction:[UIAction actionWithTitle:@"Cancel" image:nil identifier:nil handler:^(UIAction *x) { (void)x; [weak cancel]; }]];
     UIStackView *s = [[UIStackView alloc] initWithArrangedSubviews:@[top, _bar, _say, _cancel]];
     s.axis = UILayoutConstraintAxisVertical;
     s.spacing = 12;
@@ -171,6 +177,7 @@ static void offerToDelete(UIViewController *over, NSURL *file, NSString *title, 
 }
 static void addCertificate(UIViewController *over, NSURL *file, dispatch_block_t then) {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Certificate password" message:file.lastPathComponent preferredStyle:UIAlertControllerStyleAlert];
+    a.overrideUserInterfaceStyle = over.traitCollection.userInterfaceStyle;
     [a addTextFieldWithConfigurationHandler:^(UITextField *f) { f.secureTextEntry = YES; f.placeholder = @"Password"; }];
     [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     __weak UIAlertController *weak = a;
@@ -232,8 +239,12 @@ static void askSideStore(UIViewController *over, dispatch_block_t then) {
 @interface DaisyRows : DaisyPadTable
 @property(nonatomic) NSArray<NSArray *> *groups;
 @property(nonatomic) UIColor *ink;                  /* text on a coloured page; nil on the system's own background */
+@property(nonatomic, copy) void (^scrolled)(CGFloat y); /* how far from its top */
+- (UIView *)from;                                   /* the row that was chosen last, for a menu to open from */
 @end
-@implementation DaisyRows
+@implementation DaisyRows { NSIndexPath *_last; }
+- (UIView *)from { return _last && _last.section < self.tableView.numberOfSections && _last.row < [self.tableView numberOfRowsInSection:_last.section] ? [self.tableView cellForRowAtIndexPath:_last] : nil; }
+- (void)scrollViewDidScroll:(UIScrollView *)v { if (_scrolled) _scrolled(v.contentOffset.y + v.adjustedContentInset.top); }
 - (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -299,25 +310,40 @@ static void askSideStore(UIViewController *over, dispatch_block_t then) {
 }
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)at {
     [t deselectRowAtIndexPath:at animated:YES];
+    _last = at;
     void (^does)(void) = [self row:at].does;
     if (does) does();
 }
 @end
-/* closed: a list whose changes show on the page under it. It has its own Done, and only that closes it. */
+/* A sheet that is swiped away was closed too. */
+@interface DaisySheetEnd : NSObject <UIAdaptivePresentationControllerDelegate>
+@property(nonatomic, copy) dispatch_block_t closed;
+@end
+@implementation DaisySheetEnd
+- (void)presentationControllerDidDismiss:(UIPresentationController *)c { (void)c; if (_closed) _closed(); }
+@end
+static UINavigationController *sheetOf(UIViewController *list, BOOL small) {
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:list];
+    nav.modalPresentationStyle = UIModalPresentationFormSheet;
+    UISheetPresentationController *s = nav.sheetPresentationController;
+    if (small) s.detents = @[UISheetPresentationControllerDetent.mediumDetent, UISheetPresentationControllerDetent.largeDetent];
+    s.prefersGrabberVisible = small;
+    return nav;
+}
+/* closed: a list whose changes show on the page under it. */
 static void sheetThen(UIViewController *over, UIViewController *list, dispatch_block_t closed) {
+    static const char endKey;
     __weak UIViewController *weak = over;
-    list.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithPrimaryAction:[UIAction actionWithTitle:@"Done" image:nil identifier:nil handler:^(UIAction *x) {
+    list.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone primaryAction:[UIAction actionWithHandler:^(UIAction *x) {
         (void)x; [weak dismissViewControllerAnimated:YES completion:closed]; }]];
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:list];
-    nav.modalInPresentation = YES;
-    nav.modalPresentationStyle = UIModalPresentationFormSheet;
+    UINavigationController *nav = sheetOf(list, YES);
+    DaisySheetEnd *end = [DaisySheetEnd new];
+    end.closed = closed;
+    nav.presentationController.delegate = end;
+    objc_setAssociatedObject(nav, &endKey, end, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [over presentViewController:nav animated:YES completion:nil];
 }
-static void sheet(UIViewController *over, DaisyRows *list) {
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:list];
-    nav.modalPresentationStyle = UIModalPresentationFormSheet;
-    [over presentViewController:nav animated:YES completion:nil];
-}
+static void sheet(UIViewController *over, DaisyRows *list) { [over presentViewController:sheetOf(list, NO) animated:YES completion:nil]; }
 
 // ---------------------------------------------------------------- the person's other devices (ios/Nearby.h, ios/SyncLink.h)
 
@@ -484,7 +510,7 @@ static NSString *leftText(double s) {
         UILabel *l = [UILabel new];
         UIFont *f = [UIFont preferredFontForTextStyle:style];
         l.font = quiet ? [UIFont monospacedDigitSystemFontOfSize:f.pointSize weight:UIFontWeightRegular] : [UIFont systemFontOfSize:f.pointSize weight:UIFontWeightSemibold];
-        l.textColor = quiet ? UIColor.secondaryLabelColor : UIColor.labelColor;
+        l.textColor = quiet ? [UIColor.labelColor colorWithAlphaComponent:.72] : UIColor.labelColor;       // the system's second color is faint on glass
         return l;
     };
     _picture = [UIImageView new];
@@ -516,6 +542,7 @@ static NSString *leftText(double s) {
     [_close setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [_close setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     x.contentInsets = NSDirectionalEdgeInsetsMake(8, 8, 8, 4);
+    x.image = [UIImage systemImageNamed:@"pause.circle.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightRegular]];
     _hold = [UIButton buttonWithConfiguration:x primaryAction:[UIAction actionWithHandler:^(UIAction *a) { (void)a; [weak hold]; }]];
     [_hold setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [_hold setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
@@ -524,6 +551,11 @@ static NSString *leftText(double s) {
     i.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
     i.baseBackgroundColor = UIColor.labelColor;
     i.baseForegroundColor = UIColor.systemBackgroundColor;
+    i.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *a) {       // glass would write in its own color
+        NSMutableDictionary *m = [a mutableCopy];
+        m[NSForegroundColorAttributeName] = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) { return t.userInterfaceStyle == UIUserInterfaceStyleDark ? UIColor.blackColor : UIColor.whiteColor; }];
+        return m;
+    };
     _install = [UIButton buttonWithConfiguration:i primaryAction:[UIAction actionWithHandler:^(UIAction *a) { (void)a; typeof(self) me = weak; install(me.over, me->_install, sentApp()); }]];
     UIStackView *words = [[UIStackView alloc] initWithArrangedSubviews:@[_title, _from]];
     words.axis = UILayoutConstraintAxisVertical;
@@ -540,15 +572,9 @@ static NSString *leftText(double s) {
     _all.spacing = 10;
     UIView *in = self;
     if (card) {
-        _glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThickMaterial]];
-        _glass.layer.cornerRadius = 22;
-        _glass.layer.cornerCurve = kCACornerCurveContinuous;
-        _glass.clipsToBounds = YES;
+        _glass = daisy_glass_card(28);
         [self addSubview:_glass];
         in = _glass.contentView;
-        self.layer.shadowOpacity = .28f;
-        self.layer.shadowRadius = 18;
-        self.layer.shadowOffset = CGSizeMake(0, 8);
     }
     [in addSubview:_all];
     _all.translatesAutoresizingMaskIntoConstraints = NO;
@@ -566,12 +592,12 @@ static NSString *leftText(double s) {
     DaisyNearby *n = nearby();
     if (_sends) {
         if (n.out.over) { [n clearOut]; return; }
-        daisy_ask(_over, [NSString stringWithFormat:@"Stop sending %@?", n.out.title], [NSString stringWithFormat:@"What %@ has already is kept there for a week, and sending again goes on from it.", n.out.peer[@"name"]], @[
+        daisy_choose(_over, _close, [NSString stringWithFormat:@"Stop sending %@?", n.out.title], [NSString stringWithFormat:@"What %@ has already is kept there for a week, and sending again goes on from it.", n.out.peer[@"name"]], @[
             [DaisyAnswer named:@"Keep Sending" kind:AnswerCancel does:nil], [DaisyAnswer named:@"Stop" kind:AnswerRemoves does:^{ [nearby().out cancel]; }]]);
         return;
     }
     if (!n.what && !n.held) { [n clear]; return; }
-    daisy_ask(_over, [NSString stringWithFormat:@"Stop receiving %@?", _title.text], [NSString stringWithFormat:@"%@ is here already. Keep it, and sending again within a week goes on from there. To stop for a moment only, use Pause.", sizeText(n.done)], @[
+    daisy_choose(_over, _close, [NSString stringWithFormat:@"Stop receiving %@?", _title.text], [NSString stringWithFormat:@"%@ is here already. Keep it, and sending again within a week goes on from there. To stop for a moment only, use Pause.", sizeText(n.done)], @[
         [DaisyAnswer named:@"Keep Receiving" kind:AnswerCancel does:nil],
         [DaisyAnswer named:@"Stop and Keep What Is Here" kind:AnswerPlain does:^{ [nearby() stop]; }],
         [DaisyAnswer named:@"Stop and Delete It" kind:AnswerRemoves does:^{ [nearby() discard]; }]]);
@@ -940,7 +966,7 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
     for (NSURL *u in inDocuments(@[packageEnding, @"p12", @"pfx", @"zip", @"ipa"])) {
         if ([u.pathExtension.lowercaseString isEqual:@"ipa"]) {
             [here addObject:[DaisyRow named:u.lastPathComponent.stringByDeletingPathExtension detail:@"An app. Hand it to the tool you install with, such as SideStore." symbol:@"square.and.arrow.up"
-                does:^{ typeof(self) me = weak; if (me) install(me, me.at ? [me.tableView cellForRowAtIndexPath:me.at] : nil, u); }]];
+                does:^{ typeof(self) me = weak; if (me) install(me, me.from, u); }]];
             continue;
         }
         if ([used containsObject:u.lastPathComponent]) continue;
@@ -1066,7 +1092,7 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
     macs.more = YES;
     macs.detail = nearby().macs.count ? [NSString stringWithFormat:@"%lu", (unsigned long)nearby().macs.count] : @"None";
     [groups addObject:@[@"Library", @[macs, cloud, show], @"Sample games show what the library looks like in every state. They do not run."]];
-    DaisyRow *logs = [DaisyRow named:@"Share Logs" detail:nil symbol:@"square.and.arrow.up" does:^{ typeof(self) me = weak; if (me) daisy_logs_share(me.at ? [me.tableView cellForRowAtIndexPath:me.at] ?: me.view : me.view, me); }];
+    DaisyRow *logs = [DaisyRow named:@"Share Logs" detail:nil symbol:@"square.and.arrow.up" does:^{ typeof(self) me = weak; if (me) daisy_logs_share(me.from ?: me.view, me); }];
     NSString *version = [NSString stringWithFormat:@"%@ (%@)", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"], [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"]];
     [groups addObject:@[@"About", @[logs, [DaisyRow named:@"Version" detail:version symbol:@"info.circle" does:nil]]]];
     self.groups = groups;
@@ -1086,7 +1112,7 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
     if (canReopen()) [answers addObject:[DaisyAnswer named:@"Get from SideStore" kind:AnswerPlain does:^{ if (weak) askSideStore(weak, ^{ [weak look]; if (weak.changed) weak.changed(); }); }]];
     if (daisy_sign_name()) [answers addObject:[DaisyAnswer named:@"Remove Certificate" kind:AnswerRemoves does:^{ daisy_sign_forget(); [weak look]; if (weak.changed) weak.changed(); }]];
     [answers addObject:[DaisyAnswer named:@"Cancel" kind:AnswerCancel does:nil]];
-    daisy_ask(self, daisy_sign_name() ?: @"Add your certificate", [NSString stringWithFormat:@"It has to be for team %@, the one Transplant was signed for.", daisy_sign_team()], answers);
+    daisy_choose(self, self.from, daisy_sign_name() ?: @"Add your certificate", [NSString stringWithFormat:@"It has to be for team %@, the one Transplant was signed for.", daisy_sign_team()], answers);
 }
 - (void)keep:(NSURL *)file { __weak typeof(self) weak = self; addCertificate(self, file, ^{ [weak look]; if (weak.changed) weak.changed(); }); }
 - (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
@@ -1285,7 +1311,6 @@ static void restoreSaves(UIViewController *over, DaisyGame *g, DaisyBackup *b, d
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(look) name:UIApplicationDidBecomeActiveNotification object:nil];
     [self look];
 }
-- (UIView *)from { return self.at ? [self.tableView cellForRowAtIndexPath:self.at] : nil; }
 - (void)look {
     __weak typeof(self) weak = self;
     DaisyRow *now = [DaisyRow named:@"Back Up Now" detail:nil symbol:@"plus.circle.fill" does:^{ [weak backUp]; }];
@@ -1321,7 +1346,7 @@ static void restoreSaves(UIViewController *over, DaisyGame *g, DaisyBackup *b, d
 - (void)send:(NSURL *)zip { install(self, [self from], zip); }
 - (void)open:(DaisyBackup *)b {
     __weak typeof(self) weak = self;
-    daisy_ask(self, dayAndTime(b.made), b.why.length ? [NSString stringWithFormat:@"%@, %@", b.why, sizeText(b.size)] : [NSString stringWithFormat:@"From the %@, %@", b.device, sizeText(b.size)], @[
+    daisy_choose(self, self.from, dayAndTime(b.made), b.why.length ? [NSString stringWithFormat:@"%@, %@", b.why, sizeText(b.size)] : [NSString stringWithFormat:@"From the %@, %@", b.device, sizeText(b.size)], @[
         [DaisyAnswer named:@"Restore" kind:AnswerPlain does:^{ typeof(self) me = weak; if (me) restoreSaves(me, me.game, b, ^{ [weak look]; }); }],
         [DaisyAnswer named:@"Send" kind:AnswerPlain does:^{ [weak send:b.file]; }],
         [DaisyAnswer named:@"Delete Backup" kind:AnswerRemoves does:^{
@@ -1400,40 +1425,107 @@ static void gameFiles(UIViewController *over, DaisyGame *game, dispatch_block_t 
 
 // ---------------------------------------------------------------- buttons of the coloured screens
 
-static UIButton *solid(NSString *title, UIColor *field, UIColor *ink) {
-    UIButtonConfiguration *c = UIButtonConfiguration.filledButtonConfiguration;
+static UIButtonConfiguration *solid(NSString *title, NSString *symbol, UIColor *field, UIColor *ink) {
+    UIButtonConfiguration *c = daisy_glass_main(ink, field);
     c.title = title;
-    c.image = [UIImage systemImageNamed:@"play.fill"];
+    c.image = symbol ? [UIImage systemImageNamed:symbol] : nil;
     c.imagePadding = 10;
-    c.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    c.baseBackgroundColor = ink;
-    c.baseForegroundColor = field;
-    c.contentInsets = NSDirectionalEdgeInsetsMake(14, 28, 14, 32);
+    c.contentInsets = NSDirectionalEdgeInsetsMake(15, 28, 15, 30);
     c.titleLineBreakMode = NSLineBreakByTruncatingTail;
     c.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *a) {
         NSMutableDictionary *m = [a mutableCopy];
         m[NSFontAttributeName] = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleTitle3] scaledFontForFont:[UIFont systemFontOfSize:20 weight:UIFontWeightBold] maximumPointSize:30];
         return m;
     };
-    UIButton *b = [UIButton buttonWithConfiguration:c primaryAction:nil];
-    b.preferredBehavioralStyle = UIBehavioralStylePad;
-    return b;
+    return c;
 }
-static UIButton *glass(NSString *title, NSString *symbol, UIColor *ink) {
-    UIButtonConfiguration *c;
-    if (@available(iOS 26.0, *)) c = UIButtonConfiguration.glassButtonConfiguration;
-    else { c = UIButtonConfiguration.filledButtonConfiguration; c.baseBackgroundColor = [ink colorWithAlphaComponent:.16]; }
+static UIButtonConfiguration *second(NSString *title, UIColor *ink) {
+    UIButtonConfiguration *c = daisy_glass_button(ink);
     c.title = title;
-    c.image = symbol ? [UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold]] : nil;
-    c.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    c.baseForegroundColor = ink;
-    c.contentInsets = title ? NSDirectionalEdgeInsetsMake(14, 22, 14, 22) : NSDirectionalEdgeInsetsMake(10, 10, 10, 10);
-    UIButton *b = [UIButton buttonWithConfiguration:c primaryAction:nil];
+    c.titleLineBreakMode = NSLineBreakByTruncatingTail;
+    c.contentInsets = NSDirectionalEdgeInsetsMake(15, 22, 15, 22);
+    c.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *a) {
+        NSMutableDictionary *m = [a mutableCopy];
+        m[NSFontAttributeName] = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleTitle3] scaledFontForFont:[UIFont systemFontOfSize:18 weight:UIFontWeightSemibold] maximumPointSize:28];
+        return m;
+    };
+    return c;
+}
+static UIButton *button(id target, SEL does) {
+    UIButton *b = [UIButton buttonWithConfiguration:UIButtonConfiguration.plainButtonConfiguration primaryAction:nil];
     b.preferredBehavioralStyle = UIBehavioralStylePad;
+    [b addTarget:target action:does forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
+static NSString *playSymbol(NSString *title) { return [@[@"Play", @"Resume"] containsObject:title] ? @"play.fill" : nil; }
+
+/* What a coloured screen stands on: its picture, too soft to read, in the picture's own colour. */
+@interface DaisyWash : UIView
+- (void)picture:(UIImage *)image field:(UIColor *)field;
+@end
+@implementation DaisyWash { UIImageView *_soft; UIView *_tint; CAGradientLayer *_deep; __weak UIImage *_of; }
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    self.userInteractionEnabled = NO;
+    self.clipsToBounds = YES;
+    _soft = [UIImageView new];
+    _soft.contentMode = UIViewContentModeScaleAspectFill;
+    _tint = [UIView new];
+    _deep = [CAGradientLayer layer];
+    [self addSubview:_soft];
+    [self addSubview:_tint];
+    [self.layer addSublayer:_deep];
+    return self;
+}
+- (void)picture:(UIImage *)image field:(UIColor *)field {
+    self.backgroundColor = field;
+    _tint.backgroundColor = [field colorWithAlphaComponent:.66];
+    _deep.colors = @[(id)[daisy_darker(field, .7) colorWithAlphaComponent:0].CGColor, (id)[daisy_darker(field, .7) colorWithAlphaComponent:.7].CGColor];
+    if (image == _of && _soft.image) return;
+    _of = image;
+    UIImage *small = nil;
+    if (image) {
+        UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat];
+        f.scale = 1;
+        f.opaque = YES;
+        CGRect box = CGRectMake(0, 0, 96, 96);
+        UIImage *less = [[[UIGraphicsImageRenderer alloc] initWithSize:box.size format:f] imageWithActions:^(UIGraphicsImageRendererContext *x) { (void)x; [image drawInRect:box]; }];
+        CIImage *soft = [[CIImage imageWithCGImage:less.CGImage].imageByClampingToExtent imageByApplyingGaussianBlurWithSigma:14];
+        CGImageRef made = [[CIContext context] createCGImage:soft fromRect:box];
+        small = made ? [UIImage imageWithCGImage:made] : less;
+        CGImageRelease(made);
+    }
+    _soft.image = small;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    _soft.frame = CGRectInset(self.bounds, -20, -20);
+    _tint.frame = self.bounds;
+    [CATransaction begin];
+    CATransaction.disableActions = YES;
+    _deep.frame = CGRectMake(0, self.bounds.size.height * .45, self.bounds.size.width, self.bounds.size.height * .55);
+    [CATransaction commit];
+}
+@end
+/* The controller's buttons, on glass because the lists run under them. */
+@interface DaisyHintBar : UIView
+@property(nonatomic, readonly) DaisyPadHints *hints;
+- (CGSize)size;                                             /* nothing without a controller */
+@end
+@implementation DaisyHintBar { UIVisualEffectView *_glass; }
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    self.userInteractionEnabled = NO;
+    _glass = daisy_glass_card(20);
+    _hints = [DaisyPadHints new];
+    [self addSubview:_glass];
+    [_glass.contentView addSubview:_hints];
+    return self;
+}
+- (CGSize)size { self.hidden = _hints.hidden; CGSize s = [_hints systemLayoutSizeFittingSize:UILayoutFittingCompressedSize]; return self.hidden ? CGSizeZero : CGSizeMake(s.width + 32, 40); }
+- (void)layoutSubviews { [super layoutSubviews]; _glass.frame = self.bounds; _hints.frame = CGRectInset(self.bounds, 16, 8); }
+@end
 static void ring(UIView *v, BOOL on, UIColor *ink) {
-    v.layer.borderWidth = 0;
     CALayer *old = nil;
     for (CALayer *l in v.layer.sublayers) if ([l.name isEqual:@"ring"]) old = l;
     [old removeFromSuperlayer];
@@ -1459,7 +1551,15 @@ static void ring(UIView *v, BOOL on, UIColor *ink) {
 @property(nonatomic) NSString *next, *said;                 /* play this at once; tell this at once */
 - (void)look;
 - (void)play:(DaisyGame *)game over:(UIViewController *)over;
+- (DaisyGamePage *)pageOf:(DaisyGame *)game;
 @end
+/* The bar over a coloured screen is in its colours. */
+static void dress(UIViewController *c, UIColor *ink) {
+    UINavigationController *nav = c.navigationController;
+    if (!nav) return;
+    nav.overrideUserInterfaceStyle = c.overrideUserInterfaceStyle;
+    nav.navigationBar.tintColor = ink;
+}
 
 /* A process runs one game (ios/Library.h), so another one needs a new process. The app asks iOS for its own link more than once.
  * The first goes to this process, which ends on the answer; the next then finds no app that runs, and iOS starts it again. With
@@ -1492,19 +1592,20 @@ static void reopen(DaisyGame *next) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ _exit(0); });
 }
 
+/* The game's cover, name and Play, one under the other: over its list, or beside it. */
 @implementation DaisyGamePage {
     DaisyRows *_rows;
+    DaisyWash *_wash;
+    UIView *_hero;
     UIImageView *_cover;
+    UIView *_shade;                                         // the cover's shadow, which the cover itself would clip
     UILabel *_title, *_say;
-    UIButton *_play, *_back;
-    DaisyPadHints *_hints;
+    UIButton *_play;
+    DaisyHintBar *_hints;
     UIColor *_field, *_ink;
     NSString *_size, *_told;
-    BOOL _onPlay, _busy;
+    BOOL _onPlay, _busy, _beside;
 }
-- (BOOL)prefersStatusBarHidden { return YES; }
-- (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
-- (UIStatusBarAnimation)preferredStatusBarUpdateAnimation { return UIStatusBarAnimationFade; }
 - (void)viewDidLoad {
     [super viewDidLoad];
     UIColor *ink = nil;
@@ -1513,31 +1614,40 @@ static void reopen(DaisyGame *next) {
     self.overrideUserInterfaceStyle = [ink isEqual:UIColor.blackColor] ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
     self.view.backgroundColor = _field;
     self.view.tintColor = ink;
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    _wash = [DaisyWash new];
+    [_wash picture:_game.backdrop ?: _game.cover field:_field];
+    _hero = [UIView new];
+    _shade = [UIView new];
+    _shade.layer.shadowOpacity = .35f;
+    _shade.layer.shadowRadius = 24;
+    _shade.layer.shadowOffset = CGSizeMake(0, 14);
     _cover = [UIImageView new];
     _cover.contentMode = UIViewContentModeScaleAspectFill;
     _cover.clipsToBounds = YES;
-    _cover.layer.cornerRadius = 14;
+    _cover.layer.cornerRadius = 20;
     _cover.layer.cornerCurve = kCACornerCurveContinuous;
+    _cover.userInteractionEnabled = YES;
+    _cover.isAccessibilityElement = YES;
+    _cover.accessibilityLabel = @"Change Cover";
+    _cover.accessibilityTraits = UIAccessibilityTraitButton;
+    [_cover addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(coverTapped)]];
     _title = [UILabel new];
     _title.textColor = ink;
     _title.numberOfLines = 3;
     _title.adjustsFontSizeToFitWidth = YES;
     _title.minimumScaleFactor = .5;
-    _title.text = _game.name;
     _title.accessibilityTraits = UIAccessibilityTraitHeader;
     _say = [UILabel new];
     _say.textColor = [ink colorWithAlphaComponent:.85];
     _say.numberOfLines = 0;
     _say.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
     _say.adjustsFontForContentSizeCategory = YES;
-    _play = solid(@"Play", _field, ink);
-    [_play addTarget:self action:@selector(play) forControlEvents:UIControlEventTouchUpInside];
-    _back = glass(nil, @"chevron.backward", ink);
-    _back.accessibilityLabel = @"Library";
-    [_back addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
-    _hints = [DaisyPadHints new];
-    _hints.ink = ink;
-    _hints.hints = @[@[@(PressA), @"Select"], @[@(PressY), playText(_game)], @[@(PressB), @"Library"]];
+    for (UILabel *l in @[_title, _say]) l.textAlignment = NSTextAlignmentCenter;
+    _play = button(self, @selector(play));
+    for (UIView *v in @[_shade, _cover, _title, _say, _play]) [_hero addSubview:v];
+    _hints = [DaisyHintBar new];
+    _hints.hints.ink = ink;
     _busy = nearby().what != nil;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(news) name:DaisyNearbyChanged object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(came:) name:coverCame object:nil];
@@ -1546,6 +1656,7 @@ static void reopen(DaisyGame *next) {
     _rows = [DaisyRows new];
     _rows.ink = ink;
     __weak typeof(self) weak = self;
+    _rows.scrolled = ^(CGFloat y) { (void)y; [weak name]; };
     _rows.above = ^BOOL(DaisyPress press) {
         typeof(self) me = weak;
         if (!me) return NO;
@@ -1556,12 +1667,15 @@ static void reopen(DaisyGame *next) {
         [me mark];
         return NO;
     };
+    [self.view addSubview:_wash];
     [self addChildViewController:_rows];
     [self.view addSubview:_rows.view];
     [_rows didMoveToParentViewController:self];
-    for (UIView *v in @[_cover, _title, _say, _play, _back, _hints]) [self.view addSubview:v];
+    [self setContentScrollView:_rows.tableView forEdge:NSDirectionalRectEdgeTop];
+    if (@available(iOS 26.0, *)) _rows.tableView.topEdgeEffect.style = UIScrollEdgeEffectStyle.softStyle;
+    [self.view addSubview:_hints];
     _onPlay = YES;
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(mark) name:@"DaisyPadsChanged" object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(padsChanged) name:@"DaisyPadsChanged" object:nil];
     [self look];
     DaisyGame *g = _game;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
@@ -1569,16 +1683,35 @@ static void reopen(DaisyGame *next) {
         dispatch_async(dispatch_get_main_queue(), ^{ typeof(self) me = weak; if (me) { me->_size = n; [me look]; } });
     });
 }
+- (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; dress(self, _ink); }
+- (void)padsChanged { [self.view setNeedsLayout]; }
 - (void)mark { ring(_play, _onPlay && daisy_pad_here(), _ink); }
-- (UISegmentedControl *)choice:(NSArray *)names values:(NSArray<NSNumber *> *)values key:(NSString *)key {
-    UISegmentedControl *c = [[UISegmentedControl alloc] initWithItems:names];
+/* The bar says the name once the large one has gone under it. */
+- (void)name {
+    BOOL gone = !_beside && _hero.window && [_title convertRect:_title.bounds toView:self.view].origin.y + _title.bounds.size.height < self.view.safeAreaInsets.top;
+    NSString *now = gone ? _game.name : nil;
+    if (now != self.navigationItem.title && ![now isEqual:self.navigationItem.title]) self.navigationItem.title = now;
+}
+- (UIButton *)choice:(NSArray *)names values:(NSArray<NSNumber *> *)values key:(NSString *)key {
     NSUserDefaults *d = _game.settings;
     NSUInteger at = [values indexOfObject:@([d integerForKey:key])];
-    c.selectedSegmentIndex = at == NSNotFound ? 0 : (NSInteger)at;
-    if (names.count > 4) for (NSUInteger i = 0; i < names.count; i++) [c setWidth:39 forSegmentAtIndex:i];      // a phone has room for the name beside five
-    __weak UISegmentedControl *weak = c;
-    [c addAction:[UIAction actionWithHandler:^(UIAction *a) { (void)a; [d setInteger:values[(NSUInteger)weak.selectedSegmentIndex].integerValue forKey:key]; }] forControlEvents:UIControlEventValueChanged];
-    return c;
+    if (at == NSNotFound) at = 0;
+    NSMutableArray *all = [NSMutableArray array];
+    for (NSUInteger i = 0; i < names.count; i++) {
+        UIAction *a = [UIAction actionWithTitle:names[i] image:nil identifier:nil handler:^(UIAction *x) { (void)x; [d setInteger:values[i].integerValue forKey:key]; }];
+        a.state = i == at ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [all addObject:a];
+    }
+    UIButtonConfiguration *c = UIButtonConfiguration.plainButtonConfiguration;
+    c.baseForegroundColor = [_ink colorWithAlphaComponent:.85];
+    c.contentInsets = NSDirectionalEdgeInsetsMake(8, 8, 8, 0);
+    UIButton *b = [UIButton buttonWithConfiguration:c primaryAction:nil];
+    b.preferredBehavioralStyle = UIBehavioralStylePad;
+    b.menu = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsSingleSelection children:all];
+    b.showsMenuAsPrimaryAction = b.changesSelectionAsPrimaryAction = YES;
+    b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentTrailing;
+    b.frame = CGRectMake(0, 0, 130, 44);
+    return b;
 }
 - (void)look {
     __weak typeof(self) weak = self;
@@ -1587,11 +1720,8 @@ static void reopen(DaisyGame *next) {
     _cover.image = g.cover;
     _title.text = g.name;
     _say.text = g.sample ? [@"Sample game. " stringByAppendingString:stateText(g)] : stateText(g);
-    _hints.hints = @[@[@(PressA), @"Select"], @[@(PressY), playText(g)], @[@(PressB), @"Library"]];
-    UIButtonConfiguration *c = _play.configuration;
-    c.title = playText(g);
-    c.image = [@[@"Play", @"Resume"] containsObject:c.title] ? [UIImage systemImageNamed:@"play.fill"] : nil;
-    _play.configuration = c;
+    _hints.hints.hints = @[@[@(PressA), @"Select"], @[@(PressY), playText(g)], @[@(PressB), @"Library"]];
+    _play.configuration = solid(playText(g), playSymbol(playText(g)), _field, _ink);
 
     /* What a game reads only as it starts stays on the page while it runs, locked, and says so. */
     NSMutableArray *groups = [NSMutableArray array];
@@ -1621,8 +1751,8 @@ static void reopen(DaisyGame *next) {
         NSInteger n = [g.settings integerForKey:r == rate ? @"DaisyFrameRate" : @"DaisyResolution"];
         r.detail = n ? [NSString stringWithFormat:r == rate ? @"%ld fps" : @"%ldp", (long)n] : @"Auto";
     } else {
-        rate.control = [self choice:@[@"Auto", @"30", @"40", @"60"] values:@[@0, @30, @40, @60] key:@"DaisyFrameRate"];
-        lines.control = [self choice:@[@"Auto", @"540", @"720", @"900", @"1080"] values:@[@0, @540, @720, @900, @1080] key:@"DaisyResolution"];
+        rate.control = [self choice:@[@"Auto", @"30 fps", @"40 fps", @"60 fps"] values:@[@0, @30, @40, @60] key:@"DaisyFrameRate"];
+        lines.control = [self choice:@[@"Auto", @"540p", @"720p", @"900p", @"1080p"] values:@[@0, @540, @720, @900, @1080] key:@"DaisyResolution"];
     }
     [groups addObject:@[@"Picture", live && !daisy_lines_used() ? @[rate] : @[rate, lines], live ? @"While you play, change this from inside the game: resume it and tap the gear, or hold View and Menu on a controller." :
         @"Auto keeps the picture smooth and the device cool. Some games have a resolution of their own."]];
@@ -1650,13 +1780,10 @@ static void reopen(DaisyGame *next) {
         [groups addObject:@[@"Saves", @[sync, copies], live ? @"The game can write its saves while it is open. They go to your other devices once you close it." : syncNote(g)]];
     }
 
-    NSMutableArray *art = [NSMutableArray arrayWithArray:@[
-        [DaisyRow named:@"Choose from Photos" detail:nil symbol:@"photo" does:^{ [weak photos]; }], [DaisyRow named:@"Choose from Files" detail:nil symbol:@"folder" does:^{ [weak pickCover]; }]]];
-    if (g.ownCover) [art addObject:[DaisyRow named:@"Use the Original Cover" detail:nil symbol:@"arrow.uturn.backward" does:^{ typeof(self) me = weak; daisy_game_set_cover(me.game, nil); [nearby() coversChanged]; [me recolor]; }]];
-    DaisyRow *name = [DaisyRow named:@"Rename" detail:g.name symbol:@"pencil" does:g.sample ? ^{ daisy_tell(weak, @"This is a sample", @"Add a game of your own to change this."); } : ^{ [weak rename]; }];
-    name.more = YES;
-    [art insertObject:name atIndex:0];
-    [groups addObject:@[@"Name and Cover", art, @"Your other devices show the same name and cover."]];
+    DaisyRow *name = [DaisyRow named:@"Rename" detail:nil symbol:@"pencil" does:g.sample ? ^{ daisy_tell(weak, @"This is a sample", @"Add a game of your own to change this."); } : ^{ [weak rename]; }];
+    DaisyRow *art = [DaisyRow named:@"Change Cover" detail:nil symbol:@"photo" does:^{ typeof(self) me = weak; if (me) [me coverFrom:me->_rows.from]; }];
+    name.more = art.more = YES;
+    [groups addObject:@[@"Name and Cover", @[name, art], @"Your other devices show the same name and cover."]];
 
     NSMutableArray *last = [NSMutableArray array];
     DaisyRow *update = [DaisyRow named:@"Update from Another Device" detail:nil symbol:@"arrow.down.circle" does:g.sample || here ? nil : ^{ if (weak) sheet(weak, [DaisyFromMac new]); }];
@@ -1677,9 +1804,19 @@ static void reopen(DaisyGame *next) {
     _rows.groups = groups;
     [self.view setNeedsLayout];
 }
+- (void)coverTapped { [self coverFrom:_cover]; }
+- (void)coverFrom:(UIView *)from {
+    __weak typeof(self) weak = self;
+    NSMutableArray *ways = [NSMutableArray arrayWithArray:@[
+        [DaisyAnswer named:@"Choose from Photos" kind:AnswerPlain does:^{ [weak photos]; }], [DaisyAnswer named:@"Choose from Files" kind:AnswerPlain does:^{ [weak pickCover]; }]]];
+    if (_game.ownCover) [ways addObject:[DaisyAnswer named:@"Use the Original Cover" kind:AnswerPlain does:^{ typeof(self) me = weak; daisy_game_set_cover(me.game, nil); [nearby() coversChanged]; [me recolor]; }]];
+    [ways addObject:[DaisyAnswer named:@"Cancel" kind:AnswerCancel does:nil]];
+    daisy_choose(self, from, @"Change Cover", nil, ways);
+}
 - (void)rename {
     __weak typeof(self) weak = self;
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Rename Game" message:@"Its files and saves stay as they are." preferredStyle:UIAlertControllerStyleAlert];
+    a.overrideUserInterfaceStyle = self.traitCollection.userInterfaceStyle;
     __weak UIAlertController *asked = a;
     void (^call)(NSString *) = ^(NSString *to) {
         typeof(self) me = weak;
@@ -1728,57 +1865,72 @@ static void reopen(DaisyGame *next) {
     if (!g) return;
     g.state = _game.state; g.zip = _game.zip; g.place = _game.place;
     _game = g;
-    if (self.presentedViewController || self.isBeingDismissed || self.isBeingPresented) [self look]; else [self recolor];
+    if (self.presentedViewController || self.transitionCoordinator || self.navigationController.topViewController != self) [self look]; else [self recolor];
 }
 - (void)recolor {                                           // a new cover, a new colour: the page is made again
+    UINavigationController *nav = self.navigationController;
     [_shelf look];
-    DaisyGamePage *p = [DaisyGamePage new];
-    p.game = _game;
-    p.shelf = _shelf;
-    p.modalPresentationStyle = UIModalPresentationFullScreen;
-    p.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
-    UIViewController *under = self.presentingViewController;
-    [under dismissViewControllerAnimated:NO completion:^{ [under presentViewController:p animated:NO completion:nil]; }];
+    if (nav.topViewController != self) return;
+    [nav setViewControllers:@[_shelf, [_shelf pageOf:_game]] animated:NO];
+}
+/* Puts the hero in this width and says how high it is. most: what there is, or 0 where it can be scrolled. */
+- (CGFloat)heroIn:(CGFloat)w most:(CGFloat)most {
+    CGFloat in = MIN(w - 40, 460), x = (w - in) / 2;
+    _title.font = heavy(MIN(MAX(w * .075, 24), 40));
+    CGFloat title = MIN([_title sizeThatFits:CGSizeMake(in, 0)].height, _title.font.lineHeight * 3), say = [_say sizeThatFits:CGSizeMake(in, 0)].height;
+    CGSize play = [_play sizeThatFits:CGSizeMake(in, 0)];
+    CGFloat words = title + 6 + say + 20 + play.height, cover = MIN(300, w * .72);
+    if (most) cover = MIN(MIN(420, w * 1.2), most - words - 44);
+    _cover.hidden = _shade.hidden = cover < 90;
+    if (_cover.hidden) cover = 0;
+    CGFloat all = words + (cover ? cover + 20 : 0), y = most ? MAX(0, (most - all) / 2) : 8;
+    _cover.frame = _shade.frame = CGRectMake((w - cover / 1.5) / 2, y, cover / 1.5, cover);
+    _shade.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_shade.bounds cornerRadius:20].CGPath;
+    if (cover) y += cover + 20;
+    _title.frame = CGRectMake(x, y, in, title);
+    _say.frame = CGRectMake(x, y + title + 6, in, say);
+    CGFloat pw = MIN(in, MAX(play.width, 260));
+    _play.frame = CGRectMake((w - pw) / 2, y + title + 6 + say + 20, pw, play.height);
+    return CGRectGetMaxY(_play.frame) + 18;
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    CGRect all = self.view.bounds, safe = UIEdgeInsetsInsetRect(all, self.view.safeAreaInsets);
-    BOOL wide = all.size.width > all.size.height && all.size.width > 640;
-    CGFloat pad = wide ? MAX(24, all.size.width * .035) : 20, top = CGRectGetMinY(safe) + 12, left = CGRectGetMinX(safe) + pad;
-    _back.frame = CGRectMake(left, top, 44, 44);
-    CGSize hint = [_hints systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
-    CGFloat foot = _hints.hidden ? 0 : 34;
-    _hints.frame = CGRectMake(CGRectGetMaxX(safe) - pad - hint.width, CGRectGetMaxY(safe) - 30, hint.width, 24);
-    CGFloat column = wide ? MIN(MAX(safe.size.width * .30, 220), 360) : safe.size.width - 2 * pad;
-    if (wide) {
-        _title.font = heavy(MIN(MAX(column * .115, 24), 38));
-        CGFloat y = top + 60, bottom = CGRectGetMaxY(safe) - 20;
-        CGFloat play = [_play sizeThatFits:CGSizeMake(column, 0)].height, say = [_say sizeThatFits:CGSizeMake(column, 0)].height;
-        CGFloat title = MIN([_title sizeThatFits:CGSizeMake(column, 0)].height, _title.font.lineHeight * 3);
-        CGFloat room = bottom - y - play - say - title - 44, h = MIN(room, column * 1.5);
-        _cover.hidden = h < 90;
-        if (_cover.hidden) h = -16;
-        _cover.frame = CGRectMake(left, y, MAX(0, h) / 1.5, MAX(0, h));
-        y += h + 16;
-        _title.frame = CGRectMake(left, y, column, title);
-        _say.frame = CGRectMake(left, y + title + 4, column, say);
-        _play.frame = CGRectMake(left, y + title + say + 22, MIN(column, [_play sizeThatFits:CGSizeZero].width), play);
-        CGFloat x = left + column + 16;
-        _rows.view.frame = CGRectMake(x, 0, all.size.width - x - self.view.safeAreaInsets.right, all.size.height - foot - (foot ? self.view.safeAreaInsets.bottom : 0));
-    } else {
-        _title.font = heavy(MIN(MAX(all.size.width * .068, 24), 40));
-        CGFloat y = top + 58, h = MIN(210, all.size.height * .25), x = left + h / 1.5 + 18, w = CGRectGetMaxX(safe) - pad - x;
-        _cover.hidden = NO;
-        _cover.frame = CGRectMake(left, y, h / 1.5, h);
-        CGFloat play = [_play sizeThatFits:CGSizeMake(w, 0)].height, title = MIN([_title sizeThatFits:CGSizeMake(w, 0)].height, _title.font.lineHeight * 3), say = [_say sizeThatFits:CGSizeMake(w, 0)].height;
-        _title.frame = CGRectMake(x, y, w, title);
-        _say.frame = CGRectMake(x, y + title + 4, w, say);
-        CGFloat under = MAX(y + h - play, y + title + say + 16);
-        _play.frame = CGRectMake(x, under, MIN(w, [_play sizeThatFits:CGSizeZero].width), play);
-        y = MAX(y + h, under + play) + 14;
-        _rows.view.frame = CGRectMake(0, y, all.size.width, all.size.height - y - foot - (foot ? self.view.safeAreaInsets.bottom : 0));
+    CGRect all = self.view.bounds, safe = UIEdgeInsetsInsetRect(all, self.view.safeAreaInsets), fold = daisy_fold(self.view);
+    CGFloat W = all.size.width, H = all.size.height;
+    BOOL bent = !CGRectIsNull(fold), across = bent && fold.size.width > fold.size.height;       // across: the lower half lies on the table
+    BOOL beside = bent || (W > H && W > 640);
+    _wash.frame = all;
+    if (beside != _beside || !_hero.superview) {
+        _beside = beside;
+        _rows.tableView.tableHeaderView = nil;
+        [_hero removeFromSuperview];
+        if (beside) [self.view insertSubview:_hero belowSubview:_hints];
     }
+    CGRect rows = all;
+    if (beside) _hero.bounds = CGRectZero;
+    if (across) {
+        _hero.frame = CGRectMake(0, CGRectGetMinY(safe), W, CGRectGetMinY(fold) - CGRectGetMinY(safe));
+        rows = CGRectMake(0, CGRectGetMaxY(fold), W, H - CGRectGetMaxY(fold));
+    } else if (beside) {
+        CGFloat column = bent ? CGRectGetMinX(fold) - CGRectGetMinX(safe) : MIN(MAX(safe.size.width * .38, 260), 460), x = bent ? CGRectGetMaxX(fold) : CGRectGetMinX(safe) + column;
+        _hero.frame = CGRectMake(CGRectGetMinX(safe), CGRectGetMinY(safe), column, safe.size.height);
+        rows = CGRectMake(x, 0, W - x, H);
+    }
+    _rows.view.frame = rows;
+    if (beside) [self heroIn:_hero.bounds.size.width most:_hero.bounds.size.height];
+    else {
+        CGFloat h = [self heroIn:safe.size.width most:0];
+        if (_rows.tableView.tableHeaderView != _hero || fabs(_hero.bounds.size.height - h) > .5 || _hero.bounds.size.width != W) {
+            _hero.frame = CGRectMake(0, 0, W, h);
+            _hero.bounds = CGRectMake(-CGRectGetMinX(safe), 0, W, h);      // in the middle of the rows, which keep clear of a bar at one side
+            _rows.tableView.tableHeaderView = _hero;
+        }
+    }
+    CGSize hint = _hints.size;
+    _hints.frame = CGRectMake(CGRectGetMaxX(safe) - hint.width - 16, H - MAX(self.view.safeAreaInsets.bottom, 12) - hint.height, hint.width, hint.height);
+    _rows.additionalSafeAreaInsets = UIEdgeInsetsMake(0, 0, hint.height ? hint.height + 12 : 0, 0);
     [self mark];
+    [self name];
 }
 - (void)locked:(NSString *)what {
     __weak typeof(self) weak = self;
@@ -1806,14 +1958,14 @@ static void reopen(DaisyGame *next) {
 }
 - (void)files { __weak typeof(self) weak = self; gameFiles(self, _game, ^{ [weak look]; [weak.shelf look]; }); }
 - (void)play { [_shelf play:_game over:self]; }
-- (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (void)close { [self.navigationController popViewControllerAnimated:YES]; }
 - (void)padPress:(DaisyPress)press { if (press == PressY) [self play]; else if (press == PressB || press == PressMenu) [self close]; else [_rows padPress:press]; }
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; [self becomeFirstResponder]; [self look]; }
 - (NSArray<UIKeyCommand *> *)keyCommands { return daisy_pad_keys(); }
 - (void)remove {
     __weak typeof(self) weak = self;
-    daisy_ask(self, [NSString stringWithFormat:@"Remove %@?", _game.name], @"Its files and saves stay on this device and are there again when you add it back.", @[
+    daisy_choose(self, _rows.from, [NSString stringWithFormat:@"Remove %@?", _game.name], @"Its files and saves stay on this device and are there again when you add it back.", @[
         [DaisyAnswer named:@"Keep It" kind:AnswerCancel does:nil],
         [DaisyAnswer named:@"Remove from Library" kind:AnswerRemoves does:^{ typeof(self) me = weak; daisy_game_remove(me.game); [me.shelf look]; [me close]; }]]);
 }
@@ -1872,12 +2024,12 @@ static UIWindow *window;                                    // the library's, wh
     _ring.layer.cornerCurve = kCACornerCurveContinuous;
     _image = [UIImageView new];
     _image.clipsToBounds = YES;
-    _image.layer.cornerRadius = 10;
+    _image.layer.cornerRadius = 16;
     _image.layer.cornerCurve = kCACornerCurveContinuous;
     _chip = [UILabel new];
     _chip.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
-    _chip.textColor = UIColor.blackColor;
-    _chip.backgroundColor = [UIColor colorWithWhite:1 alpha:.94];
+    _chip.textColor = UIColor.whiteColor;
+    _chip.backgroundColor = [UIColor colorWithWhite:0 alpha:.62];
     _chip.textAlignment = NSTextAlignmentCenter;
     _chip.adjustsFontSizeToFitWidth = YES;
     _chip.clipsToBounds = YES;
@@ -1895,17 +2047,18 @@ static UIWindow *window;                                    // the library's, wh
     [super layoutSubviews];
     _image.frame = self.contentView.bounds;
     _ring.frame = CGRectInset(self.contentView.bounds, -5, -5);
-    _ring.layer.cornerRadius = 15;
+    _ring.layer.cornerRadius = 21;
     _dash.frame = _image.bounds;
-    _dash.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(_image.bounds, 1, 1) cornerRadius:9].CGPath;
-    CGFloat w = MIN([_chip sizeThatFits:CGSizeZero].width + 16, _image.bounds.size.width - 10);
-    _chip.frame = CGRectMake((_image.bounds.size.width - w) / 2, 6, w, 20);
+    _dash.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(_image.bounds, 1, 1) cornerRadius:15].CGPath;
+    _chip.font = [UIFont systemFontOfSize:_image.bounds.size.width < 90 ? 9 : 11 weight:UIFontWeightSemibold];
+    CGFloat w = MIN([_chip sizeThatFits:CGSizeZero].width + (_image.bounds.size.width < 90 ? 12 : 16), _image.bounds.size.width - 6);
+    _chip.frame = CGRectMake((_image.bounds.size.width - w) / 2, 8, w, 20);
     _chip.layer.cornerRadius = 10;
 }
 - (void)choose:(BOOL)on {
     _ring.layer.borderWidth = on ? 3 : 0;
     _ring.layer.borderColor = _ink.CGColor;
-    self.contentView.transform = on ? CGAffineTransformIdentity : CGAffineTransformMakeScale(.88, .88);
+    self.contentView.transform = on ? CGAffineTransformIdentity : CGAffineTransformMakeScale(.9, .9);
     self.contentView.alpha = on ? 1 : .86;
     self.accessibilityTraits = UIAccessibilityTraitButton | (on ? UIAccessibilityTraitSelected : 0);
 }
@@ -1923,21 +2076,20 @@ static UIImage *nothingYet(UIColor *ink) {
     NSArray<DaisyGame *> *_games;
     NSInteger _at;                              // in _games, or its count for the tile that adds one
     UIColor *_field, *_ink;
+    DaisyWash *_wash;
     UIImageView *_art, *_mark;
     CAGradientLayer *_fade;
-    UIView *_band;
     UILabel *_brand, *_title, *_say;
-    UIButton *_play, *_page, *_add, *_gear;
+    UIButton *_play, *_page;
+    UIBarButtonItem *_add, *_gear;
     UICollectionView *_covers;
     UICollectionViewFlowLayout *_flow;
-    DaisyPadHints *_hints;
+    DaisyHintBar *_hints;
     BOOL _busy, _sends, _awake, _asked;                     // a game comes in; one goes out; the screen stayed on before that; the person said to play anyway
     DaisyArrival *_arrival;
     NSString *_synced;
     NSString *_got;                                         // the last file, to see that there is another
 }
-- (BOOL)prefersStatusBarHidden { return YES; }
-- (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (NSArray<UIKeyCommand *> *)keyCommands { return daisy_pad_keys(); }
 - (DaisyGame *)game { return _at < (NSInteger)_games.count ? _games[(NSUInteger)_at] : nil; }
@@ -1948,7 +2100,7 @@ static UIImage *nothingYet(UIColor *ink) {
     _art.clipsToBounds = YES;
     _fade = [CAGradientLayer layer];
     _art.layer.mask = _fade;
-    _band = [UIView new];
+    _wash = [DaisyWash new];
     _mark = [UIImageView new];
     _brand = [UILabel new];
     _brand.text = @"Transplant";
@@ -1973,8 +2125,23 @@ static UIImage *nothingYet(UIColor *ink) {
     _covers.dataSource = self;
     _covers.delegate = self;
     [_covers registerClass:DaisyCoverCell.class forCellWithReuseIdentifier:@"cover"];
-    _hints = [DaisyPadHints new];
-    for (UIView *v in @[_art, _band, _mark, _brand, _title, _say, _covers, _hints]) [self.view addSubview:v];
+    _hints = [DaisyHintBar new];
+    _play = button(self, @selector(mainPressed));
+    _page = button(self, @selector(pagePressed));
+    for (UIView *v in @[_wash, _art, _title, _say, _covers, _play, _page, _hints]) [self.view addSubview:v];
+    _add = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"plus"] style:UIBarButtonItemStylePlain target:self action:@selector(add)];
+    _add.accessibilityLabel = @"Add a game";
+    _gear = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"] style:UIBarButtonItemStylePlain target:self action:@selector(settings)];
+    _gear.accessibilityLabel = @"Settings";
+    self.navigationItem.rightBarButtonItems = @[_gear, _add];
+    UIStackView *brand = [[UIStackView alloc] initWithArrangedSubviews:@[_mark, _brand]];
+    brand.spacing = 9;
+    brand.alignment = UIStackViewAlignmentCenter;
+    UIBarButtonItem *who = [[UIBarButtonItem alloc] initWithCustomView:brand];
+    if (@available(iOS 26.0, *)) who.hidesSharedBackground = YES;
+    self.navigationItem.leftBarButtonItem = who;
+    self.navigationItem.backButtonTitle = @"Library";
+    self.navigationItem.backButtonDisplayMode = UINavigationItemBackButtonDisplayModeMinimal;
     _arrival = [[DaisyArrival alloc] initWithCard:YES over:self];
     [self.view addSubview:_arrival];
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
@@ -1986,6 +2153,7 @@ static UIImage *nothingYet(UIColor *ink) {
     nearby().open = YES;                                    // other devices can send while the library is on the screen
     [self look];
 }
+- (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; dress(self, _ink); }
 - (void)news {
     DaisyNearby *n = nearby();
     BOOL busy = n.what != nil;
@@ -2065,12 +2233,6 @@ static UIImage *nothingYet(UIColor *ink) {
         });
     });
 }
-- (UIButton *)swap:(UIButton *)old for:(UIButton *)new does:(SEL)does {
-    [old removeFromSuperview];
-    [new addTarget:self action:does forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:new];
-    return new;
-}
 - (void)show:(BOOL)moved {
     DaisyGame *g = self.game;
     UIColor *ink = nil;
@@ -2080,32 +2242,26 @@ static UIImage *nothingYet(UIColor *ink) {
     if (g) [prefs() setObject:g.ident forKey:chosenKey];
     self.overrideUserInterfaceStyle = [_ink isEqual:UIColor.blackColor] ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
     self.view.tintColor = _ink;
+    if (self.navigationController.topViewController == self) dress(self, _ink);
     void (^paint)(void) = ^{
         self.view.backgroundColor = self->_field;
-        self->_band.backgroundColor = daisy_darker(self->_field, .74);
+        [self->_wash picture:g.backdrop field:self->_field];
         self->_art.image = g ? g.backdrop : nothingYet(self->_ink);
     };
     if (moved && !UIAccessibilityIsReduceMotionEnabled()) [UIView transitionWithView:self.view duration:.28 options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction animations:paint completion:nil];
     else paint();
-    _mark.image = daisy_mark(20, _ink);
+    _mark.image = daisy_mark(19, _ink);
     for (UILabel *l in @[_brand, _title]) l.textColor = _ink;
     _say.textColor = [_ink colorWithAlphaComponent:.88];
     _title.text = g ? g.name : _games.count ? @"Add a Game" : @"Your Games Go Here";
     _say.text = g ? (g.sample ? [@"Sample game. " stringByAppendingString:stateText(g)] : stateText(g)) :
         @"Bring over a game you own that you prepared with Transplant on your Mac, or from your other iPhone or iPad.";
-    _play = [self swap:_play for:solid(g ? playText(g) : @"Add Game", _field, _ink) does:@selector(mainPressed)];
-    UIButtonConfiguration *c = _play.configuration;
-    if (![@[@"Play", @"Resume"] containsObject:c.title]) c.image = g ? nil : [UIImage systemImageNamed:@"plus"];
-    _play.configuration = c;
+    _play.configuration = solid(g ? playText(g) : @"Add Game", g ? playSymbol(playText(g)) : @"plus", _field, _ink);
     BOOL offer = !g && !_games.count;
-    _page = [self swap:_page for:glass(offer ? @"Show Sample Games" : @"Game Page", nil, _ink) does:@selector(pagePressed)];
+    _page.configuration = second(offer ? @"Show Sample Games" : @"Game Page", _ink);
     _page.hidden = !g && !offer;
-    _add = [self swap:_add for:glass(nil, @"plus", _ink) does:@selector(add)];
-    _add.accessibilityLabel = @"Add a game";
-    _gear = [self swap:_gear for:glass(nil, @"gearshape.fill", _ink) does:@selector(settings)];
-    _gear.accessibilityLabel = @"Settings";
-    _hints.ink = _ink;
-    _hints.hints = g ? @[@[@(PressA), playText(g)], @[@(PressY), @"Game Page"], @[@(PressMenu), @"Settings"]] :
+    _hints.hints.ink = _ink;
+    _hints.hints.hints = g ? @[@[@(PressA), playText(g)], @[@(PressY), @"Game Page"], @[@(PressMenu), @"Settings"]] :
         offer ? @[@[@(PressA), @"Add Game"], @[@(PressY), @"Samples"], @[@(PressMenu), @"Settings"]] : @[@[@(PressA), @"Add Game"], @[@(PressMenu), @"Settings"]];
     void (^mark)(void) = ^{
         for (DaisyCoverCell *cell in self->_covers.visibleCells) { cell->_ink = self->_ink; [cell choose:[self->_covers indexPathForCell:cell].item == self->_at]; }
@@ -2115,32 +2271,42 @@ static UIImage *nothingYet(UIColor *ink) {
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    CGRect all = self.view.bounds, safe = UIEdgeInsetsInsetRect(all, self.view.safeAreaInsets);
+    CGRect all = self.view.bounds, safe = UIEdgeInsetsInsetRect(all, self.view.safeAreaInsets), fold = daisy_fold(self.view);
     CGFloat W = all.size.width, H = all.size.height, pad = MAX(20, W * .035), left = CGRectGetMinX(safe) + pad, right = CGRectGetMaxX(safe) - pad;
-    BOOL wide = W > H, low = H < 500;
-    CGFloat top = CGRectGetMinY(safe) + (low ? 8 : 16), foot = self.view.safeAreaInsets.bottom;
-    CGFloat line = _hints.hidden ? 0 : 30;
-    CGFloat cover = MIN(MAX(H * (wide ? .235 : .17), 96), 220), band = cover + 36 + line + MAX(foot, low ? 6 : 12);
-    _band.frame = CGRectMake(0, H - band, W, band);
-    _covers.frame = CGRectMake(0, H - band, W, cover + 36);
+    BOOL bent = !CGRectIsNull(fold), across = bent && fold.size.width > fold.size.height, book = bent && !across;
+    BOOL wide = book || (!across && W > H * 1.1), low = H < 500;
+    CGFloat top = CGRectGetMinY(safe) + 4, foot = MAX(self.view.safeAreaInsets.bottom, low ? 8 : 14);
+    CGSize hint = _hints.size;
+    CGRect bar = [self.view convertRect:self.navigationController.navigationBar.bounds fromView:self.navigationController.navigationBar];
+    BOOL up = low && wide && !bent && hint.height && (W - hint.width) / 2 > MAX(CGRectGetMinX(safe), W - CGRectGetMaxX(safe)) + 130;       // a phone on its side has no height to spare: they go beside the bar's buttons
+    CGFloat line = hint.height && !up ? hint.height + 6 : 0;
+    CGFloat cover = MIN(MAX(H * (wide ? .25 : .19), 96), 250);
+    if (across) cover = MAX(96, MIN(300, H - CGRectGetMaxY(fold) - line - foot - 52));      // the lower half is the covers'
+    CGFloat band = cover + 28 + line + foot;                // the row of covers and what is under it
+    _wash.frame = all;
+    _covers.frame = CGRectMake(0, H - band, W, cover + 28);
     CGSize size = CGSizeMake(floor(cover / 1.5), cover);
     if (!CGSizeEqualToSize(_flow.itemSize, size)) { _flow.itemSize = size; [_flow invalidateLayout]; }
-    _flow.minimumLineSpacing = 8;
+    CGFloat between = 8;
+    if (book) {                                             // one of the gaps lies on the fold
+        CGFloat reach = CGRectGetMidX(fold) - left;
+        for (int k = (int)(reach / size.width); k > 0; k--) { CGFloat g = (reach - k * size.width) / (k - .5); if (g >= MAX(8, MIN(fold.size.width, 40))) { between = g; break; } }
+    }
+    _flow.minimumLineSpacing = between;
     _covers.contentInset = UIEdgeInsetsMake(0, left, 0, W - right);
     [self reveal:NO];
-    CGSize hint = [_hints systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
-    _hints.frame = CGRectMake(right - hint.width, H - MAX(foot, low ? 6 : 12) - line, hint.width, 24);
+    _hints.frame = up ? CGRectMake((W - hint.width) / 2, CGRectGetMidY(bar) - hint.height / 2, hint.width, hint.height)
+        : CGRectMake(right - hint.width, H - foot - hint.height, hint.width, hint.height);
 
-    _mark.frame = CGRectMake(left, top + 12, 20, 20);
-    _brand.frame = CGRectMake(left + 30, top + 7, MIN([_brand sizeThatFits:CGSizeZero].width + 2, right - left - 142), 30);
-    CGFloat cw = wide ? MIN(420, right - left - (W * .50 - left) - 12) : MIN(460, right - left);      // over the picture, beside the name of the game or above it
-    _arrival.frame = CGRectMake(wide ? right - cw : left, top + 54, cw, [_arrival heightFor:cw]);
+    CGFloat half = book ? CGRectGetMinX(fold) - 12 : W * .5;                // where the words end when the picture is beside them
+    CGFloat cw = wide ? MIN(420, right - (book ? CGRectGetMaxX(fold) + 12 : half + 12)) : MIN(460, right - left);
+    _arrival.frame = CGRectMake(wide ? right - cw : left, top, cw, [_arrival heightFor:cw]);
     [self.view bringSubviewToFront:_arrival];
-    _gear.frame = CGRectMake(right - 44, top, 44, 44);
-    _add.frame = CGRectMake(right - 100, top, 44, 44);
 
-    CGFloat room = H - band;                                // over the shelf
-    if (wide) _art.frame = CGRectMake(W * .44, 0, W * .56, room); else _art.frame = CGRectMake(0, 0, W, _games.count && !_page.hidden ? room * .72 : room * .5);
+    CGFloat room = H - band;                                // over the covers
+    CGFloat from = book ? CGRectGetMaxX(fold) : W * .40;
+    if (wide) _art.frame = CGRectMake(from, 0, W - from, H);
+    else _art.frame = CGRectMake(0, 0, W, across ? CGRectGetMinY(fold) : _games.count && !_page.hidden ? room * .86 : room * .5);
     [CATransaction begin];
     CATransaction.disableActions = YES;
     _fade.frame = _art.bounds;
@@ -2148,7 +2314,7 @@ static UIImage *nothingYet(UIColor *ink) {
     for (int i = 0; i <= 12; i++) {                         // eased at both ends: a straight one shows where it begins
         CGFloat t = i / 12., a = t * t * (3 - 2 * t);
         [colors addObject:(id)[UIColor colorWithWhite:0 alpha:a].CGColor];
-        [stops addObject:@(t * .72)];
+        [stops addObject:@(t * (across ? .3 : .72))];
     }
     _fade.colors = colors;
     _fade.locations = stops;
@@ -2156,15 +2322,16 @@ static UIImage *nothingYet(UIColor *ink) {
     _fade.endPoint = wide ? CGPointMake(1, .5) : CGPointMake(.5, 0);
     [CATransaction commit];
 
-    CGFloat w = wide ? W * .50 - left : right - left;
-    _title.font = heavy(wide ? MIN(MAX(W * .05, 32), 68) : MIN(MAX(W * .10, 34), 64));
+    CGFloat w = (wide ? half : right) - left;
+    _title.font = heavy(wide ? MIN(MAX(w * .11, 30), 68) : MIN(MAX(w * .105, 32), 64));
     CGFloat title = MIN([_title sizeThatFits:CGSizeMake(w, 0)].height, _title.font.lineHeight * 2.1), say = MIN([_say sizeThatFits:CGSizeMake(w, 0)].height, _say.font.lineHeight * 3 + 4);
     CGSize play = [_play sizeThatFits:CGSizeMake(w, 0)], page = [_page sizeThatFits:CGSizeZero];
-    CGFloat gap = low ? 12 : 22;
+    CGFloat gap = low ? 12 : 20;
     BOOL stack = !low && !_page.hidden && play.width + 12 + page.width > w;     // a phone on its side has no room under the first button
-    CGFloat buttons = play.height + (stack ? page.height + 10 : 0), block = title + 6 + say + gap + buttons, least = top + 52;
+    CGFloat buttons = play.height + (stack ? page.height + 10 : 0), block = title + 6 + say + gap + buttons, least = top + (wide ? 0 : 52);
+    if (across) room = CGRectGetMinY(fold);                 // and the upper one the words'
     if (least + block > room - 10) { title = MAX(_title.font.lineHeight * .9, room - 10 - least - (block - title)); block = title + 6 + say + gap + buttons; }
-    CGFloat y = wide ? MAX(least, least + (room - least - block) * .5) : MAX(least, room - block - 22);
+    CGFloat y = wide ? MAX(least, least + (room - least - block) * .5) : MAX(least, room - block - 14);
     _title.frame = CGRectMake(left, y, w, title);
     y += title + 6;
     _say.frame = CGRectMake(left, y, w, say);
@@ -2173,7 +2340,7 @@ static UIImage *nothingYet(UIColor *ink) {
     _page.frame = stack ? CGRectMake(left, y + play.height + 10, MIN(page.width, w), page.height) : CGRectMake(left + play.width + 12, y + (play.height - page.height) / 2, page.width, page.height);
 }
 - (void)reveal:(BOOL)animated {
-    CGFloat step = _flow.itemSize.width + 8, most = _covers.contentInset.left + (CGFloat)(_games.count + 1) * step + _covers.contentInset.right - _covers.bounds.size.width;
+    CGFloat step = _flow.itemSize.width + _flow.minimumLineSpacing, most = _covers.contentInset.left + (CGFloat)(_games.count + 1) * step + _covers.contentInset.right - _covers.bounds.size.width;
     CGFloat x = MIN(MAX(_at * step - _covers.bounds.size.width * .4, 0), MAX(0, most)) - _covers.contentInset.left;
     if (!_covers.isDragging && !_covers.isDecelerating) [_covers setContentOffset:CGPointMake(x, 0) animated:animated];
 }
@@ -2225,13 +2392,33 @@ static UIImage *nothingYet(UIColor *ink) {
     _games = nil;                                           // the first of them, not the tile that adds one
     [self look];
 }
-- (void)openPage {
+- (DaisyGamePage *)pageOf:(DaisyGame *)game {
     DaisyGamePage *p = [DaisyGamePage new];
-    p.game = self.game;
+    p.game = game;
     p.shelf = self;
-    p.modalPresentationStyle = UIModalPresentationFullScreen;
-    p.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
-    [self presentViewController:p animated:YES completion:nil];
+    __weak typeof(self) weak = self;
+    NSString *ident = game.ident;
+    if (@available(iOS 18.0, *)) p.preferredTransition = [UIViewControllerTransition zoomWithOptions:nil sourceViewProvider:^UIView *(UIZoomTransitionSourceViewProviderContext *x) {
+        (void)x;
+        typeof(self) me = weak;                             // it grows out of its cover, and goes back into it
+        DaisyCoverCell *cell = [me.game.ident isEqual:ident] ? (DaisyCoverCell *)[me->_covers cellForItemAtIndexPath:[NSIndexPath indexPathForItem:me->_at inSection:0]] : nil;
+        return cell ? cell->_image : nil;
+    }];
+    return p;
+}
+- (void)openPage { if (self.navigationController.topViewController == self) [self.navigationController pushViewController:[self pageOf:self.game] animated:YES]; }
+- (UIContextMenuConfiguration *)collectionView:(UICollectionView *)v contextMenuConfigurationForItemsAtIndexPaths:(NSArray<NSIndexPath *> *)all point:(CGPoint)point {
+    (void)v; (void)point;
+    NSInteger i = all.count == 1 ? all.firstObject.item : -1;
+    if (i < 0 || i >= (NSInteger)_games.count) return nil;
+    __weak typeof(self) weak = self;
+    DaisyGame *g = _games[(NSUInteger)i];
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil actionProvider:^UIMenu *(NSArray *x) {
+        (void)x;
+        return [UIMenu menuWithTitle:g.name children:@[
+            [UIAction actionWithTitle:playText(g) image:[UIImage systemImageNamed:playSymbol(playText(g)) ?: @"arrow.right.circle"] identifier:nil handler:^(UIAction *a) { (void)a; [weak choose:i]; if (weak) [weak play:g over:weak]; }],
+            [UIAction actionWithTitle:@"Game Page" image:[UIImage systemImageNamed:@"info.circle"] identifier:nil handler:^(UIAction *a) { (void)a; [weak choose:i]; [weak openPage]; }]]];
+    }];
 }
 - (void)add {
     DaisyAddGame *a = [DaisyAddGame new];
@@ -2268,7 +2455,8 @@ static UIImage *nothingYet(UIColor *ink) {
     if (!game.ready && unsignedApp()) {
         daisy_ask(over, @"Add your certificate first", @"iOS runs a game only when it is signed. Use the certificate you signed Transplant with, from SideStore or as a .p12 file.", @[
             [DaisyAnswer named:@"Add Certificate" kind:AnswerPlain does:^{
-                if (over == self) [self settings]; else [self dismissViewControllerAnimated:YES completion:^{ [self settings]; }]; }],
+                if (over != self) [self.navigationController popToViewController:self animated:NO];
+                [self settings]; }],
             [DaisyAnswer named:@"Not Now" kind:AnswerCancel does:nil]]);
         return;
     }
@@ -2319,6 +2507,7 @@ static UIImage *nothingYet(UIColor *ink) {
 
 static dispatch_block_t whenChosen;
 static NSString *howItEnded;
+static __weak DaisyShelf *shelfHere;
 static DaisyShelf *shelfOver(UIWindow *over) {
     DaisyShelf *shelf = [DaisyShelf new];
     __weak UIWindow *game = over;
@@ -2331,7 +2520,8 @@ static DaisyShelf *shelfOver(UIWindow *over) {
     };
     window = [[UIWindow alloc] initWithWindowScene:over.windowScene];
     window.windowLevel = UIWindowLevelNormal + 1;
-    window.rootViewController = shelf;
+    window.rootViewController = [[UINavigationController alloc] initWithRootViewController:shelf];
+    shelfHere = shelf;
     return shelf;
 }
 void daisy_library_pause(UIWindow *over) {
@@ -2404,7 +2594,7 @@ void daisy_library_link(NSURL *url) {
     during(over, @"Adding the certificate", ^NSError *{ NSError *e = nil; return daisy_sign_keep(p12, password, &e) ? nil : e; }, ^(BOOL ok) {
         if (!ok) return;
         if (then) then();
-        if ([window.rootViewController isKindOfClass:DaisyShelf.class]) [(DaisyShelf *)window.rootViewController look];
+        [shelfHere look];
         daisy_tell(over, @"Certificate added", @"Transplant signs your games with it. Its key stays in this device’s keychain.");
     });
 }
