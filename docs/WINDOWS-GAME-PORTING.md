@@ -340,7 +340,7 @@ Store data, profiles, generated files and DerivedData separately for each title.
 - The game folder is only read. It moves or goes to the Trash only when you ask for that.
 - **Files the game lacks** lists libraries that the game expects Windows to have. Microsoft's C++ files come from DAISY or from the installer that most games have in a `Redist` folder, and go in the app, not in the game folder or the zip. If one is nowhere to be found, the app says which Microsoft download has it, and **Add file** takes it out of that installer. The section also names files that should be in the game folder, and parts of Windows that Transplant does not have. None of this stops a build.
 - **Find out why** appears when a game that you opened from the app has closed. **Check last run** does the same later. It reads the game's log and says in plain words what happened and what to try, with the game's own error message if it left one. macOS can ask first, because the log belongs to another app. In a terminal: `tools/port_setup.py why <port folder>`.
-- Settings are in `private/games/<title>/work/app`: `modules.args`, `options.args` and `port.json`. You can use the `.args` files in a terminal. A change in the app writes them again. The zip and the IPAs go to `zips/` and `ipas/` of the same title, and nothing there is replaced.
+- [Configuration and history](#configuration-and-history) live in `private/games/<title>/work/app`. The zip and the IPAs go to `zips/` and `ipas/` of the same title.
 - **Move Game Files** in the game's menu, or **Location** in its settings, moves the game folder and its zips to another folder or a drive. **File > Library Location** does it for the whole library. [Moving a game's files](#move-a-games-files).
 - **Keep Only the Zip** moves the unzipped folder to the Trash when the compressed zip has every file. [Keep only the compressed zip](#keep-only-the-compressed-zip).
 - Files are in groups. Every file starts switched on, because a game can need any of them to start. The app warns when a file is off and another one needs it. Settings tested in `games/` leave out the browser and tool files they were tested without. When Transplant has its own version of a library and uses that first, the file says that too.
@@ -359,14 +359,26 @@ Store data, profiles, generated files and DerivedData separately for each title.
 - **Devices**, at the bottom of the sidebar, lists the paired iPhones and iPads. A device's page sends it games and new versions of Transplant, and shows [its log while you play](IOS.md#sending-games-from-the-mac).
 - The d3d8to9 bridge and Unity's geometry and tessellation shaders still need the commands in this guide.
 
+#### Configuration and history
+
+Transplant 0.2 uses configuration schema 3. The desktop release identifies the UI, the schema describes saved settings, and the runtime ABI identifies which game packages work with a library app. Changing settings formats alone does not require rebuilding installed games.
+
+- `port.json` holds the original program, architecture, Steam mode, module order, shared build settings and active file set. `Original` uses the automatic build. For another set, its program, Steam and library choices take precedence.
+- `variants64.json` holds the named sets when present. Both JSON files carry `schemaVersion`. `modules.args` and `options.args` are generated for the original settings. Use `port_setup.py build` to apply the active set. `scan.json` caches the last scan for the app.
+- Opening an older configuration backs up the files in `history/`, converts the old zip choice and file set selection, validates the result and regenerates the arguments. Existing library order is preserved. Manual differences in old argument files stop migration for review. Transplant restores the prior files on a write failure, or on the next open after an interruption. Unknown JSON settings survive ordinary edits. A newer schema opens read-only.
+- **Advanced → Configuration → Restore…** selects an earlier snapshot by date. The current settings stay in history. Restoring keeps the current game folder location and leaves saves, builds and supplied copies alone.
+- **Export Configuration…** makes a private zip for Transplant 0.1 with file set support. It contains local paths. The export refuses unknown settings and sets that need private imported copies. It excludes games, credentials and saves. Use a separate port folder for the older app. For a support report use **Export Settings and Logs…** instead.
+
+Run `tools/port_setup.py configuration <port folder>` to migrate and list snapshots, with `--restore <snapshot ID>` to restore or `--legacy <new.zip>` to export. Keep the entire port and history private.
+
 #### Choose a file set for a 64-bit game
 
-**Original** keeps the existing automatic build and Steam settings. PE32 games keep their existing module lists and launcher settings. For a PE32+ game, open **Manage File Sets…**, name a set and choose **Create**. This selects it for the next build. Choose **Original** to switch back.
+In **Settings → Program and Steam**, choose **Game’s own files** directly in the Steam menu to use `steam_api64.dll`. From **Original**, Transplant creates a separate set for this choice, file imports and individual library edits. Choose **Original** to return to automatic discovery. **New…** creates a named set starting with the original program, Steam choice and App ID.
 
-1. Use **Import Folder…** for a tree of replacements or **Add File…** for one file. Leave the destination empty for the root of the game. Otherwise enter a game-relative directory for a folder or the complete destination name for one file, such as `Bin/plug.dll`. Import only files you trust and have the right to run.
-2. Choose the program and Steam setting. A new set has **No provider** for Steam. **Transplant stand-in** and **My Steam account** are separate choices. See [Steam in 64-bit programs](IOS.md#steam-in-64-bit-programs).
-3. **Automatic** follows required imports. Choose **Translate** for a plug-in loaded by name or an eligible Windows proxy. **Transplant** selects an available Windows service. **Data only** leaves a file in the tree without selecting its code. **Absent** blocks that library name. **Remove** drops the imported copy from this set and exposes any original at that path. A manual Steam row changes the preset to **Custom**.
-4. Choose **Check Files**. Review the module paths, inclusion reasons, explicit forwards, host services and missing dependencies. A name found in a string is only a suggestion. The preview cannot predict every runtime load or guarantee that a Windows function is implemented. A custom set can stop on a missing import that an automatic build tolerated.
+1. Open **Edit Files…** to browse and filter the program and libraries. Use **Import…** for a folder of replacements or a single file. Leave the destination empty for the root of the game. Otherwise enter a game-relative directory for a folder or the complete destination name for one file, such as `Bin/plug.dll`. Import only files you trust and have the right to run.
+2. Choose the program and Steam setting on the game page. **Transplant stand-in** answers Steam calls without an account. **No Steam support** excludes the Steam libraries. See [Steam in 64-bit programs](IOS.md#steam-in-64-bit-programs).
+3. **Automatic** follows required imports. Choose **Translate** for a plug-in loaded by name or an eligible Windows proxy. **Transplant** selects an available Windows service. **Data only** leaves a file in the tree without selecting its code. **Absent** blocks that library name. **Remove** drops the imported copy from this set and exposes any original at that path. Editing a Steam library switches the Steam setting to **Custom file choices**.
+4. Choose **Check Files** and open **Build Preview**. Review the module paths, inclusion reasons, explicit forwards, host services and missing dependencies. A name found in a string is only a suggestion. The preview cannot predict every runtime load or guarantee that a Windows function is implemented. A custom set can stop on a missing import that an automatic build tolerated.
 5. Build in the usual way. For supplied files choose **Inside the app** or produce a zip and use the matching zip with the build. Each set has separate build output. The game's identity and save location stay the same. Installing a different build of the same game can replace the installed one. Use a separate test port with a distinct app identity for isolated testing.
 
 The port keeps `variants64.json` and private copies in `supplied64/`. Moving or deleting the source of an import has no effect. To update a file, import it again at the same destination. A missing or damaged managed copy blocks the build. While the game's drive is away you can edit the set using the last list of files. Reconnect to check it. For a zip-only game, checking and building temporarily extract the kept zip. A build overlays a temporary clone or copy, so allow space for it and for any new zip. The original folder and kept zip stay unchanged.
@@ -417,13 +429,13 @@ The Mac app you built does not need the folder. An app with the game inside has 
 
 `tools/rebuild_ios.py` and an Xcode project opened by hand read the game folder themselves. Restore it before you use those. In a terminal: `tools/port_setup.py keep-zip <port folder>` and `tools/port_setup.py restore <port folder>`. `tests/ios/test_game_kept.py` checks this.
 
-**Steam** has three choices. They are `--steam none`, `account` and `game` of `tools/build_ios.py`.
+The **Steam** menu controls how the game connects to Steam. The direct `tools/build_ios.py --steam game` flag remains specific to 32-bit programs.
 
 | Choice | What answers the game's Steam calls |
 |---|---|
-| No Steam | Transplant's stand-in, without an account |
+| Transplant stand-in | Transplant answers without an account |
 | My Steam account | Transplant's Steam support, after Steam on this Mac confirms ownership. This runs before translation, so Steam must be open and signed in when the build starts. Available for 32-bit and 64-bit games |
-| The game's own Steam files | The `steam_api.dll` in the game folder, translated as it is. Valve's original expects the Steam program, which iOS does not have. Files of the Steam program itself, such as `steamclient.dll`, are listed and stay out unless you switch them on. 32-bit games only |
+| Game’s own files | The game’s `steam_api.dll` for 32-bit programs or `steam_api64.dll` through a 64-bit file set. Valve’s original expects a Steam client, which iOS lacks. |
 
 A 64-bit game protected with SteamStub v3 needs **My Steam account**. Transplant verifies ownership with Steam first, then unpacks working copies of the executable and any protected DLLs under the build output; the game folder is not changed.
 

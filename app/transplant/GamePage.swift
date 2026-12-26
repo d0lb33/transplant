@@ -22,7 +22,7 @@ struct GamePage: View {
                     .frame(maxWidth: 706).padding(.horizontal, 20).padding(.top, 4)
                     Group { if advanced { AdvancedSettings(port: port) } else { EverydaySettings(port: port) } }
                         .formStyle(.grouped).scrollDisabled(true).fixedSize(horizontal: false, vertical: true)
-                        .disabled(port.building || port.looking || port.moving)
+                        .disabled(port.configurationLocked || port.building || port.looking || port.moving || port.editingSet)
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -263,6 +263,8 @@ struct Notices: View {
     var port: Port, library: Library
     var body: some View {
         PlaceNotices(port: port)
+        if port.configuring { ProgressView("Updating configuration…").controlSize(.small) }
+        if !port.readOnly.isEmpty { Notice(symbol: "lock.fill", color: .orange, title: "Read-only configuration", text: port.readOnly) }
         if !port.buildProblem.isEmpty { Notice(symbol: "xmark.octagon.fill", color: .red, title: "This game cannot be built", text: port.buildProblem) }
         if !port.problem.isEmpty { Notice(symbol: "exclamationmark.triangle.fill", color: .orange, title: "Something needs a change", text: port.problem) { Button("OK") { port.problem = "" } } }
         if case .failed(let why) = port.phase, why != port.problem {

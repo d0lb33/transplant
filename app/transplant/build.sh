@@ -24,8 +24,8 @@ put CFBundleIdentifier string "local.daisy.transplant${test[@]:+.test}"      # a
 put CFBundleName string Transplant
 put CFBundleExecutable string Transplant
 put CFBundlePackageType string APPL
-put CFBundleShortVersionString string 0.1
-put CFBundleVersion string 1
+put CFBundleShortVersionString string 0.2
+put CFBundleVersion string 2
 put LSMinimumSystemVersion string 14.0
 put NSHighResolutionCapable bool YES
 put TransplantCheckout string "$root"

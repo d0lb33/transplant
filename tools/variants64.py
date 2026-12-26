@@ -1,7 +1,6 @@
 """Opt-in 64-bit file sets. Only the port knows where the game and the imported originals live."""
 from contextlib import contextmanager
 from functools import lru_cache
-import json
 import os
 from pathlib import Path
 import re
@@ -12,10 +11,11 @@ import unicodedata
 
 import game_data
 import game_place
+import port_config
 from game_place import Problem
 import steamstub
 
-SETTINGS = "variants64.json"
+SETTINGS = port_config.SETS
 MANIFEST = "Providers64.json"
 STEAM = {"steam_api64.dll", "steamclient64.dll", "steamclient.dll"}
 # Only replace Windows libraries whose calls can all go through the import table or GetProcAddress.
@@ -37,16 +37,9 @@ def key(path):
 
 
 def read(dest):
-    path = dest / SETTINGS
-    if not path.exists():
-        return {"version": 1, "active": "", "variants": {}}
-    state = json.loads(path.read_text())
-    if state.get("version") != 1 or (state["active"] and state["active"] not in state["variants"]):
-        raise Problem("Cannot read this version of the 64-bit file sets")
-    for choice in state["variants"].values():
-        if not isinstance(choice, dict) or not {"exe", "files", "choices", "steam"} <= choice.keys():
-            raise Problem("Incomplete file set. Repair variants64.json before building")
-    return state
+    port, sets = port_config.load(dest)
+    name = port["activeFileSet"]
+    return {"active": "" if name == "Original" else name, "variants": sets["variants"]}
 
 
 def active(dest):
@@ -95,18 +88,29 @@ def edit(dest, port, request):
         raise Problem("File sets are for 64-bit games only")
     variants = state["variants"]
     op, value = request.get("op", "show"), request.get("value", "")
-    if op == "new":
-        name = value.strip()
-        if not name or not name.isprintable() or name in variants or name.lower() == "original":
+    if "expected" in request and request["expected"] != state["active"]:
+        raise Problem("The file set changed. Reopen the file list before editing.")
+    # The first edit from Original and its new set are a single write under the port lock.
+    # A failed import or an invalid choice must leave the selection alone.
+    automatic = not state["active"] and op in ("steam", "provider", "import")
+    if op == "new" or automatic:
+        taken = {key(n) for n in variants} | {"original"}
+        name = value.strip() if not automatic else "Custom"
+        if automatic:
+            i = 2
+            while key(name) in taken:
+                name = f"Custom {i}"
+                i += 1
+        if not name or not name.isprintable() or key(name) in taken:
             raise Problem("Choose a new name for the file set")
-        variants[name] = {"exe": port["exe"], "files": {}, "choices": {}, "steam": "off",
+        variants[name] = {"exe": port["exe"], "files": {}, "choices": {}, "steam": port["steam"],
                           "appID": port["steam_app_id"]}
         state["active"] = name
-    elif op == "use":
+    if op == "use":
         if value and value not in variants:
             raise Problem("Unknown file set")
         state["active"] = value
-    elif op not in ("show", "check"):
+    elif op not in ("new", "show", "check"):
         if not state["active"]:
             raise Problem("Create a file set first")
         v = variants[state["active"]]
@@ -133,8 +137,6 @@ def edit(dest, port, request):
             v["choices"] = {p: c for p, c in v["choices"].items() if Path(p).name not in STEAM}
         else:
             raise Problem("Unknown file set change")
-    if op not in ("show", "check"):
-        game_place.write(dest / SETTINGS, state)
     return state
 
 
@@ -299,7 +301,7 @@ def resolve(view, name, choice):
             if paths:
                 selected[dll] = paths
         if "steam_api64.dll" not in selected:
-            raise Problem("The game's own Steam files need steam_api64.dll")
+            raise Problem("The game’s Steam files need steam_api64.dll. Add it in Edit Files or choose another Steam option.")
     for dll in selected:
         if dll in STEAM and steam in ("game", "custom", "bridge") and not any(
                 Path(p).name == dll and mode == "absent" for p, mode in modes.items()):

@@ -49,7 +49,7 @@ struct Scan: Codable {
     }
 }
 
-/// port.json. tools/port_setup.py checks it and writes the .args files from it.
+/// Values edited in the form. The tools merge them into the versioned configuration.
 struct Settings: Codable, Equatable {
     var folder: String, exe: String, title: String, bits: Int, files: [String]
     var steam: String, steamAppID: Int, launch: String, touch: String, menuEscape: Bool
@@ -162,14 +162,18 @@ struct Progress: Decodable {
     enum Phase { case idle, building, done(Finished), failed(String) }
 
     var scan: Scan
-    var activeSet = ""
+    var readOnly = ""
+    var configurationVersion = Port.schema
+    var configuring = false
+    var history = [String]()
+    var configurationLocked: Bool { !readOnly.isEmpty || configuring }
+    var activeSet: String { fileSet?.active ?? "" }
     var setError = ""
     var editingSet = false
     var fileSet: FileSet?
     private func readActiveSet() {
-        struct Selection: Decodable { let active: String }
-        guard scan.bits == 64, let data = try? Data(contentsOf: place.appending(path: "variants64.json")) else { return }
-        activeSet = (try? JSONDecoder().decode(Selection.self, from: data))?.active ?? ""
+        guard scan.bits == 64 else { fileSet = nil; return }
+        fileSet = FileSet.kept(at: place, scan: scan, settings: settings)
     }
     var settings: Settings { didSet { if settings != oldValue, !reading { saveSoon() } } }
     var target = "mac"
@@ -205,10 +209,11 @@ struct Progress: Decodable {
         let old = Port.kept(place)
         settings = old?.folder == scan.folder && old?.exe == scan.exe ? old! : Port.first(scan)
         target = scan.bits == 64 ? "library" : "mac"
+        checkConfiguration()
         readActiveSet()
         lookForCover()
         lookForName()
-        saveSoon()
+        if !configurationLocked { saveSoon() }
     }
 
     /// A made-up game (Demo.swift). Nothing about it is saved.
@@ -219,9 +224,10 @@ struct Progress: Decodable {
 
     init?(saved: URL) {
         guard let a = try? Data(contentsOf: saved.appending(path: "scan.json")), let scan = try? JSONDecoder().decode(Scan.self, from: a),
-              let kept = Port.kept(saved)
+              FileManager.default.fileExists(atPath: saved.appending(path: "port.json").path)
         else { return nil }
-        self.scan = scan; settings = kept; place = saved
+        self.scan = scan; settings = Port.kept(saved) ?? Port.first(scan); place = saved
+        checkConfiguration()
         target = scan.bits == 64 ? "library" : "mac"
         readActiveSet()
         lookForBuilds()
@@ -252,7 +258,7 @@ struct Progress: Decodable {
     /// A move that was cut off, or a drive that may have another name now.
     var unsettled: Bool { ["moving.json", "leftovers.json", "unzipped"].contains { FileManager.default.fileExists(atPath: place.appending(path: $0).path) } }
     func settle() async {
-        guard !building, !moving, !Demo.on else { return }
+        guard !configurationLocked, !building, !moving, !Demo.on else { return }
         _ = try? await Tool.run(["settle", place.path])
         filesMoved()
     }
@@ -263,16 +269,74 @@ struct Progress: Decodable {
         if let kept = Port.kept(place) { settings = kept }
         if let a = try? Data(contentsOf: place.appending(path: "scan.json")), let new = try? JSONDecoder().decode(Scan.self, from: a) { scan = new }
         reading = false
+        readActiveSet()
         lookForBuilds()
         if case .done(let f) = phase, let now = made[f.target] { phase = .done(now) }
         lookForFiles()
     }
 
+    static let schema = 3
+    static func savedJSON(_ place: URL, _ file: String) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: place.appending(path: file)) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    func readHistory() {
+        let folder = place.appending(path: "history")
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        history = names.filter { name in
+            !name.isEmpty && name.allSatisfy(\.isNumber) && FileManager.default.fileExists(atPath: folder.appending(path: name + "/port.json").path)
+        }.sorted(by: >)
+    }
+
+    private func checkConfiguration() {
+        var update = FileManager.default.fileExists(atPath: place.appending(path: ".configuration-pending").path)
+        for file in ["port.json", "variants64.json"] where FileManager.default.fileExists(atPath: place.appending(path: file).path) {
+            guard let json = Port.savedJSON(place, file) else { readOnly = "Cannot read \(file)."; return }
+            let version = json["schemaVersion"] as? Int ?? (file == "variants64.json" ? json["version"] as? Int : nil) ?? 1
+            if version > Port.schema {
+                configurationVersion = version
+                readOnly = "\(file) uses schema \(version). This app supports up to \(Port.schema). Open in a newer version of Transplant to edit."
+                return
+            }
+            if version < Port.schema { update = true }
+        }
+        readHistory()
+        if update {
+            configuring = true
+            Task { await configure() }
+        } else if FileManager.default.fileExists(atPath: place.appending(path: "port.json").path), Port.kept(place) == nil {
+            readOnly = "This game’s settings could not be read."
+        }
+    }
+
+    func configure(restore: String? = nil, legacy: URL? = nil) async {
+        guard !Demo.on, readOnly.isEmpty else { return }
+        configuring = true
+        defer { configuring = false }
+        saving?.cancel()
+        await saving?.value
+        do {
+            var args = ["configuration", place.path]
+            if let restore { args += ["--restore", restore] }
+            if let legacy { args += ["--legacy", legacy.path] }
+            _ = try await Tool.run(args)
+            if legacy == nil {
+                filesMoved()
+                if restore != nil { phase = .idle; problem = ""; setError = "" }
+                readHistory()
+            } else if let legacy { NSWorkspace.shared.activateFileViewerSelecting([legacy]) }
+        } catch {
+            if restore == nil && legacy == nil { readOnly = error.localizedDescription }
+            else { problem = error.localizedDescription }
+        }
+    }
+
     /// The settings in a port folder. They stay there when a game leaves the list.
     static func kept(_ place: URL) -> Settings? {
-        guard let b = try? Data(contentsOf: place.appending(path: "port.json")),
-              var values = try? JSONSerialization.jsonObject(with: b) as? [String: Any]
-        else { return nil }
+        guard var values = savedJSON(place, "port.json") else { return nil }
+        if let mode = values["steam"] as? [String: Any] { values["steam"] = mode["mode"] }
+        if let arch = values["architecture"] as? String { values["bits"] = ["x64": 64, "x86": 32][arch] }
         if values["game_files"] == nil { values["game_files"] = values["external_data"] as? Bool == false ? "inside" : "blocks" }   // saved before there was a choice
         guard let c = try? JSONSerialization.data(withJSONObject: values) else { return nil }
         return try? JSONDecoder().decode(Settings.self, from: c)
@@ -306,7 +370,7 @@ struct Progress: Decodable {
         if building { return .building }
         if moving { return .moving }
         if away != nil { return .away }
-        if !problem.isEmpty || !buildProblem.isEmpty { return .attention }
+        if !readOnly.isEmpty || !problem.isEmpty || !buildProblem.isEmpty { return .attention }
         if case .failed = phase { return .attention }
         if made.values.contains(where: { ($0.variant ?? "") == activeSet }) || macApp != nil { return .ready }
         return missing.isEmpty ? .notBuilt : .attention
@@ -315,13 +379,13 @@ struct Progress: Decodable {
         if activeSet.isEmpty { return scan.stop }
         if fileSet?.steam == "bridge" { return "This file set needs the desktop Mac builder (--for desktop)." }
         if let set = fileSet, set.active == activeSet {
-            if set.steam == "account" && (set.appID ?? 0) <= 0 { return "Enter the Steam App ID in Manage File Sets." }
+            if set.steam == "account" && (set.appID ?? 0) <= 0 { return "Enter the Steam App ID in Settings." }
             if set.deferred != true && !set.problem.isEmpty { return set.problem }
         }
         if settings.gameFiles == "none", fileSet?.files?.isEmpty == false { return "Choose a zip or Inside the app to include imported files." }
         return ""
     }
-    var canBuild: Bool { !editingSet && !building && !looking && !moving && away == nil && buildProblem.isEmpty }
+    var canBuild: Bool { !configurationLocked && !editingSet && !building && !looking && !moving && away == nil && buildProblem.isEmpty }
     /// What a game can be built for.
     let targets = ["mac", "library", "iphone"]
     /// What the picker calls each target.
@@ -578,19 +642,29 @@ struct Progress: Decodable {
     }
 
     private func saveSoon() {
+        guard !configurationLocked else { return }
         saving?.cancel()
         saving = Task { try? await Task.sleep(for: .milliseconds(400)); if !Task.isCancelled { _ = await save() } }
     }
 
+    /// A first edit can arrive before the new port or its Steam settings have been saved.
+    func flushSettings() async -> Bool {
+        saving?.cancel()
+        await saving?.value
+        if Port.kept(place) == settings && FileManager.default.fileExists(atPath: place.appending(path: "scan.json").path) { return true }
+        return await save()
+    }
+
     func save() async -> Bool {
-        if removed { return false }
+        if configurationLocked || removed { return false }
         if Demo.on { problem = settings.title.trimmingCharacters(in: .whitespaces).isEmpty ? "Give the game a name" : ""; return problem.isEmpty }
         var sent = settings
         if sent.steam != "game" { sent.files.removeAll { n in scan.steam.files.contains { $0.id == n.lowercased() } } }
         do {
-            _ = try await Tool.run(["save", place.path], input: JSONEncoder().encode(sent))
+            struct Form: Encodable { var settings: Settings; var scan: Scan }
+            _ = try await Tool.run(["save", place.path], input: JSONEncoder().encode(Form(settings: sent, scan: scan)))
             if removed { return false }
-            try JSONEncoder().encode(scan).write(to: place.appending(path: "scan.json"), options: .atomic)
+            readHistory()
             problem = ""
             return true
         } catch {
@@ -608,6 +682,7 @@ struct Progress: Decodable {
 
     /// Look at the folder again. Choices that still apply stay. Another program starts from its own suggestions.
     func look(program: String? = nil, launcher: String? = nil, skip: Bool? = nil) async {
+        guard !configurationLocked else { return }
         looking = true
         defer { looking = false }
         if Demo.on { try? await Task.sleep(for: .seconds(1)); if let program { settings.exe = program }; return }
@@ -638,6 +713,7 @@ struct Progress: Decodable {
                     : (found.launcherFiles ?? []).filter { f in same && known?.contains(f.id) ?? true ? isOnForLauncher(f) : f.on }.map(\.name)
             }
             scan = found; settings = new
+            readActiveSet()
             saveSoon()
         } catch { problem = error.localizedDescription }
     }
@@ -782,6 +858,7 @@ struct Progress: Decodable {
 
     /// Off the list. Its settings and builds stay, or go to the Trash together. The game folder, zips and IPAs are never touched.
     func remove(trash: Bool) async throws {
+        guard !configurationLocked else { throw Failure(errorDescription: "The configuration is read-only.") }
         if Demo.on { return }
         removed = true
         saving?.cancel()

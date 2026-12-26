@@ -45,9 +45,8 @@ struct EverydaySettings: View {
                     }
                 }
             }
+            LaunchSettings(port: port)
             SavesSection(port: port)
-            if port.scan.bits == 64 { FileSetSection(port: port) }
-            if port.activeSet.isEmpty { SteamSection(port: port) }
             if port.scan.bits == 32 {
                 Section("Controls") {
                     Picker("Touch controls act as", selection: $port.settings.touch) {
@@ -88,9 +87,11 @@ struct AdvancedSettings: View {
                         ForEach(port.starters, id: \.exe) { Text($0.exe).tag($0.exe) }
                     }
                 }
-                Picker(!port.activeSet.isEmpty ? "Original program" : port.settings.launcher == nil ? "Program" : "Then runs",
-                       selection: Binding { port.settings.exe } set: { exe in Task { await port.look(program: exe) } }) {
-                    ForEach(port.scan.programs.filter { $0.exe != port.settings.launcher }, id: \.exe) { Text($0.exe).tag($0.exe) }
+                if port.scan.bits == 32 {
+                    Picker(port.settings.launcher == nil ? "Program" : "Then runs",
+                           selection: Binding { port.settings.exe } set: { exe in Task { await port.look(program: exe) } }) {
+                        ForEach(port.scan.programs.filter { $0.exe != port.settings.launcher }, id: \.exe) { Text($0.exe).tag($0.exe) }
+                    }
                 }
                 if port.settings.launcher != nil {
                     Toggle(isOn: Binding { port.settings.skipLauncher == true } set: { skip in Task { await port.look(skip: skip) } }) {
@@ -112,7 +113,7 @@ struct AdvancedSettings: View {
                 if !port.scan.preset.isEmpty {
                     Label("Started from the settings tested in games/\(port.scan.preset).args", systemImage: "checkmark.seal").foregroundStyle(.secondary)
                 }
-                ForEach(port.scan.notes, id: \.self) { Label($0, systemImage: "info.circle").foregroundStyle(.secondary) }
+                ForEach(port.scan.notes.filter { !$0.hasPrefix("Transplant picks the files of a 64-bit game by itself.") }, id: \.self) { Label($0, systemImage: "info.circle").foregroundStyle(.secondary) }
             }
             if let runtime = port.scan.runtime, !port.missing.isEmpty || !port.unsure.isEmpty || !port.added.isEmpty || !runtime.absent.isEmpty { LackingSection(port: port, absent: runtime.absent) }
             if port.scan.bits == 32 {
@@ -131,6 +132,7 @@ struct AdvancedSettings: View {
                     }
                 }
             }
+            ConfigurationSection(port: port)
             Section("Help") {
                 if port.macApp != nil {
                     LabeledContent {
@@ -140,9 +142,6 @@ struct AdvancedSettings: View {
                         Text("Last run on this Mac")
                         Text("If the game closed by itself or did not start")
                     }
-                }
-                LabeledContent("Settings files") {
-                    Button("Show") { NSWorkspace.shared.selectFile(port.place.path + "/modules.args", inFileViewerRootedAtPath: port.place.path) }
                 }
                 LabeledContent {
                     Button("Export…") { Task { await port.export() } }.disabled(port.exporting)
@@ -262,38 +261,10 @@ struct LackingSection: View {
     }
 }
 
-struct SteamSection: View {
-    @Bindable var port: Port
-    var body: some View {
-        Section("Steam") {
-            choice("none", "No Steam", "Transplant answers for Steam, without an account. Some games stop at their menu this way.")
-            choice("account", "My Steam account", "Steam on this Mac confirms that you own the game while it builds. The app then plays offline.")
-            if port.settings.steam == "account" {
-                TextField("Steam App ID", value: $port.settings.steamAppID, format: .number.grouping(.never)).padding(.leading, 26)
-            }
-            choice("game", "The game's own Steam files", "Uses the steam_api.dll in the game folder as it is. Valve's original expects the Steam program, which an iPhone does not have.")
-            Label { Text(used) } icon: { Image(systemName: "arrow.turn.down.right") }.foregroundStyle(.secondary)
-        }
-    }
-
-    /// Whose Steam code goes into the app, in one line.
-    var used: String {
-        let own = port.scan.steam.files.first { $0.id == "steam_api.dll" }?.path
-        if port.settings.steam == "game", let own { return "This build uses the game's \(own). None of Transplant's Steam code goes in." }
-        return (port.settings.steam == "account" ? "This build uses Transplant's Steam code." : "This build uses Transplant's stand-in for Steam.")
-            + (own.map { " The game's \($0) is not used." } ?? "")
-            + (port.settings.steam == "account" && !port.launcher.isEmpty ? " The launcher runs without Steam." : "")
-    }
-
-    func choice(_ id: String, _ title: String, _ detail: String) -> some View {
-        Choice(picked: $port.settings.steam, id: id, title: title, detail: detail, why: port.scan.steam.choices[id] ?? "")
-    }
-}
-
-/// One of a few options with an explanation. why: the reason it cannot be picked here.
+/// One of a few options with an explanation.
 struct Choice: View {
     @Binding var picked: String
-    var id: String, title: String, detail: String, why = ""
+    var id: String, title: String, detail: String
     var body: some View {
         Button { picked = id } label: {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -301,15 +272,57 @@ struct Choice: View {
                     .foregroundStyle(picked == id ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                    Text(why.isEmpty ? detail : why).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!why.isEmpty)
         .accessibilityAddTraits(picked == id ? .isSelected : [])
     }
 }
 
+private struct ConfigurationSection: View {
+    var port: Port
+    @State private var snapshot: String?
+    private func date(_ name: String) -> String {
+        Date(timeIntervalSince1970: (Double(name) ?? 0) / 1e9).formatted(date: .abbreviated, time: .standard)
+    }
+    var body: some View {
+        Section("Configuration") {
+            LabeledContent("Schema \(port.configurationVersion)") {
+                Button("Show in Finder") {
+                    NSWorkspace.shared.selectFile(port.place.appending(path: "port.json").path, inFileViewerRootedAtPath: port.place.path)
+                }
+            }
+            LabeledContent("Previous settings") {
+                if port.history.isEmpty { Text("No previous versions").foregroundStyle(.secondary) }
+                else {
+                    Menu("Restore…") {
+                        ForEach(port.history, id: \.self) { name in
+                            Button(date(name)) { snapshot = name }
+                        }
+                    }.fixedSize()
+                }
+            }
+            LabeledContent("Older engine") {
+                Button("Export Configuration…") {
+                    let panel = NSSavePanel()
+                    panel.allowedContentTypes = [.zip]
+                    panel.nameFieldStringValue = port.title + " - Transplant 0.1.zip"
+                    panel.message = "For Transplant 0.1 with file sets. This private copy includes local paths and settings. Game files and saves stay here."
+                    guard panel.runModal() == .OK, let url = panel.url else { return }
+                    Task { if await port.flushSettings() { await port.configure(legacy: url) } }
+                }
+            }
+        }
+        .disabled(Demo.on || port.playing || port.sending)
+        .alert("Restore previous configuration?", isPresented: Binding { snapshot != nil } set: { if !$0 { snapshot = nil } }, presenting: snapshot) { name in
+            Button("Cancel", role: .cancel) {}
+            Button("Restore") { Task { if await port.flushSettings() { await port.configure(restore: name) } } }
+        } message: { name in
+            Text("Use the settings saved on \(date(name)). The current settings will stay in history. This keeps your game files, builds and saves in place.")
+        }
+    }
+}

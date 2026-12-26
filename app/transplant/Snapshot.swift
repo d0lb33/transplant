@@ -1,4 +1,5 @@
 // Only in a test build (build.sh --test): opens a game, tries the choices, builds, and writes pictures of its own window.
+//   SNAPSHOT_CONFIG=1 with SNAPSHOT_GAME set to a synthetic 64-bit game with steam_api64.dll
 //   TRANSPLANT_GAMES=<empty folder> SNAPSHOT_DIR=<folder> SNAPSHOT_GAME=<game folder> [SNAPSHOT_BUILD=mac|iphone] [SNAPSHOT_LAUNCHER=1]
 //   TRANSPLANT_GAMES=<folder> SNAPSHOT_DIR=<folder> SNAPSHOT_OUTSIDE=<seconds to follow builds that something else starts>
 //   TRANSPLANT_DEMO=1 SNAPSHOT_DIR=<folder> SNAPSHOT_TOUR=1      every view with made-up games, light and dark, small and large
@@ -8,6 +9,7 @@
 //   TRANSPLANT_GAMES=<folder> TRANSPLANT_DEVICES=<file> TRANSPLANT_SYNC=<folder> TRANSPLANT_CONTAINERS=<folder> SNAPSHOT_SYNC=<file>
 //       with made-up games: does what each new line of the file says, and says what syncing shows for the first game
 import AppKit
+import SwiftUI
 import Network
 
 @MainActor enum Snapshot {
@@ -39,6 +41,39 @@ import Network
         await adding.value
         guard let port = library.selected else { print("FAILED \(library.problem ?? "")"); exit(1) }
         await shot("3-found")
+        if env["SNAPSHOT_CONFIG"] != nil {
+            guard port.scan.bits == 64, port.original, port.place.path.hasPrefix(dir + "/games/") else { exit(1) }
+            NSApp.windows.first { $0.isVisible }?.setContentSize(NSSize(width: 1020, height: 940))
+            await port.chooseSteam("game")
+            await shot("steam-files")
+            guard !port.original, port.steamMode == "game", port.fileSet?.plan != nil,
+                  let saved = Port(saved: port.place), saved.steamMode == "game", saved.activeSet == port.activeSet,
+                  let snapshot = port.history.first else {
+                print("File set failed", port.problem, port.setError, port.buildProblem); exit(1)
+            }
+            await port.configure(restore: snapshot)
+            guard port.original, port.steamMode == "none", port.problem.isEmpty else { exit(1) }
+            let host = NSHostingController(rootView: FileSetEditor(port: port))
+            let sheet = NSWindow(contentViewController: host)
+            sheet.orderFront(nil)
+            try? await Task.sleep(for: .seconds(1))
+            if let view = sheet.contentView, let map = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                view.cacheDisplay(in: view.bounds, to: map)
+                try? map.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/files.png"))
+            }
+            guard port.original, port.fileSet?.modules.contains("steam_api64.dll") == true else { exit(1) }
+            let next = URL(fileURLWithPath: dir).appending(path: "newer")
+            do {
+                try FileManager.default.createDirectory(at: next, withIntermediateDirectories: false)
+                for file in ["scan.json", "port.json"] {
+                    try FileManager.default.copyItem(at: port.place.appending(path: file), to: next.appending(path: file))
+                }
+                try Data(#"{"schemaVersion":99}"#.utf8).write(to: next.appending(path: "variants64.json"))
+            } catch { print(error); exit(1) }
+            guard let future = Port(saved: next), !future.readOnly.isEmpty, !future.canBuild, !future.canMove else { exit(1) }
+            print("Configuration passed: direct selection, reopen, restore, browse Original, future schema read-only")
+            exit(0)
+        }
         if let picture = env["SNAPSHOT_COVER"].flatMap({ try? Data(contentsOf: URL(fileURLWithPath: $0)) }) {    // when a cover was chosen, as devices are told
             var last: Int64 = 0
             func now(_ what: String, _ good: Bool) { print("\(good ? "ok" : "FAILED") \(what): \(port.coverAt), a picture: \(port.cover != nil) \(port.problem)"); last = port.coverAt }

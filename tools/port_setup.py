@@ -44,14 +44,16 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE / "tools"))
 import build as daisy_build  # noqa: E402
 import build_ios  # noqa: E402
+import game_data  # noqa: E402
 import game_kept  # noqa: E402
 import game_place  # noqa: E402
 import movies  # noqa: E402
 import ms_runtime  # noqa: E402
+import port_config as config  # noqa: E402
 import steamstub  # noqa: E402
 import variants64  # noqa: E402
 
-PORT = "port.json"
+PORT = config.PORT
 GIVEN = "added"       # in a port folder: libraries the person added. "runtime" has those from the game's own installers
 STEAM = ("none", "account", "game")
 STEAM_API = "steam_api.dll"
@@ -309,7 +311,6 @@ def scan(folder, exe=None, launcher="", dest=None):
                          "See docs/WINDOWS-GAME-PORTING.md")
     else:
         groups, steam = [], []
-        notes.append("Transplant picks the files of a 64-bit game by itself. This app builds 64-bit games for iPhone and iPad only")
         if (path.parent / "UnityPlayer.dll").is_file():
             notes.append("A Unity game needs its shaders converted first, which this app cannot do yet. See games/README.md")
     # one that names this game, or whose name says so and which can run here
@@ -349,6 +350,7 @@ def scan(folder, exe=None, launcher="", dest=None):
     if handled_stub:
         choices["none"] = ("This game is protected with SteamStub. Choose My Steam account so Steam can verify "
                            "ownership and Transplant can unpack a working copy.")
+        choices["game"] = choices["none"]
     args = tested.args.split(",") if tested and tested.args else SOURCE_ARGS if source and not tested else []
     return {
         "folder": str(folder), "title": name, "bits": bits, "engine": "Source engine" if source else "",
@@ -370,8 +372,8 @@ def scan(folder, exe=None, launcher="", dest=None):
 def steam_choices(bits, steam):
     """The three choices, each with the reason it cannot be used here, or ''."""
     has = any(f["name"].lower() == STEAM_API for f in steam)
-    wide = "Only for 32-bit games so far" if bits == 64 else ""
-    return {"none": "", "account": "", "game": wide or ("" if has else "This game folder has no steam_api.dll")}
+    # The desktop app routes a 64-bit game's own files through a private file set.
+    return {"none": "", "account": "", "game": "" if bits == 64 or has else "This game folder has no steam_api.dll"}
 
 
 # ---- settings ------------------------------------------------------------------------------------------------------
@@ -477,27 +479,97 @@ def checked(port):
     return port
 
 
-def save(dest, port):
-    """Write the three files and return the port folder. It must be outside the game folder, which stays as it is."""
-    port, dest = checked(port), Path(dest).expanduser().resolve()
-    if (dest / game_place.JOURNAL).exists():
-        with game_place.held(dest):                   # not while the files move
-            game_kept.settle(dest)
-    port["folder"] = game_place.current(dest, port["folder"])
-    away = game_place.state(dest, port["folder"])[0] in ("away", "zip")      # settings can change without the drive or the folder
-    folder = Path(port["folder"]) if away else game_folder(port["folder"])
-    if dest.is_relative_to(folder):
+def rendered(dest, p, sets, source=None, scan=None):
+    """Regenerate both argument files from the validated settings. The old module order
+    matters for guest addresses. Once migrated, the JSON owns that order too."""
+    source = source or dest
+    p, sets = config.upgrade(p, sets)
+    port = checked(config.flat(p))
+    p["title"] = port["title"]
+    before = p.get("moduleOrder")
+    if before is None:
+        old = source / "modules.args"
+        before = old.read_text().splitlines()[1:] if old.is_file() else []
+    if not isinstance(before, list) or not all(isinstance(n, str) for n in before):
+        raise Problem("Invalid module order")
+    lines = module_list(port, list(dict.fromkeys(before))) if port["bits"] == 32 else [port["exe"], "--auto"]
+    p["moduleOrder"] = lines[1:] if port["bits"] == 32 else []
+    files = {PORT: config.encode(p), "modules.args": ("\n".join(lines) + "\n").encode(),
+             "options.args": ("\n".join(options(port)) + "\n").encode()}
+    if (dest / config.SETS).exists() or sets["variants"]:
+        files[config.SETS] = config.encode(sets)
+    if scan is not None:
+        scan.update(folder=p["folder"], port=str(dest))
+        files["scan.json"] = config.encode(scan)
+    return files
+
+
+def migrate(dest):
+    """Caller holds game_place.held. Back up before converting, even when validation fails."""
+    config.recover(dest)
+    versions = config.inspect(dest)
+    if PORT not in versions:
+        return
+    if min(versions.values()) < config.SCHEMA:
+        backup = config.snapshot(dest)
+        p, sets = config.load(dest)
+        files = rendered(dest, p, sets)
+        for f in ("options.args", "modules.args"):
+            path = dest / f
+            if path.exists() and path.read_text().splitlines() != files[f].decode().splitlines():
+                raise Problem(f"{f} has manual changes. Check them before migrating. The original configuration is unchanged.")
+        config.commit(dest, files, backup)
+
+
+def save(dest, port, scan=None):
+    dest = Path(dest).expanduser().resolve()
+    config.version(port, PORT)
+    values = checked(config.flat(port))
+    if dest.is_relative_to(Path(values["folder"]).resolve()):
         raise Problem("Keep the port's files outside the game folder")
     dest.mkdir(parents=True, exist_ok=True)
-    old = dest / "modules.args"
-    before = old.read_text().splitlines()[1:] if old.is_file() else ()
-    lines = module_list(port, before) if port["bits"] == 32 else [port["exe"], "--auto"]
-    for name, text in (("modules.args", "\n".join(lines)), ("options.args", "\n".join(options(port))),
-                       (PORT, json.dumps(port, indent=1, ensure_ascii=False))):
-        part = dest / (name + ".part")
-        part.write_text(text + "\n")
-        os.replace(part, dest / name)
+    with game_place.held(dest):
+        migrate(dest)
+        if (dest / game_place.JOURNAL).exists():
+            game_kept.settle(dest)
+        values["folder"] = game_place.current(dest, values["folder"])
+        if game_place.state(dest, values["folder"])[0] not in ("away", "zip"):
+            game_folder(values["folder"])
+        old, sets = config.load(dest) if (dest / PORT).exists() else ({}, {"variants": {}})
+        incoming, _ = config.upgrade(values, sets)
+        if port.get("schemaVersion") == config.SCHEMA:
+            incoming["steam"].update(port["steam"])
+            incoming["activeFileSet"] = port["activeFileSet"]
+        elif old:
+            incoming["activeFileSet"] = old["activeFileSet"] if values["bits"] == 64 else "Original"
+        p = config.merge(old, incoming)
+        files = rendered(dest, p, sets, scan=scan)
+        config.commit(dest, files)
     return dest
+
+
+def configuration(dest, restore=None, legacy=None):
+    dest = Path(dest).expanduser().resolve()
+    with game_place.held(dest):
+        migrate(dest)
+        p, sets = config.load(dest)
+        checked(config.flat(p))
+        if restore:
+            if restore not in config.snapshots(dest):
+                raise Problem("Choose a saved configuration from this game’s history")
+            source = dest / "history" / restore
+            previous, saved = config.load(source)
+            previous["folder"] = p["folder"]       # a settings restore never moves a game
+            scan = config.read(source / "scan.json") if (source / "scan.json").exists() else None
+            if scan is None and previous["exe"] != p["exe"] and (dest / "scan.json").exists():
+                raise Problem("This snapshot lacks the scan for its program")
+            config.commit(dest, rendered(dest, previous, saved, source, scan))
+        elif legacy:
+            files = rendered(dest, p, sets)
+            if (dest / "scan.json").exists():
+                files["scan.json"] = (dest / "scan.json").read_bytes()
+            config.legacy(dest, files, legacy)
+        return {"schemaVersion": config.SCHEMA, "history": config.snapshots(dest)}
 
 
 def port_folder(folder, name):
@@ -647,7 +719,7 @@ def stoppable():
 def provide(dest, source):
     """Take what the game lacks out of a file the person has: Microsoft's installer, a cabinet or the DLL itself."""
     dest, source = Path(dest).expanduser().resolve(), Path(source).expanduser().resolve()
-    port = checked(json.loads((dest / PORT).read_text()))
+    port = checked(config.flat(config.read(dest / PORT)))
     here(dest, port)
     if not source.is_file():
         raise Problem(f"{source.name} cannot be read")
@@ -785,8 +857,9 @@ def variant(dest, request):
     """The desktop editor can change a file set while the game's drive is away."""
     dest = Path(dest).expanduser().resolve()
     with game_place.held(dest), stoppable():
+        migrate(dest)
         game_kept.settle(dest)
-        port = checked(json.loads((dest / PORT).read_text()))
+        port = checked(config.flat(config.read(dest / PORT)))
         if request.get("op") == "report":
             log = container(app_name(port["title"])) / "Documents/DAISY Logs/Current.log"
             note = dest / "built-mac.json"
@@ -799,12 +872,18 @@ def variant(dest, request):
             return list(dict.fromkeys(lines)) or ["The log has no provider entries"]
         state = variants64.edit(dest, port, request)
         name = state["active"]
+        if request.get("op", "show") not in ("show", "check"):
+            p, sets = config.load(dest)
+            p["activeFileSet"] = name or "Original"
+            sets["variants"] = state["variants"]
+            config.commit(dest, rendered(dest, p, sets))
         answer = {"active": name, "names": list(state["variants"]), "candidates": [], "problem": ""}
-        if not name:
+        if not name and request.get("op") not in ("show", "check"):
             return answer
-        choice = state["variants"][name]
-        answer.update(appID=port["steam_app_id"])
-        answer.update(choice)
+        choice = state["variants"].get(name)
+        if choice:
+            answer.update(appID=port["steam_app_id"])
+            answer.update(choice)
         candidates = dest / "candidates64.json"
         folder = port["folder"]
         location = game_place.state(dest, folder)[0]
@@ -816,14 +895,21 @@ def variant(dest, request):
                     "Checking unzips the game temporarily." if location == "zip" else "Reconnect the game drive first.")
             else:
                 with game_kept.at_hand(dest, folder) as real:
-                    view, _ = variants64.inputs(dest, real, choice)
-                    paths = [p for p, src in view.values() if p.lower().endswith((".exe", ".dll", ".asi"))
-                             and src.is_relative_to(Path(real))]
+                    # Browsing Original never activates a plan or applies stricter import checks.
+                    if choice:
+                        view, _ = variants64.inputs(dest, real, choice)
+                        originals = (p for p, src in view.values() if src.is_relative_to(Path(real)))
+                    else:
+                        originals = game_data.scan(real)[0]
+                    paths = [p for p in originals if p.lower().endswith((".exe", ".dll", ".asi"))]
                     game_place.write(candidates, paths)
-                    answer["plan"] = variants64.resolve(view, name, choice)
+                    if choice:
+                        answer["plan"] = variants64.resolve(view, name, choice)
         except (SystemExit, OSError) as e:
             answer["problem"] = str(e)
-        names = {variants64.key(p): p for p in [*choice["choices"], *paths, *choice["files"]]}
+        if choice:
+            paths = [*choice["choices"], *paths, *choice["files"]]
+        names = {variants64.key(p): p for p in paths}
         answer["candidates"] = sorted(names.values(), key=variants64.key)
         return answer
 
@@ -838,8 +924,11 @@ def build(dest, target):
         raise Problem(f"The port's settings cannot be read: there is no {PORT} in {dest}")
     try:
         with game_place.held(dest):
+            migrate(dest)
             game_kept.settle(dest)
-            settings = json.loads((dest / PORT).read_text())
+            p, sets = config.load(dest)
+            config.commit(dest, rendered(dest, p, sets))
+            settings = checked(config.flat(p))
             folder = settings.get("folder", "")
             name, choice = variants64.active(dest) if settings.get("bits") == 64 else ("", None)
             with contextlib.ExitStack() as after:
@@ -1050,7 +1139,7 @@ def build_port_mac64(dest, port, settings, started, plan=None):
 def build_port(dest, target, folder=None, plan=None):
     """folder: a copy out of the game's zip for this build, if only that is kept."""
     try:
-        settings = checked(json.loads((dest / PORT).read_text()))
+        settings = checked(config.flat(config.read(dest / PORT)))
     except (OSError, ValueError) as e:
         raise Problem(f"The port's settings cannot be read: {e}")
     here(dest, settings)
@@ -1395,7 +1484,7 @@ def reason(lines, port, build, words=""):
 def why(dest):
     """What the Mac app's last run says about how the game ended."""
     dest = Path(dest).expanduser().resolve()
-    port = checked(json.loads((dest / PORT).read_text()))
+    port = checked(config.flat(config.read(dest / PORT)))
     name = app_name(port["title"])
     data, note = container(name), dest / "built-mac.json"
     log = data / "Documents/DAISY Logs/Current.log"
@@ -1529,7 +1618,7 @@ def export(dest, out, replace=False):
     """A zip for someone who helps with a problem. It has no game files, saves or Steam sign-in, and nothing in it is changed on disk."""
     dest, out = Path(dest).expanduser().resolve(), Path(out).expanduser().resolve()
     try:
-        port = checked(json.loads((dest / PORT).read_text()))
+        port = checked(config.flat(config.read(dest / PORT)))
     except (OSError, ValueError) as e:
         raise Problem(f"The port's settings cannot be read: {e}")
     if out.suffix.lower() != ".zip" or out.is_relative_to(Path(port["folder"]).resolve()):
@@ -1653,6 +1742,11 @@ def main():
     s.add_argument("--port", help="its port folder, for libraries that were added to it")
     s = sub.add_parser("save")
     s.add_argument("port")
+    s = sub.add_parser("configuration", help="Migrate, list history, restore a snapshot or export legacy settings")
+    s.add_argument("port")
+    action = s.add_mutually_exclusive_group()
+    action.add_argument("--restore")
+    action.add_argument("--legacy")
     s = sub.add_parser("variant", help="Edit or check a 64-bit file set using a JSON request on stdin")
     s.add_argument("port")
     s = sub.add_parser("build")
@@ -1681,14 +1775,26 @@ def main():
     s = sub.add_parser("why")
     s.add_argument("port")
     args = p.parse_args()
-    if args.cmd == "scan":
+    if args.cmd in ("move", "keep-zip", "restore", "settle", "add"):
+        dest = Path(args.port).expanduser().resolve()
+        if (dest / config.PENDING).exists():
+            with game_place.held(dest):
+                config.recover(dest)
+        config.inspect(dest)
+    if args.cmd == "configuration":
+        print(json.dumps(configuration(args.port, args.restore, args.legacy)))
+    elif args.cmd == "scan":
         found = scan_port(args.folder, args.exe, args.launcher, args.port) if args.port else scan(args.folder, args.exe, args.launcher)
         found["port"] = args.port or str(port_folder(found["folder"], found["title"]))
         print(json.dumps(found, ensure_ascii=False))
     elif args.cmd == "variant":
         print(json.dumps(variant(args.port, json.load(sys.stdin))))
     elif args.cmd == "save":
-        print(save(args.port, json.load(sys.stdin)))
+        payload = json.load(sys.stdin)
+        if "settings" in payload and "scan" in payload and "folder" not in payload:
+            print(save(args.port, payload["settings"], payload["scan"]))
+        else:
+            print(save(args.port, payload))
     elif args.cmd == "export":
         print(export(args.port, args.zip, args.replace))
     elif args.cmd == "phone-app":

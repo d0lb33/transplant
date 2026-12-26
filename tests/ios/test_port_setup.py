@@ -90,7 +90,7 @@ class ScanTest(Case):
         shutil.copy(PROBE64, self.game)
         found = port_setup.scan(self.game, PROBE64.name)
         self.assertEqual((found["bits"], found["groups"]), (64, []))
-        self.assertTrue(found["steam"]["choices"]["game"])
+        self.assertEqual(found["steam"]["choices"]["game"], "")
         self.assertEqual([found["steam"]["choices"][c] for c in ("none", "account")], ["", ""])
         own = {"exe": PROBE64.name, "bits": 64, "files": []}
         self.assertNotIn("--steam", port_setup.options(settings(self.game, **own)))
