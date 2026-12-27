@@ -146,6 +146,8 @@ Two DLLs can import functions or data from each other. Transplant resolves impor
 
 `--auto` takes the DLLs beside the program that it imports. `tools/libraries64.py` looks through the whole game folder, for the scan and for the build of `tools/port_setup.py`. From the program on, it follows imports, delay imports and names of DLLs in the text of each file. When a library in a folder of its own is used, the others in that folder come too, because an engine puts some names together as it runs. The scan's `libraries` has one row for each 64-bit DLL, with the reason that it is in or out.
 
+Unreal games can load modules by short names that never appear as DLL filenames in the program. For `Game.exe`, Transplant also reads `Game.modules` beside it and suggests the 64-bit DLLs listed there in the same folder, along with their dependencies. It leaves other programs' and plug-ins' manifests alone. The Libraries page lets you switch these suggestions off. In an Original build, `--late-dll` places the extra libraries after the existing imports, before the EXE, to preserve cached translations when addresses stay the same.
+
 These stay out, and the build's log and `built-<target>.json` name each one: Steam's files (the Steam choice decides), anti-cheat, web browsers, libraries that Transplant has its own version of, helpers for NVIDIA and AMD cards, a second file with the same name, packed files, and those that nothing mentions.
 
 A program that opens two or more games as `<game>/<game>.dll` is a collection. Each game that is in the folder can be left out, along with what only it needs. The names of games that are not in the folder are listed.

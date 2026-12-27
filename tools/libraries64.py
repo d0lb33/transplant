@@ -7,6 +7,7 @@ the parts that the person can leave out. Nothing in the game folder is changed o
 
 tools/port_setup.py uses this for the scan and for both builds. The setting `libraries` holds only what differs from what is
 suggested here: {path in the game: on or off}. A port without that setting is built as before there was one, with --auto alone."""
+import json
 import os
 from pathlib import Path
 import re
@@ -23,7 +24,7 @@ BROWSER = re.compile(r"^(libcef|chrome_elf|icudt\w*|libegl|libglesv2|widevinecdm
 HLSL = re.compile(r"d3dcompiler_\d+\.dll$")      # w64/d3d11.m answers for it, but only a program from DAISY has the compiler
 CARDS = re.compile(r"^(gfsdk_|nvapi|nvngx|nvlowlatency|amd_?ags|atiadl|sl\.|libxess|igxess|vulkan-1)")      # libraries of one maker's graphics cards
 INSTALLERS = {"_commonredist", "commonredist", "_redist", "redist", "redistributables", "__installer", "_installer", "installers"}
-KINDS = ("import", "delay", "name", "set", "chosen")       # from what the game cannot start without to what it may never use
+KINDS = ("import", "delay", "name", "manifest", "set", "chosen")
 OUT = {
     "steam": "Transplant answers for Steam. The Steam choice decides about it",
     "anticheat": "Anti-cheat, which Transplant always leaves out",
@@ -82,6 +83,23 @@ def names_in(path):
     return out
 
 
+def unreal_modules(manifest):
+    """Unreal resolves short module names through the selected program's sibling .modules file.
+    Return names only. The caller matches them against native DLLs already found beside the EXE."""
+    if manifest.is_symlink() or not manifest.is_file():
+        return set()
+    try:
+        with manifest.open(encoding="utf-8-sig") as stream:
+            data = json.load(stream)
+    except (OSError, ValueError, RecursionError):
+        return set()
+    if not isinstance(data, dict) or not isinstance(data.get("BuildId"), str) or not isinstance(data.get("Modules"), dict):
+        return set()
+    return {dll.lower() for module, dll in data["Modules"].items()
+            if module and isinstance(dll, str) and dll.lower().endswith(".dll")
+            and not any(c in dll for c in "/\\:")}
+
+
 def some(names):
     names = list(dict.fromkeys(names))
     return names[0] if len(names) == 1 else f"{names[0]} and {names[1]}" if len(names) == 2 else f"{names[0]} and {len(names) - 1} others"
@@ -98,12 +116,15 @@ def find(folder, exe, given=None, keep=None, choice=None):
     needs, missing, absent: as ms_runtime.survey."""
     folder, exe = Path(folder), Path(exe).as_posix()
     beside, program = Path(exe).parent.as_posix(), Path(exe).name
+    manifest = Path(exe).with_suffix(".modules")
     at = {}                              # library name: {path in lowercase: path}
     for root, dirs, names in os.walk(folder):
         dirs[:] = sorted(d for d in dirs if d.lower() not in INSTALLERS)
         for n in sorted(names):
             path = os.path.join(root, n)
             rel = os.path.relpath(path, folder)
+            if n.lower().endswith(".modules") and rel.lower() == manifest.as_posix().lower():
+                manifest = Path(rel)
             if n.lower().endswith(".dll") and not rel.startswith(("-", "@")) and is_native64(path):
                 at.setdefault(n.lower(), {})[rel.lower()] = rel
     browsers = {os.path.dirname(p) for p in at.get("libcef.dll", {})}
@@ -196,7 +217,7 @@ def find(folder, exe, given=None, keep=None, choice=None):
     for rel in added:
         chosen[os.path.basename(rel).lower()] = rel
         real[rel] = folder / rel
-    reached = set()
+    before_manifest = None
     while True:
         reached = follow([exe, *added])
         fresh = wanted - microsoft.keys()
@@ -220,8 +241,21 @@ def find(folder, exe, given=None, keep=None, choice=None):
                     chosen[name], real[mate], more = mate, folder / mate, True
                     for user in users:
                         edges[user].setdefault(mate, "set")
-        if not more:
-            break
+        if more:
+            continue
+        # Finish the original graph (including folder groups) before adding
+        # runtime modules, so existing DLLs keep their translation positions.
+        if before_manifest is None:
+            before_manifest = reached
+            for name in sorted(unreal_modules(folder / manifest)):
+                path = near.get(name)
+                if path and path not in reached and chosen.get(name, path) == path and not out(path) and not (folder / path).is_symlink():
+                    chosen[name] = path
+                    edges[exe][path] = "manifest"
+            if "manifest" in edges[exe].values():
+                continue
+        break
+    late = reached - before_manifest
 
     # The games of a collection
     titles, parts, absent_parts = TITLES.get(program.lower(), {}), [], []
@@ -258,7 +292,8 @@ def find(folder, exe, given=None, keep=None, choice=None):
         who = some(asked[kind]) if kind else ""
         many = kind and len(set(asked[kind])) > 1
         why = {"import": f"{who} need{'' if many else 's'} it to start", "delay": f"{who} ask{'' if many else 's'} for it while the game runs",
-               "name": f"{who} open{'' if many else 's'} it by name", "set": f"It is kept with {who}, which the game uses"}.get(kind, "")
+               "name": f"{who} open{'' if many else 's'} it by name", "manifest": f"Listed in {manifest.name} for Unreal to load by name",
+               "set": f"It is kept with {who}, which the game uses"}.get(kind, "")
         return {"path": path, "name": os.path.basename(path), "bytes": built_size(real.get(path, folder / path)), "on": True, "fixed": False, "auto": False,
                 "reason": kind, "why": why, "asked_by": [n for names in asked.values() for n in names if n], "parts": [], "product": "", "source": "", **more}
     files = []
@@ -272,6 +307,9 @@ def find(folder, exe, given=None, keep=None, choice=None):
         else:
             files.append(row(path, auto=path in auto, fixed=path in linked, parts=[p for p, _ in parts if path in only[p]],
                              **({"reason": "chosen", "why": "You added it. Nothing in the game asks for it"} if path in added and path not in askers else {})))
+    for f in files:
+        if f["path"] in late:
+            f["late"] = True
     listed = {f["path"] for f in files}
     for name in sorted(at):
         for path in sorted(at[name].values()):

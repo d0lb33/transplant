@@ -1439,11 +1439,13 @@ def build_port(dest, target, folder=None, plan=None):
             child = p
         return build_port_mac64(dest, port, settings, build_started, plan)
     runtime, without = runtime_files(dest, port)
-    libraries, extra = None, []
+    libraries, extra, late = None, [], []
     if not plan and (found := libraries_of(dest, port)):
         libraries = told_libraries(*found)
         runtime = [found[0]["from"][f["name"]] for f in found[1] if f["product"]]
-        extra = [f["path"] for f in found[1] if not f["auto"] and not f["product"]]
+        for f in found[1]:
+            if not f["auto"] and not f["product"]:
+                (late if f.get("late") else extra).append(f["path"])
         without = [n["name"] for n in found[0]["needs"] + found[0]["missing"]]
         for n in found[0]["needs"] + found[0]["missing"]:
             print(f"Missing: {n['name']}, which {', '.join(n['asked_by'][:3])} needs" + (f". It is in {n['product']}" if n.get("product") else ""), flush=True)
@@ -1470,6 +1472,7 @@ def build_port(dest, target, folder=None, plan=None):
         modules = [plan["exe"]]
         flags = [*options(port), "--providers64", str(out / "selection.json")]
     command = [sys.executable, "-I", "-B", "-u", str(HERE / "tools" / "build_ios.py"), folder, str(out), *modules, *flags]
+    command += [x for a in late for x in ("--late-dll", a)]
     command += [x for a in runtime for x in ("--runtime-dll", a)]
     command += [x for v in videos for x in ("--video", v)]
     if art := cover_of(dest):
@@ -1543,12 +1546,14 @@ def build_port(dest, target, folder=None, plan=None):
     print(f"Compile jobs: {jobs}, for the memory that is free now", flush=True)
     mark = fingerprint(folder)
     tail = []
-    count = len(modules) + len(added) + (1 + len(port.get("launcher_files", [])) + len(added) if launcher_of(port) else 0)
+    count = len(modules) + len(late) + len(added) + (1 + len(port.get("launcher_files", [])) + len(added) if launcher_of(port) else 0)
     progress = Progress(out, len(plan["modules"]) if plan and port["bits"] == 64 else count, kind if make else "")
     record = {"for": target, "started": now(), "transplant": transplant_version(), "settings": settings, "modules": modules,
               "options": (dest / "options.args").read_text().splitlines(), "added": added, "missing": without, "videos": len(videos), "videos_without_copy": silent, "jobs": jobs, "result": "stopped before the end"}
     if libraries:
         record["libraries"] = libraries
+        if late:
+            record["late_dlls"] = late
     if plan:
         record.update(providers=plan, modules=[m["path"] for m in plan["modules"]] if port["bits"] == 64 else modules, options=options(port))
     note = dest / f"built-{target}.json"      # what this build used. The settings may change after it

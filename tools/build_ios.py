@@ -952,15 +952,16 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
                 files[f.lower()] = fp
         files[exe_base] = source_exe_path
 
-        explicit = []
-        if not (args.auto or list(args.dlls) == ["--auto"]):
-            for d in args.dlls:
+        explicit, late = [], []
+        dlls = [] if args.auto or list(args.dlls) == ["--auto"] else args.dlls
+        for names, group in ((dlls, explicit), (args.late_dll, late)):
+            for d in names:
                 dp = find_exe(exe_dir, d) if os.path.exists(os.path.join(exe_dir, d)) else find_exe(gamedir, d)
                 dn = os.path.basename(dp).lower()
                 if dn in STEAM64:
                     raise SystemExit(f"{d} is not translated: w64/steam_none.c answers for Steam on iOS. Leave it out of the list")
                 files[dn] = dp
-                explicit.append(dn)
+                group.append(dn)
         for path in args.runtime_dll:       # the game's own copy wins, as in Windows
             files.setdefault(os.path.basename(path).lower(), os.path.realpath(path))
     original_files = dict(files)
@@ -1053,14 +1054,13 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
 
     if plan:
         order = list(files)
-    elif args.auto or list(args.dlls) == ["--auto"]:
-        visit(exe_base)
     else:
-        for dn in explicit:
-            if dn in skip:
-                raise SystemExit(f"{dn} is not translated: w64/steam_none.c answers for Steam on iOS. Leave it out of the list")
+        # Resolve all paths up front, but retain the existing DLL order and
+        # addresses when a manifest adds modules loaded at runtime.
+        for dn in [*explicit, exe_base, *late]:
+            if dn != exe_base and dn in skip:
+                raise SystemExit(f"{dn} is not translated. Leave it out of the list")
             visit(dn)
-        visit(exe_base)
 
     order = [f for f in order if f != exe_base] + [exe_base]
     print("64-bit modules:", " ".join(order))
@@ -1533,6 +1533,8 @@ def main():
     p.add_argument("--d3d8to9", metavar="DLL", help="Stage a supplied D3D8-to-9 bridge in the game copy (PE32 --auto)")
     p.add_argument("--providers64", type=Path, help="Resolved 64-bit file set from port_setup.py")
     p.add_argument("--auto", action="store_true", help="Automatically discover dependent DLLs")
+    p.add_argument("--late-dll", action="append", default=[], metavar="DLL",
+                   help="PE32+: include this DLL after the program's imports. Repeat for each runtime module")
     p.add_argument("--launcher", metavar="EXE",
                    help="PE32: a program of the game folder that runs first and starts the main one (docs/IOS.md, Launchers)")
     p.add_argument("--launcher-dll", action="append", default=[], metavar="DLL", help="A DLL to lift for --launcher. Repeat it for each")
@@ -1634,7 +1636,9 @@ def main():
     modes = ["iphoneos", "iphonesimulator"] if args.sdk == "both" else [args.sdk]
 
     exe_path = find_exe(gamedir, args.exe)
-    if args.providers64 and (not is_pe64(exe_path) or args.d3d8to9 or args.dlls or args.auto):
+    if args.late_dll and not is_pe64(exe_path):
+        p.error("--late-dll requires a PE32+ program")
+    if args.providers64 and (not is_pe64(exe_path) or args.d3d8to9 or args.dlls or args.auto or args.late_dll):
         p.error("--providers64 needs only the selected PE32+ program and its managed file set")
     if args.d3d8to9:
         if not args.auto or is_pe64(exe_path):

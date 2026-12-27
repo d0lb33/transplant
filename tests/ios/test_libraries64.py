@@ -110,6 +110,86 @@ class Libraries(unittest.TestCase):
         library(self.game / "two/two.dll")
         library(self.game / "Bin/talk.dll")
 
+    def test_unreal_runtime_modules_and_their_imports(self):
+        self.program(need="core.dll")
+        library(self.game / "Bin/core.dll")
+        library(self.game / "Bin/Play-Audio.dll", "decode.dll")
+        library(self.game / "Bin/decode.dll")
+        library(self.game / "Bin/other.dll")
+        manifest = self.game / "Bin/play.modules"
+        manifest.write_text(json.dumps({"BuildId": "abc", "Modules": {
+            "Audio": "PLAY-AUDIO.DLL", "Core": "core.dll", "Alias": "play-audio.dll",
+        }}), encoding="utf-8-sig")
+        rows = self.rows()
+        audio = rows["Bin/Play-Audio.dll"]
+        self.assertTrue(audio["on"])
+        self.assertFalse(audio["auto"] or audio["fixed"])
+        self.assertEqual(audio["reason"], "manifest")
+        self.assertIn("play.modules", audio["why"])
+        self.assertTrue(rows["Bin/core.dll"]["auto"] and rows["Bin/core.dll"]["fixed"])
+        self.assertTrue(rows["Bin/decode.dll"]["on"])
+        self.assertFalse(rows["Bin/other.dll"]["on"])
+        self.assertEqual([f["path"] for f in libraries64.included(self.find(), None)], ["Bin/core.dll"])
+        args, record = self.built(libraries={})
+        self.assertEqual(args.count("Bin/Play-Audio.dll"), 1)
+        self.assertEqual(args[:2], ["Bin/play.exe", "--auto"])
+        self.assertEqual(set(record["late_dlls"]), {"Bin/Play-Audio.dll", "Bin/decode.dll"})
+        self.assertIn("Bin/decode.dll", record["libraries"]["included"])
+        args, record = self.built(libraries={"bin/play-audio.dll": False})
+        self.assertNotIn("Bin/Play-Audio.dll", args)
+        self.assertNotIn("Bin/Play-Audio.dll", record["libraries"]["included"])
+
+    def test_unreal_manifest_scope_and_exclusions(self):
+        self.program()
+        for path in ("Bin/right.dll", "Bin/unrelated.dll", "Bin/escape.dll", "Bin/steam_api64.dll",
+                     "Bin/libcef.dll", "Bin/EasyAntiCheat.dll", "Plugins/remote.dll", "Plugins/right.dll"):
+            library(self.game / path)
+        (self.game / "Bin/link.dll").symlink_to(self.game / "Plugins/remote.dll")
+
+        def write(path, names):
+            (self.game / path).write_text(json.dumps({"BuildId": "abc", "Modules": {
+                str(i): name for i, name in enumerate(names)}}))
+        write("Bin/play.modules", ["right.dll", "remote.dll", "../Bin/escape.dll", r"..\Bin\escape.dll",
+                                   "steam_api64.dll", "libcef.dll", "EasyAntiCheat.dll", "link.dll", 42, None])
+        write("Bin/other.modules", ["unrelated.dll"])
+        write("Plugins/play.modules", ["remote.dll"])
+        self.assertEqual([f["path"] for f in libraries64.included(self.find(), {})], ["Bin/right.dll"])
+
+    def test_manifest_keeps_the_existing_dll_positions(self):
+        self.program(need="base.dll", names=["old.dll"])
+        library(self.game / "Bin/base.dll")
+        library(self.game / "Audio/old.dll")
+        library(self.game / "Audio/side.dll")
+        library(self.game / "Bin/decoder.dll", "side.dll")
+        library(self.game / "Bin/audio.dll", "decoder.dll")
+
+        def jobs():
+            args, _ = self.built(libraries={})
+            argv = ["build_ios.py", str(self.game), str(self.tmp / "plan"), *args]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(build_ios, "xcode_env", return_value=({}, "")), \
+                    mock.patch.object(build_ios, "ProcessPoolExecutor") as pool, contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(StopIteration):
+                lifting = pool.return_value.__enter__.return_value.map
+                lifting.side_effect = StopIteration
+                build_ios.main()
+            return [(Path(path).name, prefix, base) for path, prefix, base, _ in lifting.call_args.args[1]]
+
+        before = jobs()
+        (self.game / "Bin/PLAY.MODULES").write_text(json.dumps({"BuildId": "abc", "Modules": {
+            "Audio": "audio.dll", "Base": "base.dll"}}))
+        after = jobs()
+        self.assertEqual([name for name, _, _ in after], ["old.dll", "side.dll", "base.dll", "decoder.dll", "audio.dll", "play.exe"])
+        self.assertEqual(before[:-1], after[:3])
+
+    def test_invalid_unreal_manifest_leaves_imports_intact(self):
+        self.program(need="needed.dll")
+        library(self.game / "Bin/needed.dll")
+        library(self.game / "Bin/unrelated.dll")
+        for text in ('{', '[]', '{"Modules":{"audio":"unrelated.dll"}}', '{"BuildId":"abc","Modules":[]}'):
+            (self.game / "Bin/play.modules").write_text(text)
+            with self.subTest(text=text):
+                self.assertEqual([f["path"] for f in libraries64.included(self.find(), {})], ["Bin/needed.dll"])
+
     def test_an_ordinary_game_is_built_as_before(self):
         self.program(need="near.dll")
         library(self.game / "Bin/near.dll", "kernel32.dll")
