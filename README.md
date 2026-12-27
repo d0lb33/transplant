@@ -57,7 +57,7 @@ Two apps do the work. The **Mac app** sets up, builds and sends your games. The 
   </tr>
 </table>
 
-Frame rates are from an iPhone with an A20 Pro, some of them from short sessions. The [games page](games/README.md) says what was tested, with which settings, and what doesn't work yet. Got another game running? [Add it](games/README.md#add-or-update-a-game).
+Frame rates are from an iPhone with an A20 Pro, some of them from short sessions. The [games page](games/README.md) says what was tested, with which settings, and what doesn't work yet. Halo: Reach [plays on a Mac](games/README.md#halo-reach) and has not been tried on an iPhone yet. Got another game running? [Add it](games/README.md#add-or-update-a-game).
 
 <div align="center">
 <img src="docs/images/in-game.jpg" width="820" alt="The main menu of Farming Simulator 22 on an iPhone at 60 fps, with Transplant's touch controller over it">
