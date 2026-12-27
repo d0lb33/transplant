@@ -30,7 +30,8 @@ extern NSString *const DaisyProgramKey, *const DaisyControlsStartKey;    /* Info
 NSDictionary *daisy_clean_layout(id saved);
 
 @interface DaisyControls : NSObject
-/* decks: @[@[name, title, deck], …], the starting points with a trackpad and keys. The first time, what the player had set
+/* decks: @[@[name, title, deck, gamepad], …], the starting points with a trackpad or keys, and whether they have the gamepad
+ * too (NO if it is left out). The first time, what the player had set
  * before there were profiles becomes Global. */
 - (instancetype)initWithDefaults:(NSUserDefaults *)defaults decks:(NSArray<NSArray *> *)decks globalName:(NSString *)name;
 @property(nonatomic, readonly) DaisyProfile *global;
@@ -41,6 +42,11 @@ NSDictionary *daisy_clean_layout(id saved);
 - (DaisyProfile *)usedBy:(NSString *)game start:(NSString *)start;
 /* ident nil: back to what is recommended, or Global. title: the game's name, for the list of who uses a profile. */
 - (void)choose:(NSString *)ident for:(NSString *)game title:(NSString *)title;
+/* The quick switch: one tap goes from the profile in use to one other, and the next tap back. That one is what the player had
+ * before or set with switchesTo, else a guess: what is recommended, or keys for a gamepad and a gamepad for keys. Never what is in use. */
+- (DaisyProfile *)otherOf:(NSString *)game start:(NSString *)start;
+- (void)switch:(NSString *)ident for:(NSString *)game title:(NSString *)title start:(NSString *)start;     /* the player chose it: what was in use is the other one now */
+- (void)set:(NSString *)game switchesTo:(NSString *)ident;                     /* nil: back to the guess */
 - (NSArray<NSString *> *)gamesOf:(NSString *)ident;     /* the games it was chosen for, of those that are here */
 /* The games that are here, or nil for all. One that was removed keeps its choice for when it is added again. */
 @property(nonatomic, copy) NSSet<NSString *> *(^here)(void);

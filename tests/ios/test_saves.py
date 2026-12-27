@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import zipfile
 from pathlib import Path
 
@@ -75,6 +76,19 @@ class Saves(unittest.TestCase):
 
     SAVES = ["data/.daisy-registry", "data/save/Größe 2.sav", "data/save/empty", "data/settings.ini",
              "drive_c/Documents and Settings/Player/My Documents/My Games/Test/slot1.sav", "registry.txt"]
+
+    def test_a_mac_games_own_folders(self):
+        with unittest.mock.patch.dict(os.environ, MAC_GAME="1"):
+            one, other = self.at / "one", self.at / "other"
+            other.mkdir()
+            saves = [".config/game/save.txt", ".gamerc", "Library/Application Support/Game/Level: 2?.sav", "Library/Preferences/game.plist"]
+            for path in saves + [".daisy-seeded", "Library/Caches/shaders"]:
+                self.write(one, path, path.encode())
+            self.assertEqual(self.run_("files", one, manifest=False).splitlines(), saves)
+            self.run_("backup", one, self.at / "out", manifest=False)
+            self.run_("restore", other, next((self.at / "out").glob("*.zip")), manifest=False)
+            self.assertEqual(self.run_("files", other, manifest=False).splitlines(), saves)
+            self.assertEqual((other / saves[2]).read_text(), saves[2])
 
     def test_only_what_the_game_wrote(self):
         self.assertEqual(self.run_("files", self.played()).splitlines(), self.SAVES)

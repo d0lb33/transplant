@@ -28,7 +28,11 @@
 #include <unistd.h>
 
 /* MAP_FIXED would replace whatever is there; without it the kernel moves the mapping elsewhere, which is checked */
+#ifdef M64_GAME
+#define MAP_FIXED_NOREPLACE_COMPAT MAP_FIXED    /* the kit took all the images' addresses before anything else could (macios/kit/System.m) */
+#else
 #define MAP_FIXED_NOREPLACE_COMPAT 0
+#endif
 
 /* ---------------------------------------------------------------- missing imports */
 #define MAXMISS 65536
@@ -84,9 +88,16 @@ const m64_image *m64_image_of(uint64_t a) {
     }
     return 0;
 }
+#ifdef M64_GAME
+static const char *g_images;   /* the folder with 0.img, 1.img, ... and libdaisycxx.dylib (tools/mac_port.py) */
+#endif
 static int open_img(const char *exe, uint32_t k) {
     char p[2400], sfx[16] = "", d[2048];
     if (k) snprintf(sfx, sizeof sfx, ".%u", k);
+#ifdef M64_GAME
+    snprintf(p, sizeof p, "%s/%u.img", g_images, k);
+    return open(p, O_RDONLY);
+#endif
     const char *ov = getenv("M64_IMAGE");
     int fd = -1;
     if (ov) { snprintf(p, sizeof p, "%s%s", ov, sfx); fd = open(p, O_RDONLY); }
@@ -113,8 +124,16 @@ static void map_image(const m64_image *I) {
 
 /* libdaisycxx.dylib (tools/cxx_kit.py): beside the program, or in the app's Frameworks */
 static void *g_cxx;
+#ifdef M64_GAME
+static const char *g_images;
+#endif
 static void *cxx_lib(void) {
     if (g_cxx) return g_cxx;
+#ifdef M64_GAME
+    char q[2200]; snprintf(q, sizeof q, "%s/libdaisycxx.dylib", g_images);
+    if (!(g_cxx = dlopen(q, RTLD_NOW | RTLD_LOCAL))) m64_die("the program's C++ library cannot be loaded: %s", dlerror());
+    return g_cxx;
+#endif
     char exe[2048], p[2200]; uint32_t n = sizeof exe;
     if (self_path(exe, n)) m64_die("the executable's path is too long");
     char *s = strrchr(exe, '/'); if (s) *s = 0;
@@ -152,7 +171,7 @@ static void bind_image(const m64_image *I) {
             } else if (strcmp(nm, "_objc_empty_vtable") && strcmp(nm, "objc_empty_vtable"))   /* x86-64's runtime only: every class names it, and 0 is what arm64's runtime reads there */
                 fprintf(stderr, "m64: the Mac has no %s (a data symbol %s uses; it reads 0)\n", nm, I->name);
         }
-        if (v && (b->flags & M64_CODE) && b->sig >= 0) m64_native_add(v, b->sig);
+        if (v && (b->flags & M64_CODE) && b->sig >= 0) { v = m64_native_key(v, b->sig); m64_native_add(v, b->sig); }
         else if (v && (b->flags & M64_SRET) && !m64_raw_key(nm)) m64_native_add(v, M64_SIG_SRET);
         ST64(0, b->addr, v ? v + (uint64_t)b->addend : 0);
     }
@@ -268,7 +287,7 @@ static void raw_dlsym(cpu_t *c, uint64_t fn) {
        (build_m64.py reads the names in the program's C strings), as an import of it is */
     if (v && nm && !m64_raw_key(nm))
         for (uint32_t i = 0; i < m64_prog.nsig; i++)
-            if (m64_prog.sigs[i].name && !strcmp(m64_prog.sigs[i].name, nm)) { m64_native_typed(v, (int32_t)i); break; }
+            if (m64_prog.sigs[i].name && !strcmp(m64_prog.sigs[i].name, nm)) { v = m64_native_key(v, (int32_t)i); m64_native_typed(v, (int32_t)i); break; }
     ret(c, v);
 }
 static void raw_dlclose(cpu_t *c, uint64_t fn) {
@@ -300,7 +319,19 @@ static void start(int argc, char **argv, char **envp, char **apple) {
     init_tree(0);
     pthread_mutex_unlock(&g_loadm);
 }
-#ifndef M64_LIBRARY
+#if defined M64_GAME
+/* a game in Transplant's library on iOS: this runtime and the lifted code are the library that stands where the game's
+   program was, and macios/kit calls this in place of its main */
+int transplant_intel_main(const char *images, int argc, char **argv, char **envp, char **apple) {
+    g_images = images;
+    start(argc, argv, envp, apple);
+    m64_objc_bundles();
+    const m64_image *I = m64_prog.images[0];
+    if (!I->main_fn) m64_die("the program has no main (LC_MAIN)");
+    uint64_t a[4] = {(uint64_t)argc, (uint64_t)(uintptr_t)argv, (uint64_t)(uintptr_t)envp, (uint64_t)(uintptr_t)apple};
+    return (int)m64_call(I->main_fn, 4, a, 0, 0, 0, 0, 0, 0, 0);
+}
+#elif !defined M64_LIBRARY
 int main(int argc, char **argv, char **envp, char **apple) {
     start(argc, argv, envp, apple);
     m64_objc_bundles();

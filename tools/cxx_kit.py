@@ -302,9 +302,12 @@ def ts_rename(dylib):
     return n
 
 
-def build(cache=None, dry=False, get=None, jobs=None):
+def build(cache=None, dry=False, get=None, jobs=None, ios=None):
+    """ios: (SDK, target) for a game on iOS (tools/mac_port.py); without it, for this Mac"""
     cache = cache or CACHE
-    out = os.path.join(cache, f'kit-{VER}-r{RECIPE}')
+    out = os.path.join(cache, f'kit-{VER}-r{RECIPE}' + (f'-{ios[1]}' if ios else ''))
+    sdk_name, to = ios or ('macosx', None)
+    to = ['-target', to] if to else ['-arch', 'arm64', '-mmacosx-version-min=11.0']
     if all(os.path.isfile(os.path.join(out, f)) for f in (LIB, 'libdaisycxx.sret', 'libdaisycxx.ldsigs', 'libdaisycxx.vslots')): return out
     if dry:
         say(f'would fetch libc++ and libc++abi {VER} ({sum(p["size"] for p in PINS.values()) // 1024} KB) and build {out}/{LIB}'); return out
@@ -320,8 +323,8 @@ def build(cache=None, dry=False, get=None, jobs=None):
         abi = os.path.join(cx, 'include/__configuration/abi.h'); s = open(abi).read()
         if s.count(ABI_ANCHOR) != 1: raise SystemExit(f'cxx_kit: abi.h of libc++ {VER} does not have the string-layout block once')
         open(abi, 'w').write(s.replace(ABI_ANCHOR, ABI_NEW))
-        sdk = subprocess.run(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], capture_output=True, text=True).stdout.strip()
-        cc = ['clang++', '-arch', 'arm64', '-isysroot', sdk, '-mmacosx-version-min=11.0', '-std=c++23', '-O2', '-g', '-fPIC', '-nostdinc++',
+        sdk = subprocess.run(['xcrun', '--sdk', sdk_name, '--show-sdk-path'], capture_output=True, text=True).stdout.strip()
+        cc = ['clang++', *to, '-isysroot', sdk, '-std=c++23', '-O2', '-g', '-fPIC', '-nostdinc++',
               '-I', gen, '-I', os.path.join(cx, 'include'), '-I', os.path.join(cx, 'src'), '-I', os.path.join(ca, 'include'),
               '-D_LIBCPP_BUILDING_LIBRARY', '-DLIBCXX_BUILDING_LIBCXXABI', '-D_LIBCPP_DISABLE_DEPRECATION_WARNINGS',
               '-fvisibility-inlines-hidden', '-w', f'-ffile-prefix-map={w}=libcxx']
@@ -336,7 +339,7 @@ def build(cache=None, dry=False, get=None, jobs=None):
                 if rc: raise SystemExit(f'cxx_kit: {n}.cpp did not compile:\n{err}')
         tmpout = out + '.part'; shutil.rmtree(tmpout, ignore_errors=True); os.makedirs(tmpout)
         lib = os.path.join(tmpout, LIB)
-        r = subprocess.run(['clang++', '-arch', 'arm64', '-isysroot', sdk, '-mmacosx-version-min=11.0', '-dynamiclib', '-nostdlib++',
+        r = subprocess.run(['clang++', *to, '-isysroot', sdk, '-dynamiclib', '-nostdlib++', *(['-Wl,-headerpad,0x1000', '-Wl,-no_adhoc_codesign'] if ios else []),
                             '-install_name', '@rpath/' + LIB, '-o', lib] + sorted(os.path.join(w, 'obj', x) for x in os.listdir(os.path.join(w, 'obj'))) +
                            ['-lc++abi', '-Wl,-reexport-lc++abi', '-lSystem'], capture_output=True, text=True)
         if r.returncode: raise SystemExit('cxx_kit: the library did not link:\n' + r.stderr[-3000:])
@@ -351,7 +354,7 @@ def build(cache=None, dry=False, get=None, jobs=None):
         nts = ts_rename(lib)
         if not nts: raise SystemExit('cxx_kit: no std::__d type_info name was found to name std::__1 (there are hundreds)')
         subprocess.run(['strip', '-S', '-x', lib], check=True)
-        subprocess.run(['codesign', '-s', '-', '-f', lib], check=True, capture_output=True)
+        if not ios: subprocess.run(['codesign', '-s', '-', '-f', lib], check=True, capture_output=True)   # the Transplant app signs a game's
         say(f'{out}/{LIB}: {os.path.getsize(lib)} bytes, {len(names)} functions return in memory')
         shutil.rmtree(out, ignore_errors=True); os.replace(tmpout, out)
         return out

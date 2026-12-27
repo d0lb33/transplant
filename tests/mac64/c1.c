@@ -37,6 +37,9 @@ int main(int argc, char **argv) {
     printf("mixed %d %f %d %f %s %f %d %ld %f %d\n", 1, 1.5, 2, 2.5, "three", 3.5, 4, 5L, 5.5, 6);
     char buf[128]; snprintf(buf, sizeof buf, "%08.3f|%-6s|%+d|%%|%p", 2.71828, "ab", 9, (void *)0); printf("snprintf: %s\n", buf);
     int v[] = {5, 3, 9, 1, 7}; qsort(v, 5, sizeof *v, cmp); printf("qsort: %d %d %d %d %d\n", v[0], v[1], v[2], v[3], v[4]);
+    {   /* one function each on arm64, two on x86-64 */
+        volatile double d = 2.75; volatile long double l = 2.75L; char *e;
+        printf("long double: %.4f %.4Lf %.1f %.1Lf %.4f %.4Lf %.3f %.3Lf\n", pow(d, 1.5), powl(l, 1.5L), floor(d), floorl(l), sqrt(d + 1), fmodl(l, 2.0L), strtod("1.125", &e), strtold("2.125", &e)); }
     printf("math: %.6f %.6f %.6f %.6f\n", sin(1.0), pow(2.0, 0.5), atan2(1.0, 2.0), ldexp(3.0, 4));
     printf("strings: %zu %s %d\n", strlen("hello"), strstr("haystack", "st"), strcmp("a", "b") < 0);
     long sum = 0; char *p = malloc(1 << 20); memset(p, 1, 1 << 20); for (int i = 0; i < 1 << 20; i++) sum += p[i]; free(p);

@@ -48,7 +48,7 @@ struct Main: View {
         .searchable(text: $library.search, prompt: "Search Games")
         .onChange(of: library.search) { if !library.search.isEmpty { library.selected = nil; library.shelf = .all } }
         .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first(where: { $0.isFileURL && $0.hasDirectoryPath }) else { return false }
+            guard let url = urls.first(where: { $0.isFileURL && ($0.hasDirectoryPath || ["app", "zip", "dmg", "exe", ""].contains($0.pathExtension.lowercased())) }) else { return false }
             Task { await library.add(url) }
             return true
         } isTargeted: { over = $0 }
@@ -178,7 +178,7 @@ struct Shelf: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Button { library.choose() } label: { Label("Add Game", systemImage: "plus") }
-                    .disabled(library.adding != nil).help("Add the folder of an installed Windows game")
+                    .disabled(library.adding != nil).help("Add a Windows game folder or a Mac game")
             }
         }
         .navigationTitle(library.shelf.rawValue)
@@ -295,9 +295,9 @@ struct Welcome: View {
             }
             .padding(.bottom, 18).accessibilityHidden(true)
             Text("Add Your First Game").font(.system(size: 26, weight: .black).width(.expanded))
-            Text("Drop the folder of an installed Windows game here, or choose it. Transplant reads the folder and leaves it as it is.")
+            Text("Drop a Windows game folder here, or a Mac game as an app, folder, ZIP or DMG.")
                 .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 400)
-            Button("Choose Folder…") { library.choose() }.modifier(MainButton()).padding(.top, 6)
+            Button("Choose Game…") { library.choose() }.modifier(MainButton()).padding(.top, 6)
         }
         .padding(30)
     }

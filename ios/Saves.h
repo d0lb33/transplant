@@ -11,6 +11,7 @@
 /* A game's folder, and the list of the files that came with it, or nil if they are in the package. */
 @interface DaisySaves : NSObject
 - (instancetype)initWithRoot:(NSURL *)root manifest:(NSURL *)manifest game:(NSString *)ident title:(NSString *)title;
+@property(nonatomic) BOOL macGame;                          /* saves in folders that begin with a dot, as on Unix, are its own */
 /* path -> [size, seconds]. */
 - (NSDictionary<NSString *, NSArray *> *)files;
 - (NSString *)at:(NSString *)path;                          /* where one of them is */

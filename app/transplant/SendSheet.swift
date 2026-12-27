@@ -25,7 +25,7 @@ struct SendSheet: View {
                 Section { PhoneAppRow() } header: { Text("The Transplant app") } footer: {
                     Text("The device needs it once, and again after an update here. Sign and install it with the tool you use.").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                separate
+                if !port.isMacGame { separate }
             }
             .formStyle(.grouped).scrollBounceBehavior(.basedOnSize)
             if nearby.sending { Text("Sending goes on when you close this, and after you quit and open Transplant again").font(.callout).foregroundStyle(.secondary).padding(.horizontal, 24).padding(.vertical, 8) }

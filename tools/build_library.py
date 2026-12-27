@@ -28,6 +28,7 @@ import build_ios  # noqa: E402
 import rebuild_ios  # noqa: E402
 
 HERE = Path(build_ios.HERE)
+LIBRARY_ID = "local.transplant.library"
 # what the app and a game's libraries have to agree on
 SHARED = [*rebuild_ios.ABI32, *(HERE / f for f in ("runtime/game_library.h", "w64/w64.h", "ios/GuestHost.h", "runtime/guest_launch.h"))]
 KEYS = ("CFBundleIdentifier", "CFBundleDisplayName", "CFBundleShortVersionString", "CFBundleVersion", "CFBundleName",
@@ -104,7 +105,10 @@ def build_app(args):
         "UTTypeTagSpecification": {"public.filename-extension": [ENDING[1:]]}}]
     plist["NSLocalNetworkUsageDescription"] = "Transplant gets games from your Mac, and keeps saves the same on your devices."
     plist["NSBonjourServices"] = ["_transplant._tcp", "_transplant-pair._tcp"]       # ios/Nearby.h
-    plist["CFBundleURLTypes"] = [{"CFBundleURLName": "local.transplant.reopen", "CFBundleURLSchemes": ["transplant-library"]}]     # reopen in ios/LibraryUI.m
+    plist["CFBundleURLTypes"] = [{"CFBundleURLName": "local.transplant.reopen", "CFBundleURLSchemes": [
+        "transplant-library" if args.bundle_id == LIBRARY_ID else args.bundle_id.lower()]}]     # reopen in ios/LibraryUI.m. A second app has its own
+    if args.name:
+        plist["CFBundleDisplayName"] = args.name
     plist["CFBundleDocumentTypes"] = [{"CFBundleTypeName": "Saves of a game", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Alternate",
                                        "LSItemContentTypes": ["public.zip-archive"]}]       # a backup of ios/Saves.m, from AirDrop or Files
     plist["UILaunchScreen"] = {"UIColorName": "Launch"}      # dark, like the library and the games: the app restarts to change games
@@ -124,14 +128,16 @@ def build_app(args):
     (catalog / "Launch.colorset/Contents.json").write_text(json.dumps(mark | {"colors": [{"idiom": "universal", "color": {
         "color-space": "srgb", "components": {"red": "0.035", "green": "0.035", "blue": "0.047", "alpha": "1.000"}}}]}))
     ios = HERE / "ios"
-    sources = build_ios.host32(False) + [(str(ios / f), "-O2") for f in ("Library.m", "LibraryUI.m", "GameMove.m", "Saves.m", "GameSign.m", "Nearby.m", "NearbyOut.m", "SaveSync.m", "SyncLink.m")]
+    sources = build_ios.host32(False) + [(str(ios / f), "-O2") for f in ("Library.m", "LibraryUI.m", "GameMove.m", "Saves.m", "MacFiles.m", "GameSign.m", "Nearby.m", "NearbyOut.m", "SaveSync.m", "SyncLink.m")]
     defines = ["DAISY_LIBRARY_HOST=1", f"DAISY_ABI=0x{abi()}ull"]
     wide = [] if args.sdk == "maccatalyst" else [f"$(SRCROOT)/{engine64(out, args.sdk, args.min_ios, defines).name}"]    # a Mac has tools/daisy64.py
     build_ios.write_xcodeproj(
         str(out), name, args.bundle_id, args.min_ios, "universal", "", sources, apple_issuers(out / "AppleIssuers.der") + build_ios.extra_resources(None, catalog), None,
         str(HERE / "runtime"), str(ios), supported_platforms=args.sdk, sdkroot=args.sdk, build_number=args.build_number, app_version=args.app_version,
         preproc_defs=["PE2_IOS_GDI=1", "DAISY_EXTERNAL_GUEST_WINDOW=1"] + defines,
-        other_ldflags=["-Wl,-U,_pe2_layer_trace", "-Wl,-U,_pe2_present_surface"] + wide,
+        other_ldflags=["-Wl,-U,_pe2_layer_trace", "-Wl,-U,_pe2_present_surface"] + wide +
+                      # A Mac game runs on the main thread, which has 8 MB there and 1 MB here
+                      ([] if args.sdk == "maccatalyst" else ["-Wl,-stack_size,0x800000"]),
         extra_frameworks=["PhotosUI", "Network"],
         build_settings={"GCC_PREFIX_HEADER": "$(SRCROOT)/" + os.path.relpath(HERE / "runtime/game_library.h", out), "GCC_PRECOMPILE_PREFIX_HEADER": "NO"})
     if args.sdk == "maccatalyst":       # for tests: signed for this Mac only, so without a team, and so are its games
@@ -263,7 +269,8 @@ def main():
     a.add_argument("out", type=Path)
     a.add_argument("--sdk", choices=["iphoneos", "iphonesimulator", "maccatalyst"], default="iphoneos")
     a.add_argument("--ipa", type=Path)
-    a.add_argument("--bundle-id", default="local.transplant.library", type=build_ios.check_bundle_id)
+    a.add_argument("--bundle-id", default=LIBRARY_ID, type=build_ios.check_bundle_id)
+    a.add_argument("--name", help="The name on the Home Screen, for a second app beside the first")
     a.add_argument("--min-ios", default="18.0")
     a.add_argument("--app-version", default="1.0")
     a.add_argument("--build-number", type=int, default=1)

@@ -97,6 +97,7 @@ static NSFileManager *fm(void) { return NSFileManager.defaultManager; }
                 dispatch_sync(self->_q, ^{ self->_copies[g.ident] = copy; });
             }
             copy.saves = g.root ? [[DaisySaves alloc] initWithRoot:g.root manifest:g.manifest game:g.ident title:g.title] : nil;
+            copy.saves.macGame = g.macGame;
             heads[g.ident] = g.busy || ![self puts:g.ident] ? copy.head : [copy look];
             [self putDone:g.ident];
         }

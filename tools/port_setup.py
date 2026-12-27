@@ -49,6 +49,7 @@ import dx12_shaders  # noqa: E402
 import game_kept  # noqa: E402
 import game_place  # noqa: E402
 import libraries64  # noqa: E402
+import mac_port  # noqa: E402
 import movies  # noqa: E402
 import ms_runtime  # noqa: E402
 import port_config as config  # noqa: E402
@@ -105,7 +106,7 @@ def programs(folder):
         raise Problem("This is a Linux program. Use the DAISY app for it")
     rows = [{"exe": c["exe"].replace("\\", "/"), "why": c.get("why", "")} for c in rows["candidates"]]
     if not rows:
-        raise Problem("No Windows program was found in this folder")
+        raise Problem("No Windows program and no Mac game was found in this folder")
 
     def launcher(row):
         return "launcher" in os.path.basename(row["exe"]).lower()
@@ -279,6 +280,8 @@ def steamstub_status(folder, exe):
 
 
 def scan(folder, exe=None, launcher="", dest=None):
+    if mac := mac_port.scan(folder, games_folder(), exe):
+        return mac
     folder = game_folder(folder)
     rows = programs(folder)
     if exe is None:
@@ -487,6 +490,12 @@ def checked(port):
         raise Problem("Enter the game's Steam App ID to use your Steam account")
     if not all(isinstance(f, str) and re.fullmatch(r"[^/\\\n\-@][^/\\\n]*", f) for f in port["files"]):
         raise Problem("A file to translate has an unusable name")
+    if "mac_profile" in port:
+        if (port.get("mac_arch", "arm64") not in ("arm64", "x86_64") or
+                not isinstance(port["mac_profile"], str) or not port["mac_profile"] or port["bits"] != 64 or
+                port["game_files"] != "inside" or port["steam"] != "none" or port["files"] or
+                port.get("launcher") or port.get("launcher_files")):
+            raise Problem("A Mac game takes launch options only. Its package holds everything else")
     launch_args(port["launch"])
     # Left out by games without a launcher, and by those from before there was a choice
     for key, kind in (("launcher", str), ("skip_launcher", bool), ("launcher_files", list)):
@@ -526,10 +535,14 @@ def rendered(dest, p, sets, source=None, scan=None):
         before = old.read_text().splitlines()[1:] if old.is_file() else []
     if not isinstance(before, list) or not all(isinstance(n, str) for n in before):
         raise Problem("Invalid module order")
-    lines = module_list(port, list(dict.fromkeys(before))) if port["bits"] == 32 else [port["exe"], "--auto"]
+    if port.get("mac_profile"):
+        lines, flags = [], []
+    else:
+        lines = module_list(port, list(dict.fromkeys(before))) if port["bits"] == 32 else [port["exe"], "--auto"]
+        flags = options(port)
     p["moduleOrder"] = lines[1:] if port["bits"] == 32 else []
-    files = {PORT: config.encode(p), "modules.args": ("\n".join(lines) + "\n").encode(),
-             "options.args": ("\n".join(options(port)) + "\n").encode()}
+    files = {PORT: config.encode(p), "modules.args": "".join(line + "\n" for line in lines).encode(),
+             "options.args": "".join(flag + "\n" for flag in flags).encode()}
     if (dest / config.SETS).exists() or sets["variants"]:
         files[config.SETS] = config.encode(sets)
     if scan is not None:
@@ -612,12 +625,27 @@ def configuration(dest, restore=None, legacy=None):
         return {"schemaVersion": config.SCHEMA, "history": config.snapshots(dest)}
 
 
-def port_folder(folder, name):
-    """Where a new port of this game goes: in its folder under private/games if it has one, else a new one there."""
-    games = Path(os.environ.get("TRANSPLANT_GAMES") or HERE / "private" / "games").resolve()   # another place, for tests
+def games_folder():
+    return Path(os.environ.get("TRANSPLANT_GAMES") or HERE / "private" / "games").resolve()   # another place, for tests
+
+
+def port_folder(folder, name, mac=""):
+    """Where a new port of this game goes: in its folder under private/games if it has one, else a new one there. mac: what
+    tells a Mac game from others (mac_game in its scan). A newer copy of it has the same place, and another game with its name,
+    or its Windows version, another one."""
+    games = games_folder()
     folder = Path(folder).resolve()
-    home = games / folder.relative_to(games).parts[0] if folder.is_relative_to(games) and folder != games else games / slug(name)
-    return home / "work" / "app"
+    top = folder.relative_to(games).parts[0] if folder.is_relative_to(games) and folder != games else "."
+    home = games / (slug(name) if top.startswith(".") else top)        # .unpacked: where tools/mac_port.py puts archives
+    for n in range(1, 100):
+        dest = home.with_name(home.name + ("" if n == 1 else "-mac" if n == 2 and mac else f"-{n}")) / "work" / "app"
+        try:
+            there = json.loads((dest / "scan.json").read_text())
+        except (OSError, ValueError):
+            return dest
+        if there.get("folder") == str(folder) or (there.get("mac_game", "") == mac if "mac_profile" in there else not mac):
+            return dest
+    return dest
 
 
 # ---- building ------------------------------------------------------------------------------------------------------
@@ -1082,6 +1110,20 @@ def build(dest, target):
             p, sets = config.load(dest)
             config.commit(dest, rendered(dest, p, sets))
             settings = checked(config.flat(p))
+            if settings.get("mac_profile"):
+                if target != "library":
+                    raise Problem("Build this Mac game for the Transplant library.")
+                Status.now = Status(dest / "progress.json", target)
+                package = package_of(dest, settings)
+                with stoppable():
+                    try:
+                        mac_port.build(dest, settings, package, cover_of(dest), say)
+                    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+                        raise Problem(f"Mac package build failed. Check library.log. {exc}") from exc
+                    done = {"for": target, "app": "", "ipa": "", "package": str(package),
+                            "package_bytes": package.stat().st_size, "zip": "", "zip_bytes": 0,
+                            "game_files": "inside", "steam": "", "added": [], **package_info(package)}
+                    return finished(dest, target, done)
             folder = settings.get("folder", "")
             name, choice = variants64.active(dest)
             wide = settings["bits"] == 64
@@ -1547,6 +1589,10 @@ def build_port(dest, target, folder=None, plan=None):
         game_place.write(out / "variant-build.json", {"name": plan["name"], "target": target, "sdk": sdk})
     if package:
         done |= package_info(package)
+    finished(dest, target, done)
+
+
+def finished(dest, target, done):
     (dest / f"done-{target}.json").write_text(json.dumps(done, ensure_ascii=False))      # progress.json has the last build only
     say("done", 1.0, "Done")
     Status.now.set(done=done)
@@ -2024,7 +2070,7 @@ def main():
         print(json.dumps(configuration(args.port, args.restore, args.legacy)))
     elif args.cmd == "scan":
         found = scan_port(args.folder, args.exe, args.launcher, args.port) if args.port else scan(args.folder, args.exe, args.launcher)
-        found["port"] = args.port or str(port_folder(found["folder"], found["title"]))
+        found["port"] = args.port or str(port_folder(found["folder"], found["title"], found.get("mac_game", "")))
         print(json.dumps(found, ensure_ascii=False))
     elif args.cmd == "variant":
         print(json.dumps(variant(args.port, json.load(sys.stdin))))

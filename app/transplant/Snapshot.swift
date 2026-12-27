@@ -42,6 +42,19 @@ import Network
         await adding.value
         guard let port = library.selected else { print("FAILED \(library.problem ?? "")"); exit(1) }
         await shot("3-found")
+        if port.isMacGame {
+            guard port.targets == ["library"], port.target == "library", port.canBuild, !port.canMove else { exit(1) }
+            await port.build()
+            await shot("9-finished")
+            guard let saved = Port(saved: port.place), saved.isMacGame, saved.settings == port.settings,
+                  saved.parcels.count == 1, let game = saved.parcels.first, game.kind == .game,
+                  game.file.pathExtension == "transplant", game.version.hasSuffix("-mac2") else {
+                print("FAILED Mac library package: \(port.phase) \(port.problem)")
+                exit(1)
+            }
+            print("Mac library package: \(game.file.path)")
+            exit(0)
+        }
         if let file = env["SNAPSHOT_FILE_SET"].map(URL.init(fileURLWithPath:)) {
             guard port.place.path.hasPrefix(dir + "/games/") else { exit(1) }
             var good = true

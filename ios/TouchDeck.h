@@ -23,11 +23,23 @@
 - (void)unchoose;                                       /* something that is not on the deck was chosen */
 @property(nonatomic) CGRect avoid;                      /* the bar's frame: a control that is added does not go under it */
 - (void)addFrom:(UIViewController *)over;               /* the list of what can be added, over that controller, while editing */
+/* What else can be added from that list: the touch pad's own pieces. The deck knows only their names. */
+@property(nonatomic, copy) NSArray<NSString *> *pieces;                 /* nil: none */
+@property(nonatomic, copy) BOOL (^hasPiece)(NSInteger piece);
+@property(nonatomic, copy) void (^flipPiece)(NSInteger piece);          /* adds it, or takes it off */
+@property(nonatomic, copy) NSArray<NSValue *> *(^solid)(void);          /* each button of the gamepad, without its corners */
+@property(nonatomic, copy) NSArray<NSValue *> *(^taken)(void);          /* where those are now: what is added goes beside them */
+- (BOOL)clear:(CGRect)rect;                                              /* no control of the deck is there */
+- (void)giveWay;                                                        /* after a layout: what was arranged on another screen moves off what is taken on this one */
+- (CGPoint)roomFor:(CGSize)size near:(CGPoint)want;                     /* the center of the nearest free place, or want if there is none */
+- (CGFloat)gapAt:(CGPoint)point;                                        /* how far that is from the control that would take it. 0: on it; large: none would */
 - (void)releaseAll;                                     /* lets go of every key and button: a menu opened, the app went away */
 /* hitTest: gives nil where there is no control, so those touches go on to the game or the touch pad. */
 
-/* Decks to start from, by a name that never changes: "mouse" has the trackpad with its buttons, "wasd" adds movement keys. */
+/* Decks to start from, by a name that never changes: "mouse" has the trackpad with its buttons, "wasd" adds movement keys.
+ * "both" is a few keys for the free places around a gamepad. */
 + (NSArray<NSString *> *)presets;
 + (NSString *)titleOf:(NSString *)preset;
 + (NSDictionary *)preset:(NSString *)name;
++ (BOOL)hasPad:(NSString *)preset;                      /* the gamepad belongs to it */
 @end

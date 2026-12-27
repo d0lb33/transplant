@@ -2,7 +2,7 @@
 
 ## Goal
 
-Transplant is a fork of DAISY that brings Windows games to iOS, iPadOS and macOS. Call the project Transplant in prose. DAISY is the upstream project and its translator. Keep `DAISY_*` variables, file names and log prefixes as they are, so changes can move between the two.
+Transplant is a fork of DAISY that brings Windows games to iOS, iPadOS and macOS, and Mac games to iOS and iPadOS. Call the project Transplant in prose. DAISY is the upstream project and its translator. Keep `DAISY_*` variables, file names and log prefixes as they are, so changes can move between the two.
 
 Make it practical to take a legally owned Windows game from a working Mac baseline to a playable, diagnosable native ARM64 iPhone or iPad app. DAISY translates PE32 and PE32+ guest code ahead of time. Keep the device path independent of Wine, a VM, CPU JIT and a tethered debugger.
 
@@ -25,6 +25,9 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Guest translation, imports and memory layout | `pe2mac/`, `tools/sign_masks.py`, `runtime/arm64/glue.c`, `runtime/k32_core.c`, `w64/` |
 | The Mac app that sets up and builds a game | `app/transplant/` (`LibraryView.swift`, `GamePage.swift`, `PhoneApp.swift`, `Cover.swift`), `tools/port_setup.py`, `tests/ios/test_port_setup.py` |
 | What a Mac needs before the app can build, and its checklist | `app/transplant/ThisMac.swift`, `app/transplant/Setup.swift`, `tests/ios/test_this_mac.py` |
+| Intel Mac games: translating them for iOS | `docs/MAC-GAMES.md` (Intel games), `docs/MAC64.md`, `tools/build_m64.py`, `tools/mac_port.py` (`intel`), `tools/cxx_kit.py`, `runtime/m64/` (`M64_GAME`), `macios/kit/System.m` (`take`), `tests/mac64/`, `tests/ios/mac_game.sh` (`ARCH=x86_64`) |
+| Mac games: finding, converting and packaging them, their profiles, and the Mac library they run on | `docs/MAC-GAMES.md`, `tools/mac_port.py`, `tools/mac_image.py`, `macios/kit/`, `games/mac/`, `ios/Library.m` (`macPackage`), `tests/ios/test_mac_games.py`, `tests/ios/mac_game.sh` |
+| What a Mac game writes into its own folder | `ios/MacFiles.m`, `ios/Library.m` (`tidy`), `tests/ios/test_mac_files.py`, `docs/MAC-GAMES.md` (Play) |
 | Steam choices, added files, file sets and DLL providers | `app/transplant/FileSets.swift`, `tools/variants64.py`, `tools/port_setup.py` (`variant`), `w64/providers.h`, `w64/loader.c`, `tests/ios/test_variants64.py`, `tests/ios/variants64.sh` |
 | Libraries of a 64-bit game, and the games of a collection to include | `tools/libraries64.py`, `tools/port_setup.py` (`libraries_of`, `with_libraries`), `app/transplant/Libraries.swift`, `tests/ios/test_libraries64.py`, `docs/IOS.md` |
 | Microsoft libraries a game lacks, and why a game closed | `tools/ms_runtime.py`, `tools/port_setup.py` (`why`), `docs/IOS.md` |
@@ -76,6 +79,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Leaving the app, coming back, and interrupted sound | `ios/Background.m`, `runtime/Background.h`, `tests/ios/test_background.py` |
 | Performance HUD, frame logs and their report | `ios/PerfMonitor.m`, `tools/perf_report.py` |
 | Control profiles, the games they are for, and their pages | `docs/IOS.md` (Control profiles), `ios/ControlProfiles.m`, `ios/ControlsUI.m`, `tests/ios/test_control_profiles.py` |
+| Changing between two profiles in a game, and gamepad buttons beside keys | `docs/IOS.md` (Control profiles, Quick Switch), `ios/TouchController.m` (`swap`, `makeRoom`), `ios/TouchDeck.m` (`giveWay`), `tests/ios/touch_ui.m` (`checkMixed`) |
 | Trackpad and keyboard keys on the screen | `docs/IOS.md` (Trackpad and keys), `ios/TouchDeck.m`, `ios/user32_uikit.m`, `w64/user32.m`, `tests/ios/deck_ui.sh`, `tests/ios/deck_game.sh` |
 | Virtual pad, physical controllers and pointer input | `ios/TouchController.m`, `ios/TouchState.h`, `ios/user32_uikit.m`, `w64/xpad_state.h` |
 

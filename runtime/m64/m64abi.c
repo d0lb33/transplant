@@ -7,7 +7,7 @@
    structure up to 16 bytes travels one eightbyte per register, a general one when it holds anything but float or
    double ("INTEGER"), an SSE one otherwise; a larger one, or one with a long double or a member off its natural
    alignment, in memory (on the stack as an argument, through a hidden pointer in rdi as a result). The Mac's side is
-   libffi's (Apple's arm64 rules: homogeneous floating-point aggregates in v registers, other aggregates up to 16 bytes
+   Apple's arm64 rules (below: homogeneous floating-point aggregates in v registers, other aggregates up to 16 bytes
    in x registers, larger ones by reference, stack arguments packed at their natural alignment, every variadic
    argument on the stack). long double is x87's 80 bits in the program and a double on Apple arm64.
    A variadic function's further arguments are typed by its format string (printf's conversions, NSString's %@, scanf's
@@ -15,7 +15,6 @@
    Apple's. A function pointer argument becomes a host entry for the program's function (m64_callback); a block
    argument has its invoke (and copy/dispose helpers) made host entries in place. */
 #include "m64.h"
-#include <ffi/ffi.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <pthread.h>
@@ -140,54 +139,19 @@ static void sysv_class(const m64_t *t, char cls[3]) {
     for (int e = 0; e < n; e++) if (!cls[e]) cls[e] = 'i';
 }
 
-/* ---------------------------------------------------------------- libffi types */
-static ffi_type *ft_scalar(const m64_t *t) {
-    switch (t->k) {
-    case 'i': return t->size == 1 ? &ffi_type_sint8 : t->size == 2 ? &ffi_type_sint16 : t->size == 4 ? &ffi_type_sint32 : &ffi_type_sint64;
-    case 'u': return t->size == 1 ? &ffi_type_uint8 : t->size == 2 ? &ffi_type_uint16 : t->size == 4 ? &ffi_type_uint32 : &ffi_type_uint64;
-    case 'f': return &ffi_type_float;
-    case 'd': case 'L': return &ffi_type_double;   /* long double is a double on Apple arm64 */
-    case 'v': return &ffi_type_void;
-    default: return &ffi_type_pointer;
-    }
-}
-/* a structure as libffi lays it out: its leaves at their offsets, with padding members where there are gaps (each leaf
-   at its natural alignment, so libffi's layout puts it at the same offset) */
-static ffi_type *ft_struct(const m64_t *t) {
-    ffi_type *s = calloc(1, sizeof *s);
-    int n = t->nleaf < 32 ? t->nleaf : 32;
-    ffi_type **el = calloc((size_t)(2 * n + t->size + 2), sizeof *el); int k = 0, at = 0;
-    for (int i = 0; i < n; i++) {
-        if (t->leaf[i].off < at) continue;   /* a union's overlapping member: the first one at an offset stands for it */
-        while (at < t->leaf[i].off) { el[k++] = &ffi_type_uint8; at++; }
-        m64_t l = {0}; l.k = t->leaf[i].k; l.size = t->leaf[i].size;
-        if (l.k == 'L') { el[k++] = &ffi_type_uint64; el[k++] = &ffi_type_uint64; }   /* never by value in practice */
-        else el[k++] = l.k == 'f' ? &ffi_type_float : l.k == 'd' ? &ffi_type_double : ft_scalar(&l);
-        at = t->leaf[i].off + t->leaf[i].size;
-    }
-    while (at < t->size) { el[k++] = &ffi_type_uint8; at++; }
-    el[k] = 0;
-    s->type = FFI_TYPE_STRUCT; s->elements = el;
-    return s;
-}
-/* "!": an indirect class result is described to libffi as at least 24 bytes, which Apple arm64 returns through x8 like
-   any structure over 16 (the class's own size may be 8: std::locale) */
-static ffi_type *ft_of(const m64_t *t) {
-    if (t->ind && t->size < 24) { m64_t w = *t; w.size = 24; return ft_struct(&w); }
-    return t->k == 'S' ? ft_struct(t) : ft_scalar(t);
-}
 /* a long double the program's memory holds as x87's 80 bits, and Apple's code as a double, in place */
 static void ld_to_host(uint64_t p) { if (p) { double d = f80_load((const uint8_t *)(uintptr_t)p); memcpy((void *)(uintptr_t)p, &d, 8); } }
 static void ld_to_prog(uint64_t p) { if (p) { double d; memcpy(&d, (const void *)(uintptr_t)p, 8); f80_store((uint8_t *)(uintptr_t)p, d); } }
 
 /* ---------------------------------------------------------------- a parsed signature (cached) */
 #define MAXA 40
-typedef struct psig { const void *key; int n, vec; m64_t t[MAXA]; ffi_type *ft[MAXA]; char cls[MAXA][3]; const char *cb[MAXA]; struct psig *next; } psig;
+typedef struct psig { const void *key; struct psig *next; int n, vec; char cls[MAXA][3]; const char *cb[MAXA];
+    m64_t t[MAXA]; } psig;
 static psig *g_ps[4096]; static pthread_mutex_t g_psm = PTHREAD_MUTEX_INITIALIZER;
 static psig *psig_new(const void *key) { psig *s = calloc(1, sizeof *s); s->key = key; return s; }
 static void psig_add(psig *s, const char *enc) {
     if (s->n >= MAXA) return;
-    m64_parse(enc, &s->t[s->n]); s->ft[s->n] = ft_of(&s->t[s->n]);
+    m64_parse(enc, &s->t[s->n]);
     if (s->t[s->n].k == 'S') sysv_class(&s->t[s->n], s->cls[s->n]);
     for (int i = 0; i < s->t[s->n].nleaf && i < 32; i++) if (s->t[s->n].leaf[i].k == 'V') s->vec = 1;
     s->n++;
@@ -296,63 +260,15 @@ static void write_ret(cpu_t *c, const m64_t *t, const char *cls, const uint8_t *
     }
 }
 
-/* ---------------------------------------------------------------- formats */
-/* the kinds of a format's further arguments: 'i' integer or pointer, 'd' double, 'L' long double. kind: 1 printf,
-   2 NSString (%@ is an object), 3 scanf (every conversion a pointer). A positional conversion (%2$f, a width *3$)
-   types the argument it names: read in order, "%2$s %1$f" typed the double as the string's pointer and the reverse.
-   An argument no conversion names stays an integer. Returns how many arguments are typed (the highest named). */
-static int fmt_kinds(const char *f, int kind, char *out, int max) {
-    int n = 0, top = 0;
-    if (!f || max <= 0) return 0;
-    memset(out, 'i', (size_t)max);
-#define FK_PUT(no, k) do { int no_ = (no); if (no_ >= 1 && no_ <= max) { out[no_ - 1] = (k); if (no_ > top) top = no_; } } while (0)
-#define FK_POS(var) do { const char *q_ = p; int v_ = 0; while (*q_ >= '0' && *q_ <= '9' && v_ < 100000) v_ = v_ * 10 + (*q_++ - '0'); if (*q_ == '$' && v_ > 0) { var = v_; p = q_ + 1; } } while (0)
-    for (const char *p = f; *p; p++) {
-        if (*p != '%') continue;
-        p++;
-        if (*p == '%') continue;
-        int argno = 0; FK_POS(argno);
-        if (kind == 3) {
-            int sup = 0;
-            if (*p == '*') { sup = 1; p++; }
-            while (*p && strchr("0123456789hlLqjzt", *p)) p++;
-            if (*p == '[') { p++; if (*p == '^') p++; if (*p == ']') p++; while (*p && *p != ']') p++; }
-            if (!*p) break;
-            if (!sup) FK_PUT(argno ? argno : ++n, 'i');
-            continue;
-        }
-        while (*p && strchr("-+ #0'", *p)) p++;
-        if (*p == '*') { p++; int w = 0; FK_POS(w); FK_PUT(w ? w : ++n, 'i'); } else while (*p >= '0' && *p <= '9') p++;
-        if (*p == '.') { p++; if (*p == '*') { p++; int w = 0; FK_POS(w); FK_PUT(w ? w : ++n, 'i'); } else while (*p >= '0' && *p <= '9') p++; }
-        int L = 0;
-        while (*p && strchr("hlLqjztI", *p)) { if (*p == 'L') L = 1; p++; }
-        if (!*p) break;
-        char k = 0;
-        switch (*p) {
-        case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': case 'a': case 'A': k = L ? 'L' : 'd'; break;
-        case '@': case 'd': case 'i': case 'o': case 'u': case 'x': case 'X': case 'c': case 'C': case 's': case 'S':
-        case 'p': case 'n': case 'D': case 'U': case 'O': k = 'i'; break;
-        default: break;
-        }
-        if (k) FK_PUT(argno ? argno : ++n, k);
-    }
-#undef FK_PUT
-#undef FK_POS
-    return top;
-}
+#include "m64format.h"
 static const char *ns_utf8(uint64_t s) {
-    if (!s) return 0;
+    static Class string; if (!string) string = objc_getClass("NSString");
+    if (!s || !((BOOL (*)(id, SEL, Class))objc_msgSend)((id)(uintptr_t)s, sel_registerName("isKindOfClass:"), string)) return 0;   /* setOutputFormat: has another object */
     return ((const char *(*)(id, SEL))objc_msgSend)((id)(uintptr_t)s, sel_registerName("UTF8String"));
 }
 
-/* the program's x86-64 va_list: gp_offset, fp_offset (into the register save area), overflow area, save area */
-typedef struct { uint32_t gp, fp; uint64_t ov, save; } xva;
-static uint64_t va_int(xva *v) { if (v->gp < 48) { uint64_t w = LD64(0, v->save + v->gp); v->gp += 8; return w; } uint64_t w = LD64(0, v->ov); v->ov += 8; return w; }
-static uint64_t va_dbl(xva *v) { if (v->fp < 176) { uint64_t w = LD64(0, v->save + v->fp); v->fp += 16; return w; } uint64_t w = LD64(0, v->ov); v->ov += 8; return w; }
-static double va_ld(xva *v) { v->ov = (v->ov + 15) & ~15ull; double d = f80_load((const uint8_t *)(uintptr_t)v->ov); v->ov += 16; return d; }
-
 /* ---------------------------------------------------------------- the call */
-static void call_vec(cpu_t *c, void *fn, psig *s);
+static void call_apple(void *fn, const psig *s, void **av, int nfixed, int na, const char *vk, uint64_t mem, uint8_t *ret, int nret);
 static void *vstub_new(uint64_t fn, psig *s);
 /* Every buffer of a call is its own, on the host stack: a Mac function called here can call back into the program
    (a comparator, an enumeration block, -description for a %@), and a typed call made there used the same per-thread
@@ -362,19 +278,19 @@ static void call_typed(cpu_t *c, void *fn, psig *s, int variadic, int fmt, int f
     uint8_t t_vals[MAXA + 64][32] __attribute__((aligned(16)));
     if (s->n < 1) m64_die("a call with no result type");
     for (int k = 0; k < s->n; k++) if (s->t[k].bad) m64_die("a call with a type its encoding does not carry (type %d of %d): a SIMD vector or a structure of them the SDK's headers gave no layout for", k, s->n - 1);
-    if (s->vec) { if (variadic) m64_die("a variadic call with a SIMD vector argument"); call_vec(c, fn, s); return; }
+    if (s->vec && variadic) m64_die("a variadic call with a SIMD vector argument");
     rd r = {c, 0, 0, c->r[4] + 8};
     const m64_t *rt = &s->t[0];
     uint64_t mem = 0;
     if (rt->k == 'S' && !s->cls[0][0]) mem = gnext(&r);   /* a result in memory: the program's buffer comes first */
-    void *av[MAXA + 64]; ffi_type *at[MAXA + 64]; int na = 0;
+    void *av[MAXA + 64]; char vk[MAXA + 64]; int na = 0;   /* vk: what a further argument is, d a double or i */
     const char *fstr = 0;
     for (int k = 1; k < s->n; k++, na++) {
         const m64_t *t = &s->t[k]; uint8_t *buf = t_vals[na];
-        if (t->k == 'S' && t->size > (int)sizeof t_vals[0]) { if (t->size > 65536) m64_die("a structure argument too large to carry"); buf = __builtin_alloca((size_t)t->size + 16); }
+        if (t->k == 'S' && t->size > (int)sizeof t_vals[0]) { if (t->size > 65536) m64_die("a structure argument too large to carry"); buf = (uint8_t *)(((uintptr_t)__builtin_alloca((size_t)t->size + 32) + 15) & ~(uintptr_t)15); }
         memset(buf, 0, 16);
         read_arg(&r, t, s->cls[k], buf, s->cb[k]);
-        av[na] = buf; at[na] = s->ft[k];
+        av[na] = buf; vk[na] = 0;
         if (k - 1 == fmt) {
             uint64_t p; memcpy(&p, buf, 8);
             fstr = (fmtkind == 2 || fmtkind == 5) ? ns_utf8(p) : (const char *)(uintptr_t)p;
@@ -413,40 +329,31 @@ static void call_typed(cpu_t *c, void *fn, psig *s, int variadic, int fmt, int f
         for (int i = 0; i < nk && na < MAXA + 60; i++, na++) {
             uint8_t *buf = t_vals[na]; uint64_t w;
             switch (kinds[i]) {
-            case 'd': case 'x': w = fnext(&r); memcpy(buf, &w, 8); at[na] = &ffi_type_double; break;
-            case 'L': { double d = lnext(&r); memcpy(buf, &d, 8); at[na] = &ffi_type_double; break; }
-            case 's': w = LD64(0, r.sp); r.sp += 8; memcpy(buf, &w, 8); at[na] = &ffi_type_sint64; break;
-            default: w = gnext(&r); memcpy(buf, &w, 8); at[na] = &ffi_type_sint64;
+            case 'd': case 'x': w = fnext(&r); memcpy(buf, &w, 8); vk[na] = 'd'; break;
+            case 'L': { double d = lnext(&r); memcpy(buf, &d, 8); vk[na] = 'd'; break; }
+            case 's': w = LD64(0, r.sp); r.sp += 8; memcpy(buf, &w, 8); vk[na] = 'i'; break;
+            default: w = gnext(&r); memcpy(buf, &w, 8); vk[na] = 'i';
             }
             av[na] = buf;
         }
     }
-    ffi_cif cif;
-    ffi_status st = (variadic && na > nfixed) ? ffi_prep_cif_var(&cif, FFI_DEFAULT_ABI, (unsigned)nfixed, (unsigned)na, s->ft[0], at)
-                                              : ffi_prep_cif(&cif, FFI_DEFAULT_ABI, (unsigned)na, s->ft[0], at);
-    if (st != FFI_OK) m64_die("a call libffi cannot make (status %d)", (int)st);
     uint8_t ret[1024] __attribute__((aligned(16)));
     memset(ret, 0, 32);
     for (int k = 1; k < s->n && k - 1 < na; k++) if (s->t[k].pld) { uint64_t p; memcpy(&p, av[k - 1], 8); ld_to_host(p); }
-    /* an indirect class result is built in the program's own buffer (its constructor may keep its address) */
-    ffi_call(&cif, FFI_FN(fn), rt->ind && mem ? (void *)(uintptr_t)mem : (void *)ret, av);
+    call_apple(fn, s, av, nfixed, na, vk, mem, ret, (int)sizeof ret);
     for (int k = 1; k < s->n && k - 1 < na; k++) if (s->t[k].pld) { uint64_t p; memcpy(&p, av[k - 1], 8); ld_to_prog(p); }
     if (rt->ind) { c->r[0] = mem; return; }
-    /* libffi widens an integer result to a full register (ffi_arg) */
-    if ((rt->k == 'i' || rt->k == 'u') && rt->size < 8) {
-        ffi_arg a; memcpy(&a, ret, sizeof a);
-        if (rt->size == 1) ret[0] = (uint8_t)a; else if (rt->size == 2) { uint16_t v = (uint16_t)a; memcpy(ret, &v, 2); } else { uint32_t v = (uint32_t)a; memcpy(ret, &v, 4); }
-    }
     write_ret(c, rt, s->cls[0], ret, mem);
 }
 void m64_call_host(cpu_t *c, void *fn, const char *const *enc, int n, int variadic, int fmt, int fmtkind, const char *const *const *cb) {
     call_typed(c, fn, psig_list(enc, n, cb), variadic, fmt, fmtkind, 0, 0);
 }
 /* a message to the Mac: the method's encodings (result, self, _cmd, ...); objc_msgSend on arm64 has no stret variants:
-   a result in memory goes by x8, which libffi sets from the result type. fmt: the argument holding a format (counted
+   a result in memory goes by x8, which call_apple sets from the result type. fmt: the argument holding a format (counted
    from self), or -1; nilterm: the further arguments are objects up to and with a nil (arrayWithObjects:) */
 void m64_send_types(cpu_t *c, void *fn, const char *types, int fmt, int fmtkind, int nilterm) {
     psig *s = psig_types(types);
+    if (fmt >= 0 && (fmt + 1 >= s->n || s->t[fmt + 1].k != 'p')) fmt = -1;   /* setPixelFormat: has a number */
     if (nilterm) {
         rd r = {c, 0, 0, c->r[4] + 8}; uint8_t b[1024];
         if (s->t[0].k == 'S' && !s->cls[0][0]) gnext(&r);
@@ -479,9 +386,8 @@ static void block_fix(uint64_t b) {
 
 /* ---------------------------------------------------------------- typed entries: the Mac calling a method of the program */
 typedef struct { uint64_t fn; psig *s; } entry_ud;
-static void entry_fn(ffi_cif *cif, void *ret, void **args, void *ud_) {
-    (void)cif;
-    entry_ud *ud = ud_; psig *s = ud->s;
+static void entry_c(void *ret, void **args, const entry_ud *ud) {
+    psig *s = ud->s;
     for (int k = 0; k < s->n; k++) if (s->t[k].bad) m64_die("a callback with a type its encoding does not carry (type %d of %d): a SIMD vector or a structure of them the SDK's headers gave no layout for", k, s->n - 1);
     uint64_t ia[6]; int ni = 0; uint64_t fa[8]; int nf = 0; uint64_t sa[64]; int ns = 0;
     const m64_t *rt = &s->t[0];
@@ -548,9 +454,9 @@ static void entry_fn(ffi_cif *cif, void *ret, void **args, void *ud_) {
         }
         break;
     default: {
-        /* libffi reads an integer result as a full register */
-        ffi_arg v = (ffi_arg)rax;
-        if (rt->k == 'i') v = rt->size == 1 ? (ffi_arg)(int64_t)(int8_t)rax : rt->size == 2 ? (ffi_arg)(int64_t)(int16_t)rax : rt->size == 4 ? (ffi_arg)(int64_t)(int32_t)rax : v;
+        /* an integer result is given as a full register, as Apple's caller may read it */
+        uint64_t v = rax;
+        if (rt->k == 'i') v = rt->size == 1 ? (uint64_t)(int64_t)(int8_t)rax : rt->size == 2 ? (uint64_t)(int64_t)(int16_t)rax : rt->size == 4 ? (uint64_t)(int64_t)(int32_t)rax : v;
         else if (rt->k == 'u') v = rt->size == 1 ? (uint8_t)rax : rt->size == 2 ? (uint16_t)rax : rt->size == 4 ? (uint32_t)rax : v;
         memcpy(ret, &v, sizeof v);
     }
@@ -579,20 +485,13 @@ void *m64_typed_entry(uint64_t fn, const char *types) {
 static uint64_t typed_cb(uint64_t g, const char *types) { void *e = m64_typed_entry(g, types); return e ? (uint64_t)(uintptr_t)e : m64_callback(g); }
 static void *typed_entry_new(uint64_t fn, const char *types) {
     psig *s = psig_types(types);
-    if (s->n < 1) return 0;
-    if (s->vec) return vstub_new(fn, s);   /* a vector: one of this file's own entries, not a libffi closure */
-    ffi_cif *cif = calloc(1, sizeof *cif);
-    if (ffi_prep_cif(cif, FFI_DEFAULT_ABI, (unsigned)(s->n - 1), s->ft[0], s->ft + 1) != FFI_OK) return 0;
-    void *code = 0; ffi_closure *cl = ffi_closure_alloc(sizeof(ffi_closure), &code);
-    if (!cl) m64_die("no memory for a method entry");
-    entry_ud *ud = calloc(1, sizeof *ud); ud->fn = fn; ud->s = s;
-    if (ffi_prep_closure_loc(cl, cif, entry_fn, ud, code) != FFI_OK) m64_die("a method entry libffi cannot make");
-    return code;
+    return s->n < 1 ? 0 : vstub_new(fn, s);
 }
 
-/* ---------------------------------------------------------------- SIMD vectors: calls libffi cannot make
-   libffi has no vector type, so a signature with one (simd_float3, a simd_float4x4 of four columns, a quaternion) is
-   called and entered here, by Apple's arm64 rules, which this does in full for every argument of such a call:
+/* ---------------------------------------------------------------- Apple's arm64 rules
+   Every typed call and entry goes through here, SIMD vectors (simd_float3, a simd_float4x4 of four columns, a quaternion)
+   included. libffi did most of it once. It has no vectors, puts a small structure that no register is left for where Apple's
+   compiler does not look, and is not there for an app on iOS, nor is memory that a closure could be made in:
    x0-x7 for integers, pointers and other aggregates up to 16 bytes (two registers, an even pair when 16-aligned);
    v0-v7 for float and double and for a homogeneous aggregate of up to four of one floating-point type or one 8- or
    16-byte vector type (a vector alone is one); a larger aggregate, a 32-byte vector included, by reference to a copy;
@@ -617,7 +516,7 @@ static void aa_arg(const m64_t *t, int *ngrn, int *nsrn, int *nsaa, aloc *l) {
     if (hv_of(t, &n, &esz)) {
         if (*nsrn + n <= 8) { l->kind = 1; l->reg = *nsrn; l->n = n; l->esz = esz; *nsrn += n; return; }
         *nsrn = 8;
-        if (t->k == 'S') stk(nsaa, t->align > 8 ? 16 : 8, (t->size + 7) & ~7, l); else stk(nsaa, esz, esz, l);
+        stk(nsaa, esz, n * esz, l);   /* packed at its elements' alignment, a structure of floats too */
         return;
     }
     if (t->k == 'S' && !byref(t)) {
@@ -642,23 +541,21 @@ static uint64_t ext(const m64_t *t, const uint8_t *buf) {   /* a scalar integer,
     return v;
 }
 void m64_vcall(void *fn, const uint64_t *xr, const void *vr, const void *stk, uint64_t nstk, uint64_t *xo, void *vo);
-static void call_vec(cpu_t *c, void *fn, psig *s) {
-    rd r = {c, 0, 0, c->r[4] + 8};
+static void call_apple(void *fn, const psig *s, void **av, int nfixed, int na, const char *vk, uint64_t mem, uint8_t *ret, int nret) {
     const m64_t *rt = &s->t[0];
-    uint64_t mem = 0;
-    if (rt->k == 'S' && !s->cls[0][0]) mem = gnext(&r);   /* the program's result buffer comes first (SysV memory) */
     uint64_t xr[9] = {0}, xo[2] = {0};
-    uint8_t vr[8][16] __attribute__((aligned(16))) = {{0}}, vo[4][16] __attribute__((aligned(16))) = {{0}};
-    uint8_t sk[1024] __attribute__((aligned(16))) = {0};
+    uint8_t vr[8][16] __attribute__((aligned(16))) = {{0}}, vo[4][16] __attribute__((aligned(16)));
+    size_t most = 32;
+    for (int k = 0; k < na; k++) most += vk[k] || byref(&s->t[k + 1]) ? 16 : (size_t)s->t[k + 1].size + 32;
+    uint8_t *sk = (uint8_t *)(((uintptr_t)__builtin_alloca(most + 16) + 15) & ~(uintptr_t)15);
+    memset(sk, 0, most);
     int ngrn = 0, nsrn = 0, nsaa = 0;
-    for (int k = 1; k < s->n; k++) {
-        const m64_t *t = &s->t[k];
-        uint8_t *buf = __builtin_alloca((size_t)(t->size > 16 ? t->size : 16) + 16);
-        buf = (uint8_t *)(((uintptr_t)buf + 15) & ~(uintptr_t)15); memset(buf, 0, 16);
-        read_arg(&r, t, s->cls[k], buf, s->cb[k]);
-        aloc l; aa_arg(t, &ngrn, &nsrn, &nsaa, &l);
+    for (int k = 0; k < na; k++) {
+        const uint8_t *buf = av[k]; aloc l;
+        if (k >= nfixed) { stk(&nsaa, 8, 8, &l); memcpy(sk + l.off, buf, 8); continue; }   /* a further argument: always the stack */
+        const m64_t *t = &s->t[k + 1];
+        aa_arg(t, &ngrn, &nsrn, &nsaa, &l);
         uint64_t w = byref(t) ? (uint64_t)(uintptr_t)buf : t->k == 'S' ? 0 : ext(t, buf);
-        if (l.kind == 2 && l.off + l.n > (int)sizeof sk) m64_die("a vector call with more stack arguments than this carries");
         if (l.kind == 0) {
             if (t->k == 'S' && !byref(t)) for (int i = 0; i < l.n; i++) memcpy(&xr[l.reg + i], buf + 8 * i, (size_t)(t->size - 8 * i < 8 ? t->size - 8 * i : 8));
             else xr[l.reg] = w;
@@ -668,25 +565,26 @@ static void call_vec(cpu_t *c, void *fn, psig *s) {
         else if (t->k == 'f' || t->k == 'd' || t->k == 'L') memcpy(sk + l.off, buf, (size_t)l.n);
         else memcpy(sk + l.off, &w, (size_t)l.n);
     }
-    uint8_t ret[1024] __attribute__((aligned(16))) = {0};
     int n, esz, hv = rt->k != 'v' && hv_of(rt, &n, &esz);
     if (rt->k == 'S' && !hv && (rt->size > 16 || rt->ind)) {
-        if (rt->size > (int)sizeof ret && !(rt->ind && mem)) m64_die("a vector call's result is larger than this carries");
+        if (rt->size > nret && !(rt->ind && mem)) m64_die("a call's result is larger than this carries");
+        /* an indirect class result is built in the program's own buffer (its constructor may keep its address) */
         xr[8] = rt->ind && mem ? mem : (uint64_t)(uintptr_t)ret;
     }
     m64_vcall(fn, xr, vr, sk, (uint64_t)((nsaa + 15) & ~15), xo, vo);
-    if (rt->ind) { c->r[0] = mem; return; }
+    if (rt->ind) return;
     if (hv) for (int i = 0; i < n; i++) memcpy(ret + i * esz, vo[i], (size_t)esz);
     else if (rt->k == 'S' && rt->size <= 16) memcpy(ret, xo, (size_t)rt->size);
     else if (rt->k != 'S' && rt->k != 'v') memcpy(ret, xo, 8);
-    write_ret(c, rt, s->cls[0], ret, mem);
 }
 
 /* the call itself: x0-x8 and q0-q7 from the arrays, the stack arguments copied below the frame; x0, x1 and q0-q3
    come back */
 __asm__(
-    ".text\n.p2align 2\n.globl _m64_vcall\n_m64_vcall:\n"
+    ".text\n.p2align 2\n.globl _m64_vcall\n_m64_vcall:\n .cfi_startproc\n"
     "  stp x29, x30, [sp, #-48]!\n  mov x29, sp\n  stp x19, x20, [sp, #16]\n  stp x21, x22, [sp, #32]\n"
+    /* an exception that the callee throws unwinds through here to the guard (m64exc.mm) */
+    " .cfi_def_cfa w29, 48\n .cfi_offset w29, -48\n .cfi_offset w30, -40\n .cfi_offset w19, -32\n .cfi_offset w20, -24\n .cfi_offset w21, -16\n .cfi_offset w22, -8\n"
     "  mov x19, x0\n  mov x20, x1\n  mov x21, x5\n  mov x22, x6\n"
     "  sub sp, sp, x4\n  mov x10, #0\n"
     "1: cmp x10, x4\n  b.hs 2f\n  ldr x11, [x3, x10]\n  str x11, [sp, x10]\n  add x10, x10, #8\n  b 1b\n"
@@ -694,24 +592,26 @@ __asm__(
     "  ldp x0, x1, [x20]\n  ldp x2, x3, [x20, #16]\n  ldp x4, x5, [x20, #32]\n  ldp x6, x7, [x20, #48]\n  ldr x8, [x20, #64]\n"
     "  blr x19\n"
     "  mov sp, x29\n  stp x0, x1, [x21]\n  stp q0, q1, [x22]\n  stp q2, q3, [x22, #32]\n"
-    "  ldp x21, x22, [sp, #32]\n  ldp x19, x20, [sp, #16]\n  ldp x29, x30, [sp], #48\n  ret\n");
+    "  ldp x21, x22, [sp, #32]\n  ldp x19, x20, [sp, #16]\n  ldp x29, x30, [sp], #48\n  ret\n .cfi_endproc\n");
 
 /* entries the Mac calls with vectors: a fixed pool of stubs (no code is made at run time), each loading its number
    and going to one common entry, which saves x0-x8 and q0-q7 and hands them to m64_vstub_c; that answers in the
    same frame */
-#define NVSTUB 512
+#define NVSTUB 65536            /* every method and typed callback of the program, 8 bytes each */
+#define NUM_(x) #x
+#define NUM(x) NUM_(x)
 static struct { uint64_t fn; psig *s; } g_vst[NVSTUB]; static int g_nvst; static pthread_mutex_t g_vstm = PTHREAD_MUTEX_INITIALIZER;
 extern const uint8_t m64_vstubs[];
 __asm__(
-    ".text\n.p2align 2\n_m64_vstub_common:\n"
-    "  stp x29, x30, [sp, #-16]!\n  mov x29, sp\n  sub sp, sp, #224\n"
+    ".text\n.p2align 2\n_m64_vstub_common:\n .cfi_startproc\n"
+    "  stp x29, x30, [sp, #-16]!\n  mov x29, sp\n .cfi_def_cfa w29, 16\n .cfi_offset w30, -8\n .cfi_offset w29, -16\n  sub sp, sp, #224\n"
     "  stp x0, x1, [sp]\n  stp x2, x3, [sp, #16]\n  stp x4, x5, [sp, #32]\n  stp x6, x7, [sp, #48]\n  str x8, [sp, #64]\n"
     "  stp q0, q1, [sp, #80]\n  stp q2, q3, [sp, #112]\n  stp q4, q5, [sp, #144]\n  stp q6, q7, [sp, #176]\n"
     "  mov x0, x9\n  mov x1, sp\n  add x2, x29, #16\n  bl _m64_vstub_c\n"
     "  ldp x0, x1, [sp]\n  ldp q0, q1, [sp, #80]\n  ldp q2, q3, [sp, #112]\n"
-    "  mov sp, x29\n  ldp x29, x30, [sp], #16\n  ret\n"
+    "  mov sp, x29\n  ldp x29, x30, [sp], #16\n  ret\n .cfi_endproc\n"
     ".p2align 3\n.globl _m64_vstubs\n_m64_vstubs:\n"
-    "  .set vsi, 0\n  .rept 512\n  mov x9, #vsi\n  b _m64_vstub_common\n  .set vsi, vsi + 1\n  .endr\n");
+    "  .set vsi, 0\n  .rept " NUM(NVSTUB) "\n  movz x9, #vsi\n  b _m64_vstub_common\n  .set vsi, vsi + 1\n  .endr\n");
 void m64_vstub_c(uint64_t i, uint64_t *fr, const uint8_t *stack) {
     if (i >= (uint64_t)g_nvst) m64_die("a vector entry that was never made (%llu)", (unsigned long long)i);
     psig *s = g_vst[i].s; const m64_t *rt = &s->t[0];
@@ -735,14 +635,14 @@ void m64_vstub_c(uint64_t i, uint64_t *fr, const uint8_t *stack) {
     int n, esz, hv = rt->k != 'v' && hv_of(rt, &n, &esz);
     void *rp = rt->k == 'S' && !hv && (rt->size > 16 || rt->ind) ? (void *)(uintptr_t)fr[8] : ret;   /* x8: the caller's buffer */
     entry_ud ud = {g_vst[i].fn, s};
-    entry_fn(0, rp, args, &ud);
+    entry_c(rp, args, &ud);
     if (hv) { memset(q, 0, 64); for (int j = 0; j < n; j++) memcpy(q + 16 * j, ret + j * esz, (size_t)esz); }
     else if (rt->k == 'S' && rp == ret) { fr[0] = fr[1] = 0; memcpy(fr, ret, (size_t)rt->size); }
     else if (rt->k != 'S' && rt->k != 'v') memcpy(&fr[0], ret, 8);
 }
 static void *vstub_new(uint64_t fn, psig *s) {
     pthread_mutex_lock(&g_vstm);
-    if (g_nvst >= NVSTUB) m64_die("more than %d program functions the Mac calls with SIMD vectors", NVSTUB);
+    if (g_nvst >= NVSTUB) m64_die("more than %d program functions the Mac calls by their types", NVSTUB);
     int i = g_nvst; g_vst[i].fn = fn; g_vst[i].s = s; __atomic_store_n(&g_nvst, i + 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_vstm);
     return (void *)(m64_vstubs + 8 * i);

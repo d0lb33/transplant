@@ -26,11 +26,11 @@ python3 pe2mac/macho64.py <program>           what the front end reads from a pr
   are bound with `dlsym` (x86-64-only variants such as `stat$INODE64` fall back to the plain name).
   - **The program calling the Mac**: by the callee's type. C functions use the SDK prototype, written at build time
     as type encodings (`tools/m64sigs.py`, clang's AST of `__auto_type v = &name`). Messages use the method's own
-    encoding, asked of the runtime per class and selector. These go through libffi to Apple's arm64 rules.
+    encoding, asked of the runtime per class and selector. These follow Apple's arm64 rules (`m64abi.c`).
   - **Variadic calls**: printf's, NSString's `%@` and scanf's arguments come from their format. A program-built
     `va_list` is rebuilt as Apple's. Nil-terminated object lists are read up to the nil.
   - **The Mac calling the program**:
-    - methods of the program's classes go through typed entries (libffi closures for their encodings);
+    - methods of the program's classes go through typed entries (a fixed pool, one for each function and encoding);
     - callbacks go through a fixed pool of entries; this is exact for scalar arguments because both conventions
       number integer and floating-point arguments separately;
     - a jump straight to a program address faults (not executable), and the fault handler makes it the same entry.
@@ -49,9 +49,11 @@ python3 pe2mac/macho64.py <program>           what the front end reads from a pr
   kept and the program's frames are unwound by phase 2 from the call site, with one rule per call site made at build
   time from the program's compact unwind and DWARF CFI (`pe2mac/macho64.py unwind_rules`: CFA, saved rbx rbp r12-r15)
   and each function's LSDA. Objective-C clauses match by class (and superclass), `id` and `...` catch anything, C++
-  clauses match the thrown type by name (exactly: a base-class clause is not matched yet). A cleanup (`@finally`, a
+  clauses match the thrown type by name, a public base class included. The landing pads are named only in the LSDAs, so
+  `landings` reads them there and each starts a function of the lifted code. A cleanup (`@finally`, a
   destructor) runs and its `_Unwind_Resume` continues the unwind. No handler below a level's top: the exception goes on
-  to the Mac's caller (a block Foundation runs, a method the Mac called) and on into the next program frames above.
+  to the Mac's caller (a block Foundation runs, a method the Mac called) and on into the next program frames above. The lifted
+  code's own frames are left before that (`m64_leave`): they keep no register an unwinder could give back.
 - **Signals**: the program's handlers (`signal`, `sigaction`) run on the thread at its next dispatch or loop back-edge
   (lifted loops poll), with an x86-64 siginfo and ucontext on the program's stack; registers the handler changes in
   the mcontext are taken. A fault in the program's code goes to its SIGSEGV/SIGBUS handler, if it has one. A blocking

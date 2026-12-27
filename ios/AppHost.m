@@ -33,6 +33,7 @@ extern void pe2_set_cmdline(const char *exe_win, int argc, char **argv);
 #ifdef DAISY_LIBRARY_HOST
 #import "Library.h"
 #import "Engine64.h"
+#import "MacControls.h"
 void pe2_keep_window(uint64_t base, uint64_t end);     /* runtime/arm64/glue.c. Not in a header of it: those are part of what a built game has to fit */
 #else
 __attribute__((weak)) const char *pe2_ios_args = NULL;     /* ios_manifest.c has the build's own */
@@ -174,9 +175,9 @@ static NSString *runLauncher(NSURL *root, UIViewController *over) {
 @implementation DaisyRootViewController
 #ifdef DAISY_LIBRARY_HOST
 /* A 64-bit game has its windows in a view of this one, and a wide picture (ios/AppHost64.m). */
-- (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; if (self.wideHost) daisy_engine64.sized(self.wideHost); }
+- (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; if (self.wideHost && !daisy_mac) daisy_engine64.sized(self.wideHost); }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations { return self.wideHost ? UIInterfaceOrientationMaskLandscape : [super supportedInterfaceOrientations]; }
-- (BOOL)prefersPointerLocked { return daisy_wide ? daisy_engine64.wantsLock() : front ? front->wantsMouseLock() : pe2_ios_wants_mouse_lock(); }
+- (BOOL)prefersPointerLocked { return daisy_mac ? daisy_mac->locked() : daisy_wide ? daisy_engine64.wantsLock() : front ? front->wantsMouseLock() : pe2_ios_wants_mouse_lock(); }
 #else
 - (BOOL)prefersPointerLocked { return front ? front->wantsMouseLock() : pe2_ios_wants_mouse_lock(); }
 #endif
@@ -222,6 +223,7 @@ static NSString *runLauncher(NSURL *root, UIViewController *over) {
 
 static NSSet<UIPress *> *keysTo(NSSet<UIPress *> *presses, BOOL down) {
 #ifdef DAISY_LIBRARY_HOST
+    if (daisy_mac) return daisy_mac->presses(presses, down) ? [NSSet set] : presses;
     if (daisy_wide) return daisy_engine64.presses(presses, down) ? [NSSet set] : presses;
 #endif
     return front ? front->presses(presses, down) : pe2_ios_handle_presses(presses, down);
@@ -378,6 +380,23 @@ static void *guestThreadMain(void *arg) {
     __weak typeof(self) weakSelf = self;
     daisy_launch_home = nil;
     daisy_library(self.window, ^{
+        if (daisy_mac_game()) {
+            weakSelf.running = YES;
+            daisy_library_started();
+            UIView *view = [[UIView alloc] initWithFrame:weakSelf.rootVC.view.bounds];
+            view.backgroundColor = UIColor.blackColor;
+            view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [weakSelf.rootVC.view addSubview:view];
+            weakSelf.rootVC.wideHost = view;
+            [weakSelf.rootVC setNeedsUpdateOfSupportedInterfaceOrientations];
+            daisy_launch_home = ^{ daisy_library_pause(weakSelf.window); };
+            daisy_touch_install(weakSelf.window);
+            // The controls come with the first frame. A game that draws without Metal has none
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [NSNotificationCenter.defaultCenter postNotificationName:@"DaisyFirstFrame" object:nil]; });
+            // Start outside the main dispatch queue. The game pumps UIKit events itself.
+            [weakSelf performSelector:@selector(runMacGame:) withObject:@30 afterDelay:0.15];
+            return;
+        }
         daisy_touch_install(weakSelf.window);       // its keys are the game's
         [weakSelf startGame];
     });
@@ -385,6 +404,23 @@ static void *guestThreadMain(void *arg) {
 #endif
 
 #ifdef DAISY_LIBRARY_HOST
+- (void)runMacGame:(NSNumber *)tries {
+    CGSize s = self.rootVC.wideHost.bounds.size;
+    if (s.width < s.height && tries.intValue > 0) {
+        [self performSelector:_cmd withObject:@(tries.intValue - 1) afterDelay:0.05];
+        return;
+    }
+    NSString *cwd = NSFileManager.defaultManager.currentDirectoryPath;
+    int result = daisy_mac_start(self.rootVC.wideHost);
+    [NSFileManager.defaultManager changeCurrentDirectoryPath:cwd];
+    [self.rootVC.wideHost removeFromSuperview];
+    self.rootVC.wideHost = nil;
+    self.running = NO;
+    daisy_library_spent();
+    daisy_library_ended(result ? [NSString stringWithFormat:@"%@ closed with code %d.", appDisplayName(), result] : @"It exited normally.");
+    [self chooseGame];
+}
+
 /* A 64-bit game asks for the size of the screen as it starts. A device held upright is still turning then, so the game waits
  * for the wide view. In a window that is narrow for good it starts after a second and a half, with that shape. */
 - (void)runWide:(void (^)(NSString *))completion tries:(int)tries {

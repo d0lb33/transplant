@@ -8,8 +8,11 @@
 #import "GameMove.h"
 #import "Launcher.h"
 #import "Saves.h"
+#import "MacFiles.h"
 #import "ControlsUI.h"
 #import "Engine64.h"
+#import "MacControls.h"
+#import "PerfMonitor.h"
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -68,8 +71,33 @@ static NSURL *packages(void) {
 static NSURL *rootOf(NSString *ident) { return [under(@"Games") URLByAppendingPathComponent:ident ?: @"none" isDirectory:YES]; }
 NSURL *daisy_library_root(void) { return rootOf(chosenGame.bundleIdentifier); }
 static NSURL *libraryOf(NSURL *game) { return [game URLByAppendingPathComponent:@"game.dylib"]; }
+static NSDictionary *infoOf(NSURL *game);
+static NSString *text(NSDictionary *info, NSString *key);
+static BOOL macPackage(NSDictionary *info) {
+    NSString *abi = info[@"TransplantABI"];
+    return [abi isKindOfClass:NSString.class] && [abi hasSuffix:@"-mac2"];
+}
+/* What such a package names as its code. A name that leaves the package counts for nothing. */
+static NSArray<NSString *> *macCode(NSDictionary *info) {
+    NSMutableArray *all = [NSMutableArray array];
+    for (NSString *name in [info[@"TransplantCode"] isKindOfClass:NSArray.class] ? info[@"TransplantCode"] : @[])
+        if ([name isKindOfClass:NSString.class] && name.length && ![name hasPrefix:@"/"] && ![name.pathComponents containsObject:@".."]) [all addObject:name];
+    return all;
+}
+static BOOL macComplete(NSURL *game, NSDictionary *info) {
+    NSArray *code = macCode(info);
+    if (![code containsObject:@"game.dylib"] || !text(info, @"TransplantProgram") || ![code containsObject:info[@"TransplantProgram"]] || !text(info, @"TransplantApp")) return NO;
+    for (NSString *name in code) if (![fm() fileExistsAtPath:[game URLByAppendingPathComponent:name].path]) return NO;
+    return YES;
+}
 /* All the code of a package: the game, and the launcher that comes before it if it has one (ios/GuestHost.h). */
 static NSArray<NSURL *> *codeOf(NSURL *game) {
+    NSDictionary *info = infoOf(game);
+    if (macPackage(info)) {                         // every program and library that a Mac game brings (tools/mac_port.py)
+        NSMutableArray *all = [NSMutableArray arrayWithObject:libraryOf(game)];
+        for (NSString *name in macCode(info)) if (![name isEqual:@"game.dylib"]) [all addObject:[game URLByAppendingPathComponent:name]];
+        return all;
+    }
     NSURL *launcher = [game URLByAppendingPathComponent:@"Frameworks/GuestLauncher.dylib"];
     return [NSFileManager.defaultManager fileExistsAtPath:launcher.path] ? @[libraryOf(game), launcher] : @[libraryOf(game)];
 }
@@ -86,10 +114,12 @@ static void room(NSURL *lib) {
     daisy_engine64.room(lib ? 2 * size.unsignedLongLongValue + (64 << 20) : 0);
 }
 static BOOL signAll(NSURL *game, NSString *ident, NSError **error) {
-    for (NSURL *u in codeOf(game)) {
+    NSArray<NSURL *> *all = codeOf(game);
+    BOOL mac = macPackage(infoOf(game));
+    for (NSURL *u in all) {
         if (daisy_signed(u)) continue;
         room(u);
-        BOOL ok = daisy_sign(u, [u.lastPathComponent isEqual:@"game.dylib"] ? ident : [ident stringByAppendingString:@".launcher"], error);
+        BOOL ok = daisy_sign(u, u == all.firstObject ? ident : [ident stringByAppendingFormat:mac ? @".mac%lu" : @".launcher", (unsigned long)[all indexOfObject:u]], error);
         room(nil);
         if (!ok) return NO;
     }
@@ -98,6 +128,10 @@ static BOOL signAll(NSURL *game, NSString *ident, NSError **error) {
 
 static NSDictionary *infoOf(NSURL *game) { return [NSDictionary dictionaryWithContentsOfURL:[game URLByAppendingPathComponent:@"Info.plist"]]; }
 static NSString *text(NSDictionary *info, NSString *key) { return [info[key] isKindOfClass:NSString.class] ? info[key] : nil; }
+BOOL daisy_library_accepts(NSString *abi) {
+    NSString *mine = [NSString stringWithFormat:@"%016llx", (unsigned long long)DAISY_ABI];
+    return [abi isEqual:mine] || [abi isEqual:[mine stringByAppendingString:@"-mac2"]];
+}
 /* nil, or why this version of Transplant can not run the game. */
 static NSString *mismatch(NSDictionary *info) {
 #if TARGET_OS_SIMULATOR
@@ -108,8 +142,7 @@ static NSString *mismatch(NSDictionary *info) {
     NSString *sdk = @"iphoneos";
 #endif
     if (![text(info, @"TransplantSDK") isEqual:sdk]) return @"It was made for another kind of device.";
-    NSString *mine = [NSString stringWithFormat:@"%016llx", (unsigned long long)DAISY_ABI];
-    return [text(info, @"TransplantABI") isEqual:mine] ? nil : @"It was made for another version of Transplant. Build its package again with the tools of this version.";
+    return daisy_library_accepts(text(info, @"TransplantABI")) ? nil : @"It was made for another version of Transplant. Build its package again with the tools of this version.";
 }
 
 static NSUserDefaults *settingsOf(NSString *ident) { return [[NSUserDefaults alloc] initWithSuiteName:[@"game." stringByAppendingString:ident]]; }
@@ -155,6 +188,7 @@ static void keepName(NSString *ident, NSString *name, long long at) { @synchroni
 } }
 static DaisyControlGame *controlsOf(NSURL *folder) {
     NSDictionary *info = infoOf(folder);
+    if (macPackage(info)) return nil;
     DaisyControlGame *c = [DaisyControlGame new];
     c.ident = text(info, @"CFBundleIdentifier");
     c.title = nameIn(info);
@@ -341,6 +375,7 @@ NSArray<DaisyGame *> *daisy_games(BOOL samples) {
         g.name = nameIn(info);
         g.ownName = ownName(g.ident) != nil;
         g.problem = mismatch(info);
+        g.macGame = macPackage(info);
         g.ready = isSigned(u);
         g.external = [fm() fileExistsAtPath:[u URLByAppendingPathComponent:@"GameFiles.plist"].path] && ![fm() fileExistsAtPath:[u URLByAppendingPathComponent:@"data"].path];
         g.state = g.problem ? GameNeedsUpdate : g.external && ![fm() fileExistsAtPath:[g.root URLByAppendingPathComponent:@"data"].path] ? GameNeedsFiles : GameReady;
@@ -404,7 +439,8 @@ NSArray<NSURL *> *daisy_zips_of(unsigned long long size) {
     }
     return all;
 }
-void daisy_game_remove(DaisyGame *g) { if (g.folder) [fm() removeItemAtURL:g.folder error:nil]; }
+static void tidy(DaisyGame *g);
+void daisy_game_remove(DaisyGame *g) { tidy(g); if (g.folder) [fm() removeItemAtURL:g.folder error:nil]; }
 
 /* Unpacks a package beside the others and puts it in place once it is whole. An earlier version of the game goes; its files
  * and saves are elsewhere (daisy_library_root) and stay. */
@@ -420,19 +456,21 @@ BOOL daisy_game_add(NSURL *package, NSString **added, NSError **error) {
         NSString *ident = text(info, @"CFBundleIdentifier"), *why = mismatch(info);
         name = nameIn(info);
         if (!ident || !info[@"TransplantABI"] || [ident rangeOfString:@"^[A-Za-z0-9][A-Za-z0-9.-]{0,99}$" options:NSRegularExpressionSearch].location == NSNotFound ||
-            ![fm() fileExistsAtPath:libraryOf(fresh).path]) *error = fail(@"%@ is not a Transplant game package.", package.lastPathComponent);
+            ![fm() fileExistsAtPath:libraryOf(fresh).path] || (macPackage(info) && !macComplete(fresh, info))) *error = fail(@"%@ is not a Transplant game package.", package.lastPathComponent);
         else if (why) *error = fail(@"%@ can not be added. %@", name, why);
         else {
             if (!daisy_sign_team() || daisy_sign_name()) ok = signAll(fresh, ident, error);
             NSURL *place = [packages() URLByAppendingPathComponent:[ident stringByAppendingString:@".game"] isDirectory:YES];
             NSURL *old = [packages() URLByAppendingPathComponent:[@".old-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
             if (ok) {
+                if (macPackage(info) && macPackage(infoOf(place))) daisy_mac_collect(place, rootOf(ident), fresh);      // its saves may lie in there
                 BOOL had = [fm() moveItemAtURL:place toURL:old error:nil];
                 ok = [fm() moveItemAtURL:fresh toURL:place error:error];
                 if (!ok && had) [fm() moveItemAtURL:old toURL:place error:nil];
                 [fm() removeItemAtURL:old error:nil];
                 [place setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
             }
+            if (ok && macPackage(info)) daisy_mac_came(place);
             if (ok) {                                               // this build may have others
                 [settingsOf(ident) removeObjectForKey:daisyBuiltKey];
                 [settingsOf(ident) removeObjectForKey:DaisyProgramKey];
@@ -577,9 +615,24 @@ NSArray<DaisyBackup *> *daisy_backups(NSString *ident) {
     }
     return [all sortedArrayUsingComparator:^NSComparisonResult(DaisyBackup *a, DaisyBackup *b) { return [b.made compare:a.made]; }];
 }
+/* Before anything looks at a Mac game's saves: what it wrote into its own folder joins them. Once after each run is enough. */
+static void tidy(DaisyGame *g) {
+    static NSMutableSet *done;
+    if (!g.macGame || !g.folder || getenv("PE2_PACKAGES")) return;
+    @synchronized (DaisyGame.class) {
+        if (!done) done = [NSMutableSet set];
+        if ([running isEqual:g.ident]) { if (!ended) return; [done removeObject:g.ident]; }
+        if ([done containsObject:g.ident]) return;
+        [done addObject:g.ident];
+        daisy_mac_collect(g.folder, g.root, nil);
+    }
+}
 static DaisySaves *savesOf(DaisyGame *g, NSError **error) {
     if ([running isEqual:g.ident] && !ended) { *error = fail(@"Close %@ first. It can write its saves while it is open.", g.name); return nil; }
-    return [[DaisySaves alloc] initWithRoot:g.root manifest:g.external ? [g.folder URLByAppendingPathComponent:@"GameFiles.plist"] : nil game:g.ident title:g.name];
+    tidy(g);
+    DaisySaves *s = [[DaisySaves alloc] initWithRoot:g.root manifest:g.external ? [g.folder URLByAppendingPathComponent:@"GameFiles.plist"] : nil game:g.ident title:g.name];
+    s.macGame = g.macGame;
+    return s;
 }
 static NSURL *keep(DaisySaves *saves, NSString *why, DaisyProgress progress, NSError **error) {
     NSURL *folder = daisy_backups_folder();
@@ -646,8 +699,10 @@ NSArray<DaisySyncGame *> *daisy_sync_games(void) {
         s.ident = g.ident;
         s.title = text(infoOf(g.folder), @"CFBundleDisplayName") ?: g.ident;
         s.busy = [running isEqual:g.ident] && !ended;
+        tidy(g);
         if (!g.external || [fm() fileExistsAtPath:[g.root URLByAppendingPathComponent:@".daisy-import.plist"].path]) {
             s.root = g.root;
+            s.macGame = g.macGame;
             s.manifest = g.external ? [g.folder URLByAppendingPathComponent:@"GameFiles.plist"] : nil;
         }
         [all addObject:s];
@@ -675,6 +730,7 @@ void daisy_options_take(NSString *ident, NSString *line, long long at) {
 }
 /* What another device needs to play it: the package, and the zip with the game's files. */
 NSArray<DaisyParcel *> *daisy_game_parcels(DaisyGame *g, NSString **lacks) {
+    tidy(g);
     unsigned long long size = daisy_game_size(g.folder);
     NSURL *folder = g.folder;
     DaisyParcel *game = [DaisyParcel new];
@@ -682,7 +738,7 @@ NSArray<DaisyParcel *> *daisy_game_parcels(DaisyGame *g, NSString **lacks) {
     game.abi = text(infoOf(folder), @"TransplantABI");
     NSURL *zip = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:[[text(infoOf(folder), @"CFBundleDisplayName") ?: g.ident stringByReplacingOccurrencesOfString:@"/" withString:@"-"] stringByAppendingString:@".transplant"]];
     game.file = ^NSURL *(void (^news)(unsigned long long, unsigned long long), NSError **error) {
-        return daisy_zip_folder(folder, zip, [NSSet setWithObject:@"TransplantSent.txt"], ^BOOL(unsigned long long done) { news(done, size); return YES; }, error) ? zip : nil;
+        return daisy_zip_folder(folder, zip, [NSSet setWithObjects:@"TransplantSent.txt", DaisyMacList, nil], ^BOOL(unsigned long long done) { news(done, size); return YES; }, error) ? zip : nil;
     };
     game.over = ^{ [fm() removeItemAtURL:zip error:nil]; };
     if (!g.external) return @[game];
@@ -709,6 +765,24 @@ static BOOL chosen(DaisyGame *game, double start) {
     fprintf(stderr, "Transplant library: %s loaded in %.2f s, %s-bit\n", game.ident.UTF8String, NSProcessInfo.processInfo.systemUptime - start, daisy_wide ? "64" : "32");
     return YES;
 }
+/* A Mac game: game.dylib is its Mac library (macios/kit), which loads the game's own program and starts it. It looks symbols
+ * up with the system's own dlsym, because it has one of its own for the game. Everything stays loaded, as with Windows games. */
+const TransplantControls *daisy_mac;
+static id<CAMetalDrawable> macDrawable(CAMetalLayer *layer) {
+    daisy_show(nil, nil);                           // the game shows its pictures itself, at the rate that this waits for
+    daisy_frame_shown();
+    return daisy_next_drawable(layer);
+}
+static void macPad(void) { dispatch_async(dispatch_get_main_queue(), ^{ [NSNotificationCenter.defaultCenter postNotificationName:@"DaisyTouchReady" object:nil]; }); }
+static const TransplantApp macApp = {sizeof macApp, macDrawable, daisy_gpu_ran, macPad};
+static int (*macStart)(UIView *, NSBundle *, NSURL *, NSArray<NSString *> *, void *(*)(void *, const char *));
+BOOL daisy_mac_game(void) { return macStart != NULL; }
+int daisy_mac_start(UIView *view) {
+    NSString *own = [chosenSettings stringForKey:daisyOptionsKey];
+    if (own.length > daisyOptionsLongest) own = [own substringToIndex:daisyOptionsLongest];
+    return macStart(view, chosenGame, daisy_library_root(), own ? daisy_split_options(own) : nil, dlsym);
+}
+
 /* Signs the game if it has to be, loads its code and points the runtime at it. Not on the main queue: signing takes time. */
 BOOL daisy_game_load(DaisyGame *game, NSError **error) {
     if (game.problem) { *error = fail(@"%@", game.problem); return NO; }
@@ -731,6 +805,29 @@ BOOL daisy_game_load(DaisyGame *game, NSError **error) {
         for (NSString *long_ in @[path, lib.path]) brief = [brief stringByReplacingOccurrencesOfString:long_ withString:@"game.dylib"];
         *error = fail(@"iOS did not load %@.\n\n%@", game.name, brief);
         return NO;
+    }
+    if (game.macGame) {
+        void *start_ = dlsym(image, "transplant_mac_start");
+        const TransplantControls *(*controls)(const TransplantApp *) = dlsym(image, "transplant_mac_controls");
+        const TransplantControls *c = start_ && controls ? controls(&macApp) : NULL;
+        if (!c || c->size < sizeof *c) { *error = fail(@"%@ has an incomplete Mac package.", game.name); return NO; }
+        // The addresses that were held for a Windows game are free now
+        uint64_t window[2] = {0, 0};
+        if (daisy_engine64.letGo) daisy_engine64.letGo(window);
+        if (window[1] > window[0]) vm_deallocate(mach_task_self(), (vm_address_t)window[0], (vm_size_t)(window[1] - window[0]));
+        if (![fm() createDirectoryAtURL:game.root withIntermediateDirectories:YES attributes:nil error:error]) return NO;
+        if (!getenv("PE2_PACKAGES")) {
+            daisy_mac_collect(game.folder, game.root, nil);         // of a run that iOS cut off
+            daisy_mac_place(game.folder, game.root);
+        }
+        chosenGame = [NSBundle bundleWithURL:game.folder];
+        chosenSettings = settingsOf(game.ident);
+        NSArray *built = [chosenGame objectForInfoDictionaryKey:@"DAISYArguments"];
+        [chosenSettings setObject:[built isKindOfClass:NSArray.class] ? [built componentsJoinedByString:@","] : @"" forKey:daisyBuiltKey];
+        macStart = start_;
+        daisy_mac = c;
+        fprintf(stderr, "Transplant library: %s loaded in %.2f s, Mac arm64\n", game.ident.UTF8String, NSProcessInfo.processInfo.systemUptime - start);
+        return YES;
     }
     daisy_engine engine = {a64_leave, a64_safepoint, a64_spin, a64_unimpl, a64_trap, a64_cpuid, a64_rdtsc};
     daisy_game_entry_fn entry = (daisy_game_entry_fn)dlsym(image, DAISY_GAME_ENTRY);
@@ -775,7 +872,7 @@ void daisy_library_started(void) {
     [NSUserDefaults.standardUserDefaults setObject:played forKey:playedKey];
 }
 void daisy_library_begin(void) {                    // for ios/LibraryUI.m: nothing is chosen yet, unless a game has the process
-    if (!running) { chosenGame = nil; chosenSettings = nil; }
+    if (!running) { chosenGame = nil; chosenSettings = nil; macStart = NULL; }
     for (NSURL *u in [fm() contentsOfDirectoryAtURL:packages() includingPropertiesForKeys:nil options:0 error:nil])     // of an import that was cut off
         if ([u.lastPathComponent hasPrefix:@".new-"] || [u.lastPathComponent hasPrefix:@".old-"]) [fm() removeItemAtURL:u error:nil];
 }

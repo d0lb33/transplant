@@ -5,9 +5,12 @@
      clang++ -x objective-c++ -arch arm64 -c runtime/m64/m64exc.mm -I runtime/m64 -I runtime/arm64 -o m64exc.o
      clang -arch arm64 -fexceptions -I runtime/m64 -I runtime/arm64 tests/mac64/abi_test.m tests/mac64/abi_cxx.cpp runtime/m64/m64glue.c runtime/m64/m64abi.c \
          runtime/m64/m64objc.m runtime/m64/m64posix.c \
-         m64exc.o -framework Foundation -lffi -lobjc -lc++ -o abi_test && ./abi_test
+         m64exc.o -framework Foundation -lobjc -lc++ -o abi_test && ./abi_test
 
    Each arm names what it proves and prints the values it compared. */
+#define A64_PINNED_REGS 1        /* as the lifted code and m64glue.c (runtime/arm64/pinned.h) */
+#include <pthread.h>
+#include <setjmp.h>
 #include "m64.h"
 #import <Foundation/Foundation.h>
 #include <objc/runtime.h>
@@ -17,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <setjmp.h>
 #include <simd/simd.h>
 #undef I   /* complex.h (through simd) defines I; main() names the image I */
 #include <sys/stat.h>
@@ -28,21 +32,23 @@ typedef struct { int a; float b; } mix;
 typedef struct { char s[24]; long n; } big;
 
 /* ---------------------------------------------------------------- the fake program image and its code */
+/* a block that works on cpu_t: the registers it is handed go there, and what it leaves there goes on to c->eip */
+#define BLOCK(n) static void n##_(cpu_t *c); static A64_BLOCK void n(A64_PARAMS) { A64_LOCALS A64_SYNC n##_(c); A64_RELOAD MUSTTAIL return a64_leave(A64_ARGS); } static void n##_(cpu_t *c)
 static uint8_t fake[0x4000] __attribute__((aligned(0x4000)));
 #define A(k) ((uint64_t)(uintptr_t)fake + 0x100 * (k))
 static void ret(cpu_t *c) { c->eip = LD64(0, c->r[4]); c->r[4] += 8; }
 static double xd(cpu_t *c, int k) { double v; memcpy(&v, &c->x[k].q[0], 8); return v; }
 static void setxd(cpu_t *c, int k, double v) { memcpy(&c->x[k].q[0], &v, 8); c->x[k].q[1] = 0; }
 /* G1: double f(id self, SEL _cmd, double a, int b, pt p) = a + b + p.x * p.y + (self != 0) */
-static void G1(cpu_t *c) { setxd(c, 0, xd(c, 0) + (double)(int32_t)c->r[2] + xd(c, 1) * xd(c, 2) + (c->r[7] != 0)); ret(c); MUSTTAIL return a64_go(c); }
+BLOCK(G1) { setxd(c, 0, xd(c, 0) + (double)(int32_t)c->r[2] + xd(c, 1) * xd(c, 2) + (c->r[7] != 0)); ret(c); }
 /* G2: int cmp(const void *a, const void *b) */
-static void G2(cpu_t *c) { int a = *(int *)(uintptr_t)c->r[7], b = *(int *)(uintptr_t)c->r[6]; c->r[0] = (uint64_t)(int64_t)(a - b); ret(c); MUSTTAIL return a64_go(c); }
+BLOCK(G2) { int a = *(int *)(uintptr_t)c->r[7], b = *(int *)(uintptr_t)c->r[6]; c->r[0] = (uint64_t)(int64_t)(a - b); ret(c); }
 /* G3: rect f(double s) - SysV: the result in memory, its buffer in rdi, s in xmm0 */
-static void G3(cpu_t *c) { double s = xd(c, 0); rect r = {s, 2 * s, 3 * s, 4 * s}; memcpy((void *)(uintptr_t)c->r[7], &r, sizeof r); c->r[0] = c->r[7]; ret(c); MUSTTAIL return a64_go(c); }
+BLOCK(G3) { double s = xd(c, 0); rect r = {s, 2 * s, 3 * s, 4 * s}; memcpy((void *)(uintptr_t)c->r[7], &r, sizeof r); c->r[0] = c->r[7]; ret(c); }
 /* G4: pt f(int k) - SysV: xmm0, xmm1 */
-static void G4(cpu_t *c) { setxd(c, 0, (double)(int32_t)c->r[7]); setxd(c, 1, -(double)(int32_t)c->r[7]); ret(c); MUSTTAIL return a64_go(c); }
+BLOCK(G4) { setxd(c, 0, (double)(int32_t)c->r[7]); setxd(c, 1, -(double)(int32_t)c->r[7]); ret(c); }
 /* G5: long f(long a1..a8) - the seventh and eighth on the stack */
-static void G5(cpu_t *c) { int64_t s = (int64_t)(c->r[7] + c->r[6] + c->r[2] + c->r[1] + c->r[8] + c->r[9]) + (int64_t)LD64(0, c->r[4] + 8) * 100 + (int64_t)LD64(0, c->r[4] + 16) * 1000; c->r[0] = (uint64_t)s; ret(c); MUSTTAIL return a64_go(c); }
+BLOCK(G5) { int64_t s = (int64_t)(c->r[7] + c->r[6] + c->r[2] + c->r[1] + c->r[8] + c->r[9]) + (int64_t)LD64(0, c->r[4] + 8) * 100 + (int64_t)LD64(0, c->r[4] + 16) * 1000; c->r[0] = (uint64_t)s; ret(c); }
 /* batch 2: an exception through a program frame, a signal at the next dispatch, a typed callback */
 static uint64_t key_sigaction, landed_rax, landed_rdx, sig_rip; static int sig_seen; static char caught_class[64];
 static void push_call(cpu_t *c, uint64_t ra, uint64_t to) { c->r[4] -= 8; ST64(0, c->r[4], ra); c->eip = to; }
@@ -53,15 +59,15 @@ static int throw_cxx; static char caught_what[64];
 static void throw_it(void) { if (throw_cxx) m64t_throw_range(); [NSException raise:@"M64Test" format:@"thrown by the Mac"]; }
 void objc_end_catch(void); id objc_begin_catch(void *);
 /* G6: F calls throw_it (the Mac); its call site's return address is A(6) + 5 */
-static void G6(cpu_t *c) { push_call(c, A(6) + 5, (uint64_t)(uintptr_t)throw_it); MUSTTAIL return a64_go(c); }
+BLOCK(G6) { push_call(c, A(6) + 5, (uint64_t)(uintptr_t)throw_it); }
 /* G7: F's landing pad: what the program's catch does (objc_begin_catch / end), then F returns */
-static void G7(cpu_t *c) { landed_rax = c->r[0]; landed_rdx = c->r[2];
+BLOCK(G7) { landed_rax = c->r[0]; landed_rdx = c->r[2];
     if (throw_cxx) { void *o = __cxa_begin_catch((void *)(uintptr_t)c->r[0]); snprintf(caught_what, sizeof caught_what, "%s", m64t_what(o)); __cxa_end_catch(); }
     else { id o = objc_begin_catch((void *)(uintptr_t)c->r[0]); snprintf(caught_class, sizeof caught_class, "%s", object_getClassName(o)); objc_end_catch(); }
-    ret(c); MUSTTAIL return a64_go(c); }
+    ret(c); }
 /* G13 (batch 5): a C++ override returning a class through memory (8 bytes, not trivially copyable): rdi = where,
    rsi = k; the class's one field = k * 3; rax = where */
-static void G13(cpu_t *c) { ST64(0, c->r[7], c->r[6] * 3); c->r[0] = c->r[7]; ret(c); MUSTTAIL return a64_go(c); }
+BLOCK(G13) { ST64(0, c->r[7], c->r[6] * 3); c->r[0] = c->r[7]; ret(c); }
 long m64t_call_nt(void *fp, long k);
 /* a host function with long double: x86-64 passes x on the stack as 80 bits, *out is 80 bits in the program's memory */
 static long double ldfun(long double x, int k, long double *out) { *out = x * k; return x + k; }
@@ -69,50 +75,58 @@ static long double ldfun(long double x, int k, long double *out) { *out = x * k;
 typedef struct { long a, b, c, d; } quad;
 static quad mkquad(long x, long y) { quad q = {x, y, x + y, x * y}; return q; }
 /* G8: a signal handler of the program's: (sig, siginfo, ucontext) */
-static void G8(cpu_t *c) { sig_seen = (int)c->r[7]; uint64_t mc = LD64(0, c->r[2] + 48); sig_rip = LD64(0, mc + 16 + 128); ret(c); MUSTTAIL return a64_go(c); }
+BLOCK(G8) { sig_seen = (int)c->r[7]; uint64_t mc = LD64(0, c->r[2] + 48); sig_rip = LD64(0, mc + 16 + 128); ret(c); }
 static uint8_t sigact[16];
-static void G9(cpu_t *c) { c->r[7] = SIGUSR2; c->r[6] = (uint64_t)(uintptr_t)sigact; c->r[2] = 0; push_call(c, A(10), key_sigaction); MUSTTAIL return a64_go(c); }
-static void G10(cpu_t *c) { c->r[7] = SIGUSR2; push_call(c, A(11), (uint64_t)(uintptr_t)raise); MUSTTAIL return a64_go(c); }
-static void G11(cpu_t *c) { ret(c); MUSTTAIL return a64_go(c); }
+BLOCK(G9) { c->r[7] = SIGUSR2; c->r[6] = (uint64_t)(uintptr_t)sigact; c->r[2] = 0; push_call(c, A(10), key_sigaction); }
+BLOCK(G10) { c->r[7] = SIGUSR2; push_call(c, A(11), (uint64_t)(uintptr_t)raise); }
+BLOCK(G11) { ret(c); }
 /* G12: double f(rect r): SysV passes the 32-byte rect in memory, above the return address */
-static void G12(cpu_t *c) { rect r; memcpy(&r, (void *)(uintptr_t)(c->r[4] + 8), sizeof r); setxd(c, 0, r.x + 2 * r.y + 3 * r.w + 4 * r.h); ret(c); MUSTTAIL return a64_go(c); }
+BLOCK(G12) { rect r; memcpy(&r, (void *)(uintptr_t)(c->r[4] + 8), sizeof r); setxd(c, 0, r.x + 2 * r.y + 3 * r.w + 4 * r.h); ret(c); }
 /* batch 7: nested typed calls from a callback, an exception specification, SIMD vectors both ways, objc_msgSend_fpret
    to nil, +load's order, the 32-bit-inode stat and readdir */
 static double sumrect(rect r) { return r.x + r.y + r.w + r.h; }
 /* G14: double cb(void), which makes a typed call of its own (sumrect, its rect in memory) while the Mac's outer_big
    still holds its own rect argument */
-static void G14(cpu_t *c) {
+BLOCK(G14) {
     uint64_t sp0 = c->r[4], sp = ((sp0 - 256) & ~15ull) - 8; rect q = {100, 200, 300, 400};
     ST64(0, sp, 0x1234); memcpy((void *)(uintptr_t)(sp + 8), &q, sizeof q); c->r[4] = sp;
     static const char *const e[] = {"d", "{rect=dddd}"};
     m64_call_host(c, (void *)sumrect, e, 2, 0, -1, 0, 0);
-    c->r[4] = sp0; ret(c); MUSTTAIL return a64_go(c);
+    c->r[4] = sp0; ret(c);
 }
 static double outer_big(rect r, double (*cb)(void)) { double v = cb(); return r.x + 2 * r.y + 3 * r.w + 4 * r.h + v; }
 /* G15: F2 calls throw_it with an empty exception specification (throw()); G16: its landing pad */
-static void G15(cpu_t *c) { push_call(c, A(15) + 5, (uint64_t)(uintptr_t)throw_it); MUSTTAIL return a64_go(c); }
+BLOCK(G15) { push_call(c, A(15) + 5, (uint64_t)(uintptr_t)throw_it); }
 static uint64_t spec_rdx; static char spec_class[64];
 /* (a real program calls __cxa_call_unexpected here, which ends it; the test notes what it was handed and returns) */
-static void G16(cpu_t *c) { spec_rdx = c->r[2]; snprintf(spec_class, sizeof spec_class, "%s", c->r[0] ? "an exception" : "none"); ret(c); MUSTTAIL return a64_go(c); }
+BLOCK(G16) { spec_rdx = c->r[2]; snprintf(spec_class, sizeof spec_class, "%s", c->r[0] ? "an exception" : "none"); ret(c); }
 /* G17: simd_float4 f(simd_float4 a, float k) = a * k + 1: a in all of xmm0, k in xmm1, the result in all of xmm0 */
-static void G17(cpu_t *c) { float a[4], k; memcpy(a, &c->x[0], 16); memcpy(&k, &c->x[1], 4); for (int i = 0; i < 4; i++) a[i] = a[i] * k + 1; memcpy(&c->x[0], a, 16); ret(c); MUSTTAIL return a64_go(c); }
+BLOCK(G17) { float a[4], k; memcpy(a, &c->x[0], 16); memcpy(&k, &c->x[1], 4); for (int i = 0; i < 4; i++) a[i] = a[i] * k + 1; memcpy(&c->x[0], a, 16); ret(c); }
 /* G18: simd_float4x4 f(simd_float4 d) = diag(d): SysV returns the 64 bytes in memory (rdi), d in xmm0 */
-static void G18(cpu_t *c) { float d[4], m[16] = {0}; memcpy(d, &c->x[0], 16); for (int i = 0; i < 4; i++) m[5 * i] = d[i]; memcpy((void *)(uintptr_t)c->r[7], m, 64); c->r[0] = c->r[7]; ret(c); MUSTTAIL return a64_go(c); }
+BLOCK(G18) { float d[4], m[16] = {0}; memcpy(d, &c->x[0], 16); for (int i = 0; i < 4; i++) m[5 * i] = d[i]; memcpy((void *)(uintptr_t)c->r[7], m, 64); c->r[0] = c->r[7]; ret(c); }
 /* G19/G20: [nil fpretMessage] through objc_msgSend_fpret; G21/G22: the same through _fp2ret */
 static uint64_t key_fpret, key_fp2ret, key_stat, key_readdir; static int fp_top0, fp_ok, fp2_ok;
-static void G19(cpu_t *c) { c->r[7] = 0; c->r[6] = (uint64_t)(uintptr_t)sel_registerName("value"); fp_top0 = c->top; push_call(c, A(20), key_fpret); MUSTTAIL return a64_go(c); }
-static void G20(cpu_t *c) { fp_ok = c->top == ((fp_top0 - 1) & 7) && !c->ftag[c->top] && c->st[c->top] == 0.0; ret(c); MUSTTAIL return a64_go(c); }
-static void G21(cpu_t *c) { c->r[7] = 0; c->r[6] = (uint64_t)(uintptr_t)sel_registerName("value"); fp_top0 = c->top; push_call(c, A(22), key_fp2ret); MUSTTAIL return a64_go(c); }
-static void G22(cpu_t *c) { fp2_ok = c->top == ((fp_top0 - 2) & 7) && !c->ftag[c->top] && !c->ftag[(c->top + 1) & 7] && c->st[c->top] == 0.0 && c->st[(c->top + 1) & 7] == 0.0; ret(c); MUSTTAIL return a64_go(c); }
+BLOCK(G19) { c->r[7] = 0; c->r[6] = (uint64_t)(uintptr_t)sel_registerName("value"); fp_top0 = c->top; push_call(c, A(20), key_fpret); }
+BLOCK(G20) { fp_ok = c->top == ((fp_top0 - 1) & 7) && !c->ftag[c->top] && c->st[c->top] == 0.0; ret(c); }
+BLOCK(G21) { c->r[7] = 0; c->r[6] = (uint64_t)(uintptr_t)sel_registerName("value"); fp_top0 = c->top; push_call(c, A(22), key_fp2ret); }
+BLOCK(G22) { fp2_ok = c->top == ((fp_top0 - 2) & 7) && !c->ftag[c->top] && !c->ftag[(c->top + 1) & 7] && c->st[c->top] == 0.0 && c->st[(c->top + 1) & 7] == 0.0; ret(c); }
 /* G23: stat(path, buf) as a program built for 10.5 imports it (plain "stat"); G25: readdir(dir) the same */
 static uint64_t g_path, g_buf, g_dir;
-static void G23(cpu_t *c) { c->r[7] = g_path; c->r[6] = g_buf; push_call(c, A(24), key_stat); MUSTTAIL return a64_go(c); }
-static void G24(cpu_t *c) { ret(c); MUSTTAIL return a64_go(c); }
-static void G25(cpu_t *c) { c->r[7] = g_dir; push_call(c, A(24), key_readdir); MUSTTAIL return a64_go(c); }
+BLOCK(G23) { c->r[7] = g_path; c->r[6] = g_buf; push_call(c, A(24), key_stat); }
+BLOCK(G24) { ret(c); }
+BLOCK(G25) { c->r[7] = g_dir; push_call(c, A(24), key_readdir); }
 /* G26: an x86-64 prologue's stack probe: rax = the frame's size, ___chkstk_darwin, then G27 reads rax back */
 static uint64_t key_chk, chk_rax;
-static void G26(cpu_t *c) { c->r[0] = 0x2c40; c->r[7] = 1; push_call(c, A(27), key_chk); MUSTTAIL return a64_go(c); }
-static void G27(cpu_t *c) { chk_rax = c->r[0]; ret(c); MUSTTAIL return a64_go(c); }
+BLOCK(G26) { c->r[0] = 0x2c40; c->r[7] = 1; push_call(c, A(27), key_chk); }
+BLOCK(G27) { chk_rax = c->r[0]; ret(c); }
+/* Interpreter errors can exit a translated callback through native longjmp. */
+static jmp_buf interpreter;
+BLOCK(G28) { c->r[3] = 99; _longjmp(interpreter, 1); }
+static int protected_host(void) {
+    if (_setjmp(interpreter)) return 42;
+    m64_call(A(28), 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    return -1;
+}
 /* host functions with vectors */
 static simd_float4 vmix(simd_float4 a, simd_float4 b, float k) { return a + b * k; }
 static simd_float4x4 vmat(simd_float4 d) { return simd_diagonal_matrix(d); }
@@ -129,8 +143,24 @@ int m64_find_path(const char *p) { (void)p; return -1; }
 int m64_load_path(const char *p) { (void)p; return -1; }
 uint64_t m64_first_class(int k) { (void)k; return 0; }
 static const char *const vsel_enc[] = {"x16", "@", ":"};
+/* a program function that only hands its call on: the Mac calls it by its types, it calls the Mac with the same ones. The
+   compiler wrote both ends, so whatever it does with an argument has to come through */
+typedef struct { float x, y; } f2; typedef struct { char a, b, c; } c3; typedef struct { float v[4]; } f4; typedef struct { short a; } h1;
+static const char *pass_types; static void *pass_to; static char passed[900];
+BLOCK(GP) { m64_send_types(c, pass_to, pass_types, -1, 0, 0); ret(c); }
+#define NOTE(...) snprintf(passed, sizeof passed, __VA_ARGS__)
+static double kinds(char a, short b, int d, long e, _Bool f, unsigned char g, int h, int i, signed char j, short k, _Bool l, int m, char n, long o) {
+    NOTE("%d %d %d %ld %d %d %d %d %d %d %d %d %d %ld", a, b, d, e, f, g, h, i, j, k, l, m, n, o); return -1.5; }
+static f2 floats(double a, float b, f2 c, double d, float e, float f, f2 g, float h, f2 i, float j, f4 k, double l) {
+    NOTE("%g %g %g,%g %g %g %g %g,%g %g %g,%g %g %g,%g,%g,%g %g", a, b, c.x, c.y, d, e, f, g.x, g.y, h, i.x, i.y, j, k.v[0], k.v[1], k.v[2], k.v[3], l); return (f2){7, -8}; }
+static c3 small(c3 a, h1 b, big c, mix d, long e, long f, long g, c3 h, char i, h1 j, mix k, big l, char m) {
+    NOTE("%d%d%d %d %s%ld %d,%g %ld %ld %ld %d%d%d %d %d %d,%g %s%ld %d", a.a, a.b, a.c, b.a, c.s, c.n, d.a, d.b, e, f, g, h.a, h.b, h.c, i, j.a, k.a, k.b, l.s, l.n, m); return (c3){9, 8, 7}; }
+static big large(rect a, float b, pt c, rect d, _Bool e) { big r = {"big", 0}; r.n = (long)(a.h + b + c.y + d.x + e);
+    NOTE("%g %g %g %g %g", a.x, a.w, b, c.x, d.h); return r; }
+static signed char narrow(long a) { NOTE("%ld", a); return -5; }
+#define ENC(t) @encode(t)
 static const a64_entry64 map[] = {{0, G1}, {0, G2}, {0, G3}, {0, G4}, {0, G5}, {0, G6}, {0, G7}, {0, G8}, {0, G9}, {0, G10}, {0, G11}, {0, G12}, {0, G13},
-                                  {0, G14}, {0, G15}, {0, G16}, {0, G17}, {0, G18}, {0, G19}, {0, G20}, {0, G21}, {0, G22}, {0, G23}, {0, G24}, {0, G25}, {0, G26}, {0, G27}};
+                                  {0, G14}, {0, G15}, {0, G16}, {0, G17}, {0, G18}, {0, G19}, {0, G20}, {0, G21}, {0, G22}, {0, G23}, {0, G24}, {0, G25}, {0, G26}, {0, G27}, {0, G28}, {0, GP}};
 #define NMAP (sizeof map / sizeof *map)
 static a64_entry64 mapw[NMAP];
 static a64_mod64 mod = {0, NMAP, 0, mapw, 0, 0};
@@ -298,6 +328,14 @@ int main(void) {
         int (*cmp)(const void *, const void *) = (int (*)(const void *, const void *))(uintptr_t)m64_callback(A(2));
         qsort(v, 5, sizeof *v, cmp);
         arm("qsort calls the program's comparison through a pool entry", v[0] == 1 && v[1] == 2 && v[2] == 3 && v[3] == 4 && v[4] == 5, "%d %d %d %d %d", v[0], v[1], v[2], v[3], v[4]);
+    }
+    {
+        cpu_t *c = prep(0, 0);
+        uint64_t sp = c->r[4], depth = c->depth;
+        c->r[3] = 17;
+        m64_call_protected(c, protected_host);
+        arm("protected call restores the caller after a callback error",
+            c->r[0] == 42 && c->r[3] == 17 && c->r[4] == sp && c->depth == depth, "");
     }
     /* 13. the fault path: the Mac jumps straight to the program's address (not executable) */
     {
@@ -508,6 +546,25 @@ int main(void) {
         key_chk = m64_raw_key("___chkstk_darwin");
         m64_call(A(26), 0, 0, 0, 0, 0, 0, 0, 0, 0);
         arm("an x86-64 stack probe (___chkstk_darwin) returns with rax still the frame's size, not the Mac's x0", key_chk && chk_rax == 0x2c40, "rax %#llx (want 0x2c40)", (unsigned long long)chk_rax);
+    }
+    /* 39. every kind of argument in registers and on the stack, in and out again */
+    {
+        char want[900]; int all = 1; static char ty[5][200];
+        snprintf(ty[0], 200, "dcsiqBCiicsBicq"); 
+        snprintf(ty[1], 200, "%sdf%sdff%sf%sf%sd", ENC(f2), ENC(f2), ENC(f2), ENC(f2), ENC(f4));
+        snprintf(ty[2], 200, "%s%s%s%s%sqqq%sc%s%s%sc", ENC(c3), ENC(c3), ENC(h1), ENC(big), ENC(mix), ENC(c3), ENC(h1), ENC(mix), ENC(big));
+        snprintf(ty[3], 200, "%s%sf%s%sB", ENC(big), ENC(rect), ENC(pt), ENC(rect));
+        snprintf(ty[4], 200, "cq");
+#define THROUGH(k, f, same, ...) do { pass_types = ty[k]; pass_to = (void *)f; __auto_type r1 = f(__VA_ARGS__); strcpy(want, passed); passed[0] = 0; \
+            __typeof__(&f) via = (__typeof__(&f))m64_typed_entry(A(29), ty[k]); __auto_type r2 = via(__VA_ARGS__); int good = (same) && !strcmp(want, passed); \
+            all &= good; if (!good) printf("     %s: %s\n       want %s\n", #f, passed, want); } while (0)
+        c3 q = {1, 2, 3}; f2 u = {1.5, 2.5}; big g = {"hello", 77};
+        THROUGH(0, kinds, r1 == r2, -1, -2, -3, -4, 1, 250, 7, 8, -9, -10, 1, -11, -12, 13);
+        THROUGH(1, floats, r1.x == r2.x && r1.y == r2.y, 1, 2, u, 3, 4, 5, u, 6, u, 7, ((f4){{1, 2, 3, 4}}), 9);
+        THROUGH(2, small, r1.a == r2.a && r1.c == r2.c, q, (h1){5}, g, ((mix){6, 7.5}), 1, 2, 3, q, 4, (h1){-6}, ((mix){-8, 9.5}), g, -7);
+        THROUGH(3, large, r1.n == r2.n && !strcmp(r1.s, r2.s), ((rect){1, 2, 3, 4}), 5, ((pt){6, 7}), ((rect){8, 9, 10, 11}), 1);
+        THROUGH(4, narrow, r1 == r2, 1234567890123);
+        arm("arguments of every size through the program and back (registers, packed stack, structures of floats, by reference)", all, "%s", all ? "same" : "different");
     }
     printf("abi_test: %d ok, %d failed\n", oks, fails);
     return fails != 0;

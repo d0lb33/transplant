@@ -38,6 +38,8 @@ struct Scan: Codable {
     }
     struct Runtime: Codable { var needs: [Lacking], missing: [Lacking], absent: [String] }    // absent: parts of Windows
 
+    var macProfile: String?
+    var macArch: String?
     var runtime: Runtime?       // not in a scan.json from before it was looked for
     var folder: String, title: String, bits: Int, engine: String, bytes: Int64, count: Int, exe: String
     var programs: [Program], groups: [FileGroup], stop: String, notes: [String], preset: String
@@ -46,7 +48,7 @@ struct Scan: Codable {
     var libraries: Libraries?   // of a 64-bit game (Libraries.swift). Not in a scan.json from before they were looked for
     enum CodingKeys: String, CodingKey {
         case folder, title, bits, engine, bytes, count, exe, programs, groups, stop, notes, preset, steam, suggested, port, launcher
-        case launcherFiles = "launcher_files", runtime, libraries
+        case launcherFiles = "launcher_files", runtime, libraries, macProfile = "mac_profile", macArch = "mac_arch"
     }
 }
 
@@ -57,13 +59,15 @@ struct Settings: Codable, Equatable {
     var gameFiles: String   // blocks, plain, none or inside
     // Left out of the file for a game without a launcher
     var launcher: String?, skipLauncher: Bool?, launcherFiles: [String]?
+    var macProfile: String?
+    var macArch: String?
     var preparedShaders: Bool?      // left out: yes
     var libraries: [String: Bool]?  // of a 64-bit game: what differs from the suggestion. Left out: it is built as before there was one
     enum CodingKeys: String, CodingKey {
         case folder, exe, title, bits, files, steam, steamAppID = "steam_app_id", launch, touch
         case menuEscape = "menu_escape", gameFiles = "game_files"
         case launcher, skipLauncher = "skip_launcher", launcherFiles = "launcher_files"
-        case preparedShaders = "prepared_shaders", libraries
+        case preparedShaders = "prepared_shaders", libraries, macProfile = "mac_profile", macArch = "mac_arch"
     }
 }
 
@@ -182,7 +186,7 @@ struct Progress: Decodable {
     var editingSet = false
     var fileSet: FileSet?
     private func readActiveSet() {
-        fileSet = FileSet.kept(at: place, scan: scan, settings: settings)
+        fileSet = isMacGame ? nil : FileSet.kept(at: place, scan: scan, settings: settings)
     }
     var settings: Settings { didSet { if settings != oldValue, !reading { saveSoon() } } }
     var target = "mac"
@@ -242,14 +246,14 @@ struct Progress: Decodable {
         readActiveSet()
         lookForBuilds()
         lookForFiles()
-        if scan.bits == 64, made["library"] == nil, made["iphone"] != nil { target = "iphone" }      // built before the library took these
-        else if scan.bits == 64, made["library"] == nil, macApp != nil { target = "mac" }
+        if !isMacGame, scan.bits == 64, made["library"] == nil, made["iphone"] != nil { target = "iphone" }      // built before the library took these
+        else if !isMacGame, scan.bits == 64, made["library"] == nil, macApp != nil { target = "mac" }
         lookForCover()
         lookForName()
     }
 
     private func lookForBuilds() {
-        for t in (scan.bits == 64 ? ["library", "iphone", "mac"] : ["library", "iphone"]) {
+        for t in (scan.bits == 64 ? targets : ["library", "iphone"]) {
             if let d = try? Data(contentsOf: place.appending(path: "done-\(t).json")), let f = try? JSONDecoder().decode(Finished.self, from: d), f.isThere { made[t] = f }
         }
     }
@@ -346,7 +350,10 @@ struct Progress: Decodable {
     static func kept(_ place: URL) -> Settings? {
         guard var values = savedJSON(place, "port.json") else { return nil }
         if let mode = values["steam"] as? [String: Any] { values["steam"] = mode["mode"] }
-        if let arch = values["architecture"] as? String { values["bits"] = ["x64": 64, "x86": 32][arch] }
+        if let arch = values["architecture"] as? String {
+            values["bits"] = ["x64": 64, "x86": 32, "mac-arm64": 64, "mac-x86_64": 64][arch]
+            if arch == "mac-x86_64" { values["mac_arch"] = "x86_64" }
+        }
         if values["game_files"] == nil { values["game_files"] = values["external_data"] as? Bool == false ? "inside" : "blocks" }   // saved before there was a choice
         guard let c = try? JSONSerialization.data(withJSONObject: values) else { return nil }
         return try? JSONDecoder().decode(Settings.self, from: c)
@@ -356,7 +363,8 @@ struct Progress: Decodable {
         Settings(folder: s.folder, exe: s.exe, title: s.title, bits: s.bits,
                  files: (s.groups.flatMap(\.files) + s.steam.files).filter { $0.on && $0.id != "steam_api.dll" }.map(\.name),
                  steam: s.suggested.steam, steamAppID: s.steam.appID, launch: s.suggested.launch, touch: s.suggested.touch,
-                 menuEscape: s.suggested.menuEscape, gameFiles: "blocks", libraries: s.suggested.libraries)
+                 menuEscape: s.suggested.menuEscape, gameFiles: s.macProfile == nil ? "blocks" : "inside", macProfile: s.macProfile,
+                 macArch: s.macArch == "x86_64" ? s.macArch : nil, libraries: s.suggested.libraries)
     }
 
     /// The program that runs before the game in a build, or "".
@@ -397,7 +405,8 @@ struct Progress: Decodable {
     }
     var canBuild: Bool { !configurationLocked && !editingSet && !building && !looking && !moving && away == nil && buildProblem.isEmpty }
     /// What a game can be built for.
-    let targets = ["mac", "library", "iphone"]
+    var isMacGame: Bool { scan.macProfile != nil }
+    var targets: [String] { isMacGame ? ["library"] : ["mac", "library", "iphone"] }
     /// What the picker calls each target.
     static func name(_ target: String) -> String { ["mac": "This Mac", "library": "iPhone and iPad", "iphone": "Separate App"][target] ?? target }
     /// The finished game for the Transplant app, and its files if they are apart, ready to send.
@@ -450,6 +459,7 @@ struct Progress: Decodable {
     @ObservationIgnored private var typed: String?       // they were these a second ago, so the person is done typing
     /// Asked every second. nil: never changed.
     func launchChange() -> (line: String?, at: Int64)? {
+        guard !isMacGame else { return nil }
         let line = settings.launch
         var note = launchNote ?? (try? Data(contentsOf: launchFile)).flatMap { try? JSONDecoder().decode(LaunchNote.self, from: $0) } ?? LaunchNote(line: line, at: 0)
         if note.line != line, typed == line { note = LaunchNote(line: line, at: max(Int64(Date.now.timeIntervalSince1970 * 1000), note.at + 1)) }
@@ -976,7 +986,11 @@ struct Progress: Decodable {
             let found = try JSONDecoder().decode(Scan.self, from: try await Tool.run(["scan", url.path]))
             if let known = ports.first(where: { $0.place.path == found.port }) {
                 selected = known
-                if known.settings.folder != found.folder { problem = "\(known.title) is already here, from \(known.settings.folder)" }
+                if known.settings.folder != found.folder, known.isMacGame, found.macProfile != nil {
+                    if known.building { problem = "\(known.title) is being built. Add the new copy after that."; return }
+                    known.settings.folder = found.folder; known.settings.exe = found.exe        // a newer copy: the settings stay
+                    await known.look()
+                } else if known.settings.folder != found.folder { problem = "\(known.title) is already here, from \(known.settings.folder)" }
                 return
             }
             let port = Port(scan: found)
@@ -997,8 +1011,8 @@ struct Progress: Decodable {
     func choose() {
         guard adding == nil else { return }
         let p = NSOpenPanel()
-        p.canChooseDirectories = true; p.canChooseFiles = false
-        p.message = "Choose the folder of an installed Windows game"; p.prompt = "Add Game"
+        p.canChooseDirectories = true; p.canChooseFiles = true
+        p.message = "Choose a Windows game folder, or a Mac game as an app, folder, ZIP or DMG"; p.prompt = "Add Game"
         if p.runModal() == .OK, let url = p.url { Task { await add(url) } }
     }
 }

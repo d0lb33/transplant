@@ -14,7 +14,7 @@ translated while the program runs.
   3. tools/m64sigs.py writes the SDK's prototype of every Mac function they import, as type encodings;
   4. clang compiles it all for arm64 with runtime/m64 and links the Mac libraries they link."""
 import sys; sys.dont_write_bytecode = True
-import json, os, re, shutil, struct, subprocess, tarfile
+import gc, json, os, re, shutil, struct, subprocess, tarfile, time
 from concurrent.futures import ThreadPoolExecutor
 H = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, H); sys.path.insert(0, H + '/tools'); sys.path.insert(0, H + '/pe2mac')
 from pe2mac.macho64 import MachO64, Disc, x86_64_slice  # noqa: E402
@@ -163,7 +163,10 @@ def redirect(m, prefix, log):
     return out
 
 
-def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redirects=(), preloads=(), export_stubs=False):
+def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redirects=(), preloads=(), export_stubs=False, ios=None, say=lambda part: None):
+    """ios: for a game in Transplant's library (tools/mac_port.py) instead of a Mac program: dict(sdk, target, base, room, host),
+    host the library that stands for the Mac's and room how many addresses there are from base,
+    rpath where it is from the result. say(part): how far it is, 0 to 1"""
     import lift_a64, m64sigs, buildcache
     os.makedirs(out, exist_ok=True)
     imgs = gather(src, extras, log)
@@ -171,7 +174,7 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
     if not library and imgs[0][1].entry is None: raise SystemExit('build_m64: not a program (no LC_MAIN): a library or plug-in is built with --library')
     if library and imgs[0][1].ftype not in (6, 8): raise SystemExit('build_m64: --library takes a dylib or a bundle')
     name0 = os.path.basename(imgs[0][0]) if library else 'program'
-    base0 = lib_base(imgs[0][0]) if library else M64_BASE
+    base0 = ios['base'] if ios else lib_base(imgs[0][0]) if library else M64_BASE
     # spans: the program at M64_BASE, each further image after the last on a 16 MB boundary
     bases, nb = [], base0
     for p, m, _ in imgs:
@@ -180,6 +183,8 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
             bases.append(m.base)
         else: bases.append(nb)
         nb = (bases[-1] + m.size + 0x1ffffff) & ~0xffffff
+    if ios and (nb > base0 + ios['room'] or min(bases) < base0):
+        raise SystemExit('The game does not fit into the addresses that iOS has for it.')
     slides = [b - m.base for b, (_, m, _) in zip(bases, imgs)]
     exports = [{n: a + s for n, a in m.exports().items()} for (_, m, _), s in zip(imgs, slides)]
     index = {p: k for k, (p, _, _) in enumerate(imgs)}
@@ -201,30 +206,34 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
     imgs[0][1].bind_lib.update((a, -2) for a, _ in red)
     redset = {a for a, _ in red}   # a flat lookup: no image of the program's has it, the Mac's process does
     # the Mac's libraries the images link that its arm64 half does not have: not linked; a stand-in loaded first
-    std_drop, std_pre = system_standins(imgs, log)
+    std_drop, std_pre = (set(), []) if ios else system_standins(imgs, log)
     flags = [f for f in flags if f not in std_drop]
     # each image: lifted, its unwind rules, its binds (to the program's own images here, to the Mac at start)
     files, units, urows = [], [], []
     for k, ((p, m, dynamic), base, slide) in enumerate(zip(imgs, bases, slides)):
         ld = os.path.join(out, f'lift{k}'); os.makedirs(ld, exist_ok=True)
         # the lift of an image is kept by the hash of the image, where it is placed and the lifter's own source
-        # (tools/buildcache.py): a conversion made again after a change to DAISY's runtime lifts nothing again
-        lk = buildcache.key('lift 1', ('file', p), base, k, ('dir', os.path.join(H, 'pe2mac'), '.py'))
+        # and the way it is asked for (the key's first word; tools/buildcache.py): a conversion made again after a change to DAISY's runtime lifts nothing again
+        lk = buildcache.key('lift 2 pinned', ('file', p), base, k, ('dir', os.path.join(H, 'pe2mac'), '.py'))
         tarp, metap = os.path.join(out, f'lift{k}.tar'), os.path.join(out, f'lift{k}.json')
         if buildcache.get('lift', lk, {'lift.tar': tarp, 'meta.json': metap}):
             with tarfile.open(tarp) as tf: tf.extractall(ld, filter='data') if sys.version_info >= (3, 12) else tf.extractall(ld)
             meta = json.load(open(metap)); log(f'build_m64: {os.path.basename(p)}: the lift reused (cache key {lk[:12]})')
         else:
-            d = Disc(m, base); d.discover()
+            gc.disable()             # as pe2mac/lift_a64.py lift(): millions of instructions stay until the end
+            t0 = time.time(); d = Disc(m, base); d.discover(); t1 = time.time()
             lf = lift_a64.Lifter(d, 64)
+            lf.pin()                 # registers stay in registers between blocks (runtime/m64/m64glue.c a64_next)
             lf.safepoints = True     # loops poll for a signal waiting for the thread (runtime/m64/m64glue.c sig_deliver)
             emitted = lf.emit(f'm64p{k}', ld)
             meta = dict(files=[os.path.relpath(f, ld) for f in emitted], instructions=d.stats['instructions'], seeds=d.stats['seeds'],
                         blocks=lf.stats['blocks'], unl={x: len(v) for x, v in lf.unimpl.items()},
                         ras=sorted({i.address + i.size - base + m.base for i in d.insns.values() if i.mnemonic.startswith('call')}))
-            with tarfile.open(tarp, 'w') as tf:
+            with tarfile.open(tarp, 'w:gz', compresslevel=1) as tf:      # some gigabytes of C for a large game, a tenth of it so
                 for n in sorted(os.listdir(ld)): tf.add(os.path.join(ld, n), arcname=n)
+            log(f'build_m64: {os.path.basename(p)}: read in {t1 - t0:.0f} s, lifted in {time.time() - t1:.0f} s')
             json.dump(meta, open(metap, 'w')); buildcache.put('lift', lk, {'lift.tar': tarp, 'meta.json': metap})
+            del d, lf; gc.enable()
         os.remove(tarp); os.remove(metap)
         files += [(os.path.join(ld, f), ['-I', ld]) for f in meta['files']]
         unl = meta['unl']
@@ -238,7 +247,7 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
             so = ', '.join(str(sv.get(r, 0x7fff)) for r in m.REGS)
             urows.append((ra + slide, f'    {{{ra + slide:#x}ull, {st + slide:#x}ull, {ls + slide if ls else 0:#x}ull, {off}, {int(reg == "rbp")}, {{{so}}}}},'))
         if m.unwind_missing: log(f'build_m64: {os.path.basename(p)}: {m.unwind_missing} of {len(ras)} call sites have no unwind information')
-        img = m.slid_image(slide); binds = []
+        img = m.slid_image(slide); binds = []; say(0.5 * (k + 1) / len(imgs))
         own = [resolve(lp, p, exe, m.rpaths + imgs[0][1].rpaths) for lp, _ in m.dylibs]
         lazy = m.code_binds()
         for a, s, add, weak in sorted(m.binds):
@@ -278,7 +287,7 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
     sret, ldsigs, vslots, literal = set(), {}, {}, {}
     import cxx_kit
     if any(cx for *_, binds in units for *_, cx in binds):
-        kd = cxx_kit.build()
+        kd = cxx_kit.build(ios=(ios['sdk'], ios['target']) if ios else None)
         shutil.copy2(os.path.join(kd, cxx_kit.LIB), os.path.join(out, cxx_kit.LIB))
         sret = {'_' + l.strip() for l in open(os.path.join(kd, 'libdaisycxx.sret')) if l.strip()}
         # functions with a long double: typed calls (their encodings, written by the kit from its DWARF)
@@ -334,7 +343,7 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
         g += ['const uint64_t m64_new_guest[6] = {' + ', '.join(f'{a:#x}ull' for a in newrepl) + '};']
         log(f'build_m64: the program replaces operator new/delete ({", ".join(n[1:] for n, a in zip(NEWS, newrepl) if a)}): the library allocates through it')
     urows.sort()
-    pre = arm64_deps(imgs, exe) + [x for x in preloads if x not in arm64_deps(imgs, exe)] + [x for x in std_pre if x not in preloads]
+    pre = [] if ios else arm64_deps(imgs, exe) + [x for x in preloads if x not in arm64_deps(imgs, exe)] + [x for x in std_pre if x not in preloads]
     if pre: log(f'build_m64: arm64 libraries of the app\'s loaded first: {", ".join(pre)}')
     g += ['const char *const m64_preload[] = {' + ''.join(q(x) + ', ' for x in pre) + '0};',
           # environment the program starts with (NODE_OPTIONS=--jitless for a packaged Node): put before any value it has
@@ -346,7 +355,6 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
     log(f'build_m64: {len(units)} images, {nbind} imports from the Mac ({len(ix)} with an SDK prototype), {len(urows)} unwind rules')
     # compile and link
     rt = os.path.join(H, 'runtime')
-    inc = ['-I', rt + '/m64', '-I', rt + '/arm64']
     cc = ['clang', '-arch', 'arm64', '-mmacosx-version-min=11.0', '-O2', '-w', '-fno-strict-aliasing', f'-ffile-prefix-map={H}=.', f'-ffile-prefix-map={out}=.'] + (['-DM64_LIBRARY'] if library else [])
     srcs = files + [(os.path.join(rt, 'm64', x), ['-fexceptions'] if x == 'm64glue.c' else ['-std=c++17'] if x.endswith('.cpp') else [])
                     for x in ('m64glue.c', 'm64abi.c', 'm64load.c', 'm64posix.c', 'm64objc.m', 'm64exc.mm', 'm64test.m') + (('m64new.cpp',) if newrepl[0] or newrepl[2] else ())] + \
@@ -372,13 +380,20 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
         log(f'build_m64: {len(syms)} exports carried ({sum(1 for l in asm if l.startswith(" ldr"))} functions)')
     # each object kept by the hash of its source, the headers in its include folders, the options and the compiler:
     # after a change to one runtime file only that file compiles again (the lifted program's shards are reused)
+    if ios:
+        cc = ['xcrun', '--sdk', ios['sdk'], 'clang', '-target', ios['target'], *cc[3:], '-mcpu=apple-a14', '-DM64_GAME']   # the processor as in tools/build_ios.py GUEST_CPU
+        srcs = [x for x in srcs if not x[0].endswith(('m64test.m', 'm64_sigs.m'))] + [(os.path.join(out, 'm64_sigs.c'), [])]
+        m64sigs.plain(os.path.join(out, 'm64_sigs.m'), os.path.join(out, 'm64_sigs.c'))
     ccid = subprocess.run(['clang', '--version'], capture_output=True, text=True).stdout + subprocess.run(['xcrun', '--sdk', 'macosx', '--show-sdk-version'], capture_output=True, text=True).stdout
+    if ios: ccid += subprocess.run(['xcrun', '--sdk', ios['sdk'], '--show-sdk-build-version'], capture_output=True, text=True).stdout
     hdig = {}
     def hdirs(args): return [args[i + 1] for i, a in enumerate(args) if a == '-I' and i + 1 < len(args)]
+    lifted = {f for f, _ in files}         # these include only runtime/arm64's headers: a change to runtime/m64 leaves them as they are
     def comp(job):
         f, extra = job
+        inc = ['-I', rt + '/arm64'] if f in lifted else ['-I', rt + '/m64', '-I', rt + '/arm64']
         o = os.path.join(out, 'obj', (os.path.relpath(f, out) if f.startswith(out + os.sep) else os.path.basename(f)).replace(os.sep, '_').rsplit('.', 1)[0] + '.o')
-        cx = ['clang++'] + cc[1:] if f.endswith(('.mm', '.cpp')) else cc
+        cx = cc if ios or not f.endswith(('.mm', '.cpp')) else ['clang++'] + cc[1:]
         for dd in hdirs(inc + extra):
             if dd not in hdig: hdig[dd] = buildcache.key(('dir', dd, ('.h', '.inc', '.def')))
         ok_ = buildcache.key('cc 1', ccid, *[x.replace(out, '<out>').replace(H, '<H>') for x in cx + inc + extra], ('file', f),
@@ -392,16 +407,20 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
     with ThreadPoolExecutor(jobs or max(1, (os.cpu_count() or 2) - 1)) as ex_:
         for o, rc, err in ex_.map(comp, srcs):
             if rc: raise SystemExit(f'build_m64: {o}: {err}')
-            objs.append(o)
+            objs.append(o); say(0.5 + 0.48 * len(objs) / len(srcs))
     prog = os.path.join(out, name0)
     # a library: the host's symbols (napi_*, a JVM's) are found when it is loaded, and only the original's exports are
     # visible (several such libraries each carry a runtime)
     lk = (['-dynamiclib' if imgs[0][1].ftype == 6 else '-bundle', '-undefined', 'dynamic_lookup', '-Wl,-exported_symbols_list,' + os.path.join(out, 'm64_exports.txt')]
           + (['-install_name', imgs[0][1].install_name or '@rpath/' + name0] if imgs[0][1].ftype == 6 else [])) if library else []
-    r = subprocess.run(['clang', '-arch', 'arm64', '-mmacosx-version-min=11.0', '-o', prog] + lk + objs + flags + ['-framework', 'Foundation', '-lobjc', '-lffi', '-lc++'],
-                       capture_output=True, text=True)
+    end = ['clang', '-arch', 'arm64', '-mmacosx-version-min=11.0', '-o', prog] + lk + objs + flags + ['-framework', 'Foundation', '-lobjc', '-lc++']
+    if ios:   # the host first: it has its own of some of the system's functions
+        open(os.path.join(out, 'objects'), 'w').write('\n'.join(q(o) for o in objs))
+        end = ['xcrun', '--sdk', ios['sdk'], 'clang', '-target', ios['target'], '-dynamiclib', '-install_name', '@rpath/M', '-Wl,-no_adhoc_codesign', '-Wl,-headerpad,0x1000', '-Wl,-x',
+               '-Wl,-exported_symbol,_transplant_intel_main', '-Wl,-rpath,' + ios['rpath'], '-o', prog, f'@{out}/objects', ios['host']]
+    r = subprocess.run(end, capture_output=True, text=True)
     if r.returncode: raise SystemExit('build_m64: link failed:\n' + '\n'.join(l for l in r.stderr.splitlines() if 'error' in l or 'ndefined' in l or '"_' in l)[:3000])
-    rep = dict(program=prog, images=[dict(path=p, base=hex(b), dynamic=dy) for (p, _, dy, b, _, _) in units], imports=nbind, typed=len(ix),
+    rep = dict(program=prog, images=[dict(path=p, base=hex(b), size=m.size, dynamic=dy) for (p, m, dy, b, _, _) in units], imports=nbind, typed=len(ix),
                frameworks=sorted(fws), unwind_rules=len(urows))
     json.dump(rep, open(os.path.join(out, 'build_m64.json'), 'w'), indent=1)
     log(f'build_m64: {prog} ({os.path.getsize(prog)} bytes)')

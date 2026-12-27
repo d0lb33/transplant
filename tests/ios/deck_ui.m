@@ -242,6 +242,16 @@ static void checkEditor(void) {
 static void checkPicker(void) {
     deck.layout = nil; deck.editing = YES;
     DeckPicker *p = [DeckPicker new]; p.deck = deck;
+    // One page each for the keyboard and the mouse, and no gamepad where the game has none
+    UISegmentedControl *part = ([p loadViewIfNeeded], [p valueForKey:@"_part"]); assert(part.numberOfSegments == 2 && !part.selectedSegmentIndex);
+    for (int n=0; n<2; n++) {
+        part.selectedSegmentIndex = n; [p turn]; p.view.frame = CGRectMake(0,0,734,372); [p.view layoutIfNeeded];
+        int keys = 0, others = 0;
+        for (UIButton *b in [p valueForKey:@"_keys"]) keys += !b.hidden;
+        for (UIButton *b in [p valueForKey:@"_other"]) others += !b.hidden;
+        assert(keys == (n ? 0 : Keys) && others == (n ? 1+Buttons : 2));
+    }
+    part.selectedSegmentIndex = 0; [p turn];
     for (int n=0; n<3; n++) {
         CGSize s = (CGSize[]){{734,372},{393,760},{1024,700}}[n];
         p.view.frame = CGRectMake(0,0,s.width,s.height); [p.view setNeedsLayout]; [p.view layoutIfNeeded];

@@ -8,7 +8,7 @@ GAMES = os.path.join(ROOT, 'games')
 class Games(unittest.TestCase):
     def test_settings(self):
         with open(os.path.join(GAMES, 'README.md')) as f: page = f.read()
-        files = sorted(f for f in os.listdir(GAMES) if f != 'README.md')
+        files = sorted(f for f in os.listdir(GAMES) if f not in ('README.md', 'mac'))      # tests/ios/test_mac_games.py reads the Mac games' profiles
         self.assertTrue(files)
         self.assertEqual(sorted(set(re.findall(r'\]\(([\w-]+\.args)\)', page))), files)
         for name in files:

@@ -13,7 +13,7 @@
        selector;
      - a variadic one (printf, NSLog, stringWithFormat:): its format string says what each further argument is.
    Calls the other way (the Mac calling the program: a method of the program's own classes, a callback, a block) go
-   through an entry that converts back: typed for methods (libffi closures, as the 32-bit Mac layer does), and for
+   through an entry that converts back: typed for methods (a fixed pool of them, m64abi.c), and for
    anything else the fact that both conventions number integer and floating-point arguments separately, which makes
    the scalar case exact without knowing the type. A call from the Mac straight to a program address (the program's
    pages are not executable) faults, and the fault handler turns it into such an entry. */
@@ -84,6 +84,7 @@ void m64_die(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)
 /* a host function the program may call by its address: run by the adapter for its signature (sig < 0: untyped) */
 void m64_native_add(uint64_t host_fn, int32_t sig);
 void m64_native_typed(uint64_t host_fn, int32_t sig);
+uint64_t m64_native_key(uint64_t host_fn, int32_t sig);                  /* the address the program gets for it: a function with a long double has its own */
 const char *m64_vec_types(const char *sel, const char *types);   /* a method's types, from the SDK's headers when a SIMD vector left the runtime's unreadable */   /* the same, unless already known (dlsym's results) */
 /* a function of ours the program calls with its own registers (setjmp, the message senders) */
 typedef void (*m64_raw)(cpu_t *c, uint64_t fn);
@@ -104,6 +105,7 @@ void m64_sig_init(void);                                /* signal() and sigactio
 /* ---------------------------------------------------------------- m64exc.mm */
 int m64_guard(void (*f)(cpu_t *, uint64_t), cpu_t *c, uint64_t a);   /* 1: f threw (the exception is kept) */
 void m64_throw(cpu_t *c) __attribute__((noreturn));                    /* carry it through the program's frames */
+void m64_rethrow(void) __attribute__((noreturn));                       /* the one it carries, to the code that called into the program */
 void m64_exc_init(void);
 
 /* ---------------------------------------------------------------- m64abi.c */
@@ -132,8 +134,9 @@ void m64_call_host(cpu_t *c, void *fn, const char *const *enc, int n, int variad
 void m64_send_types(cpu_t *c, void *fn, const char *types, int fmt, int fmtkind, int nilterm);
 /* an untyped call: six integer, eight floating-point, two stack words in registers and eight more on the stack */
 void m64_call_generic(cpu_t *c, void *fn);
+void m64_call_protected(cpu_t *c, void *fn);  /* an integer result, native longjmp may skip callbacks */
 void m64_call_generic_sret(cpu_t *c, void *fn);   /* the same for a function returning in memory */
-/* the entry for a host call into the program of the given method encoding (libffi closure); its host address */
+/* the entry for a host call into the program of the given method encoding (one of a fixed pool); its host address */
 void *m64_typed_entry(uint64_t guest_fn, const char *types);
 uint64_t m64_typed_guest(uint64_t host_entry);   /* the program function behind a typed entry, or 0 */
 

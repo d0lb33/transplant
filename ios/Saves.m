@@ -19,6 +19,13 @@ static NSError *fail(NSString *format, ...) {
     va_end(ap);
     return [NSError errorWithDomain:@"DaisySaves" code:1 userInfo:@{NSLocalizedDescriptionKey: s}];
 }
+/* What Transplant keeps beside a game's files: all that begins with a dot, but for a Mac game only these. */
+static BOOL ours(NSString *top, BOOL mac) {
+    if (![top hasPrefix:@"."]) return NO;
+    if (!mac) return YES;
+    for (NSString *p in @[@".daisy", @".transplant", @".restore-", @".DS_Store"]) if ([top hasPrefix:p]) return YES;
+    return [top isEqual:@"."] || [top isEqual:@".."];
+}
 static NSString *fold(NSString *s) { return s.precomposedStringWithCanonicalMapping.lowercaseString; }
 static BOOL program(NSString *path) { return [@[@"exe", @"dll", @"com", @"scr", @"dylib"] containsObject:path.pathExtension.lowercaseString]; }
 
@@ -144,9 +151,9 @@ static NSDictionary *byName(NSDictionary *d) {
         const char *rel = e->fts_path + skip;
         while (*rel == '/') rel++;
         /* Transplant's own notes, and shaders it met, are at the top. The registry of a 64-bit game is in data. */
-        if (e->fts_level == 1 && (e->fts_name[0] == '.' || !strcmp(e->fts_name, "learn"))) { if (e->fts_info == FTS_D) fts_set(t, e, FTS_SKIP); continue; }
+        if (e->fts_level == 1 && (ours(@(e->fts_name) ?: @".", _macGame) || !strcmp(e->fts_name, "learn"))) { if (e->fts_info == FTS_D) fts_set(t, e, FTS_SKIP); continue; }
         if (e->fts_level == 1 && !strcmp(e->fts_name, "pipelines.cache")) continue;
-        if (e->fts_info == FTS_D && (!strcasecmp(rel, "TEMP") || !strcasecmp(rel, "drive_c/TEMP"))) { fts_set(t, e, FTS_SKIP); continue; }
+        if (e->fts_info == FTS_D && (!strcasecmp(rel, "TEMP") || !strcasecmp(rel, "drive_c/TEMP") || !strcmp(rel, "Library/Caches"))) { fts_set(t, e, FTS_SKIP); continue; }
         if (e->fts_info != FTS_F || !*rel) continue;
         NSString *path = @(rel);
         if (!path || program(path) || [path hasSuffix:@".daisy-tmp"] || [path hasSuffix:@".daisy-zip"] || [path hasSuffix:@".w64tmp"] || [path.lastPathComponent isEqual:@".DS_Store"]) continue;
@@ -159,7 +166,7 @@ static NSDictionary *byName(NSDictionary *d) {
             if (_came[name] && ((!put && !copied && [_came[name] isEqual:is[0]]) || daisy_zip_placeholder(e->fts_path, NULL))) continue;
         }
         NSString *key = fold(path), *other = spelled[key];      // two spellings of one Windows name: the game reads one, most likely the later
-        if (!daisy_zip_name(path)) { fprintf(stderr, "Transplant saves: left out %s, a name that Windows does not have\n", rel); continue; }
+        if (!daisy_zip_name(path)) { fprintf(stderr, "Transplant saves: left out %s, a name that is too long\n", rel); continue; }
         if (other && [found[other][1] longLongValue] >= [is[1] longLongValue]) continue;
         if (other) [found removeObjectForKey:other];
         spelled[key] = path;
@@ -306,7 +313,7 @@ static BOOL folders(NSString *path) {
     for (NSString *path in info[@"files"]) @autoreleasepool {
         NSString *top = path.pathComponents.firstObject;
         struct stat st;
-        if (!daisy_zip_name(path) || program(path) || [top hasPrefix:@"."]) continue;
+        if (!daisy_zip_name(path) || program(path) || ours(top, _macGame)) continue;
         if (lstat([temp.path stringByAppendingPathComponent:path].fileSystemRepresentation, &st) || !S_ISREG(st.st_mode) || st.st_size != [info[@"files"][path][0] longLongValue]) {
             *error = fail(@"The backup is damaged: %@ is not all there.", path.lastPathComponent);
             return NO;

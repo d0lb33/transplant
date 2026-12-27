@@ -1,6 +1,6 @@
 # Games
 
-Build presets and test results for [Transplant](../README.md). The nine games in the first table have started and run on an iPhone (A20 Pro). [One more](#on-a-mac) has only run on a Mac. Each entry identifies where it ran. Bring your own installed game files and build on a Mac with Xcode.
+Build presets and test results for [Transplant](../README.md). The nine Windows games in the first table have started and run on an iPhone (A20 Pro). [One more](#on-a-mac) has only run on a Mac. Each entry identifies where it ran. Bring your own installed game files and build on a Mac with Xcode.
 
 | Game | Settings | On a device | Known limits |
 |---|---|---|---|
@@ -19,6 +19,17 @@ Build presets and test results for [Transplant](../README.md). The nine games in
 | Game | Settings | On a Mac | Known limits |
 |---|---|---|---|
 | Halo: The Master Chief Collection, with Halo: Reach (64-bit, Unreal Engine 4 and Reach's own engine, Direct3D 11) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | The Mac Catalyst build plays Reach's first mission at about 60 fps on an M5 Max. See [Halo: Reach](#halo-reach) | Untested on an iPhone or iPad. No online play that needs Easy Anti-Cheat. The other games of the collection are untested |
+
+## Mac games
+
+Unmodified Mac games, converted for iPhone and iPad ([how it works](../docs/MAC-GAMES.md)). Any Mac game can be tried, for Apple silicon or Intel. A profile in [mac](mac) only says what was tested and what to set, and the Transplant app shows it when you drop the game. These four have started on an iPhone (A20 Pro) in short sessions.
+
+| Game | Profile | On a device | Known limits |
+|---|---|---|---|
+| Factorio, demo 2.1.23 (Metal) | [factorio-demo.json](mac/factorio-demo.json) | Reaches its menu, 56 to 59 fps at 1280x880 | Uses about 3 GB while it loads. The full game is untested. Its Intel version starts the tutorial at 60 fps in the simulator on a Mac, and has not run on a device |
+| The Powder Toy 100.1 (SDL2, LuaJIT) | [powder-toy.json](mac/powder-toy.json) | Reaches its drawing screen at about 60 fps | Scripts run without LuaJIT's compiler |
+| Veloren (Rust, wgpu on Metal) | [veloren.json](mac/veloren.json) | Plays, 57 fps in its menu at 1280x880 | A world was played on the iPhone with the touch controller, at 53 to 58 fps until graphics reached their limit and Frame Rate Auto held an even 30. Uses 2.3 GB of memory |
+| Warzone 2100 4.7.0 (SDL3, Vulkan through MoltenVK) | [warzone-2100.json](mac/warzone-2100.json) | Reaches its menu, 60 fps at 1024x768 | A mission is untested |
 
 ## Build one
 

@@ -708,8 +708,8 @@ and keys. Frame rate, resolution and diagnostics are not in it.
 - **Global** is what a game uses until it has something else. The layout and options from
   before there were profiles become Global the first time.
 - Profiles of the player have a name. Several games can share one, or a game has its own.
-- **Gamepad** and the ones with a trackpad come with Transplant and cannot be changed. A change
-  made while playing with one goes into a new profile for that game.
+- **Gamepad**, **Trackpad**, **Trackpad and WASD** and **Gamepad and Keys** come with Transplant and
+  cannot be changed. A change made while playing with one goes into a new profile for that game.
 - Some games have a recommended one. It counts until the player chooses, also if that
   choice is Global, and **Recommended for this game** goes back to it.
 
@@ -722,6 +722,16 @@ in place of Global.
 
 `ios/ControlProfiles.m` keeps them in the preferences as `DaisyControlProfiles` and leaves out
 what is damaged. `ios/ControlsUI.m` has the pages, and `ios/TouchDeck.m` the trackpad and keys.
+
+**Quick Switch.** The button with two arrows beside the settings button changes to another profile and
+back, for a game that needs a gamepad in one place and keys in another. Its name shows for a moment,
+and everything that was held goes up first. Hold the button for all profiles and **Edit Layout**.
+
+- To begin with, a gamepad changes to Trackpad and WASD, and keys change to the gamepad. After that it
+  is the profile that was in use before, for each game by itself.
+- **Quick Switch** in the settings sheet chooses the other one, or takes the button away. On a Mac there
+  is no button until it is chosen there.
+- The button is in the same place in both profiles, so tapping it twice goes there and back.
 
 A game is recognised by its EXE, because whoever builds it chooses the bundle ID. The table at
 the end of `ios/ControlProfiles.m` has the known ones:
@@ -741,7 +751,8 @@ after it ran once. To recommend one for another game, build it with `--controls 
 #### Trackpad and keys
 
 A profile can have a trackpad, mouse buttons and single keys on the screen (`ios/TouchDeck.m`), for
-games that want a mouse and keyboard. Two sets are ready: Trackpad, and Trackpad and WASD.
+games that want a mouse and keyboard, or a few keys beside a gamepad. Three sets are ready: Trackpad,
+Trackpad and WASD, and Gamepad and Keys, which has Esc, Tab, T and G around a whole gamepad.
 
 - The trackpad moves the pointer from where it is, as on a laptop. A tap clicks, a tap with two
   fingers is a right click, and two fingers that drag turn the wheel. Tap and drag, or hold still
@@ -751,9 +762,13 @@ games that want a mouse and keyboard. Two sets are ready: Trackpad, and Trackpad
 - Keys can be held together, and a thumb can slide from one to the next. A key set to *Toggle*
   stays down until it is tapped again. A quick tap stays down for two frames, so that a game that
   looks once a frame sees it.
-- In the layout editor, **Add Trackpad or Keys** opens a US keyboard. Tap a key to add it, and again
-  to take it off. Drag to move, pull the corner to resize. WASD and the arrow keys move as one; the
-  options separate them.
+- In the layout editor, **Add Buttons or Keys** has a page each for the keyboard, the mouse and the
+  gamepad. Tap one to add it, and again to take it off. It goes to the nearest free place. Drag to
+  move, pull the corner to resize. WASD and the arrow keys move as one; the options separate them.
+- Any profile can have both. A gamepad piece that is added to a set of keys comes alone. What was
+  arranged with the screen held one way finds a free place the other way, and a key that a button would
+  cover on another screen moves beside it. A finger between a button and a key gets the nearer one,
+  and a button that lies on the trackpad comes before it.
 - iOS draws no pointer for a finger, so the deck draws an arrow. Turn **Show Pointer** off for a
   game that draws its own.
 - A key that a real keyboard and the deck hold at the same time goes up when both let go.

@@ -65,7 +65,8 @@ def x86_64_slice(data, path):
 class MachO64:
     def __init__(self, path):
         self.path = path
-        b = self.b = x86_64_slice(open(path, 'rb').read(), path)
+        with open(path, 'rb') as src:
+            b = self.b = x86_64_slice(src.read(), path)
         magic, cpu, _, self.ftype, ncmds, _, self.flags, _ = struct.unpack_from('<IiiIIIII', b, 0)
         if magic != 0xfeedfacf or cpu != CPU_X86_64: raise SystemExit(f'{path}: not a 64-bit Intel (x86_64) Mach-O file')
         self.segs, self.sects, self.dylibs, self.rpaths = [], [], [], []
@@ -278,14 +279,14 @@ class MachO64:
             a += d; out.append(a)
         return out
 
-    def symbols(self):
-        """{address: name} of the defined symbols in code"""
+    def symbols(self, *, code_only=True):
+        """Defined symbols by address, restricted to code unless data labels are requested."""
         if not self.symtab: return {}
         so, n, stro, _ = self.symtab; out = {}
         for k in range(n):
             sx, typ, sect, _, val = struct.unpack_from('<IBBHQ', self.b, so + 16 * k)
             if typ & 0xe0 or (typ & 0x0e) != 0x0e or not sect: continue   # stabs, not N_SECT
-            if any(lo <= val < hi for lo, hi in self.code): out[val] = cstr(self.b, stro + sx)
+            if not code_only or any(lo <= val < hi for lo, hi in self.code): out[val] = cstr(self.b, stro + sx)
         return out
 
     def inits(self):
@@ -550,6 +551,31 @@ class MachO64:
         except (ValueError, struct.error, IndexError):
             return 0
 
+    def landings(self):
+        """where exceptions land: every landing pad of every function's LSDA. Only that table names them, as offsets from
+        the function's start, so nothing in the code or the data shows that they are reached by address"""
+        b, base, out = self.img, self.base, set()
+        size = {0: 8, 2: 2, 3: 4, 4: 8, 0x0a: 2, 0x0b: 4, 0x0c: 8}
+        def enc(p, e):                              # (the value, the offset after it)
+            if e & 0x0f in (1, 9): v, q = (uleb if e & 0x0f == 1 else sleb)(b, p)
+            else: q = p + size[e & 0x0f]; v = int.from_bytes(b[p:q], 'little', signed=e & 8 != 0)
+            return v + (base + p if e & 0x70 == 0x10 else 0), q
+        eh = self.sect('__eh_frame', ('__TEXT',))
+        for start, _, lsda, fde in self.unwind_funcs():
+            if fde is not None and eh: lsda = self._fde_lsda(eh['addr'] + fde) or lsda
+            if not lsda: continue
+            try:
+                p = lsda - base; e = b[p]; p += 1; lp = start
+                if e != 0xff: lp, p = enc(p, e)
+                e = b[p]; p += 1
+                if e != 0xff: _, p = uleb(b, p)
+                e = b[p]; n, p = uleb(b, p + 1); end = p + n
+                while p < end:
+                    _, p = enc(p, e); _, p = enc(p, e); pad, p = enc(p, e); _, p = uleb(b, p)
+                    if pad: out.add(lp + pad)
+            except (KeyError, ValueError, struct.error, IndexError): continue
+        return out
+
     def link_flags(self):
         """the Mac libraries to link, from the libraries the image links, and the image's own (@rpath, @executable_path,
         a path outside the system: tools/build_m64.py lifts those with it)"""
@@ -581,6 +607,7 @@ class Disc:
         self.dirs = [(0, 0)] * 16          # no PE directories
         self.cs = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64); self.cs.detail = True
         self.insns, self.entries, self.problems = {}, set(), defaultdict(list)
+        self.seen = {}  # cache for lift_a64.Slim64 when decoding Mach-O
         self.import_targets = ()
         self.code = [(lo - m.base, hi - m.base) for lo, hi in m.code]
         self.cases = set()
@@ -596,6 +623,7 @@ class Disc:
         seeds.update(a - b for a in m.symbols())
         seeds.update(a - b for a in m.inits())
         seeds.update(a - b for a in m.objc_imps())
+        seeds.update(a - b for a in m.landings())
         for a in m.rebases:                # pointers in the data that point into code
             t = m.u64(a) - b
             if self.in_code(t): seeds.add(t)
