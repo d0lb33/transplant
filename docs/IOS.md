@@ -174,7 +174,7 @@ Give it the folder with the `.xcodeproj`. For a 32-bit build made with `--sdk bo
 
 Its inputs are the guest archive, `Derived`, and `src64`, `obj64_<sdk>` and `w64_thk` for a 64-bit game or the `m_*` files and `ios_manifest.c` for a 32-bit one. The first rebuild notes which CPU headers the objects were made with (`record` does only that). The runtime-only rebuild links existing objects and refuses an incompatible header change. Use Build Again after changes to `runtime/arm64/x86cpu.h`, `pinned.h` or the 32-bit `runtime/pe2.h`, when a DLL outgrows its place, or to pick up a translator fix. `tests/ios/rebuild.sh` checks this on a small program of each kind.
 
-If Apple's linker stops with `custom section index overflow` on a 64-bit game with many DLLs, keep the project and its cache. **Build Again** or `tools/rebuild_ios.py <project folder> build` can reuse the translated objects. The linker now puts the modules' fault tables together in `__TEXT,__a64rows`. Each module still has its own start and end labels. The rebuild tool replaces an older archive once, after checking the CPU headers.
+If Apple's linker stops with `custom section index overflow` or warns that `_a64lift_begin` is too large and reports `B/BL out of range`, keep the project and its cache. **Build Again** or `tools/rebuild_ios.py <project folder> build` can reuse the translated objects. The linker puts the modules' fault tables together in `__TEXT,__a64rows`, with separate start and end labels for each module. The combined object retains function boundaries so the linker can insert intermediate jumps for branches beyond 128 MiB. The rebuild tool replaces an older archive once, after checking the CPU headers.
 
 ### Direct3D 11 shaders
 

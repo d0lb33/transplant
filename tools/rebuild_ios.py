@@ -148,7 +148,7 @@ def archive(out, state):
     obj = out / f"obj64_{state['sdk']}"
     combined, lib = obj / "lifted_all.o", out / state["archive"]
     run = ["xcrun", "--sdk", build_ios.xcrun_sdk(state["sdk"])]
-    inputs = fault_rows.link_inputs(obj, ((c, obj / o) for c, o in state["objects"]))
+    inputs = fault_rows.link_inputs(obj, ((c, obj / o) for c, o in state["objects"]), partial=True)
     subprocess.run(run + ["clang", "-target", triple(state), "-isysroot", sdk, "-r", "-nostdlib", "-o", combined]
                    + inputs, check=True, env=env)
     fresh = lib.with_suffix(".new.a")
@@ -561,9 +561,11 @@ def main():
     state = load(out, wide)
     if wide and a.what == "build" and len(state["modules"]) > 1:
         # A project that failed at the final link still has all its objects.
-        # Upgrade its old per-module sections once, after the usual ABI checks.
-        sections = subprocess.check_output(["xcrun", "otool", "-l", out / state["archive"]], text=True)
-        if "sectname __a64rows" not in sections:
+        # The first member is lifted_all.o. Older archives either had one
+        # section per module or combined them but lost the subsection flag.
+        sections = subprocess.check_output(["xcrun", "otool", "-hv", "-l", out / state["archive"]], text=True)
+        header = sections.partition("Load command 0")[0]
+        if "sectname __a64rows" not in sections or "SUBSECTIONS_VIA_SYMBOLS" not in header:
             archive(out, state)
     if a.what == "module":
         where = (a.name, a.file.resolve(), a.gamedir.resolve())

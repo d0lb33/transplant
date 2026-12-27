@@ -10,7 +10,7 @@ def _prefix(pair):
     return match[1] + "a" if match else None
 
 
-def link_inputs(directory, pairs):
+def link_inputs(directory, pairs, *, partial=False):
     """Clang arguments in the original (source, object) order, for either -r or the final link.
 
     lift_a64 emits PC-relative rows in __TEXT,__mNa and a map referring to
@@ -25,11 +25,23 @@ def link_inputs(directory, pairs):
         return [obj for _, objects in groups for obj in objects]
 
     args, seen = [], set()
+    if partial:
+        # ld -r otherwise retains duplicate ltmp labels on the merged rows.
+        # The final link can then reject their PC-relative relocations with
+        # "invalid r_symbolnum". Give just these temporaries unique names,
+        # keeping named guest blocks available for crash and profile reports.
+        strip = Path(directory) / "row_temporaries.txt"
+        strip.write_text("ltmp*\n")
+        args.extend(["-Xlinker", "-non_global_symbols_strip_list", "-Xlinker", strip])
     previous = None
 
     def boundary(following):
         marker = Path(directory) / f"rows_{previous or 'begin'}_{following or 'end'}.s"
-        lines = [".section __TEXT,__a64rows", ".p2align 2"]
+        # One input without this directive makes ld -r treat the entire
+        # program as one atom, leaving no room for ARM64 branch islands.
+        # Keep every shard's rows in the combined section, even those
+        # reached only by walking forward from a module's start label.
+        lines = [".subsections_via_symbols", ".section __TEXT,__a64rows,regular,no_dead_strip", ".p2align 2"]
         for side, prefix in (("end", previous), ("start", following)):
             if prefix:
                 symbol = f"section${side}$__TEXT$__{prefix}"

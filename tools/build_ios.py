@@ -1201,7 +1201,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         lifted_combined = os.path.join(obj_dir, "lifted_all.o")
         subprocess.run(
             [*tool, "clang", "-target", target_triple, "-isysroot", s_path,
-             "-r", "-nostdlib", "-o", lifted_combined] + fault_rows.link_inputs(obj_dir, lifted_objs),
+             "-r", "-nostdlib", "-o", lifted_combined] + fault_rows.link_inputs(obj_dir, lifted_objs, partial=True),
             check=True, env=s_env,
         )
         lib_name = f"lib{file_stem(app_name)}Guest64-{sdk_name}.a" if len(sdk_modes) > 1 else f"lib{file_stem(app_name)}Guest64.a"

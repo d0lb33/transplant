@@ -97,6 +97,7 @@ P
     rebuild build
     grep -q "Archived the guest code" "$t/log"
     otool -l "$out"/*Guest64.a | grep -c 'sectname __a64rows' | grep -qx 1
+    otool -hv "$out/obj64_iphoneos/lifted_all.o" | grep SUBSECTIONS_VIA_SYMBOLS >/dev/null
     rebuild build
     if grep -q "Archived the guest code" "$t/log"; then echo "FAILED: upgraded the same archive twice"; exit 1; fi
     [[ "$(objects)" = "$before" ]]
