@@ -15,6 +15,7 @@ mkdir "$t/repo" "$t/new"; { git ls-files; git ls-files -o --exclude-standard; } 
 if [[ $bits = 64 ]]; then cp -R tests/ipados64/demo/data "$t/game"; name=counter64.exe; app=Counter64
 else cp -R tests/ipados/data "$t/game"; name=loader-test.exe; app=Loader32; fi
 cd "$t/repo"; out="$t/out"
+export DAISY_BUILD_CACHE="$t/cache"
 say() { echo "$bits-bit: $*"; }
 run() { if ! "$@" > "$t/log" 2>&1; then tail -30 "$t/log" | cut -c1-300; echo "FAILED: $*"; exit 1; fi; }
 rebuild() { run "$py" -I -B tools/rebuild_ios.py "$out" "$@"; }
@@ -24,7 +25,14 @@ code() { unzip -p "$1" 'Payload/*.app/GameFiles.plist' > "$t/m.plist"
     "$py" -c "import plistlib, sys; print(*sorted(f['path'] for f in plistlib.load(open(sys.argv[1], 'rb'))['files'] if f['code']))" "$t/m.plist"; }
 
 run "$py" -I -B tools/build_ios.py "$t/game" "$out" $name --auto --name $app --sdk iphoneos --device-family universal --external-data --ipa "$t/1.ipa"
-if [[ $bits = 64 ]]; then rebuild record; fi     # without it, the first rebuild does this
+if [[ $bits = 64 ]]; then
+    # The objects in the cache predate the sources restored by the next build.
+    find "$t/cache/guest-obj" -name o -exec touch -t 200001010000 {} +
+    run "$py" -I -B tools/build_ios.py "$t/game" "$out" $name --auto --name $app --sdk iphoneos --device-family universal --external-data
+    "$py" -c 'import json,sys; s=json.load(open(sys.argv[1])); assert s["modules_reused"] and s["c_reused"] and not (s["modules_translated"] or s["c_compiled"])' "$out/build-stats.json"
+    rebuild record
+    say "record accepted a fully reused build"
+fi
 before="$(objects)"
 
 if [[ $bits = 64 ]]; then perl -pi -e 's/fprintf\(stderr, "VA /fprintf(stderr, "rebuilt runtime /' w64/k32.c

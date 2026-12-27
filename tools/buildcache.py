@@ -205,6 +205,9 @@ def get(kind, k, files):
                 else:
                     _copy(src, t)
                 if sums is not None and sums.get(n) != content_hash(t): return False
+                # clonefile preserves the source mtime. Progress and rebuild_ios
+                # need the time this verified output became part of this build.
+                os.utime(t)
                 tmp[n] = t
             _pin(r, kind, k)
             os.utime(d)

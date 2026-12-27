@@ -83,6 +83,22 @@ class CompilerInput(unittest.TestCase):
             (self.dir / "cache/t/k/o").write_text("objecT")
             self.assertFalse(buildcache.get("t", "k", {"o": out}))
 
+    def test_reused_objects_count_as_checked(self):
+        import port_setup
+        with mock.patch.dict(os.environ, DAISY_BUILD_CACHE=str(self.dir / "cache")):
+            buildcache.put("guest-obj", "key", {"o": self.dir / "p.c"})
+            cached = self.dir / "cache/guest-obj/key/o"
+            os.utime(cached, (1, 1))
+            progress = port_setup.Progress(self.dir, 1, "")
+            progress.total = 1
+            out = self.dir / "obj64_iphoneos/lift_00000.o"
+            self.assertTrue(buildcache.get("guest-obj", "key", {"o": out}))
+            self.assertEqual(cached.stat().st_mtime, 1)
+            with mock.patch.object(progress.stop, "wait", side_effect=[False, True]), \
+                    mock.patch.object(port_setup, "say") as say:
+                progress.count()
+            say.assert_called_once_with("compile", 0.8, "Checked 1 of 1 parts")
+
     def test_mac_and_ios_reuse_a_part(self):
         """The same function for both. A second build compiles nothing; one with another used header compiles that part."""
         sdk = subprocess.run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], capture_output=True, text=True, check=True).stdout.strip()
