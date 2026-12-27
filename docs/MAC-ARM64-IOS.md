@@ -1,0 +1,154 @@
+# Apple silicon Mac code on iOS
+
+Transplant has an experimental command-line path for trusted, self-contained
+SDL2 games. It builds a landscape iPhone and iPad app for iOS 18 or later.
+The Mac game runs as native arm64 code inside a UIKit host. Conversion happens
+on the Mac. The device needs neither a CPU JIT nor a debugger.
+
+## Check the input
+
+Use Apple silicon, Xcode, Python 3.11+, CMake and Ninja. Keep the original app,
+working copies, options and outputs in the private port directory. Start with
+a sandboxed Mac baseline and a separate test bundle ID. Use only software you
+have permission to adapt. A converted game runs with the host app's privileges.
+
+```sh
+python3 -I -B tools/mac_arm64.py "$app"
+xcrun otool -l "$executable"
+xcrun nm -n "$executable"
+```
+
+The current whole-game converter expects a thin, unencrypted macOS arm64
+executable with a named C main, function starts and named SDL entry points.
+It needs classic dyld rebases and binds, matching file and virtual offsets,
+the segment order `__TEXT`, `__DATA_CONST`, `__DATA`, `__LINKEDIT` after
+`__PAGEZERO`, and space for branch stubs and their pointers. Chained fixups,
+arm64e, external assets, Mac plug-ins and general AppKit code are unsupported.
+
+`tools/mac_game.py` keeps the relative layout of executable code, data,
+callbacks and compact unwind. It rebuilds the Mach-O load commands for the
+target SDK and resolves lazy imports eagerly. dyld runs the constructors and
+initializes thread-local storage. Desktop Objective-C class, category and
+protocol lists are hidden from registration. Only use this when all those
+registrations are unnecessary on iOS. For a recognized LuaJIT build the
+converter redirects direct calls to luaL_openlibs through a wrapper that
+switches the engine to interpreter mode. Check each game's startup and script
+paths separately.
+
+## Build the host
+
+Build SDL2 separately for each SDK. These settings were tested with release
+2.32.10. Set `src` to its source directory and `work` to the private work folder.
+
+```sh
+for sdk in iphonesimulator iphoneos; do
+  cmake -S "$src" -B "$work/sdl-$sdk" -G Ninja -DCMAKE_SYSTEM_NAME=iOS \
+    -DCMAKE_OSX_SYSROOT="$(xcrun --sdk "$sdk" --show-sdk-path)" \
+    -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+    -DCMAKE_BUILD_TYPE=Release -DSDL_SHARED=OFF -DSDL_STATIC=ON \
+    -DSDL_TEST=OFF -DSDL_TESTS=OFF -DSDL_HIDAPI=OFF -DSDL_JOYSTICK=ON -DSDL_HAPTIC=OFF
+  cmake --build "$work/sdl-$sdk" -j8
+done
+```
+
+Prepare a private `port.args` with one argument per line. Include the path
+to the Mac app, `--name`, `--bundle-id` and `--host`, each option followed by
+its value on the next line. Optional arguments include `--version`, `--icon`,
+and one `--arg=value` per game argument. Paths are relative to the checkout
+root or absolute. The host sets the working directory to Documents.
+
+The host file lists statically linked functions to redirect. Each line has
+one Mach-O name or a pair of names for a replacement. For example,
+`_SDL_Init` binds to the host SDL2 implementation and
+`_SDL_CreateWindow _tp_window` attaches the SDL window to a UIKit scene.
+Verify calling conventions and all crossings between SDL implementations,
+including allocation and release. The builder checks that the host exports
+each destination. The optional wrappers `_tp_update`, `_tp_poll` and
+`_tp_present` count texture changes, finger presses and presented frames.
+
+Use `--unbound` only for reviewed, unreachable imports. Its file lists one
+exact library and symbol pair per line, separated by whitespace. An omitted
+import becomes a null pointer. Calling through it will crash. Record why
+the path cannot be reached, such as a replaced window backend or an offline
+game setting. Look through `conversion.log` before installing. It lists all
+redirected functions and omitted imports. A successful link cannot establish
+that all reachable paths work.
+
+```sh
+python3 -I -B tools/build_mac_ios.py "@$work/port.args" "$work/sim-01" \
+  --sdk iphonesimulator --sdl "$work/sdl-iphonesimulator"
+xcrun simctl install "$udid" "$work/sim-01/Game.app"
+xcrun simctl launch "$udid" "$bundle_id"
+python3 -I -B tools/build_mac_ios.py "@$work/port.args" "$work/device-01" \
+  --sdk iphoneos --sdl "$work/sdl-iphoneos" --ipa "$work/Game-01.ipa"
+```
+
+Use fresh output directories. These commands build directly with clang.
+The simulator app is ad hoc signed. The device IPA is unsigned and requires
+local provisioning and signing of the embedded library and app. Keep the
+matching symbols and original `game.nm` for crash analysis. The converted
+library has no source lines.
+
+## Verify execution
+
+Run `tests/ios/mac_arm64/run.sh "$udid"` with a booted arm64 simulator.
+The fixture builds both SDK variants and tests constructors, callbacks,
+system imports, a redirected function and thread locals on two threads.
+For a game, test launch, touch response and changes in game state separately.
+With the wrappers above, `Library/MacGame.plist` in the app container records
+startup status, build, texture dimensions, counts of touches and frame
+presentations, and how many times sampled texture content changed. Compare
+two checkpoints from the same run. This detects a stalled launch but cannot
+establish that controls work. Test physical gameplay independently.
+
+## Isolated function probes
+
+On `experimental/macos`, `tools/mac_arm64.py` can relink selected functions of a
+Mac executable into a small test program. It accepts a trusted, unencrypted thin
+arm64 Mach-O or a Mac app containing one. It needs Xcode, and Capstone for assembly
+output.
+
+Run from the checkout root. Keep the input, generated assembly, binaries and
+inspection results in the ignored private port directory.
+
+```sh
+py=/Applications/DAISY.app/Contents/Resources/py/arm64/bin/python3
+"$py" -I -B tools/mac_arm64.py "$app"
+python3 -B tests/ios/test_mac_arm64.py -v
+```
+
+The first command lists function and import counts. Check the code of each
+routine and its calling convention before including it. Use the Mach-O spelling
+from `nm`, including its leading underscore. For example, a program with the
+same symbols as the test fixture can be probed as follows.
+
+```sh
+"$py" -I -B tools/mac_arm64.py "$app" --function _draw --zero _pixel \
+  --host _emit --host _finish --import _abs --import _optind -o "$work/guest.s"
+xcrun --sdk iphonesimulator clang -target arm64-apple-ios18.0-simulator \
+  "$work/guest.s" "$work/host.c" -o "$work/probe"
+xcrun simctl spawn "$udid" "$work/probe"
+```
+
+- `--function` includes a named range from the function starts table. Each
+  instruction keeps its offset. Internal branches retain their displacement.
+- `--host` redirects direct calls and tail calls to a function the test provides.
+  Verify its ABI and behavior. Static linking of a library in the original app
+  still allows this when its function names survive.
+- `--import` asks the target linker to resolve a system symbol. This covers
+  direct calls via stubs and adjacent ADRP and LDR instructions where the load
+  overwrites the page register with the imported pointer.
+- `--zero` opts in to a **whole zeroed 4 KiB page**. The named global keeps its
+  offset within that page. No Mac initial values or pointers are copied. Check
+  every access to the page, including unnamed neighbors. The host must prepare
+  the state before the call.
+
+The tool rejects indirect branches, undeclared external calls, literal loads and
+unknown pages. It cannot check arbitrary pointer arithmetic or infer types,
+initializers, unwind tables, callbacks or Objective-C class registration.
+Function boundaries must be verified for the specific build. Never supply zero
+pages for missing imports. Keep the app sandbox and use a separate test identity.
+
+The independent fixture builds an arm64 Mac program and links selected code
+against a second host for macOS, the iOS simulator and iOS devices. It executes
+the Mac host. Simulator execution and device play are separate checks.
