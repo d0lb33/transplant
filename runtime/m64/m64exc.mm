@@ -147,19 +147,35 @@ static int matches(uint64_t ti) {
     return 0;
 }
 
+/* what() of the exception carried, when it is a std::exception of the program's or the Mac's */
+static const char *said(void) {
+    uint64_t at, a; void *thrown = *(void **)t_exc;
+    if (!t_ti || *(const void *const *)t_ti == (const void *)(objc_ehtype_vtable + 2) ||
+        !base_at((uint64_t)(uintptr_t)t_ti, "St9exception", (uint64_t)(uintptr_t)thrown, &at, 0)) return "";
+    uint64_t f = LD64(0, LD64(0, at) + 16); a = at;
+    const char *w = m64_in_image(f) ? (const char *)(uintptr_t)m64_call(f, 1, &a, 0, 0, 0, 0, 0, 0, 0) : ((const char *(*)(void *))(uintptr_t)f)((void *)(uintptr_t)at);
+    return w ? w : "";
+}
+
 /* ---------------------------------------------------------------- phase 2 over the program's frames */
 static const int SAVED[6] = {3, 5, 12, 13, 14, 15};            /* rbx rbp r12 r13 r14 r15 in cpu_t */
 extern "C" void m64_resume(cpu_t *c) __attribute__((noreturn));
 extern "C" uint64_t m64_end_marker(void);
 extern "C" void m64_leave(void) __attribute__((noreturn));
 extern "C" __attribute__((noreturn)) void m64_rethrow(void) { std::exception_ptr e = *t_exc; std::rethrow_exception(e); }
+/* the calls it passed since it was thrown, cleanups between them: said when nothing in the program takes it */
+static __thread uint64_t way[24]; static __thread int nway;
 static __attribute__((noreturn)) void unwind_from(cpu_t *c, uint64_t ra, uint64_t rsp) {
     uint64_t r[16]; memcpy(r, c->r, sizeof r);
     for (int depth = 0; depth < 100000; depth++) {
         if (ra == m64_end_marker()) {
             /* the top of this level: the exception goes on to the Mac's code that called into the program */
+            char b[1100]; int n = snprintf(b, sizeof b, "m64: an exception (%s: %.400s) leaves the program from the calls at", t_ti ? t_ti->name() : "?", said());
+            for (int i = 0; i < nway; i++) n += snprintf(b + n, sizeof b - (size_t)n, " %#llx", (unsigned long long)way[i]);
+            fprintf(stderr, "%s\n", b);
             m64_leave();
         }
+        if (nway < 24 && !(nway && way[nway - 1] == ra)) way[nway++] = ra;
         const m64_urule *u = rule_at(ra);
         if (!u) m64_die("an exception passes a frame with no unwind information (return address %#llx): it cannot reach its handler",
                         (unsigned long long)ra);
@@ -228,7 +244,12 @@ static __attribute__((noreturn)) void unwind_from(cpu_t *c, uint64_t ra, uint64_
 }
 /* a guarded call threw: the program's frames from the call site (its return address on top of the stack) */
 extern "C" void m64_throw(cpu_t *c) {
-    if (m64_trace) fprintf(stderr, "m64: exception %s from a call at %#llx\n", t_ti ? t_ti->name() : "?", (unsigned long long)LD64(0, c->r[4]));
+    nway = 0;
+    static int say = -1; if (say < 0) say = m64_trace || getenv("M64_THROWS");      /* debugging aid: each throw and the calls above it, as far as frames with rbp go */
+    if (say) { uint64_t f = c->r[5]; char b[600]; int n = 0; b[0] = 0;
+        for (int i = 0; i < 16 && f > c->r[4] && f - c->r[4] < 1 << 20 && !(f & 7); i++) { n += snprintf(b + n, sizeof b - (size_t)n, " %#llx", (unsigned long long)LD64(0, f + 8)); f = LD64(0, f); }
+        fprintf(stderr, "m64: calls above the throw:%s\n", b); }
+    if (say) fprintf(stderr, "m64: exception %s from a call at %#llx\n", t_ti ? t_ti->name() : "?", (unsigned long long)LD64(0, c->r[4]));
     unwind_from(c, LD64(0, c->r[4]), c->r[4] + 8);
 }
 /* _Unwind_Resume(exception) from a cleanup of the program's: phase 2 goes on from the cleanup's caller */

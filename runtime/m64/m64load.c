@@ -171,7 +171,7 @@ static void bind_image(const m64_image *I) {
             } else if (strcmp(nm, "_objc_empty_vtable") && strcmp(nm, "objc_empty_vtable"))   /* x86-64's runtime only: every class names it, and 0 is what arm64's runtime reads there */
                 fprintf(stderr, "m64: the Mac has no %s (a data symbol %s uses; it reads 0)\n", nm, I->name);
         }
-        if (v && (b->flags & M64_CODE) && b->sig >= 0) m64_native_add(v, b->sig);
+        if (v && (b->flags & M64_CODE) && b->sig >= 0) { v = m64_native_key(v, b->sig); m64_native_add(v, b->sig); }
         else if (v && (b->flags & M64_SRET) && !m64_raw_key(nm)) m64_native_add(v, M64_SIG_SRET);
         ST64(0, b->addr, v ? v + (uint64_t)b->addend : 0);
     }
@@ -287,7 +287,7 @@ static void raw_dlsym(cpu_t *c, uint64_t fn) {
        (build_m64.py reads the names in the program's C strings), as an import of it is */
     if (v && nm && !m64_raw_key(nm))
         for (uint32_t i = 0; i < m64_prog.nsig; i++)
-            if (m64_prog.sigs[i].name && !strcmp(m64_prog.sigs[i].name, nm)) { m64_native_typed(v, (int32_t)i); break; }
+            if (m64_prog.sigs[i].name && !strcmp(m64_prog.sigs[i].name, nm)) { v = m64_native_key(v, (int32_t)i); m64_native_typed(v, (int32_t)i); break; }
     ret(c, v);
 }
 static void raw_dlclose(cpu_t *c, uint64_t fn) {

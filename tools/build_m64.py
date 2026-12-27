@@ -355,7 +355,6 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
     log(f'build_m64: {len(units)} images, {nbind} imports from the Mac ({len(ix)} with an SDK prototype), {len(urows)} unwind rules')
     # compile and link
     rt = os.path.join(H, 'runtime')
-    inc = ['-I', rt + '/m64', '-I', rt + '/arm64']
     cc = ['clang', '-arch', 'arm64', '-mmacosx-version-min=11.0', '-O2', '-w', '-fno-strict-aliasing', f'-ffile-prefix-map={H}=.', f'-ffile-prefix-map={out}=.'] + (['-DM64_LIBRARY'] if library else [])
     srcs = files + [(os.path.join(rt, 'm64', x), ['-fexceptions'] if x == 'm64glue.c' else ['-std=c++17'] if x.endswith('.cpp') else [])
                     for x in ('m64glue.c', 'm64abi.c', 'm64load.c', 'm64posix.c', 'm64objc.m', 'm64exc.mm', 'm64test.m') + (('m64new.cpp',) if newrepl[0] or newrepl[2] else ())] + \
@@ -389,8 +388,10 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
     if ios: ccid += subprocess.run(['xcrun', '--sdk', ios['sdk'], '--show-sdk-build-version'], capture_output=True, text=True).stdout
     hdig = {}
     def hdirs(args): return [args[i + 1] for i, a in enumerate(args) if a == '-I' and i + 1 < len(args)]
+    lifted = {f for f, _ in files}         # these include only runtime/arm64's headers: a change to runtime/m64 leaves them as they are
     def comp(job):
         f, extra = job
+        inc = ['-I', rt + '/arm64'] if f in lifted else ['-I', rt + '/m64', '-I', rt + '/arm64']
         o = os.path.join(out, 'obj', (os.path.relpath(f, out) if f.startswith(out + os.sep) else os.path.basename(f)).replace(os.sep, '_').rsplit('.', 1)[0] + '.o')
         cx = cc if ios or not f.endswith(('.mm', '.cpp')) else ['clang++'] + cc[1:]
         for dd in hdirs(inc + extra):

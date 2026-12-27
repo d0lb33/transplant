@@ -85,6 +85,24 @@ static int nat_get(uint64_t k, nat *out) {
 void m64_native_add(uint64_t f, int32_t sig) { nat_put(f, sig, 0); }
 /* a typed entry for a host function found at run time (dlsym), unless it is already known (an import's, a raw one) */
 void m64_native_typed(uint64_t f, int32_t sig) { nat n; if (!nat_get(f, &n)) nat_put(f, sig, 0); }
+/* arm64's long double is a double, so powl and pow (floorl, strtold, ...) are one function there. A program's calls of them
+   differ: x87's 80 bits on the stack, or a double in xmm0. One that has a long double is known by an entry of its own, which
+   goes on to the function, so each name keeps its adapter. The key is the function's address for the program */
+#define NTWIN 512
+uint64_t g_twin[NTWIN]; static int g_ntwin; static pthread_mutex_t g_twinm = PTHREAD_MUTEX_INITIALIZER;
+void m64_twins(void);
+__asm__(".text\n.p2align 3\n.globl _m64_twins\n_m64_twins:\n .set k, 0\n .rept 512\n movz x16, #k\n b Lm64_twin\n .set k, k + 1\n .endr\n"
+        "Lm64_twin:\n adrp x17, _g_twin@PAGE\n add x17, x17, _g_twin@PAGEOFF\n ldr x16, [x17, x16, lsl #3]\n br x16\n");
+uint64_t m64_native_key(uint64_t f, int32_t sig) {
+    const m64_sig *s = &m64_prog.sigs[sig]; int ld = 0; nat n;
+    for (int i = 0; i < s->n; i++) ld |= strchr(s->enc[i], 'D') != 0;
+    if (!ld || (nat_get(f, &n) && n.raw)) return f;
+    pthread_mutex_lock(&g_twinm);
+    int k = 0; while (k < g_ntwin && g_twin[k] != f) k++;
+    if (k == g_ntwin && k < NTWIN) g_twin[g_ntwin++] = f;
+    pthread_mutex_unlock(&g_twinm);
+    return k < NTWIN ? (uint64_t)(uintptr_t)m64_twins + 8ull * (uint64_t)k : f;
+}
 void m64_raw_add(uint64_t f, m64_raw raw) { nat_put(f, -1, raw); }
 /* a raw handler by the name the program imports: the host function's address when the Mac has the name, else an
    address of ours that stands for it (objc_msgSend_stret and objc_msgSend_fpret exist on x86-64 only) */

@@ -84,6 +84,7 @@ void m64_die(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)
 /* a host function the program may call by its address: run by the adapter for its signature (sig < 0: untyped) */
 void m64_native_add(uint64_t host_fn, int32_t sig);
 void m64_native_typed(uint64_t host_fn, int32_t sig);
+uint64_t m64_native_key(uint64_t host_fn, int32_t sig);                  /* the address the program gets for it: a function with a long double has its own */
 const char *m64_vec_types(const char *sel, const char *types);   /* a method's types, from the SDK's headers when a SIMD vector left the runtime's unreadable */   /* the same, unless already known (dlsym's results) */
 /* a function of ours the program calls with its own registers (setjmp, the message senders) */
 typedef void (*m64_raw)(cpu_t *c, uint64_t fn);
