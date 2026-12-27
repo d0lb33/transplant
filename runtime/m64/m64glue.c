@@ -13,6 +13,9 @@
    - The Mac calling a program address: through a pool entry (m64_callback, for function pointers the adapters
      recognise) or by jumping there, which faults (the pages are not executable) and the fault handler moves it into
      the same entry. */
+#define A64_PINNED_REGS 1        /* as the lifted code: its registers go from block to block (runtime/arm64/pinned.h). The other files only name its blocks */
+#include <pthread.h>
+#include <setjmp.h>
 #include "m64.h"
 #include <mach-o/getsect.h>
 #include <errno.h>
@@ -42,8 +45,7 @@ void m64_die(const char *fmt, ...) {
 int m64_in_image(uint64_t a) { return m64_image_of(a) != 0; }
 
 /* ---------------------------------------------------------------- the block map */
-typedef void (*blk_t)(cpu_t *);
-static blk_t block_at(uint64_t a) {
+static a64_blk block_at(uint64_t a) {
     const m64_image *I = m64_image_of(a);
     const a64_mod64 *m = I ? I->code : 0;
     if (!m || !m->count || a < m->map[0].orig) return 0;
@@ -102,7 +104,7 @@ uint64_t m64_raw_name_only(const char *name, m64_raw raw) { return raw_reg(name,
 uint64_t m64_raw_key(const char *name) { for (int i = 0; i < g_nrawn; i++) if (!strcmp(g_rawn[i].n, name)) return g_rawn[i].k; return 0; }
 
 /* ---------------------------------------------------------------- threads and levels */
-typedef struct level { struct level *up; jmp_buf jb; uint64_t entry_rsp; } level;
+typedef struct level { struct level *up; jmp_buf jb; uint64_t entry_rsp; volatile int thrown; } level;
 static __thread cpu_t *t_cpu; static __thread level *t_lv;
 static uint8_t m64_end[16] __attribute__((aligned(16)));   /* the return address of a call from here: never code */
 uint64_t m64_end_marker(void) { return (uint64_t)(uintptr_t)m64_end; }
@@ -156,12 +158,15 @@ static __attribute__((noreturn)) void resume(cpu_t *c) {
     if (!l) m64_die("resume at %#llx: no call level holds stack %#llx", (unsigned long long)c->eip, (unsigned long long)c->r[4]);
     t_lv = l; _longjmp(l->jb, 1);
 }
+/* the exception m64exc.mm carries has no handler in this level: it goes on from the call into the program. The lifted code's
+   own frames are left first, because they keep none of the registers that an unwinder would give back */
+void m64_leave(void) { t_lv->thrown = 1; _longjmp(t_lv->jb, 1); }
 
 /* a level left by an exception (the program had no handler for it below this call): the register file and the level
    chain are put back, as a return would (the cleanup runs during the Mac's unwind; this file is built with
    -fexceptions) */
-typedef struct { cpu_t *c; cpu_t *save; level *up; int done; } callguard;
-static void callguard_end(callguard *g) { if (!g->done) { t_lv = g->up; *g->c = *g->save; } }
+typedef struct { cpu_t *c; cpu_t *save; level *up; int done; uint64_t fp; } callguard;
+static void callguard_end(callguard *g) { a64_fpmode(g->fp); if (!g->done) { t_lv = g->up; *g->c = *g->save; } }
 /* st(0) as the call left it: a long double result is there, and the caller's x87 file is put back below */
 __thread double m64_call_st0;
 /* the xmm registers' upper halves: in, for a callback's 16-byte vectors (set just before the call, read once); out,
@@ -170,7 +175,7 @@ __thread const uint64_t *m64_call_fahi; __thread uint64_t m64_call_xhi[2];
 uint64_t m64_call(uint64_t fn, int ni, const uint64_t *ia, int nf, const uint64_t *fa, int ns, const uint64_t *sa,
                   uint64_t *x0, uint64_t *x1, uint64_t *rdx) {
     cpu_t *c = m64_cpu(); cpu_t save = *c;
-    callguard cg __attribute__((cleanup(callguard_end))) = {c, &save, t_lv, 0};
+    callguard cg __attribute__((cleanup(callguard_end))) = {c, &save, t_lv, 0, a64_fpcr()};
     /* below the caller's frame and its red zone (128 bytes the SysV ABI lets a leaf function use under rsp) */
     uint64_t sp = (c->depth ? c->r[4] - 256 : c->r[4]) & ~15ull;
     int nstk = (ni > 6 ? ni - 6 : 0) + (ns > 0 ? ns : 0);
@@ -184,8 +189,9 @@ uint64_t m64_call(uint64_t fn, int ni, const uint64_t *ia, int nf, const uint64_
     c->r[0] = (uint64_t)(nf < 8 ? nf : 8);       /* al: the vector registers a variadic callee reads */
     sp -= 8; ST64(0, sp, (uint64_t)(uintptr_t)m64_end);
     c->r[4] = sp; c->eip = fn; c->df = 0; c->depth++;
-    level lv; lv.up = t_lv; lv.entry_rsp = sp; t_lv = &lv;
+    level lv; lv.up = t_lv; lv.entry_rsp = sp; lv.thrown = 0; t_lv = &lv;
     _setjmp(lv.jb);                              /* a longjmp into this level comes back here and runs on */
+    if (lv.thrown) m64_rethrow();
     a64_go(t_cpu);
     t_lv = lv.up;
     c = t_cpu;
@@ -326,13 +332,17 @@ static void native(cpu_t *c, uint64_t a) {
     }
     c->eip = LD64(0, c->r[4]); c->r[4] += 8;
 }
-void a64_go(cpu_t *c) {
+static inline int ended(uint64_t a) { return a == (uint64_t)(uintptr_t)m64_end; }
+/* the block c->eip leads to, with the registers in cpu_t. 0: a function of the Mac's, which has run, and c->eip is its return
+   address (or the end of a call from here, c->eip as it was) */
+static a64_blk a64_next(cpu_t *c) {
     for (;;) {
         if (__builtin_expect(t_sigflag, 0)) sig_deliver(c);
         uint64_t a = c->eip;
-        blk_t f = block_at(a);
-        if (f) MUSTTAIL return f(c);
-        if (a == (uint64_t)(uintptr_t)m64_end) return;
+        a64_blk f = a64_known(a);
+        if (!f && (f = block_at(a))) a64_way_write(a64_way_of(a), a, f);
+        if (f) { a64_fpmode(a64_fpcr() | A64_AH); return f; }
+        if (ended(a)) return 0;
         if (m64_in_image(a)) no_code(c, a);
         if (!a) m64_die("a call to address 0 (return address %#llx: a null function pointer, or an import the Mac does not have)",
                         (unsigned long long)LD64(0, c->r[4]));
@@ -340,9 +350,14 @@ void a64_go(cpu_t *c) {
         if (g != a) { c->eip = g; continue; }
         /* an exception from the Mac's code (or the program's own @throw, which goes through it) is carried through
            the program's frames from this call site (m64exc.mm) */
+        a64_fpmode(a64_fpcr() & ~A64_AH);
+        uint64_t sp = c->r[4];
         if (m64_guard(native, c, a)) m64_throw(c);
+        if (__builtin_expect(t_sigflag, 0)) sig_deliver(c);          /* one that the call raised is there when it returns */
+        if (c->r[4] != sp) { a64_fpmode(a64_fpcr() | A64_AH); return 0; }    /* a handler that only names another function is that call still */
     }
 }
+A64_DISPATCHER(a64_next, ended, t_lv)
 
 /* ---------------------------------------------------------------- the machine queries lifted code makes */
 void a64_safepoint(cpu_t *c) { if (t_sigflag) sig_deliver(c); }
@@ -493,6 +508,15 @@ static uint64_t g_gh[NSIGS]; static __thread int t_fsig; static __thread siginfo
 static void fault_to_program(cpu_t *c);
 int m64_library;   /* this runtime is inside a library some other program loads (build_m64 --library) */
 static uint64_t g_text_lo, g_text_n;   /* this library's own code: a fault elsewhere belongs to the host */
+/* the guest registers of a fault in lifted code: in the registers they are passed in, and the row of the instruction gives its
+   guest address. An instruction with no row stored them all first */
+static void fault_state(cpu_t *c, const ucontext_t *uc) {
+    const _STRUCT_MCONTEXT64 *m = uc->uc_mcontext;
+    for (uint32_t i = 0; i < m64_prog.nimage; i++) {
+        const a64_mod64 *k = m64_prog.images[i]->code;
+        if (k && a64_faulted(c, k->rows, k->rows_end, k->base, m->__ss.__pc, m->__ss.__x, m->__ns.__v)) return;
+    }
+}
 static void on_fault(int s, siginfo_t *si, void *uc_) {
     ucontext_t *uc = uc_; uint64_t pc = uc->uc_mcontext->__ss.__pc;
     /* a jump to the program's code from ours (its pages are not executable): the same entry as a pool callback,
@@ -501,9 +525,10 @@ static void on_fault(int s, siginfo_t *si, void *uc_) {
         uc->uc_mcontext->__ss.__x[16] = pc; uc->uc_mcontext->__ss.__pc = (uint64_t)(uintptr_t)m64_entry_tramp;
         return;
     }
-    /* a fault in lifted code (its registers are in cpu_t: the lifter stores them before each memory access) and a
+    /* a fault in lifted code (fault_state finds its registers) and a
        handler of the program's for it: that handler runs once the signal frame is left */
     if (t_cpu && t_lv && g_gh[s] && s > 0 && s < NSIGS) {
+        fault_state(t_cpu, uc);
         t_fsig = s; t_finfo = *si;
         uc->uc_mcontext->__ss.__x[0] = (uint64_t)(uintptr_t)t_cpu; uc->uc_mcontext->__ss.__pc = (uint64_t)(uintptr_t)fault_to_program;
         return;
@@ -516,6 +541,7 @@ static void on_fault(int s, siginfo_t *si, void *uc_) {
         else if (pv->sa_handler != SIG_DFL && pv->sa_handler != SIG_IGN) { pv->sa_handler(s); return; }
     }
     static __thread int depth; if (depth++) { static const char t[] = "m64: a second fault while reporting a fault\n"; write(2, t, sizeof t - 1); _exit(139); }
+    if (t_cpu) fault_state(t_cpu, uc);
     char b[300]; int n = snprintf(b, sizeof b, "m64: fault (signal %d) at %#llx, address %p; the program was last at %#llx\n", s,
                                   (unsigned long long)pc, si->si_addr, t_cpu ? (unsigned long long)t_cpu->eip : 0ull);
     if (n > 0) write(2, b, n < (int)sizeof b ? (size_t)n : sizeof b - 1);

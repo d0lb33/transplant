@@ -104,6 +104,7 @@ void m64_sig_init(void);                                /* signal() and sigactio
 /* ---------------------------------------------------------------- m64exc.mm */
 int m64_guard(void (*f)(cpu_t *, uint64_t), cpu_t *c, uint64_t a);   /* 1: f threw (the exception is kept) */
 void m64_throw(cpu_t *c) __attribute__((noreturn));                    /* carry it through the program's frames */
+void m64_rethrow(void) __attribute__((noreturn));                       /* the one it carries, to the code that called into the program */
 void m64_exc_init(void);
 
 /* ---------------------------------------------------------------- m64abi.c */

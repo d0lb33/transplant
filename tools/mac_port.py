@@ -444,6 +444,7 @@ def within(root, path):
 class Game:
     """The files of a game and how they are linked to each other."""
     def __init__(self, root, exe, arch="arm64"):
+        self.arch = arch
         self.root, self.main = root.resolve(), (root / exe).resolve()
         if not self.main.is_relative_to(self.root) or arch not in program(self.main):
             raise Problem("The game's program is not in its folder any more. Add the game again.")
@@ -518,7 +519,10 @@ def missing_names(game, offered):
     with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
         for image, found in zip(game.images.values(), pool.map(mac_image.Image.imports, game.images.values())):
             by_name = {Path(n).name.split(".")[0]: n for n, _ in image.links}
-            lacks = {i.name: i for i in found if i.name not in offered and not i.weak}
+            # Intel code has names of its own for some functions of the C library (opendir$INODE64). The runtime asks for the plain
+            # one (runtime/m64/m64load.c), and a stand-in would be found before it
+            plain = (lambda n: n) if game.arch == "arm64" else (lambda n: n if n.startswith("_OBJC_") else n.split("$")[0])
+            lacks = {i.name: i for i in found if i.name not in offered and plain(i.name) not in offered and not i.weak}
             if not lacks:
                 continue
             for i in lacks.values():

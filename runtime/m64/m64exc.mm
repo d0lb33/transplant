@@ -151,13 +151,14 @@ static int matches(uint64_t ti) {
 static const int SAVED[6] = {3, 5, 12, 13, 14, 15};            /* rbx rbp r12 r13 r14 r15 in cpu_t */
 extern "C" void m64_resume(cpu_t *c) __attribute__((noreturn));
 extern "C" uint64_t m64_end_marker(void);
+extern "C" void m64_leave(void) __attribute__((noreturn));
+extern "C" __attribute__((noreturn)) void m64_rethrow(void) { std::exception_ptr e = *t_exc; std::rethrow_exception(e); }
 static __attribute__((noreturn)) void unwind_from(cpu_t *c, uint64_t ra, uint64_t rsp) {
     uint64_t r[16]; memcpy(r, c->r, sizeof r);
     for (int depth = 0; depth < 100000; depth++) {
         if (ra == m64_end_marker()) {
             /* the top of this level: the exception goes on to the Mac's code that called into the program */
-            std::exception_ptr e = *t_exc;
-            std::rethrow_exception(e);
+            m64_leave();
         }
         const m64_urule *u = rule_at(ra);
         if (!u) m64_die("an exception passes a frame with no unwind information (return address %#llx): it cannot reach its handler",

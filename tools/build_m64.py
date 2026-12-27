@@ -213,8 +213,8 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
     for k, ((p, m, dynamic), base, slide) in enumerate(zip(imgs, bases, slides)):
         ld = os.path.join(out, f'lift{k}'); os.makedirs(ld, exist_ok=True)
         # the lift of an image is kept by the hash of the image, where it is placed and the lifter's own source
-        # (tools/buildcache.py): a conversion made again after a change to DAISY's runtime lifts nothing again
-        lk = buildcache.key('lift 1', ('file', p), base, k, ('dir', os.path.join(H, 'pe2mac'), '.py'))
+        # and the way it is asked for (the key's first word; tools/buildcache.py): a conversion made again after a change to DAISY's runtime lifts nothing again
+        lk = buildcache.key('lift 2 pinned', ('file', p), base, k, ('dir', os.path.join(H, 'pe2mac'), '.py'))
         tarp, metap = os.path.join(out, f'lift{k}.tar'), os.path.join(out, f'lift{k}.json')
         if buildcache.get('lift', lk, {'lift.tar': tarp, 'meta.json': metap}):
             with tarfile.open(tarp) as tf: tf.extractall(ld, filter='data') if sys.version_info >= (3, 12) else tf.extractall(ld)
@@ -223,12 +223,13 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
             gc.disable()             # as pe2mac/lift_a64.py lift(): millions of instructions stay until the end
             t0 = time.time(); d = Disc(m, base); d.discover(); t1 = time.time()
             lf = lift_a64.Lifter(d, 64)
+            lf.pin()                 # registers stay in registers between blocks (runtime/m64/m64glue.c a64_next)
             lf.safepoints = True     # loops poll for a signal waiting for the thread (runtime/m64/m64glue.c sig_deliver)
             emitted = lf.emit(f'm64p{k}', ld)
             meta = dict(files=[os.path.relpath(f, ld) for f in emitted], instructions=d.stats['instructions'], seeds=d.stats['seeds'],
                         blocks=lf.stats['blocks'], unl={x: len(v) for x, v in lf.unimpl.items()},
                         ras=sorted({i.address + i.size - base + m.base for i in d.insns.values() if i.mnemonic.startswith('call')}))
-            with tarfile.open(tarp, 'w') as tf:
+            with tarfile.open(tarp, 'w:gz', compresslevel=1) as tf:      # some gigabytes of C for a large game, a tenth of it so
                 for n in sorted(os.listdir(ld)): tf.add(os.path.join(ld, n), arcname=n)
             log(f'build_m64: {os.path.basename(p)}: read in {t1 - t0:.0f} s, lifted in {time.time() - t1:.0f} s')
             json.dump(meta, open(metap, 'w')); buildcache.put('lift', lk, {'lift.tar': tarp, 'meta.json': metap})
@@ -381,7 +382,7 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
     # each object kept by the hash of its source, the headers in its include folders, the options and the compiler:
     # after a change to one runtime file only that file compiles again (the lifted program's shards are reused)
     if ios:
-        cc = ['xcrun', '--sdk', ios['sdk'], 'clang', '-target', ios['target'], *cc[3:], '-g1', '-DM64_GAME']
+        cc = ['xcrun', '--sdk', ios['sdk'], 'clang', '-target', ios['target'], *cc[3:], '-mcpu=apple-a14', '-DM64_GAME']   # the processor as in tools/build_ios.py GUEST_CPU
         srcs = [x for x in srcs if not x[0].endswith(('m64test.m', 'm64_sigs.m'))] + [(os.path.join(out, 'm64_sigs.c'), [])]
         m64sigs.plain(os.path.join(out, 'm64_sigs.m'), os.path.join(out, 'm64_sigs.c'))
     ccid = subprocess.run(['clang', '--version'], capture_output=True, text=True).stdout + subprocess.run(['xcrun', '--sdk', 'macosx', '--show-sdk-version'], capture_output=True, text=True).stdout
@@ -414,7 +415,7 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
     end = ['clang', '-arch', 'arm64', '-mmacosx-version-min=11.0', '-o', prog] + lk + objs + flags + ['-framework', 'Foundation', '-lobjc', '-lc++']
     if ios:   # the host first: it has its own of some of the system's functions
         open(os.path.join(out, 'objects'), 'w').write('\n'.join(q(o) for o in objs))
-        end = ['xcrun', '--sdk', ios['sdk'], 'clang', '-target', ios['target'], '-dynamiclib', '-install_name', '@rpath/M', '-Wl,-no_adhoc_codesign', '-Wl,-headerpad,0x1000',
+        end = ['xcrun', '--sdk', ios['sdk'], 'clang', '-target', ios['target'], '-dynamiclib', '-install_name', '@rpath/M', '-Wl,-no_adhoc_codesign', '-Wl,-headerpad,0x1000', '-Wl,-x',
                '-Wl,-exported_symbol,_transplant_intel_main', '-Wl,-rpath,' + ios['rpath'], '-o', prog, f'@{out}/objects', ios['host']]
     r = subprocess.run(end, capture_output=True, text=True)
     if r.returncode: raise SystemExit('build_m64: link failed:\n' + '\n'.join(l for l in r.stderr.splitlines() if 'error' in l or 'ndefined' in l or '"_' in l)[:3000])
