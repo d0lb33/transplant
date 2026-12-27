@@ -1637,7 +1637,7 @@ LACKS64 = re.compile(r"w64: MISSING ([^!\s]+)!(\S+) called")
 LACKS = re.compile(r"pe2: (?:game called unimplemented (\S+)!(\S+)|(\S+)!(\S+) is not implemented yet)")
 SIGNAL = re.compile(r"pe2: signal (\d+) ")
 INSIDE = re.compile(r"pe2: in n_([A-Za-z0-9]+(?:_\d+)?)_(\w+)")       # the runtime's own function (runtime/pe2.h, NATIVE)
-ENDED = re.compile(r"\] .* exited (?:normally|\(code (\d+) at)")
+ENDED = re.compile(r"\] .* exited normally|(?:\] .* exited \(code |w64: ExitProcess\()(\d+)(?: at|\))")
 SAYS = re.compile(r"pe2: the game says: (?:.*? \| )?(.+)")
 SEND = "Use Export and send the report to someone who can help with Transplant"
 
@@ -1690,8 +1690,9 @@ def reason(lines, port, build, words=""):
                           "Build it again. Transplant puts these files in the app now")
         return answer("The game closed after it asked for something Transplant does not have", f"The last thing was {function} from {dll}. "
                       + ("The game cannot go on without it." if stopped else "That may be why it closed."), advice)
-    cxx = next((m for m in map(LACKS64.search, reversed(lines)) if m and ms_runtime.CXX.match(m[1].lower())), None)
-    if cxx and not build.get("libraries") and not build.get("providers"):
+    calls = [m for m in map(LACKS64.search, lines) if m]
+    cxx = next((m for m in reversed(calls) if ms_runtime.CXX.match(m[1].lower())), None)
+    if cxx and (not ended or failed) and not build.get("libraries") and not build.get("providers"):
         return answer("The game needs Microsoft's C++ files, which this build does not have", f"It asked for {cxx[2]} from {cxx[1]}.",
                       "Include the libraries it needs on the game's page, then build it again")
     crash = next((m for m in map(SIGNAL.search, reversed(lines)) if m), None)
@@ -1705,6 +1706,11 @@ def reason(lines, port, build, words=""):
             return answer("The game crashed inside Transplant", f"It was in {inside[2]} of {inside[1]}, which Transplant has its own version of. Your game files are not the cause.")
         return answer("The game crashed", "The log has the place where it happened.")
     if failed:
+        if calls:
+            dll, function = calls[-1].groups()
+            return answer("The game closed after a missing function call",
+                          f"It ended with code {ended[1]}. The last call Transplant reported missing was {function} from {dll}. "
+                          "That may be why it closed.")
         return answer("The game closed itself", f"It ended with code {ended[1]}, which usually means that something went wrong.")
     if ended:
         return answer("The game closed normally", "The log has no sign of a problem.", "")

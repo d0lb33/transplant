@@ -140,6 +140,8 @@ List every DLL the program loads by name, with its path inside the game folder i
 
 ### Libraries of a 64-bit game
 
+Two DLLs can import functions or data from each other. Transplant resolves imports and sets up thread storage for the group before its first TLS callback or `DllMain` runs. A plug-in the program opens later goes through the same steps when it is requested. Each DLL receives process attach once.
+
 `--auto` takes the DLLs beside the program that it imports. `tools/libraries64.py` looks through the whole game folder, for the scan and for the build of `tools/port_setup.py`. From the program on, it follows imports, delay imports and names of DLLs in the text of each file. When a library in a folder of its own is used, the others in that folder come too, because an engine puts some names together as it runs. The scan's `libraries` has one row for each 64-bit DLL, with the reason that it is in or out.
 
 These stay out, and the build's log and `built-<target>.json` name each one: Steam's files (the Steam choice decides), anti-cheat, web browsers, libraries that Transplant has its own version of, helpers for NVIDIA and AMD cards, a second file with the same name, packed files, and those that nothing mentions.
