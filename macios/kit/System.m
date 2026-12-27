@@ -12,6 +12,7 @@
 #import <stdatomic.h>
 #import <sys/mman.h>
 #import <sys/stat.h>
+#include "../../runtime/m64/luajit_memory.h"
 
 NSURL *kit_app, *kit_data;
 static NSString *program;                           // the game's executable, now a library
@@ -247,8 +248,9 @@ int kit_can_protect(void) __asm("_pthread_jit_write_protect_supported_np");
 int kit_can_protect(void) { return 0; }
 /* iOS ends an app that runs code which it wrote itself, without a word. So a game is refused such memory. Most engines for
  * scripts have an interpreter for that case. LuaJIT asks for plain memory beside its own code first and gives up only then in a
- * way that lets the script go on: with that memory in hand it ends the game. So memory that is wished for beside code comes from
- * farther away. A wish is all that it is, for mmap. */
+ * way that lets the script go on: with that memory in hand it ends the game. So that is refused (runtime/m64/luajit_memory.h).
+ * One with a size of its own is not known by it: memory that is wished for beside code comes from farther away, where an older
+ * LuaJIT does not take it. A wish is all that it is, for mmap. */
 static int written(void) { kit_once(@"the game wanted to write code while it runs, which iOS does not allow. Its scripts may be slower"); errno = EACCES; return -1; }
 void *kit_mmap(void *at, size_t n, int prot, int flags, int fd, off_t off) __asm("_mmap");
 void *kit_mmap(void *at, size_t n, int prot, int flags, int fd, off_t off) {
@@ -256,11 +258,13 @@ void *kit_mmap(void *at, size_t n, int prot, int flags, int fd, off_t off) {
     if (!real) real = kit_real("mmap");
     if (prot & PROT_EXEC || flags & MAP_JIT) { written(); return MAP_FAILED; }
     const uintptr_t near = 160 << 20;               // as far as a branch goes, and some more
-    uintptr_t code = (uintptr_t)__builtin_return_address(0), wish = (uintptr_t)at;
-#define FAR(p) ((p) > code + near || (p) + n + near < code)
+    uintptr_t from = (uintptr_t)__builtin_return_address(0), wish = (uintptr_t)at;
+    if (flags & MAP_ANON && !(flags & MAP_FIXED))
+        for (int i = 0; i < parts; i++) if (from >= code[i].from && from < code[i].to && luajit_writes_code(from, code[i].from, code[i].to, n)) { written(); errno = ENOMEM; return MAP_FAILED; }
+#define FAR(p) ((p) > from + near || (p) + n + near < from)
     if (!at || flags & MAP_FIXED || !(flags & MAP_ANON) || FAR(wish)) return real(at, n, prot, flags, fd, off);
     static _Atomic uintptr_t last;                  // where there was room before
-    const uintptr_t places[] = {last, code + 2 * near, code + 4 * near, code + 8 * near, 0x7000000000, 0x300000000, code - 2 * near};
+    const uintptr_t places[] = {last, from + 2 * near, from + 4 * near, from + 8 * near, 0x7000000000, 0x300000000, from - 2 * near};
     for (int i = 0; i < 7; i++) {
         if (!places[i]) continue;
         char *p = real((void *)(places[i] & ~0x3ffful), n, prot, flags, fd, off);

@@ -69,7 +69,7 @@ Some games save beside their program. After such a game ran, what it wrote there
 What to expect:
 
 - A game that looks for controllers through IOKit HID sees one, an Xbox 360 controller: the gamepad on the screen and a connected controller together (`macios/kit/Hid.m`). A game that lists all HID devices to talk to them itself (hidapi) sees none, and nothing vibrates this way.
-- Code that a game writes while it runs can not start. A LuaJIT game goes on in LuaJIT's interpreter. Mono, Java and Electron have no such way out.
+- Code that a game writes while it runs can not start. A LuaJIT game goes on in LuaJIT's interpreter. An older LuaJIT (2.1.1710088188, for one) tries again at every busy loop, so its scripts are slower. A newer one that is given a `sizemcode` of its own before its first busy loop ends the game. Mono, Java and Electron have no such way out.
 - Memory is what iOS allows one app. Lower the texture quality of a game that closes while it loads.
 
 ## Look into a problem

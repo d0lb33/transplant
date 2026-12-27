@@ -297,6 +297,8 @@ static __attribute__((noreturn)) void no_code(cpu_t *c, uint64_t a) {
    in its own lifted code. The memory it asked for is remembered: a jump into it later (a JIT that ignores the answer)
    stops the program by name instead of running x86-64 bytes as arm64. */
 #include <sys/mman.h>
+#include <mach-o/loader.h>
+#include "luajit_memory.h"
 static struct { uint64_t lo, hi; } g_jit[1024]; static int g_njit; static pthread_mutex_t g_jitm = PTHREAD_MUTEX_INITIALIZER;
 static void jit_note(uint64_t a, uint64_t n) {
     pthread_mutex_lock(&g_jitm);
@@ -305,11 +307,21 @@ static void jit_note(uint64_t a, uint64_t n) {
     static int said; if (!said++) fprintf(stderr, "m64: the program asked for executable memory (code it would generate while running): refused, as a Mac without the JIT entitlement refuses it\n");
 }
 static int jit_region(uint64_t a) { for (int i = 0; i < g_njit; i++) if (a - g_jit[i].lo < g_jit[i].hi - g_jit[i].lo) return 1; return 0; }
-/* LuaJIT asks for plain memory beside its own code first. Without any there it goes on in its interpreter; with that memory in
+static uint64_t text_size(const m64_image *I) {
+    const struct mach_header_64 *h = (const void *)(uintptr_t)I->base; const char *p = (const char *)(h + 1);
+    for (uint32_t k = 0; h->magic == MH_MAGIC_64 && k < h->ncmds; k++, p += ((const struct load_command *)p)->cmdsize) {
+        const struct segment_command_64 *s = (const void *)p;
+        if (s->cmd == LC_SEGMENT_64 && !strcmp(s->segname, "__TEXT")) return s->vmsize < I->size ? s->vmsize : I->size;
+    }
+    return 0;
+}
+/* LuaJIT's first wish is refused (luajit_memory.h). An older one with a size of its own asks for plain memory beside its code. Without any there it goes on in its interpreter; with that memory in
    hand, a refusal to make it executable ends the program. So memory that is wished for beside the code that asks comes from
    farther away than an x86-64 branch goes. A wish is all that it is, for mmap (macios/kit/System.m has the same for arm64) */
 static void *mmap_apart(uint64_t code, void *at, size_t n, int prot, int fl, int fd, off_t off) {
     const uint64_t near = 0x90000000ull; uint64_t wish = (uint64_t)(uintptr_t)at;
+    const m64_image *I = m64_image_of(code);
+    if (I && !(fl & MAP_FIXED) && (fl & MAP_ANON) && luajit_writes_code(code, I->base, I->base + text_size(I), n)) { jit_note(0, 0); errno = ENOMEM; return MAP_FAILED; }
 #define NEAR(p) ((p) < code + near && (p) + n + near > code)
     if (at && !(fl & MAP_FIXED) && (fl & MAP_ANON) && NEAR(wish))
         for (int i = 0; i < 6; i++) {
