@@ -106,7 +106,7 @@ VIDEOS = "Videos"       # and the one with copies of its videos
 W64_SKIP = {"seh.s", "steam64.m"}
 # DLLs of a game folder that are not translated: the runtime has its own. Steam has no client on iOS, and
 # w64/steam_none.c answers for it.
-NATIVE64 = ("api-ms-", "ext-ms-", "ucrtbase", "msvcrt.", "dbghelp", "d3dcompiler", "xinput", "steamclient64.dll")
+NATIVE64 = ("api-ms-", "ext-ms-", "ucrtbase", "msvcrt.", "dbghelp", "xinput", "steamclient64.dll")
 STEAM64 = {"steam_api64.dll", "steamclient64.dll", "steamclient.dll"}
 MRC_FILES = {"d3d9_api.m", "d3d9_device.m", "d3d9_draw.m", "d3dx9.m", "ddraw.m", "wic.m", "wininet32.m"}
 IOS_FRAMEWORKS = [
@@ -256,6 +256,8 @@ def _lift32(job):
     for stale in (o, stamp):
         if os.path.exists(stale):
             os.remove(stale)
+    for old in Path(d).glob(f"{pfx}_*.c"):   # it can come out in fewer parts than the last time
+        old.unlink()
     r = subprocess.run(
         [sys.executable, "-I", "-B", lf, path, pfx, d, "--base", hex(base)],
         capture_output=True, text=True,
@@ -329,10 +331,10 @@ def detect_steam_appid(gamedir):
     return 0
 
 
-def confirm_owner(steam_appid, helper_dir):
-    """Steam on this Mac confirms that the signed-in account owns the game, and SteamProfile.plist says so to the app."""
+def confirm_owner(steam_appid, helper_dir, gamedir):
+    """Steam on this Mac confirms that the signed-in account owns the game and says which add-ons, and SteamProfile.plist tells the app."""
     r = subprocess.run([sys.executable, "-u", os.path.join(HERE, "tools", "steam_ios_helper.py"),
-                        "--app-id", str(steam_appid), "--out-dir", helper_dir, "--provision"])
+                        "--app-id", str(steam_appid), "--out-dir", helper_dir, "--game-dir", gamedir, "--provision"])
     if r.returncode:
         raise SystemExit("Steam did not confirm that this account owns the game")
 
@@ -914,10 +916,10 @@ def _lift64(job):
     os.makedirs(a64_dir, exist_ok=True)
     path, note = (path, "") if custom and custom[0] == "desktop" else smaller_regions(path, src_dir)
     cache = None
+    # No part of an earlier translation may survive: a module can come out in fewer parts, or have another place in the list.
+    for old in Path(a64_dir).glob("*.c"):
+        old.unlink()
     if custom:
-        # No previous shard may survive a DLL that now has fewer translated blocks.
-        for old in Path(a64_dir).glob("*.c"):
-            old.unlink()
         if buildcache.root():
             import capstone
             cache = buildcache.key("variant lift 1", capstone.__version__, pfx, b, os.path.basename(path),
@@ -1008,6 +1010,8 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
                     raise SystemExit(f"{d} is not translated: w64/steam_none.c answers for Steam on iOS. Leave it out of the list")
                 files[dn] = dp
                 explicit.append(dn)
+        for path in args.runtime_dll:       # the game's own copy wins, as in Windows
+            files.setdefault(os.path.basename(path).lower(), os.path.realpath(path))
     original_files = dict(files)
     skip = set(STEAM64)
     skip |= {f for f in files if AC.search(f)}
@@ -1050,7 +1054,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
             def verify_owner(app_id):
                 nonlocal verified
                 if not verified:
-                    confirm_owner(app_id, helper_dir)
+                    confirm_owner(app_id, helper_dir, gamedir)
                     verified = True
                 return True
 
@@ -1061,7 +1065,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
             for name, path, _ in protected:
                 files[name] = unpacked[str(Path(path).resolve())]
         else:
-            confirm_owner(steam_appid, helper_dir)
+            confirm_owner(steam_appid, helper_dir, gamedir)
     elif plan and plan["steam"] != "none":
         steam_files = [p for p in files if Path(p).name.lower() in STEAM64]
         print("Steam: no host implementation. Guest files: " + (", ".join(steam_files) or "none"), flush=True)
@@ -1566,7 +1570,7 @@ def main():
     p.add_argument("--launcher-dll", action="append", default=[], metavar="DLL", help="A DLL to lift for --launcher. Repeat it for each")
     p.add_argument("--launcher-auto", action="store_true", help="Automatically discover the DLLs that --launcher imports or names")
     p.add_argument("--runtime-dll", action="append", default=[], metavar="PATH",
-                   help="A 32-bit DLL that the game lacks, such as msvcp90.dll. It goes in the app, not in the game's files. Repeat it for each")
+                   help="A DLL that the game lacks, such as msvcp90.dll. It goes in the app, not in the game's files. Repeat it for each")
     p.add_argument("--name", help="iOS app display / target name (default: stem of exe)")
     p.add_argument("--bundle-id", help="iOS bundle identifier (default: local.daisy.<name>)")
     p.add_argument("--team-id", default="", help="Optional Apple Developer Team ID for automatic signing")
@@ -1672,8 +1676,11 @@ def main():
             p.error("DirectInput and keyboard touch modes require a PE32 executable")
         if args.tap_pointer:
             p.error("--tap-pointer supports PE32 only")
-        if args.runtime_dll:
-            p.error("--runtime-dll supports PE32 only")
+        for path in args.runtime_dll:
+            if not path.lower().endswith(".dll") or not os.path.isfile(path) or not is_pe64(path):
+                p.error(f"--runtime-dll: {path} is not a 64-bit DLL")
+            if args.providers64:
+                p.error("--providers64 has the libraries of its file set")
         if args.launcher:
             p.error("--launcher supports PE32 only. This game's own program is 64-bit")
         if args.steam == "game":
@@ -1848,7 +1855,7 @@ def build_ios_32(args, gamedir, outdir, app_name, bundle_id, env, sdk, exe_path)
                  "--provision-steam (Steam signed in on this Mac) or --prepare-wifi, or --steam-appid 0 if the game "
                  "runs without Steam.")
         if args.provision_steam:
-            confirm_owner(steam_appid, helper_dir)
+            confirm_owner(steam_appid, helper_dir, gamedir)
         if args.prepare_wifi:
             subprocess.run([sys.executable, "-u", os.path.join(HERE, "tools", "steam_ios_helper.py"),
                             "--app-id", str(steam_appid), "--out-dir", helper_dir, "--prepare-wifi"], check=True)

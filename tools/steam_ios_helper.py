@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -72,6 +73,9 @@ class MacSteam:
         self.subscribed_app = self.bind("SteamAPI_ISteamApps_BIsSubscribedApp", ctypes.c_bool, ctypes.c_void_p, ctypes.c_uint32)
         self.app_owner = self.bind("SteamAPI_ISteamApps_GetAppOwner", ctypes.c_uint64, ctypes.c_void_p)
         self.free_weekend = self.bind("SteamAPI_ISteamApps_BIsSubscribedFromFreeWeekend", ctypes.c_bool, ctypes.c_void_p)
+        self.count_dlc = self.bind("SteamAPI_ISteamApps_GetDLCCount", ctypes.c_int, ctypes.c_void_p)
+        self.dlc_at = self.bind("SteamAPI_ISteamApps_BGetDLCDataByIndex", ctypes.c_bool, ctypes.c_void_p, ctypes.c_int,
+                                ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_bool), ctypes.c_char_p, ctypes.c_int)
         self.warnings = deque(maxlen=8)
         self.hook = WarningHook(self.record_warning)
         self.hook_active = False
@@ -167,6 +171,15 @@ class MacSteam:
             return {"logged_on": bool(self.method(self.user, 1, ctypes.c_bool)(self.user))}
         raise RuntimeError(f"Steam interface unavailable for {op}")
 
+    def dlc(self):
+        """(App ID, name, whether this account owns it) of each add-on that Steam lists for the game"""
+        found = []
+        for i in range(self.count_dlc(self.apps)):
+            app, sold, name = ctypes.c_uint32(), ctypes.c_bool(), ctypes.create_string_buffer(256)
+            if self.dlc_at(self.apps, i, ctypes.byref(app), ctypes.byref(sold), name, len(name)) and app.value:
+                found.append((app.value, name.value.decode("utf-8", "replace"), bool(self.subscribed_app(self.apps, app.value))))
+        return found
+
     def close(self):
         if self.initialized:
             if self.hook_active:
@@ -180,7 +193,25 @@ class MacSteam:
             self.initialized = False
 
 
-def provision(steam, out_dir):
+def downloaded(game_dir, app_id):
+    """What Steam's record of the game's folder says: its depots, the add-ons that some of them belong to, and the build.
+    None where Steam left no record there."""
+    if not game_dir:
+        return None
+    game = Path(game_dir).resolve()
+    for folder in (game, *game.parents[:3]):       # steamcmd: inside the folder. A Steam library: two folders up
+        for place in (folder / "steamapps", folder):
+            record = place / f"appmanifest_{app_id}.acf"
+            if record.is_file():
+                text = record.read_text(errors="replace")
+                part = re.search(r'"InstalledDepots"\s*\{((?:[^{}]|\{[^{}]*\})*)\}', text)
+                part, build = part[1] if part else "", re.search(r'"buildid"\s+"(\d+)"', text)
+                return {"depots": [int(n) for n in re.findall(r'"(\d+)"\s*\{', part)], "build": int(build[1]) if build else 0,
+                        "dlc": {int(n) for n in re.findall(r'"dlcappid"\s+"(\d+)"', part)}}
+    return None
+
+
+def provision(steam, out_dir, game_dir=None):
     out_dir = Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     steam.dispatch("init")
@@ -192,6 +223,16 @@ def provision(steam, out_dir):
     if not doc.get("owned"):
         raise RuntimeError(f"Steam reports this account does not own app {steam.app_id}.")
     profile = {"app_id": steam.app_id, "owned": True, "low": doc["low"], "high": doc["high"]}
+    # An add-on that the account owns counts as installed when its files came with the game. Without a record of that,
+    # owning it has to be enough.
+    here = downloaded(game_dir, steam.app_id)
+    profile["dlc"] = [{"app_id": app, "name": name, "owned": owned, "installed": owned and (here is None or app in here["dlc"])}
+                      for app, name, owned in steam.dlc()]
+    if here:
+        profile["depots"], profile["build"] = here["depots"], here["build"]
+    if profile["dlc"]:
+        print(f"Add-ons of the game: {len(profile['dlc'])}, owned {sum(d['owned'] for d in profile['dlc'])}, "
+              f"with their files here {sum(d['installed'] for d in profile['dlc'])}.", flush=True)
     out_path = out_dir / "SteamProfile.plist"
     out_path.write_bytes(plistlib.dumps(profile, fmt=plistlib.FMT_BINARY))
     steam_id = (doc["high"] << 32) | doc["low"]
@@ -203,6 +244,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--app-id", type=int, required=True, help="Steam AppID of the game")
     p.add_argument("--out-dir", type=Path, default=Path("."), help="Directory for SteamProfile.plist / WiFiPairing.plist")
+    p.add_argument("--game-dir", type=Path, help="The game's folder, to see which add-ons were downloaded with it")
     p.add_argument("--sdk", type=Path, default=SDK, help="Path to macOS libsteam_api.dylib")
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check-steam", action="store_true", help="Verify macOS Steam client responds for --app-id")
@@ -210,6 +252,8 @@ def main():
     mode.add_argument("--prepare-wifi", action="store_true", help="Generate self-signed cert and WiFiPairing.plist")
     mode.add_argument("--wifi", action="store_true", help="Serve live Steam verification over TLS-pinned LAN Wi-Fi")
     args = p.parse_args()
+    args.out_dir = args.out_dir.resolve()               # the folder this runs in changes below
+    args.game_dir = args.game_dir and args.game_dir.resolve()
 
     if args.prepare_wifi:
         from steam_ios_wifi import prepare_pairing
@@ -227,7 +271,7 @@ def main():
             if args.check_steam:
                 print(steam.initialize())
             elif args.provision:
-                provision(steam, args.out_dir)
+                provision(steam, args.out_dir, args.game_dir)
             elif args.wifi:
                 from steam_ios_wifi import serve_wifi
                 serve_wifi(args.out_dir, steam, make_validator(args.app_id))

@@ -89,6 +89,7 @@ W64(crypt32, CertCloseStore, int, void *h, uint32_t flags) {
     for (int i = 0; i < s->n; i++) { s->v[i]->w.store = 0; ctx_unref(s->v[i]); }
     free(s->v); s->magic = 0; pthread_mutex_destroy(&s->m); free(s); return 1;
 }
+W64(crypt32, CertCreateCertificateContext, void *, uint32_t enc, const uint8_t *pb, uint32_t cb) { cctx *c = pb ? ctx_new(pb, cb) : 0; if (!c) err(CRYPT_E_ASN1_BADTAG); return c; }
 W64(crypt32, CertDuplicateCertificateContext, void *, void *c) { return ctx_ref(c); }
 W64(crypt32, CertFreeCertificateContext, int, void *c) { ctx_unref(c); return 1; }
 /* dispositions: 1 new (an equal one is an error), 2 use the existing one, 3/5 replace, 4 always add, 6/7 add newer */

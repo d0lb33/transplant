@@ -98,8 +98,8 @@ def ins(name, *operands, bits=0, off=None, tail=()):
 
 def signature(rows):
     head, names = struct.pack("<2I", len(rows), 8), b""
-    for name, idx, sv, kind, reg, mask in rows:
-        head += struct.pack("<6I", 8 + 24 * len(rows) + len(names), idx, sv, kind, reg, mask | mask << 8)
+    for name, idx, sv, kind, reg, mask, *used in rows:
+        head += struct.pack("<6I", 8 + 24 * len(rows) + len(names), idx, sv, kind, reg, mask | (used or [mask])[0] << 8)
         names += name.encode() + b"\0"
     return head + names
 
@@ -222,6 +222,16 @@ class Dxbc(unittest.TestCase):
         bad, done = compare((self.tool, self.files(shaders)))
         self.assertEqual(bad, [])
         self.assertGreater(done, len(shaders) * 2 // 3)
+
+    def test_clip_distance_of_a_pixel_shader(self):
+        """a pixel shader names every output of its vertex shader (Halo: Reach): one it does not read is no reason to refuse it"""
+        code = DCL + [ins("mov", operand(dxbc.OUTPUT, 0, mask=15), operand(dxbc.INPUT, 1)), ins("ret")]
+        ends = lambda used: [("SV_Position", 0, 1, 3, 0, 15), ("TEXCOORD", 0, 0, 3, 1, 15), ("SV_ClipDistance", 0, 2, 3, 2, 15, used), ("SV_CullDistance", 0, 3, 3, 3, 1, 0)]
+        jobs = self.files({"named": container("ps", code, ends(0), OUT[:1]), "read": container("ps", code, ends(4), OUT[:1])})
+        self.assertEqual(compare((self.tool, jobs)), ([], 1))
+        named, read = native(self.tool, jobs)
+        self.assertNotIn("a2", named[0])
+        self.assertEqual(read, (None, "clip distance read in a pixel shader"))
 
     def test_slice_geometry(self):
         v = [ins("mov", operand(dxbc.OUTPUT, 0, mask=15), operand(dxbc.INPUT, k, 0)) for k in range(3)]

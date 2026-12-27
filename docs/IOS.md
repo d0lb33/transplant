@@ -136,7 +136,21 @@ On the iPhone this was measured on (iOS 27.3, the app loaded by another app), ad
 
 What the program reserves while it runs has to fit there too. A 64-bit Unity player keeps each allocator in regions of 256 MB on a 256 MB boundary and asks Windows for 512 MB to place each one: twenty allocators ask for about 10 GB before the first frame, and the engine crashes when one is refused. Two things handle this. `VirtualFree` in `w64/k32.c` gives back the part of such a reservation the program does not use, for any program. `tools/unity_regions.py` changes the region size in the translated engine to 32 MB, which a device or simulator build does by itself for `UnityPlayer.dll`; the game's own file stays as it is. An engine it does not recognise is translated unchanged and the build prints a warning. If the log says `no addresses left`, start here.
 
-List every DLL the program loads by name, with its path inside the game folder if it is not beside the program. The build tool names each 64-bit DLL it was not asked to translate.
+List every DLL the program loads by name, with its path inside the game folder if it is not beside the program. The build tool names each 64-bit DLL it was not asked to translate. A build with `tools/port_setup.py` finds them itself, as the next section says.
+
+### Libraries of a 64-bit game
+
+`--auto` takes the DLLs beside the program that it imports. `tools/libraries64.py` looks through the whole game folder, for the scan and for the build of `tools/port_setup.py`. From the program on, it follows imports, delay imports and names of DLLs in the text of each file. When a library in a folder of its own is used, the others in that folder come too, because an engine puts some names together as it runs. The scan's `libraries` has one row for each 64-bit DLL, with the reason that it is in or out.
+
+These stay out, and the build's log and `built-<target>.json` name each one: Steam's files (the Steam choice decides), anti-cheat, web browsers, libraries that Transplant has its own version of, helpers for NVIDIA and AMD cards, a second file with the same name, packed files, and those that nothing mentions.
+
+A program that opens two or more games as `<game>/<game>.dll` is a collection. Each game that is in the folder can be left out, along with what only it needs. The names of games that are not in the folder are listed.
+
+Microsoft's C++ libraries come from the first of these that has them: a file the person added, or else the newest of DAISY's copy and the one in the game's own `vc_redist.x64.exe`. The 2015 and 2017 installers have no `vcruntime140_1.dll`. If a library is nowhere, the scan names it and the download that has it. The builder gets them with `--runtime-dll`, and the game folder stays as it is.
+
+The setting `libraries` in `port.json` maps the path of a library in the game to true or false, and holds only what differs from the suggestion. `{}` is the suggestion. Without the key, the game is built with `--auto` alone, as before there was a choice, so older ports keep their builds. If nothing beyond `--auto` is needed, the command is the same with and without it. `modules.args` always has `--auto`. The log of the build has the full command. With a [file set](#file-sets) the suggested libraries are added to its plan, and one that lacks something the set requires is left out and named. The desktop build (`--for desktop`) does not use the setting.
+
+The sizes that the app shows are estimates: the image of a module and 7 times its code. Over the 31 modules of one large game on a Mac this gave 787 MB, and the program had 811 MB. Other games were not measured.
 
 ### Building a game again
 
@@ -159,7 +173,7 @@ A vertex, pixel or compute shader does not have to be in the app. The app rewrit
 Three things are not made on the device:
 
 - Hull and domain shaders, and geometry shaders that do more than choose a layer. They have to be built in (the third step below). One that is missing draws nothing and is named in the log.
-- Shaders that the game compiles from HLSL text while it runs (`D3DCompile`). That needs a compiler the iOS app does not have.
+- Shaders that the game compiles from HLSL text while it runs (`D3DCompile`), unless `d3dcompiler_47.dll` is in the build. The app has no such compiler of its own. Halo: Reach crashes without it. A copy that came with the game is translated when a module imports it. A game that only opens it by name needs it in the list of DLLs.
 - Direct3D 12 shaders.
 
 Shaders built into the app avoid the waits of the first run. `tools/port_setup.py`, and so the Transplant app, does this in every 64-bit build: `tools/find_d3d11_shaders.py` searches the game's files, and what it finds goes in as `shaders11` in the port folder. It searches again when the game folder changes. It finds bytecode that is stored as it is, in a ZIP file, in a zlib or LZMA stream or in Unity's files. It does not find it in encrypted files or in ones packed another way (Oodle, LZX), and it leaves a game with more than 25,000 shaders to the device. Name a `--d3d11-shaders` folder in the port's `options.args` to use your own instead. Each compiled shader stays in `shaders11-compiled` in the port folder (`shaders11-mac-compiled` for a Mac), by its Metal source, compiler and options. A build that was stopped goes on from there, and a change in the converter compiles only the shaders it changes.
@@ -210,7 +224,7 @@ The log says how long the program waited (`d3d12: the program waited 140 ms for 
 
 There is no Steam client on iOS. In the original automatic mode, `w64/steam_none.c` answers for `steam_api64.dll` by default and the game's own copy is left out of translation.
 
-- `--steam account --steam-appid <ID>`: Steam on the Mac, open and signed in, confirms during the build that the account owns the game. The app then keeps that profile in the Keychain (`ios/SteamProfile.m`), and `w64/steam_account.c` answers as Steam does offline. The player is known and owns this game. There are no friends, achievements, cloud saves, DLC or online servers, and no ticket is made up.
+- `--steam account --steam-appid <ID>`: Steam on the Mac, open and signed in, confirms during the build that the account owns the game. The app then keeps that profile in the Keychain (`ios/SteamProfile.m`), and `w64/steam_account.c` answers as Steam does offline. The player is known and owns this game. There are no friends, achievements, cloud saves, DLC or online servers, and no ticket is made up. The same check asks Steam which of the game's add-ons the account owns. One that is owned counts as installed when its files came with the game, which Steam's `appmanifest_<ID>.acf` shows. Without that file, owning it is enough. An add-on bought or downloaded later needs a new build.
 - Without it, starting Steam fails, nobody is signed in and nothing is owned. A game that continues without Steam runs; one that requires it stops.
 
 A 64-bit program protected with SteamStub v3 needs `--steam account`. Transplant verifies ownership first, then unpacks working copies of the executable and any protected DLLs under the build output for translation; the game folder is not changed. Supported versions are x64 3.0.0, 3.1.0 and 3.1.2.
@@ -224,6 +238,20 @@ For a 64-bit game, `{"op":"steam","value":"game"}` selects the game's own Steam 
 Transplant supplies `normaliz.dll!IdnToAscii` through `w64/normaliz.c` on Mac, iPhone and iPad. The game can ask for a buffer size first. Counts include the final UTF-16 zero only when the input includes it. The implementation uses the system ICU for Unicode domain names and supports the default mode, `IDN_USE_STD3_ASCII_RULES` and `IDN_ALLOW_UNASSIGNED`. Email-address fallback and raw Punycode flags return `ERROR_INVALID_FLAGS`.
 
 For a game package, update the Transplant library app as well. The host supplies the function. Run `python3 -B tests/ios/test_normaliz64.py` for conversion and error cases and `bash tests/ios/variants64.sh <booted simulator UDID>` for a translated Windows import.
+
+### Large game engines in 64-bit programs
+
+Unreal, Halo's own engine and the libraries around them ask for more of Windows than a small game does. These parts answer on Mac Catalyst, iPhone and iPad alike.
+
+- **Web requests** (`w64/winhttp.m`): `winhttp.dll` on the system's own HTTPS. Certificates are always checked, and a program cannot turn that off. Plain `http` is refused by the system except on the local network. A build with `--offline` reaches nothing. `W64_NTRACE=1` logs the method, host, path and answer of each request, never its query, headers or body.
+- **Keys** (`w64/keys.c`): `bcrypt.dll` signs and checks with ECDSA (P-256, P-384, P-521) and RSA, and encrypts with AES in CBC and ECB. GCM is not there.
+- **Sign-in pages** (`w64/cef.m`): a program that shows a web page through `libcef.dll` (version 3.3071.1611, the C interface) gets the system's web view, in a sheet over the game with the site's name on top. What is typed goes to the site only: the program sees the addresses, as it would on Windows, and an empty picture of the page. **Close** puts the sheet away and leaves the program's own window, whose own button cancels; a click in that window brings the page back. Links that open a window go to the device's browser. JavaScript calls into the program, requests that the program answers itself, developer tools and printing are not there. `W64_TRACE_BROWSER=1` logs the calls between the two.
+- **Saved sign-ins** (`w64/cred.m`): what a program keeps with `CredWrite`, such as the tokens of a sign-in, is in the device's Keychain, for that device only. It is in no backup, shared save or log. An app signed without a Keychain group, as a test build on a Mac, has none: the sign-ins are then in a file that only the user can read, in the app's own `Application Support` folder.
+- **Sound conversion** (`w64/acm.c`): `msacm32.dll` converts PCM between rates, 8 and 16 bits, mono and stereo. Compressed formats are answered "not possible".
+- **Deferred contexts** (`w64/d3d11_deferred.h`): Direct3D 11 command lists recorded on other threads are kept and played back in the order the program gives them.
+- **The rest** (`w64/engines.c`, `w64/gap.c`): thread pool work and timers, process and module lists, text and address helpers. `ReadFileEx` and `WriteFileEx` do their work at once and call the program back in its next alertable wait.
+
+A program can load a library by its path while it runs, and the build cannot see that in the import tables. Name such a library yourself, such as the Bink plug-in of an Unreal game. The log says `missing <library>!<function>` for each function that a library wants and Transplant lacks. The program stops only when it calls one.
 
 ## Scope & License
 
@@ -475,13 +503,13 @@ A 64-bit launcher, a 64-bit game with a launcher, and a .NET launcher are not su
 
 iOS does not let an app start a second process, and the runtime cannot be emptied for a second program. So the launcher has a copy of the runtime to itself, in `Frameworks/GuestLauncher.dylib`, and the game finds one that nothing has used. The two can have the same address. An iPhone has room for only one 4 GB guest window unless the app is signed with the extended address space. The launcher then runs in the game's window, before the game has used it. iOS does not let every mapping be replaced, so the launcher's image goes behind the alias of the game's. The app empties the window when the launcher ends, once none of its threads can write there any more, and the log says so. `PE2_ONE_WINDOW=1` does the same on a device with room for two. `ios/GuestHost.h` is where they meet, `runtime/process.inc` has the Windows side, and `tests/ios/launcher.sh catalyst` or a booted simulator's UDID plays it through with two small programs. On a Mac such an app has the entitlement `com.apple.security.cs.disable-library-validation`, because macOS otherwise refuses a library that is signed for that Mac only.
 
-### Libraries that a 32-bit game lacks
+### Microsoft's libraries that a game lacks
 
 A Windows installer often adds Microsoft's C++ libraries, which a copied game folder does not have. Pass each with `--runtime-dll /path/to/msvcp90.dll`. It is translated with the game and goes in the `Runtime` folder of the app, so the game folder and the zip stay as they are. The game's own copy wins when it has one. For `msvcr*.dll` the runtime has its own functions, and takes casts and C++ exceptions from `vcruntime140.dll`: add that one for a game that imports any `msvcr*.dll` it does not ship. `--auto` does so by itself when it finds DAISY's copy.
 
 A game that imports `d3dx9_NN.dll` or `D3DCompiler_NN.dll` functions which `runtime/d3dx9.m` and `runtime/d3dx9_load.c` do not have needs Microsoft's own library, from the DirectX End-User Runtimes (June 2010). Without it, L.A. Noire crashes right after `D3DXCompileShader`. `d3dx9_43.dll` loads `D3DCompiler_43.dll` while it runs, so add both. A copy in the app or the game wins over the built-in functions.
 
-`tools/ms_runtime.py` works out what a game lacks and opens Microsoft's installers. The Transplant app uses it.
+`tools/ms_runtime.py` works out what a 32-bit game lacks and opens Microsoft's installers. The Transplant app uses it. `--runtime-dll` takes x64 libraries for a 64-bit game. Those become modules of the app like the game's own. [Which ones](#libraries-of-a-64-bit-game) is worked out in `tools/libraries64.py`.
 
 ### Windows Media videos
 

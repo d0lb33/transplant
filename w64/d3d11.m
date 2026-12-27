@@ -33,7 +33,7 @@ void *w64_proc_or_missing(const char *dll, const char *name);
 #define E_NOINTERFACE 0x80004002u
 #define E_FAIL 0x80004005u
 typedef struct obj obj;
-enum { K_DEV = 1, K_CTX, K_BUF, K_TEX, K_SRV, K_RTV, K_DSV, K_UAV, K_SH, K_IL, K_BLEND, K_DS, K_RS, K_SAMP, K_QUERY, K_FACTORY, K_ADAPTER, K_OUTPUT, K_SWAP, K_DXGIDEV };
+enum { K_DEV = 1, K_CTX, K_BUF, K_TEX, K_SRV, K_RTV, K_DSV, K_UAV, K_SH, K_IL, K_BLEND, K_DS, K_RS, K_SAMP, K_QUERY, K_FACTORY, K_ADAPTER, K_OUTPUT, K_SWAP, K_DXGIDEV, K_DEFER, K_LIST };
 typedef struct { uint32_t fmt, aspect; MTLPixelFormat pf; uint32_t bpp, blk; } fmtinfo;
 /* what a shader reads, out of its description once: constant buffers, resources, images it writes, samplers */
 typedef struct { uint8_t slot, at, tex; uint32_t unit; } bnd;
@@ -46,11 +46,12 @@ struct obj { void **vt; int ref, kind; const char *iface, *also; obj *res; void 
     /* layout */ struct { char sem[32]; uint32_t idx, fmt, slot, off, cls, step; } el[32]; int nel;
     /* state */ uint32_t st[72]; id<MTLDepthStencilState> dss, kept[4]; id<MTLSamplerState> ss;
     /* query */ uint32_t qtype; uint64_t qser; int polls; uint32_t qoff[16]; int nq; uint64_t qval;
-    /* swap chain */ W64NativeWindow *win; CAMetalLayer *layer; obj *back; };
+    /* swap chain */ W64NativeWindow *win; CAMetalLayer *layer; obj *back;
+    /* deferred context, command list (d3d11_deferred.h) */ struct tape *tape; struct cstate *own; };
 static id<MTLDevice> g_dev; static id<MTLCommandQueue> g_q; static id<MTLCommandBuffer> g_cb, g_last; static id<MTLRenderCommandEncoder> g_re; static id<MTLComputeCommandEncoder> g_ce; static id<MTLLibrary> g_lib; static NSDictionary *g_bind;
 static obj *g_device, *g_ctx; static NSMutableDictionary *g_pso; static id<MTLBuffer> g_vis; static uint32_t g_visn; static id<MTLSamplerState> g_defsamp;
 typedef struct { obj *sh, *cb[14], *srv[128], *samp[16]; uint32_t cbo[14]; } stage;
-static struct { stage s[6]; obj *vb[16], *il, *ib, *rtv[8], *dsv, *uav[8], *ouav[8], *blend, *ds, *rs, *q; uint32_t vbs[16], vbo[16], ibf, ibo, topo, sref, nvp, nsc; float bf[4]; float vp[16][6]; int32_t sc[16][4]; uint32_t smask; } C = {.smask = ~0u};
+typedef struct cstate { stage s[6]; obj *vb[16], *il, *ib, *rtv[8], *dsv, *uav[8], *ouav[8], *blend, *ds, *rs, *q; uint32_t vbs[16], vbo[16], ibf, ibo, topo, sref, nvp, nsc; float bf[4]; float vp[16][6]; int32_t sc[16][4]; uint32_t smask; } cstate; static cstate C = {.smask = ~0u};
 enum { VS, PS, CS, GS, HS, DS };
 /* a method may be written under the interface itself or an older version of it (ID3D11Device1 -> ID3D11Device) */
 void *w64_native_fn(const char *dll, const char *name);
@@ -77,8 +78,10 @@ static inline void pool_end(void **p) { objc_autoreleasePoolPop(*p); }
 static int g_keyed;   /* pso(): the formats of the bound targets are in its key */
 static int g_counted;   /* may_skip(): it has looked at the bound targets */
 static void end_enc(void) { g_keyed = g_counted = 0; if (g_re) { [g_re endEncoding]; [g_re release]; g_re = nil; } if (g_ce) { [g_ce endEncoding]; [g_ce release]; g_ce = nil; } }
+static void tape_free(struct tape *k);
 static WINAPI64 uint32_t c_release(obj *o) {
     uint32_t r = __sync_sub_and_fetch(&o->ref, 1); if (r || o->kind == K_DEV || o->kind == K_CTX || o->kind == K_FACTORY || o->kind == K_ADAPTER) return r;
+    if (o->tape) { tape_free(o->tape); free(o->own); free(o); return 0; }
     [o->buf release]; [o->tex release]; [o->stg release]; [o->dss release]; for (int i = 0; i < 4; i++) [o->kept[i] release]; [o->ss release]; [o->fn release]; [o->cps release]; [o->wcb release]; [o->ucb release]; free(o->shadow); if (o->tab) { for (int i = 0; i < 4; i++) free(o->tab->of[i]); free(o->tab); }
     if (o->res) c_release(o->res);
     for (int s = 0; s < 6; s++) { stage *g = &C.s[s]; if (g->sh == o) g->sh = 0; for (int i = 0; i < 14; i++) if (g->cb[i] == o) g->cb[i] = 0; for (int i = 0; i < 128; i++) if (g->srv[i] == o) g->srv[i] = 0; for (int i = 0; i < 16; i++) if (g->samp[i] == o) g->samp[i] = 0; }
@@ -556,52 +559,56 @@ CHILD(ID3D11VertexShader) CHILD(ID3D11PixelShader) CHILD(ID3D11ComputeShader) CH
 W64ADDR(ID3D11Device, GetPrivateData, c_getpriv) W64ADDR(ID3D11Device, SetPrivateData, c_zero)
 /* ---- context */
 #define X(n, ret, ...) M(ID3D11DeviceContext, n, ret, obj *self, __VA_ARGS__)
+/* what a context has set: a deferred one keeps that of its own */
+#define ST(c) (*((c) && (c)->kind == K_DEFER ? (c)->own : &C))
+#define IMMEDIATE(c) if (!(c) || (c)->kind != K_DEFER)
 #define STAGE(P, S) \
- X(P##SetShader, void, obj *s, void *ci, uint32_t n) { if (S != VS && S != PS) need(s); C.s[S].sh = s; } \
- X(P##SetConstantBuffers, void, uint32_t f, uint32_t n, obj *const *b) { for (uint32_t i = 0; i < n && f + i < 14; i++) { C.s[S].cb[f + i] = b ? b[i] : 0; C.s[S].cbo[f + i] = 0; } } \
- X(P##SetConstantBuffers1, void, uint32_t f, uint32_t n, obj *const *b, const uint32_t *fc, const uint32_t *nc) { for (uint32_t i = 0; i < n && f + i < 14; i++) { C.s[S].cb[f + i] = b ? b[i] : 0; C.s[S].cbo[f + i] = fc ? fc[i] : 0; } } \
- X(P##GetConstantBuffers, void, uint32_t f, uint32_t n, obj **b) { for (uint32_t i = 0; i < n; i++) { b[i] = f + i < 14 ? C.s[S].cb[f + i] : 0; if (b[i]) c_addref(b[i]); } } \
- X(P##GetConstantBuffers1, void, uint32_t f, uint32_t n, obj **b, uint32_t *fc, uint32_t *nc) { for (uint32_t i = 0; i < n; i++) { obj *o = f + i < 14 ? C.s[S].cb[f + i] : 0; if (b) { b[i] = o; if (o) c_addref(o); } if (fc) fc[i] = o ? C.s[S].cbo[f + i] : 0; if (nc) nc[i] = o ? 4096 : 0; } } \
- X(P##GetShaderResources, void, uint32_t f, uint32_t n, obj **b) { for (uint32_t i = 0; i < n; i++) { b[i] = f + i < 128 ? C.s[S].srv[f + i] : 0; if (b[i]) c_addref(b[i]); } } \
- X(P##GetSamplers, void, uint32_t f, uint32_t n, obj **b) { for (uint32_t i = 0; i < n; i++) { b[i] = f + i < 16 ? C.s[S].samp[f + i] : 0; if (b[i]) c_addref(b[i]); } } \
- X(P##SetShaderResources, void, uint32_t f, uint32_t n, obj *const *b) { for (uint32_t i = 0; i < n && f + i < 128; i++) C.s[S].srv[f + i] = b ? b[i] : 0; } \
- X(P##SetSamplers, void, uint32_t f, uint32_t n, obj *const *b) { for (uint32_t i = 0; i < n && f + i < 16; i++) C.s[S].samp[f + i] = b ? b[i] : 0; } \
- X(P##GetShader, void, obj **s, void *ci, uint32_t *n) { *s = C.s[S].sh; if (*s) c_addref(*s); if (n) *n = 0; }
+ X(P##SetShader, void, obj *s, void *ci, uint32_t n) { IMMEDIATE(self) if (S != VS && S != PS) need(s); ST(self).s[S].sh = s; } \
+ X(P##SetConstantBuffers, void, uint32_t f, uint32_t n, obj *const *b) { for (uint32_t i = 0; i < n && f + i < 14; i++) { ST(self).s[S].cb[f + i] = b ? b[i] : 0; ST(self).s[S].cbo[f + i] = 0; } } \
+ X(P##SetConstantBuffers1, void, uint32_t f, uint32_t n, obj *const *b, const uint32_t *fc, const uint32_t *nc) { for (uint32_t i = 0; i < n && f + i < 14; i++) { ST(self).s[S].cb[f + i] = b ? b[i] : 0; ST(self).s[S].cbo[f + i] = fc ? fc[i] : 0; } } \
+ X(P##GetConstantBuffers, void, uint32_t f, uint32_t n, obj **b) { for (uint32_t i = 0; i < n; i++) { b[i] = f + i < 14 ? ST(self).s[S].cb[f + i] : 0; if (b[i]) c_addref(b[i]); } } \
+ X(P##GetConstantBuffers1, void, uint32_t f, uint32_t n, obj **b, uint32_t *fc, uint32_t *nc) { for (uint32_t i = 0; i < n; i++) { obj *o = f + i < 14 ? ST(self).s[S].cb[f + i] : 0; if (b) { b[i] = o; if (o) c_addref(o); } if (fc) fc[i] = o ? ST(self).s[S].cbo[f + i] : 0; if (nc) nc[i] = o ? 4096 : 0; } } \
+ X(P##GetShaderResources, void, uint32_t f, uint32_t n, obj **b) { for (uint32_t i = 0; i < n; i++) { b[i] = f + i < 128 ? ST(self).s[S].srv[f + i] : 0; if (b[i]) c_addref(b[i]); } } \
+ X(P##GetSamplers, void, uint32_t f, uint32_t n, obj **b) { for (uint32_t i = 0; i < n; i++) { b[i] = f + i < 16 ? ST(self).s[S].samp[f + i] : 0; if (b[i]) c_addref(b[i]); } } \
+ X(P##SetShaderResources, void, uint32_t f, uint32_t n, obj *const *b) { for (uint32_t i = 0; i < n && f + i < 128; i++) ST(self).s[S].srv[f + i] = b ? b[i] : 0; } \
+ X(P##SetSamplers, void, uint32_t f, uint32_t n, obj *const *b) { for (uint32_t i = 0; i < n && f + i < 16; i++) ST(self).s[S].samp[f + i] = b ? b[i] : 0; } \
+ X(P##GetShader, void, obj **s, void *ci, uint32_t *n) { *s = ST(self).s[S].sh; if (*s) c_addref(*s); if (n) *n = 0; }
 STAGE(VS, VS) STAGE(PS, PS) STAGE(CS, CS) STAGE(GS, GS) STAGE(HS, HS) STAGE(DS, DS)
 #define g_gs C.s[GS].sh
 #define g_hs C.s[HS].sh
 #define g_ds C.s[DS].sh
 #define IGN(n) W64ADDR(ID3D11DeviceContext, n, c_zero)
 IGN(SOSetTargets) IGN(SetResourceMinLOD)
-X(IASetInputLayout, void, obj *l) { C.il = l; }
-X(IASetVertexBuffers, void, uint32_t f, uint32_t n, obj *const *b, const uint32_t *s, const uint32_t *o) { for (uint32_t i = 0; i < n && f + i < 16; i++) { C.vb[f + i] = b ? b[i] : 0; C.vbs[f + i] = s ? s[i] : 0; C.vbo[f + i] = o ? o[i] : 0; } }
-X(IASetIndexBuffer, void, obj *b, uint32_t f, uint32_t o) { C.ib = b; C.ibf = f; C.ibo = o; }
-X(IASetPrimitiveTopology, void, uint32_t t) { C.topo = t; }
+X(IASetInputLayout, void, obj *l) { ST(self).il = l; }
+X(IASetVertexBuffers, void, uint32_t f, uint32_t n, obj *const *b, const uint32_t *s, const uint32_t *o) { for (uint32_t i = 0; i < n && f + i < 16; i++) { ST(self).vb[f + i] = b ? b[i] : 0; ST(self).vbs[f + i] = s ? s[i] : 0; ST(self).vbo[f + i] = o ? o[i] : 0; } }
+X(IASetIndexBuffer, void, obj *b, uint32_t f, uint32_t o) { ST(self).ib = b; ST(self).ibf = f; ST(self).ibo = o; }
+X(IASetPrimitiveTopology, void, uint32_t t) { ST(self).topo = t; }
 /* getters hand back what was set, each with a reference the caller releases (COM rule) */
 #define REF(o) ((o) ? (c_addref(o), (o)) : 0)
-X(IAGetPrimitiveTopology, void, uint32_t *t) { *t = C.topo; }
-X(IAGetInputLayout, void, obj **l) { *l = REF(C.il); }
-X(IAGetVertexBuffers, void, uint32_t f, uint32_t n, obj **b, uint32_t *s, uint32_t *o) { for (uint32_t i = 0; i < n; i++) { int k = f + i < 16; if (b) b[i] = k ? REF(C.vb[f + i]) : 0; if (s) s[i] = k ? C.vbs[f + i] : 0; if (o) o[i] = k ? C.vbo[f + i] : 0; } }
-X(IAGetIndexBuffer, void, obj **b, uint32_t *f, uint32_t *o) { if (b) *b = REF(C.ib); if (f) *f = C.ibf; if (o) *o = C.ibo; }
-X(RSGetState, void, obj **s) { *s = REF(C.rs); }
-X(RSGetScissorRects, void, uint32_t *n, int32_t *v) { if (v) { uint32_t k = *n < C.nsc ? *n : C.nsc; memcpy(v, C.sc, k * 16); if (*n > k) memset(v + 4 * k, 0, (*n - k) * 16); } else *n = C.nsc; }
-X(OMGetBlendState, void, obj **b, float *f, uint32_t *m) { if (b) *b = REF(C.blend); if (f) memcpy(f, C.bf, 16); if (m) *m = C.smask; }
-X(OMGetDepthStencilState, void, obj **d, uint32_t *r) { if (d) *d = REF(C.ds); if (r) *r = C.sref; }
-X(OMGetRenderTargetsAndUnorderedAccessViews, void, uint32_t n, obj **r, obj **d, uint32_t us, uint32_t un, obj **u) { for (uint32_t i = 0; r && i < n; i++) r[i] = i < 8 ? REF(C.rtv[i]) : 0; if (d) *d = REF(C.dsv); for (uint32_t i = 0; u && i < un; i++) u[i] = us + i < 8 ? REF(C.ouav[us + i]) : 0; }
-X(CSGetUnorderedAccessViews, void, uint32_t f, uint32_t n, obj **u) { for (uint32_t i = 0; i < n; i++) u[i] = f + i < 8 ? REF(C.uav[f + i]) : 0; }
-X(RSSetState, void, obj *s) { C.rs = s; }
-X(RSSetViewports, void, uint32_t n, const float *v) { C.nvp = n > 16 ? 16 : n; if (v) memcpy(C.vp, v, C.nvp * 24); }
-X(RSSetScissorRects, void, uint32_t n, const int32_t *v) { C.nsc = n > 16 ? 16 : n; if (v) memcpy(C.sc, v, C.nsc * 16); }
-X(RSGetViewports, void, uint32_t *n, float *v) { uint32_t k = C.nvp; if (v) memcpy(v, C.vp, (k < *n ? k : *n) * 24); *n = k; }
-X(OMSetRenderTargets, void, uint32_t n, obj *const *r, obj *d) { end_enc(); for (int i = 0; i < 8; i++) C.rtv[i] = r && i < (int)n ? r[i] : 0; C.dsv = d; memset(C.ouav, 0, sizeof C.ouav); }
-X(OMGetRenderTargets, void, uint32_t n, obj **r, obj **d) { for (uint32_t i = 0; r && i < n; i++) { r[i] = i < 8 ? C.rtv[i] : 0; if (r[i]) c_addref(r[i]); } if (d) { *d = C.dsv; if (*d) c_addref(*d); } }
-X(OMSetBlendState, void, obj *b, const float *f, uint32_t m) { C.blend = b; for (int i = 0; i < 4; i++) C.bf[i] = f ? f[i] : 1; C.smask = m; }
-X(OMSetDepthStencilState, void, obj *d, uint32_t r) { C.ds = d; C.sref = r; }
-X(OMSetRenderTargetsAndUnorderedAccessViews, void, uint32_t n, obj *const *r, obj *d, uint32_t us, uint32_t un, obj *const *u, const uint32_t *cnt) { if (n != ~0u) { end_enc(); for (int i = 0; i < 8; i++) C.rtv[i] = r && i < (int)n ? r[i] : 0; C.dsv = d; } if (un != ~0u) { for (int i = 0; i < 8; i++) C.ouav[i] = 0; for (uint32_t i = 0; i < un && us + i < 8; i++) C.ouav[us + i] = u ? u[i] : 0; } }
-X(CSSetUnorderedAccessViews, void, uint32_t f, uint32_t n, obj *const *u, const uint32_t *c) { for (uint32_t i = 0; i < n && f + i < 8; i++) C.uav[f + i] = u ? u[i] : 0; }
+X(IAGetPrimitiveTopology, void, uint32_t *t) { *t = ST(self).topo; }
+X(IAGetInputLayout, void, obj **l) { *l = REF(ST(self).il); }
+X(IAGetVertexBuffers, void, uint32_t f, uint32_t n, obj **b, uint32_t *s, uint32_t *o) { for (uint32_t i = 0; i < n; i++) { int k = f + i < 16; if (b) b[i] = k ? REF(ST(self).vb[f + i]) : 0; if (s) s[i] = k ? ST(self).vbs[f + i] : 0; if (o) o[i] = k ? ST(self).vbo[f + i] : 0; } }
+X(IAGetIndexBuffer, void, obj **b, uint32_t *f, uint32_t *o) { if (b) *b = REF(ST(self).ib); if (f) *f = ST(self).ibf; if (o) *o = ST(self).ibo; }
+X(RSGetState, void, obj **s) { *s = REF(ST(self).rs); }
+X(RSGetScissorRects, void, uint32_t *n, int32_t *v) { if (v) { uint32_t k = *n < ST(self).nsc ? *n : ST(self).nsc; memcpy(v, ST(self).sc, k * 16); if (*n > k) memset(v + 4 * k, 0, (*n - k) * 16); } else *n = ST(self).nsc; }
+X(OMGetBlendState, void, obj **b, float *f, uint32_t *m) { if (b) *b = REF(ST(self).blend); if (f) memcpy(f, ST(self).bf, 16); if (m) *m = ST(self).smask; }
+X(OMGetDepthStencilState, void, obj **d, uint32_t *r) { if (d) *d = REF(ST(self).ds); if (r) *r = ST(self).sref; }
+X(OMGetRenderTargetsAndUnorderedAccessViews, void, uint32_t n, obj **r, obj **d, uint32_t us, uint32_t un, obj **u) { for (uint32_t i = 0; r && i < n; i++) r[i] = i < 8 ? REF(ST(self).rtv[i]) : 0; if (d) *d = REF(ST(self).dsv); for (uint32_t i = 0; u && i < un; i++) u[i] = us + i < 8 ? REF(ST(self).ouav[us + i]) : 0; }
+X(CSGetUnorderedAccessViews, void, uint32_t f, uint32_t n, obj **u) { for (uint32_t i = 0; i < n; i++) u[i] = f + i < 8 ? REF(ST(self).uav[f + i]) : 0; }
+X(RSSetState, void, obj *s) { ST(self).rs = s; }
+X(RSSetViewports, void, uint32_t n, const float *v) { ST(self).nvp = n > 16 ? 16 : n; if (v) memcpy(ST(self).vp, v, ST(self).nvp * 24); }
+X(RSSetScissorRects, void, uint32_t n, const int32_t *v) { ST(self).nsc = n > 16 ? 16 : n; if (v) memcpy(ST(self).sc, v, ST(self).nsc * 16); }
+X(RSGetViewports, void, uint32_t *n, float *v) { uint32_t k = ST(self).nvp; if (v) memcpy(v, ST(self).vp, (k < *n ? k : *n) * 24); *n = k; }
+X(OMSetRenderTargets, void, uint32_t n, obj *const *r, obj *d) { IMMEDIATE(self) end_enc(); for (int i = 0; i < 8; i++) ST(self).rtv[i] = r && i < (int)n ? r[i] : 0; ST(self).dsv = d; memset(ST(self).ouav, 0, sizeof ST(self).ouav); }
+X(OMGetRenderTargets, void, uint32_t n, obj **r, obj **d) { for (uint32_t i = 0; r && i < n; i++) { r[i] = i < 8 ? ST(self).rtv[i] : 0; if (r[i]) c_addref(r[i]); } if (d) { *d = ST(self).dsv; if (*d) c_addref(*d); } }
+X(OMSetBlendState, void, obj *b, const float *f, uint32_t m) { ST(self).blend = b; for (int i = 0; i < 4; i++) ST(self).bf[i] = f ? f[i] : 1; ST(self).smask = m; }
+X(OMSetDepthStencilState, void, obj *d, uint32_t r) { ST(self).ds = d; ST(self).sref = r; }
+X(OMSetRenderTargetsAndUnorderedAccessViews, void, uint32_t n, obj *const *r, obj *d, uint32_t us, uint32_t un, obj *const *u, const uint32_t *cnt) { if (n != ~0u) { IMMEDIATE(self) end_enc(); for (int i = 0; i < 8; i++) ST(self).rtv[i] = r && i < (int)n ? r[i] : 0; ST(self).dsv = d; } if (un != ~0u) { for (int i = 0; i < 8; i++) ST(self).ouav[i] = 0; for (uint32_t i = 0; i < un && us + i < 8; i++) ST(self).ouav[us + i] = u ? u[i] : 0; } }
+X(CSSetUnorderedAccessViews, void, uint32_t f, uint32_t n, obj *const *u, const uint32_t *c) { for (uint32_t i = 0; i < n && f + i < 8; i++) ST(self).uav[f + i] = u ? u[i] : 0; }
 X(Flush, void, int x) { POOL; flush(0); }
-M(ID3D11DeviceContext, ClearState, void, obj *t) { end_enc(); memset(&C, 0, sizeof C); C.smask = ~0u; g_gs = g_hs = g_ds = 0; }
-M(ID3D11DeviceContext, GetType, uint32_t, obj *t) { return 0; }
+/* a query that counts goes on counting */
+M(ID3D11DeviceContext, ClearState, void, obj *t) { IMMEDIATE(t) end_enc(); obj *q = ST(t).q; memset(&ST(t), 0, sizeof C); ST(t).smask = ~0u; ST(t).q = q; }
+M(ID3D11DeviceContext, GetType, uint32_t, obj *t) { return t && t->kind == K_DEFER; }
 M(ID3D11DeviceContext, GetContextFlags, uint32_t, obj *t) { return 0; }
 static void attach(MTLRenderPassAttachmentDescriptor *a, obj *v) { a.texture = v->tex; a.level = v->vmip; if (v->res->dim == 3) a.depthPlane = v->vslice; else a.slice = v->vslice; a.loadAction = MTLLoadActionLoad; a.storeAction = MTLStoreActionStore; }
 static int has_stencil(obj *v) { return v->res->tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8; }
@@ -961,7 +968,7 @@ W64(dxgi, CreateDXGIFactory2, uint32_t, uint32_t fl, const void *iid, obj **o) {
 W64(dxgi, DXGIGetDebugInterface1, uint32_t, uint32_t fl, const void *iid, void **o) { *o = 0; return E_NOINTERFACE; }
 M(ID3D11Device, CreateClassLinkage, uint32_t, obj *t, void **o) { *o = 0; return E_FAIL; }
 M(ID3D11Device, CheckCounterInfo, void, obj *t, uint32_t *o) { memset(o, 0, 12); }
-M(ID3D11Device, CreateDeferredContext, uint32_t, obj *t, uint32_t f, obj **o) { fprintf(stderr, "d3d11: deferred context refused\n"); *o = 0; return E_INVALIDARG; }
+#include "d3d11_deferred.h"
 M(ID3D11Device1, GetImmediateContext1, void, obj *t, obj **o) { *o = g_ctx; c_addref(g_ctx); }
 M(ID3D11DeviceContext, GetResourceMinLOD, float, obj *t, obj *r) { return 0; }
 M(IDXGIOutput, GetDesc, uint32_t, obj *t, uint8_t *d) { memset(d, 0, 96); static const char nm[] = "\\\\.\\DISPLAY1"; for (int i = 0; nm[i]; i++) ((uint16_t *)d)[i] = nm[i]; CGSize z = w64_screen(); int32_t r[4] = {0, 0, z.width, z.height}; memcpy(d + 64, r, 16); uint32_t v[2] = {1, 1}; memcpy(d + 80, v, 8); uint64_t mon = 0x77; memcpy(d + 88, &mon, 8); return 0; }
@@ -1016,3 +1023,6 @@ W64ADDR(d3dcompiler_47, D3DCompile, d3dcompile) W64ADDR(d3dcompiler_46, D3DCompi
 /* an empty blob of the size asked for: OBS builds its shader cache entries in one */
 static WINAPI64 int32_t d3dcreateblob(uint64_t n, obj **o) { if (!o) return 0x80070057; *o = blob(0, 0); if (n) { free((*o)->shadow); (*o)->shadow = calloc(1, n); (*o)->size = (uint32_t)n; } return 0; }
 W64ADDR(d3dcompiler_47, D3DCreateBlob, d3dcreateblob) W64ADDR(d3dcompiler_46, D3DCreateBlob, d3dcreateblob) W64ADDR(d3dcompiler_43, D3DCreateBlob, d3dcreateblob)
+uint8_t *w64_input_signature(const uint8_t *b, uint64_t n, uint32_t *size);   /* d3dreflect.c */
+static WINAPI64 int32_t d3dinputsig(const void *code, uint64_t n, obj **o) { if (!o) return 0x80070057; *o = 0; uint32_t z = 0; uint8_t *p = w64_input_signature(code, n, &z); if (!p) return 0x80004005; *o = blob(p, z); free(p); return 0; }
+W64ADDR(d3dcompiler_47, D3DGetInputSignatureBlob, d3dinputsig) W64ADDR(d3dcompiler_46, D3DGetInputSignatureBlob, d3dinputsig) W64ADDR(d3dcompiler_43, D3DGetInputSignatureBlob, d3dinputsig)

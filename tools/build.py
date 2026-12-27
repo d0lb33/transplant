@@ -58,6 +58,9 @@ def one_a64(job):
     if os.path.exists(o) and os.path.exists(d + '.base') and open(d + '.base').read() == hex(base) + ORDER and os.path.getmtime(o) > newest:
         return f'{os.path.basename(path)}: up to date (arm64)'
     if os.path.exists(o): os.remove(o)          # a stale object from an older lift must not be linked
+    if os.path.isdir(d):                        # nor a part of one: the module can come out in fewer parts than the last time
+        for f in os.listdir(d):
+            if f.startswith(pfx + '_') and f.endswith('.c'): os.remove(os.path.join(d, f))
     r = subprocess.run([sys.executable, '-I', '-B', lf, path, pfx, d, '--base', hex(base)], capture_output=True, text=True)
     if r.returncode:
         return f'LIFT FAILED {path}\n{r.stderr[-3000:]}'

@@ -25,6 +25,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Guest translation, imports and memory layout | `pe2mac/`, `tools/sign_masks.py`, `runtime/arm64/glue.c`, `runtime/k32_core.c`, `w64/` |
 | The Mac app that sets up and builds a game | `app/transplant/` (`LibraryView.swift`, `GamePage.swift`, `PhoneApp.swift`, `Cover.swift`), `tools/port_setup.py`, `tests/ios/test_port_setup.py` |
 | Steam choices, added files, file sets and DLL providers | `app/transplant/FileSets.swift`, `tools/variants64.py`, `tools/port_setup.py` (`variant`), `w64/providers.h`, `w64/loader.c`, `tests/ios/test_variants64.py`, `tests/ios/variants64.sh` |
+| Libraries of a 64-bit game, and the games of a collection to include | `tools/libraries64.py`, `tools/port_setup.py` (`libraries_of`, `with_libraries`), `app/transplant/Libraries.swift`, `tests/ios/test_libraries64.py`, `docs/IOS.md` |
 | Microsoft libraries a game lacks, and why a game closed | `tools/ms_runtime.py`, `tools/port_setup.py` (`why`), `docs/IOS.md` |
 | Xcode projects, SDK selection, build identity and export | `tools/build_ios.py`, `tools/rebuild_ios.py`, `tools/ios_shaderlib.py`, `tools/package_ios.py` |
 | Backups of saves, restoring and deleting them | `ios/Saves.m`, `ios/LibraryUI.m` (`DaisySavesPage`), `tests/ios/test_saves.py`, `docs/IOS.md` (Saves) |
@@ -44,6 +45,12 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Direct3D 11 pipelines kept for the next launch, and draws left out until theirs is ready | `w64/d3d11_pipes.h`, `w64/d3d11.m` (`may_skip`), `tests/ios/test_pipes64.py`, `tests/ios/test_later64.py` |
 | Direct3D 12 pipelines made on other threads, draws left out until theirs is ready, and vertex strides kept for the next launch | `w64/d3d12_pipes.h`, `w64/d3d12.h` (`gfx12`, `draw12`), `tests/ios/test_later12.py` |
 | Depth that a shader reads while it is attached | `w64/d3d11.m` (`depth_state`), `tests/ios/test_read_only_depth64.py` |
+| Windows functions that large 64-bit engines ask for, file calls that end in a routine, and PCM conversion | `w64/engines.c`, `w64/gap.c`, `w64/k32.c` (`file_ex`), `w64/acm.c`, `tests/ios/test_engines64.py`, `tests/ios/test_file_calls64.py` |
+| WinHTTP, and keys in BCrypt | `w64/winhttp.m`, `w64/keys.c`, `w64/pro.c`, `tests/ios/test_winhttp64.py`, `tests/ios/test_keys64.py` |
+| Sign-ins that a game saves (Windows' Credential Manager) | `docs/IOS.md` (Large game engines), `w64/cred.m`, `tests/ios/test_cred64.py` |
+| A game's Steam add-ons: which are owned and installed | `docs/IOS.md`, `tools/steam_ios_helper.py`, `ios/SteamProfile.m`, `w64/steam_account.c`, `ios/steam_ios.m`, `tests/ios/test_steam_dlc.py` |
+| A web page that a game shows through `libcef.dll` | `docs/IOS.md` (Large game engines), `w64/cef.m`, `tests/ios/test_browser64.py` |
+| Direct3D 11 deferred contexts, and `D3DGetInputSignatureBlob` | `w64/d3d11_deferred.h`, `w64/d3d11.m`, `w64/d3dreflect.c`, `tests/ios/test_deferred64.py`, `tests/ios/test_signature64.py` |
 | A 64-bit game in a Mac Catalyst app | `docs/IOS.md` (On a Mac), `w64/mac_pointer.h`, `w64/picture.h`, `tools/port_setup.py` |
 | Addresses a 64-bit game reserves | `w64/k32.c` (`VirtualAlloc`), `w64/vm_free.h`, `tools/unity_regions.py` |
 | Room to load a game's library while 64-bit addresses are held | `w64/places.h`, `w64/a64glue.c`, `ios/Library.m` (`room`), `tests/ios/test_places64.py` |

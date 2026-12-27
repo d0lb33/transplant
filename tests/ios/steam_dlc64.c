@@ -1,0 +1,25 @@
+/* The add-on answers of w64/steam_account.c, through the table a game calls. */
+#include "../../w64/steam_account.c"
+#include <assert.h>
+#undef NDEBUG
+const uint32_t pe2_ios_steam_appid = 100;
+uint64_t pe2_ios_steam_id(void) { return 1; }
+int pe2_ios_steam_dlc(uint32_t app) { return app == 101 ? 2 : app == 102 ? 1 : 0; }
+int pe2_ios_steam_dlc_at(int i, uint32_t *app, const char **name) { if (i < 0 || i > 2) return 0; *app = 101 + (uint32_t)i; *name = "Campaign"; return 1; }
+uint32_t pe2_ios_steam_depot(int i) { return i < 2 ? 7 + (uint32_t)i : 0; }
+uint32_t pe2_ios_steam_build(void) { return 55; }
+
+int main(void) {
+    for (char v = '3'; v <= '9'; v++) {
+        char name[] = "STEAMAPPS_INTERFACE_VERSION000"; name[29] = v; void *o = w64_steam_interface(name); assert(o && o == w64_steam_interface(name)); void **t = *(void ***)o;
+#define M(i, ...) ((WINAPI64 int8_t (*)(void *, __VA_ARGS__))t[i])
+        assert(M(6, uint32_t)(o, 100) && M(6, uint32_t)(o, 101) && M(6, uint32_t)(o, 102) && !M(6, uint32_t)(o, 103) && !M(6, uint32_t)(o, 5));
+        assert(!M(7, uint32_t)(o, 100) && M(7, uint32_t)(o, 101) && !M(7, uint32_t)(o, 102) && !M(7, uint32_t)(o, 103)); if (v == '3') continue;
+        uint32_t id = 0; int8_t sold = 0; char n[5] = "...."; assert(((WINAPI64 int32_t (*)(void *))t[10])(o) == 3);
+        assert(M(11, int32_t, uint32_t *, int8_t *, char *, int32_t)(o, 2, &id, &sold, n, 5) && id == 103 && sold && !strcmp(n, "Camp")); assert(!M(11, int32_t, uint32_t *, int8_t *, char *, int32_t)(o, 3, &id, &sold, n, 5)); if (v == '4') continue;
+        uint32_t d[3] = {0}; char at[16]; uint32_t (WINAPI64 *depots)(void *, uint32_t, uint32_t *, uint32_t) = t[17], (WINAPI64 *folder)(void *, uint32_t, char *, uint32_t) = t[18];
+        assert(depots(o, 100, d, 3) == 2 && d[0] == 7 && d[1] == 8 && depots(o, 100, d, 1) == 1 && !depots(o, 5, d, 3) && !depots(o, 100, 0, 3));
+        assert(folder(o, 101, at, 16) == 9 && !strcmp(at, "C:\\daisy") && !folder(o, 102, at, 16) && !*at); assert(M(19, uint32_t)(o, 100) && M(19, uint32_t)(o, 101) && !M(19, uint32_t)(o, 102));
+        if (v >= '7') assert(((WINAPI64 int32_t (*)(void *))t[23])(o) == 55); }
+    void **last = *(void ***)w64_steam_interface("STEAMAPPS_INTERFACE_VERSION008"); for (int i = 0; i < 33; i++) assert(last[i]);
+    puts("passed"); return 0; }

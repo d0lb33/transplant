@@ -47,7 +47,10 @@ struct GamePage: View {
                 Button { library.sheet = .init(kind: .send, port: port) } label: { Label("Send", systemImage: "square.and.arrow.up") }.help("Send to an iPhone or iPad")
             }
         }
-        .task { if port.scan.bits == 32, port.scan.runtime == nil, !port.building { await port.look() } }   // added before this was looked for
+        .task {        // added before this was looked for. A game that is only in its zip would be unzipped for it, so that waits
+            let old = port.scan.bits == 32 ? port.scan.runtime == nil : port.scan.libraries == nil && port.away == nil && !port.zipOnly && !Demo.on
+            if old, !port.building { await port.look() }
+        }
 #if SNAPSHOT
         .onAppear { advanced = Snapshot.advanced }
 #endif
@@ -315,6 +318,7 @@ struct Notices: View {
                 if port.missing.contains(where: { !$0.product.isEmpty }) { Button("Add File…") { Task { await port.addMissing() } } }
             }
         }
+        LibraryNotices(port: port)
         if let e = port.ending { EndingView(port: port, ending: e) }
         if port.closed, !port.building {
             Notice(symbol: "moon.zzz.fill", color: .secondary, title: "The game closed", text: "If that was not you, Transplant can look for the reason.") {

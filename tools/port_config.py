@@ -17,7 +17,7 @@ PORT = "port.json"
 SETS = "variants64.json"
 FILES = ("modules.args", "options.args", "scan.json", SETS, PORT)
 PENDING = ".configuration-pending"
-OPTIONAL = ("launcher", "launcher_files", "skip_launcher", "prepared_shaders")
+OPTIONAL = ("launcher", "launcher_files", "skip_launcher", "prepared_shaders", "libraries")
 KNOWN = {"schemaVersion", "architecture", "activeFileSet", "moduleOrder", "title", "folder", "exe", "steam",
          "steam_app_id", "files", "launch", "menu_escape", "touch", "game_files", *OPTIONAL}
 
@@ -189,6 +189,8 @@ def legacy(dest, files, out):
     """Export a standalone copy for the last unversioned desktop app, without game content."""
     p = json.loads(files[PORT])
     s = json.loads(files[SETS]) if SETS in files else {"variants": {}}
+    if p.pop("libraries", None):
+        raise Problem("The older engine cannot choose a game's libraries. Nothing was exported.")
     if (p.keys() - KNOWN or p["steam"].keys() - {"mode"} or s.keys() - {"schemaVersion", "variants"}
             or any(v.keys() - {"exe", "steam", "appID", "files", "choices", "label"} for v in s["variants"].values())):
         raise Problem("The older engine may not understand additional settings. Nothing was exported.")

@@ -1,6 +1,7 @@
 /* Winsock on the Mac's own sockets. A socket handle is the descriptor + 0x100, as for files. */
 #include "w64.h"
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
 #include <sys/time.h>
@@ -111,7 +112,8 @@ WS(socket, uint64_t, int a, int t, int p) { int s = socket(a == 23 ? AF_INET6 : 
 WS(WSASocketW, uint64_t, int a, int t, int p, void *i, uint32_t g, uint32_t f) { return w_wsock32_socket(a, t, p); }
 WS(WSASocketA, uint64_t, int a, int t, int p, void *i, uint32_t g, uint32_t f) { return w_wsock32_socket(a, t, p); }
 void w64_iocp_forget(uint64_t h); int w64_net_cancel(uint64_t h, void *ov);
-WS(closesocket, int, uint64_t s) { w64_net_cancel(s, 0); w64_iocp_forget(s); lb_del(FD(s)); pthread_mutex_lock(&g_m); int i = slot(FD(s), 0); if (i >= 0) g_s[i].fd = 0; pthread_mutex_unlock(&g_m); return rc(close(FD(s))); }
+WS(closesocket, int, uint64_t s) { struct stat st; if (fstat(FD(s), &st) || !S_ISSOCK(st.st_mode)) { g_e = 10038; return -1; }   /* closed before, and its number may be a file's by now: WSAENOTSOCK */
+    w64_net_cancel(s, 0); w64_iocp_forget(s); lb_del(FD(s)); pthread_mutex_lock(&g_m); int i = slot(FD(s), 0); if (i >= 0) g_s[i].fd = 0; pthread_mutex_unlock(&g_m); return rc(close(FD(s))); }
 WS(bind, int, uint64_t s, const uint8_t *a, int n) { struct sockaddr_storage m; int l = toM(a, n, &m); return rc(bind(FD(s), (void *)&m, l)); }
 WS(connect, int, uint64_t s, const uint8_t *a, int n) { if (away(a)) { g_e = 10050; return -1; } struct sockaddr_storage m; int l = toM(a, n, &m); int r = connect(FD(s), (void *)&m, l); if (!r) lb_add(FD(s)); NT("connect(%#llx) = %d\n", (unsigned long long)s, r); if (r < 0) { g_e = mape(errno); pthread_mutex_lock(&g_m); int i = slot(FD(s), 1); if (i >= 0) { g_s[i].conn = 1; g_s[i].armed |= g_s[i].want & 0x10; } pthread_mutex_unlock(&g_m); } return r; }
 WS(listen, int, uint64_t s, int n) { pthread_mutex_lock(&g_m); int i = slot(FD(s), 1); if (i >= 0) g_s[i].lis = 1; pthread_mutex_unlock(&g_m); return rc(listen(FD(s), n)); }

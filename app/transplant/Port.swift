@@ -26,8 +26,8 @@ struct Scan: Codable {
         enum CodingKeys: String, CodingKey { case files, appID = "app_id", choices }
     }
     struct Suggested: Codable {
-        var steam: String, launch: String, touch: String, menuEscape: Bool, launcher: String?
-        enum CodingKeys: String, CodingKey { case steam, launch, touch, menuEscape = "menu_escape", launcher }
+        var steam: String, launch: String, touch: String, menuEscape: Bool, launcher: String?, libraries: [String: Bool]?
+        enum CodingKeys: String, CodingKey { case steam, launch, touch, menuEscape = "menu_escape", launcher, libraries }
     }
     /// A library that the game needs and does not have.
     struct Lacking: Codable, Hashable, Identifiable {
@@ -45,9 +45,10 @@ struct Scan: Codable {
     var programs: [Program], groups: [FileGroup], stop: String, notes: [String], preset: String
     var steam: Steam, suggested: Suggested, port: String
     var launcher: String?, launcherFiles: [GameFile]?   // what this scan looked at as the launcher, and its libraries
+    var libraries: Libraries?   // of a 64-bit game (Libraries.swift). Not in a scan.json from before they were looked for
     enum CodingKeys: String, CodingKey {
         case folder, title, bits, engine, bytes, count, exe, programs, groups, stop, notes, preset, steam, suggested, port, launcher
-        case launcherFiles = "launcher_files", runtime, macProfile = "mac_profile", macArch = "mac_arch"
+        case launcherFiles = "launcher_files", runtime, libraries, macProfile = "mac_profile", macArch = "mac_arch"
     }
 }
 
@@ -61,11 +62,12 @@ struct Settings: Codable, Equatable {
     var macProfile: String?
     var macArch: String?
     var preparedShaders: Bool?      // left out: yes
+    var libraries: [String: Bool]?  // of a 64-bit game: what differs from the suggestion. Left out: it is built as before there was one
     enum CodingKeys: String, CodingKey {
         case folder, exe, title, bits, files, steam, steamAppID = "steam_app_id", launch, touch
         case menuEscape = "menu_escape", gameFiles = "game_files"
         case launcher, skipLauncher = "skip_launcher", launcherFiles = "launcher_files"
-        case preparedShaders = "prepared_shaders", macProfile = "mac_profile", macArch = "mac_arch"
+        case preparedShaders = "prepared_shaders", libraries, macProfile = "mac_profile", macArch = "mac_arch"
     }
 }
 
@@ -365,7 +367,7 @@ struct Progress: Decodable {
                  files: (s.groups.flatMap(\.files) + s.steam.files).filter { $0.on && $0.id != "steam_api.dll" }.map(\.name),
                  steam: s.suggested.steam, steamAppID: s.steam.appID, launch: s.suggested.launch, touch: s.suggested.touch,
                  menuEscape: s.suggested.menuEscape, gameFiles: s.macProfile == nil ? "blocks" : "inside", macProfile: s.macProfile,
-                 macArch: s.macArch == "x86_64" ? s.macArch : nil)
+                 macArch: s.macArch == "x86_64" ? s.macArch : nil, libraries: s.suggested.libraries)
     }
 
     /// The program that runs before the game in a build, or "".
@@ -582,6 +584,7 @@ struct Progress: Decodable {
     private var translated: Set<String> {
         var names = settings.files + [(settings.exe as NSString).lastPathComponent]
         if settings.steam == "game" { names.append("steam_api.dll") }
+        names += includedLibraries.map(\.name)
         if !launcher.isEmpty { names += (settings.launcherFiles ?? []) + [(launcher as NSString).lastPathComponent] }
         return Set(names.map { $0.lowercased() })
     }
@@ -724,6 +727,7 @@ struct Progress: Decodable {
                 new.steamAppID = found.steam.appID != 0 ? found.steam.appID : old.steamAppID
                 new.launch = old.launch; new.touch = old.touch
                 new.menuEscape = old.menuEscape
+                new.libraries = old.libraries
             }
             new.title = old.title; new.gameFiles = old.gameFiles; new.preparedShaders = old.preparedShaders
             if let first, found.bits == 32 {

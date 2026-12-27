@@ -92,6 +92,11 @@ class ExecutableTest(unittest.TestCase):
         self.assertFalse(build_ios.is_pe64(LOADER32))
         self.assertFalse(build_ios.is_pe64(__file__))
 
+    def test_a_games_own_shader_compiler_is_translated(self):
+        # nothing in the app can compile HLSL text, so skipping the game's copy would leave it without one
+        self.assertFalse("d3dcompiler_47.dll".startswith(build_ios.NATIVE64))
+        self.assertTrue("api-ms-win-core-file-l1-1-0.dll".startswith(build_ios.NATIVE64))
+
     def test_find_exe(self):
         with tempfile.TemporaryDirectory() as game:
             for rel in ("Game.exe", "x64/Game.exe", "Redist/Other.exe", "a/b/Deep.exe"):

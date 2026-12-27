@@ -873,6 +873,13 @@ W64(windowscodecs, WICCreateImagingFactory_Proxy, HR, uint32_t sdk, void **o) {
     if (!o) return E_INVALIDARG_;
     *o = mk(sizeof(wobj), fac_vt, K_FAC); return *o ? S_OK_ : E_OUTOFMEMORY_;
 }
+/* CoCreateInstance (menu.h) of WICImagingFactory or WICImagingFactory2: 1 when c is one of them, with its answer in hr.
+   Unreal shows its splash picture with it, and does not look whether it got one. */
+int w64_wic_object(const uint32_t *c, const void *iid, void **o, uint32_t *hr) {
+    if (c[0] != 0xcacaf262u && c[0] != 0x317d06e8u) return 0;
+    void *f = mk(sizeof(wobj), fac_vt, K_FAC); if (!f) { *hr = E_OUTOFMEMORY_; return 1; }
+    *hr = fac_qi(f, iid, o); fac_release(f); return 1;
+}
 W64(windowscodecs, WICConvertBitmapSource, HR, const wguid *dst, void *src, void **o) {
     if (!o) return E_INVALIDARG_;
     *o = 0; wsrc *c = src_new(S_CONV); if (!c) return E_OUTOFMEMORY_;

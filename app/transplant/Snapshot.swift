@@ -358,6 +358,14 @@ import Network
                 if let s = scrolls(window.contentView!).first(where: { $0.frame.width > 400 }) { s.contentView.scroll(to: NSPoint(x: 0, y: 420)); s.reflectScrolledClipView(s.contentView) }
                 await shot("scrolled" + end)
                 advanced = true; library.selected = game("Copper Canyon"); await shot("advanced" + end); advanced = false
+                let trilogy = game("Lantern Trilogy")
+                library.selected = trilogy; await shot("collection" + end)
+                trilogy.set(trilogy.scan.libraries!.files[2], false); await shot("library-off" + end); trilogy.set(trilogy.scan.libraries!.files[2], true)
+                trilogy.settings.libraries = nil; await shot("library-more" + end); trilogy.includeBehind()
+                trilogy.setLibrary("lantern2/lantern2.dll", "lantern2/lantern2.dll", false, suggested: true)
+                library.selected = nil; try? await Task.sleep(for: .milliseconds(400)); advanced = true; unfolded = true; library.selected = trilogy; await shot("library-list" + end)
+                if let s = scrolls(window.contentView!).first(where: { $0.frame.width > 400 }) { s.contentView.scroll(to: NSPoint(x: 0, y: 560)); s.reflectScrolledClipView(s.contentView) }
+                await shot("library-rest" + end); advanced = false; unfolded = false; trilogy.settings.libraries = [:]
                 library.sheet = .init(kind: .log, port: game("Moth & Lantern")); await shot("log" + end)
                 library.sheet = nil; try? await Task.sleep(for: .milliseconds(600))
                 library.sheet = .init(kind: .send, port: game("Station Nine")); await shot("send" + end)
@@ -388,4 +396,5 @@ import Network
         exit(0)
     }
     static var advanced = false
+    static var unfolded = false         // the lists of libraries
 }

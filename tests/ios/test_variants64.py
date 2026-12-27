@@ -240,6 +240,26 @@ class Variants(unittest.TestCase):
         self.assertFalse(list(self.port.glob("view64-*")))
 
     @unittest.skipUnless(capstone, "needs capstone")
+    def test_no_part_of_an_earlier_translation_is_built(self):
+        """a module that takes the place of a bigger one, in a folder built before, with and without a file set"""
+        import build_ios
+        self.dll("one.dll")
+        out = self.base / "out"
+        for more in ((), (True,)):
+            old = out / "m7_a64" / "m7a_099.c"
+            old.parent.mkdir(parents=True, exist_ok=True)
+            old.write_text("int left_over;")
+            parts = build_ios._lift64((str(self.game / "one.dll"), "m7", 0x10000000000, str(out), *more))[2]
+            self.assertTrue(parts)
+            self.assertNotIn(str(old), parts)
+        old = self.base / "one.a64" / "one_099.c"
+        old.parent.mkdir()
+        old.write_text("int left_over;")
+        with mock.patch.object(build_ios.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="")):
+            job = (str(self.game / "one.dll"), "one", 0x10000000, str(self.base / "one"), ("iphoneos", ""), "18.0", "")
+            self.assertEqual(build_ios._lift32(job)[1], [])
+
+    @unittest.skipUnless(capstone, "needs capstone")
     def test_translation_tracks_image_and_address(self):
         import build_ios
         self.dll("one.dll")

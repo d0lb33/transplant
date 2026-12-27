@@ -379,7 +379,23 @@ NATIVE(daisy_steam, GetLaunchCommandLine, 2) {
     return [doc[@"count"] unsignedIntValue];
 }
 NATIVE(daisy_steam, BIsSubscribed, 0) { return g_offline_profile || g_live_signin ? 1 : 0; }
-NATIVE(daisy_steam, BIsSubscribedApp, 1) { return (a[0] == currentAppID() && (g_offline_profile || g_live_signin)) ? 1 : 0; }
+NATIVE(daisy_steam, BIsSubscribedApp, 1) { return ((a[0] == currentAppID() || pe2_ios_steam_dlc(a[0])) && (g_offline_profile || g_live_signin)) ? 1 : 0; }
+NATIVE(daisy_steam, BIsDlcInstalled, 1) { return (g_offline_profile || g_live_signin) && pe2_ios_steam_dlc(a[0]) == 2; }
+NATIVE(daisy_steam, GetDLCCount, 0) { uint32_t app, n = 0; const char *name; while (pe2_ios_steam_dlc_at((int)n, &app, &name)) n++; return n; }
+NATIVE(daisy_steam, BIsAppInstalled, 1) { return (g_offline_profile || g_live_signin) && (a[0] == currentAppID() || pe2_ios_steam_dlc(a[0]) == 2); }
+NATIVE(daisy_steam, GetInstalledDepots, 3) {       /* App ID, a list and its room */
+    uint32_t n = 0, depot;
+    if (a[0] == currentAppID() && a[1]) while (n < a[2] && (depot = pe2_ios_steam_depot((int)n))) ((uint32_t *)P(a[1]))[n++] = depot;
+    return n;
+}
+NATIVE(daisy_steam, BGetDLCDataByIndex, 5) {       /* index, App ID, whether the store has it, name and its room */
+    uint32_t app; const char *name;
+    if (!pe2_ios_steam_dlc_at((int)a[0], &app, &name)) return 0;
+    if (a[1]) *(uint32_t *)P(a[1]) = app;
+    if (a[2]) *(uint8_t *)P(a[2]) = 1;
+    if (a[3] && (int32_t)a[4] > 0) strlcpy((char *)P(a[3]), name, a[4]);
+    return 1;
+}
 NATIVE(daisy_steam, GetCurrentGameLanguage, 0) {
     static char *lang;
     if (!lang) lang = lo_strdup("english");
@@ -417,6 +433,11 @@ static uint32_t getAppsInterface(void) {
         setProxySlot(g_apps_obj, 4, "GetCurrentGameLanguage"); // ISteamApps::GetCurrentGameLanguage
         setProxySlot(g_apps_obj, 5, "GetCurrentGameLanguage");
         setProxySlot(g_apps_obj, 6, "BIsSubscribedApp");
+        setProxySlot(g_apps_obj, 7, "BIsDlcInstalled");
+        setProxySlot(g_apps_obj, 10, "GetDLCCount");
+        setProxySlot(g_apps_obj, 11, "BGetDLCDataByIndex");
+        setProxySlot(g_apps_obj, 17, "GetInstalledDepots");
+        setProxySlot(g_apps_obj, 19, "BIsAppInstalled");
         setProxySlot(g_apps_obj, 26, "GetLaunchCommandLine");
     }
     return g_apps_obj;

@@ -228,7 +228,8 @@ static void pointer_turn(double dx, double dy) {
 static void pointer_button(w64win *w, int b, int down, int twice) {
     static const uint32_t m[] = {0x201, 0x204, 0x207}, raw[] = {1, 4, 0x10}, vk[] = {1, 2, 4};
     mouse(w, m[b] + (down ? twice ? 2 : 0 : 1), (int)vk[b], down, raw[b] << !down, 0); }
-int w64_ios_wants_lock(void) { return g_mouse_lock && !daisy_covered(); }
+static int sheet_up(void) { return w64_ios_root_vc().presentedViewController != nil; }   /* main thread; a web page over the game has the pointer (cef.m) */
+int w64_ios_wants_lock(void) { return g_mouse_lock && !daisy_covered() && !sheet_up(); }
 #if TARGET_OS_MACCATALYST
 #include "mac_pointer.h"
 static void pointer_apply(void) { mac_start(); mac_hold(); for (UIView *v in w64_ios_host_view().subviews) for (id<UIInteraction> i in v.interactions) if ([i isKindOfClass:UIPointerInteraction.class]) [(UIPointerInteraction *)i invalidate]; }
