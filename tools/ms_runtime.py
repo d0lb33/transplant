@@ -1,5 +1,6 @@
-"""Microsoft libraries that a 32-bit Windows game expects its installer to have put in Windows: which ones a game lacks, and
-where they can come from. Nothing in the game folder is changed.
+"""Microsoft libraries that a Windows game expects its installer to have put in Windows: which ones a game lacks, and where
+they can come from. Nothing in the game folder is changed. survey and look are for 32-bit games. A 64-bit game's libraries are
+looked for in tools/libraries64.py, which takes Microsoft's from here (wide=True).
 
 A game's own files import msvcr90.dll, msvcp90.dll or mfc90.dll, and its folder has only the installer (vcredist_x86.exe).
 runtime/crt32.c answers for the C runtime, but C++ exceptions, casts between classes and the C++ library are Microsoft's own
@@ -26,6 +27,8 @@ YEARS = {"70": "2002", "71": "2003", "80": "2005", "90": "2008", "100": "2010", 
 CXX = re.compile(r"^(?:msvc[mp]|mfcm?|atl|vcomp|vcruntime|concrt)(\d{2,3})(?:u|enu|chs|cht|deu|esn|esp|fra|ita|jpn|kor|rus|_\w+)?\.dll$")
 INSTALLER = re.compile(r"vc_?redist|vcredist|vc_red", re.I)
 WIDE = re.compile(r"x64|amd64|ia64|arm64", re.I)
+NOT_X64 = re.compile(r"x86|ia64|arm", re.I)
+LATER = re.compile(r"^(?:vcruntime140_|msvcp140_(?:atomic_wait|codecvt_ids))")      # not in the 2015 and 2017 installers
 SHARED = "vcruntime140.dll"
 SOURCES = "sources.json"
 D3DX = re.compile(r"^(?:d3dx9|d3dcompiler)_\d+\.dll$")       # where a game has these, runtime/loader.c uses them before its own
@@ -33,31 +36,49 @@ COMPILER = re.compile(rb"d3dcompiler_\d+\.dll", re.I)
 DIRECTX = re.compile(r"d3dx|xapofx|xaudio|xactengine|x3daudio|d3dcompiler|xinput")
 
 
-def product(name):
+def product(name, wide=False):
     """The Microsoft download a library belongs to, or ''."""
     if D3DX.match(name):
         return "DirectX End-User Runtimes (June 2010)"
     m = CXX.match(name)
-    return f"Microsoft Visual C++ {YEARS[m[1]]} (x86)" if m and m[1] in YEARS else ""
+    if not m or m[1] not in YEARS:
+        return ""
+    return f"Microsoft Visual C++ {'2019 or later' if LATER.match(name) else YEARS[m[1]]} ({'x64' if wide else 'x86'})"
 
 
-def kit():
+def kit(wide=False):
     """DAISY's folder with the newest of these libraries, which it also gives its own apps."""
+    if wide:
+        return Path(os.environ.get("DAISY_SYS") or "/Applications/DAISY.app/Contents/Resources/kit/sys")
     return Path(os.environ.get("DAISY_SYS32") or "/Applications/DAISY.app/Contents/Resources/kit/sys32")
 
 
-def is_library(path, name):
-    """Whether path is a 32-bit DLL that calls itself name. Installers give these files other names."""
+def is_library(path, name, wide=False):
+    """Whether path is a 32-bit DLL, or a 64-bit one if wide, that calls itself name. Installers give these files other names."""
+    from pe2mac.pe64 import PE64
     from pe2mac.rewrite import PE
     try:
         with open(path, "rb") as f:
             if f.read(2) != b"MZ":
                 return False
+        if wide:
+            pe = PE64(str(path))
+            return pe.machine == 0x8664 and pe.cstr(struct.unpack_from("<I", pe.img, pe.dirs[0][0] + 12)[0]).lower() == name
         pe = PE(str(path))
         at = pe.off(pe.u32(pe.dirs[0][0] + 12))
         return bytes(pe.b[at:at + 64]).split(b"\0")[0].decode("latin1").lower() == name
     except (Exception, SystemExit):      # PE ends the program for a file that is not 32-bit
         return False
+
+
+def version(path):
+    """The version a library has in its resources, as four numbers. Zeros if it has none."""
+    b = Path(path).read_bytes()
+    at = b.find(b"\xbd\x04\xef\xfe")
+    if at < 0 or at + 16 > len(b):
+        return (0, 0, 0, 0)
+    high, low = struct.unpack_from("<II", b, at + 8)
+    return (high >> 16, high & 0xffff, low >> 16, low & 0xffff)
 
 
 def unpacker():
@@ -77,13 +98,19 @@ def cabinets(path, into):
     return out
 
 
-def take_out(source, wanted, dest):
+def is_cabinet(path):
+    """An installer from 2015 on has its cabinets in another one, named a10 and the like."""
+    with open(path, "rb") as f:
+        return f.read(8) == b"MSCF\0\0\0\0"
+
+
+def take_out(source, wanted, dest, wide=False):
     """Copy the wanted libraries out of source, one of Microsoft's installers, a cabinet or a DLL, to dest. Returns their names."""
     wanted, dest, got, tool = set(wanted), Path(dest), [], unpacker()
 
     def keep(path):
         for name in sorted(wanted - set(got)):
-            if Path(path).name.lower().find(name[:-4]) >= 0 and is_library(path, name):
+            if Path(path).name.lower().find(name[:-4]) >= 0 and is_library(path, name, wide):
                 dest.mkdir(parents=True, exist_ok=True)
                 part = dest / (name + ".part")
                 shutil.copyfile(path, part)
@@ -103,7 +130,7 @@ def take_out(source, wanted, dest):
             files = [p for p in sorted((tmp / "in").rglob("*")) if p.is_file() and not p.is_symlink()]
             for p in files:
                 keep(p)
-            inner = [p for p in files if p.suffix.lower() in (".cab", ".msi", ".exe")]
+            inner = [p for p in files if p.suffix.lower() in (".cab", ".msi", ".exe") or is_cabinet(p)]
             if depth == 0 or not inner:
                 inner += cabinets(path, tmp / "cabs")
             for p in inner:
@@ -116,7 +143,7 @@ def take_out(source, wanted, dest):
     return got
 
 
-def installers(folder, wanted=()):
+def installers(folder, wanted=(), wide=False):
     """Microsoft's own installers of these libraries in a game folder, most of which have one. DirectX has a cabinet for each
     library, which is only of use for the wanted ones."""
     out = []
@@ -124,9 +151,9 @@ def installers(folder, wanted=()):
         dirs.sort()
         for n in sorted(names):
             path = os.path.join(root, n)
-            if n.lower().endswith((".exe", ".msi")) and INSTALLER.search(n) and not WIDE.search(n) and os.path.getsize(path) < 100 << 20:
+            if n.lower().endswith((".exe", ".msi")) and INSTALLER.search(n) and not (NOT_X64 if wide else WIDE).search(n) and os.path.getsize(path) < 100 << 20:
                 out.append(Path(path))
-            elif n.lower().endswith("_x86.cab") and any(w[:-4] in n.lower() for w in wanted if D3DX.match(w)):
+            elif not wide and n.lower().endswith("_x86.cab") and any(w[:-4] in n.lower() for w in wanted if D3DX.match(w)):
                 out.append(Path(path))
     return out
 
@@ -239,3 +266,26 @@ def look(folder, files, own, given, dest):
             lacking -= set(got)
             if not lacking:
                 break
+
+
+def take_wide(folder, wanted, given, dest):
+    """64-bit libraries of Microsoft's: {name: (path, where it came from)} for the ones that were found. One that the person
+    added (given) comes first. Else the newest wins, as in Windows: DAISY's, or one from the game's own installers, which goes
+    to dest and is found there the next time."""
+    lacking = {n for n in wanted if not any(p and (Path(p) / n).is_file() for p in (given, dest))}
+    for source in installers(folder, wide=True) if lacking else []:
+        got = take_out(source, lacking, dest, True)
+        note_origin(dest, got, source.relative_to(folder).as_posix())
+        lacking -= set(got)
+        if not lacking:
+            break
+    found = {}
+    for name in wanted:
+        if given and (Path(given) / name).is_file():
+            found[name] = (Path(given) / name, origins(given).get(name, "added"))
+            continue
+        places = [p for p in (Path(dest) / name, kit(True) / name) if p.is_file()]
+        if places:
+            best = max(places, key=version)
+            found[name] = (best, "DAISY" if best.parent == kit(True) else origins(dest).get(name, "added"))
+    return found

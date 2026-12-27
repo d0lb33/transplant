@@ -374,6 +374,17 @@ Transplant 0.2 uses configuration schema 3. The desktop release identifies the U
 
 Run `tools/port_setup.py configuration <port folder>` to migrate and list snapshots, with `--restore <snapshot ID>` to restore or `--legacy <new.zip>` to export. Keep the entire port and history private.
 
+#### Choose the libraries of a 64-bit game
+
+Most games need no choice here. Transplant finds the libraries when you add the game, and includes what it needs.
+
+- **Settings → Games to Include** is there for a collection, such as several games behind one menu. Switch off the ones you do not want. The app gets smaller and the build shorter. The games' files stay in your folder.
+- **This game needs more libraries** appears for a game that was set up before Transplant looked for them. **Include Them** adds them to the next build.
+- **Switched off** appears when you left out a library that another one asks for. **Include It** brings it back.
+- **Missing** names a library that is nowhere in the folder. If it is Microsoft's, choose **Add File…** and give Transplant the installer that Advanced names.
+
+**Advanced → Libraries** lists everything that is included or left out, with the reasons and an estimate of the size. After the game's folder changes, choose **Look Again**. See [how they are found](IOS.md#libraries-of-a-64-bit-game).
+
 #### Choose Steam and add files
 
 **Settings → Steam** has the same three choices for every game. See [what answers the game's Steam calls](#what-each-steam-choice-does).

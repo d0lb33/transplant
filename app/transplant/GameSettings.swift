@@ -45,6 +45,7 @@ struct EverydaySettings: View {
                     }
                 }
             }
+            PartsSection(port: port)
             SteamSection(port: port)
             AddedFilesSection(port: port)
             SavesSection(port: port)
@@ -118,6 +119,7 @@ struct AdvancedSettings: View {
                 ForEach(port.scan.notes.filter { !$0.hasPrefix("Transplant picks the files of a 64-bit game by itself.") }, id: \.self) { Label($0, systemImage: "info.circle").foregroundStyle(.secondary) }
             }
             if let runtime = port.scan.runtime, !port.missing.isEmpty || !port.unsure.isEmpty || !port.added.isEmpty || !runtime.absent.isEmpty { LackingSection(port: port, absent: runtime.absent) }
+            LibrariesSection(port: port)
             if port.scan.bits == 32 {
                 Section {
                     if let files = port.launcherGroup { GroupRow(port: port, group: files, launcher: true) }
