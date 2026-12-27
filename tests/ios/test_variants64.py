@@ -245,6 +245,9 @@ class Variants(unittest.TestCase):
         import build_ios
         self.dll("one.dll")
         out = self.base / "out"
+        env = mock.patch.dict(os.environ, DAISY_BUILD_CACHE=str(self.base / "cache"))
+        env.start()
+        self.addCleanup(env.stop)
         for more in ((), (True,)):
             old = out / "m7_a64" / "m7a_099.c"
             old.parent.mkdir(parents=True, exist_ok=True)
@@ -282,6 +285,25 @@ class Variants(unittest.TestCase):
             self.assertFalse(lift(1))
             self.assertTrue(lift(0))
             self.assertFalse(lift(0, 0x10010000000))
+
+    @unittest.skipUnless(capstone, "needs capstone")
+    def test_original_and_file_set_share_unchanged_modules(self):
+        import build_ios
+        self.dll("one.dll")
+        self.dll("two.dll")
+        base = 0x10000000000
+        def build(names, custom=False):
+            result = []
+            for i, name in enumerate(names):
+                job = (str(self.game / name), f"m{i}", base + i * 0x1000000, str(self.base / str(custom)))
+                result.append("reused translation" in build_ios._lift64(job + ((True,) if custom else ()))[1])
+            return result
+        with mock.patch.dict(os.environ, DAISY_BUILD_CACHE=str(self.base / "cache")):
+            original = ["one.dll", self.program.name]
+            self.assertEqual(build(original), [False, False])
+            self.assertEqual(build(original), [True, True])
+            self.assertEqual(build(["one.dll", "two.dll", self.program.name], True), [True, False, False])
+            self.assertEqual(build(original), [True, True])
 
     @unittest.skipUnless(capstone, "needs capstone")
     def test_immutable_and_movable(self):

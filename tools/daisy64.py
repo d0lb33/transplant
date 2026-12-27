@@ -177,7 +177,7 @@ def a64_module(path, pfx, b):
     """lift one module to C for arm64, and write its relocated image and its w64_mod (the runtime maps the image at
     its base at start-up; the x86-64 build links it there instead)"""
     import lift_cache
-    _, msg, _, _ = lift_cache.lift64(path, pfx, b, B + '/src', use_cache=bool(plan))
+    _, msg, _, _ = lift_cache.lift64(path, pfx, b, B + '/src')
     print(msg, flush=True)
     open(f'{B}/src/{pfx}.flags', 'w').close()
 # what the program cannot start without: its own imports, followed through. A library outside that (a plug-in, or one
@@ -391,7 +391,7 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
         o = 'obj/' + f.replace('/', '_') + '.o'
         orig = f.replace('.a64.c', '.c').replace('.a64.m', '.m')   # generated thunks include the original; hash it too
         k = buildcache.key('macarm64-obj 2', _ccid, cc, ('file', f), ('file', orig), ('dir', 'src', ('.h', '.inc')), ('file', H + '/tools/sign_masks.py'))
-        if plan and f.endswith('.s') and os.path.isfile(f[:-2] + '.img'):
+        if f.endswith('.s') and os.path.isfile(f[:-2] + '.img'):
             k = buildcache.key(k, ('file', f[:-2] + '.img'))
         if '_a64/' in f:   # the translated program, most of the work: it uses three headers, and stays when another one changes
             return buildcache.compile_guest(cc[:-1] + ['-O2', '-fno-strict-aliasing', '-I', 'src/w64'], f, o, wider=k)

@@ -910,9 +910,9 @@ def smaller_regions(path, src_dir):
 
 
 def _lift64(job):
-    path, pfx, b, src_dir, *custom = job
-    path, note = (path, "") if custom and custom[0] == "desktop" else smaller_regions(path, src_dir)
-    return lift_cache.lift64(path, pfx, b, src_dir, note, use_cache=bool(custom))
+    path, pfx, b, src_dir = job[:4]
+    path, note = smaller_regions(path, src_dir)
+    return lift_cache.lift64(path, pfx, b, src_dir, note)
 
 
 def provider_source(plan):
@@ -1103,7 +1103,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
     for n, place in enumerate(dict.fromkeys(places.values())):
         d = src_dir if not n else os.path.join(src_dir, f"at{n}")
         os.makedirs(d, exist_ok=True)
-        jobs = [(files[f], pfx, b, d) + ((True,) if plan else ()) for f, pfx, b in zip(order, regs, place)]
+        jobs = [(files[f], pfx, b, d) for f, pfx, b in zip(order, regs, place)]
         lifted_cs, asm_files = [], []
         with ProcessPoolExecutor(max_workers=build_jobs(len(jobs))) as ex:
             for pfx, msg, cs, asm_path in ex.map(_lift64, jobs):

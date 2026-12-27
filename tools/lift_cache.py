@@ -21,7 +21,7 @@ def translation_key(bits, path, prefix, base):
                           sorted((k, v) for k, v in os.environ.items() if k.startswith("DAISY_A64_")))
 
 
-def lift64(path, pfx, b, src_dir, note="", use_cache=True):
+def lift64(path, pfx, b, src_dir, note=""):
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     from pe2mac import lift_a64
@@ -31,7 +31,7 @@ def lift64(path, pfx, b, src_dir, note="", use_cache=True):
     # No part of an earlier translation may survive: a module can come out in fewer parts, or have another place in the list.
     for old in Path(a64_dir).glob("*.c"):
         old.unlink()
-    if use_cache and buildcache.root():
+    if buildcache.root():
         cache = translation_key(64, path, pfx, b)
         index = os.path.join(a64_dir, "parts.json")
         if buildcache.get("lift64", cache, {"parts.json": index}):
