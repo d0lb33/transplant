@@ -136,7 +136,21 @@ On the iPhone this was measured on (iOS 27.3, the app loaded by another app), ad
 
 What the program reserves while it runs has to fit there too. A 64-bit Unity player keeps each allocator in regions of 256 MB on a 256 MB boundary and asks Windows for 512 MB to place each one: twenty allocators ask for about 10 GB before the first frame, and the engine crashes when one is refused. Two things handle this. `VirtualFree` in `w64/k32.c` gives back the part of such a reservation the program does not use, for any program. `tools/unity_regions.py` changes the region size in the translated engine to 32 MB, which a device or simulator build does by itself for `UnityPlayer.dll`; the game's own file stays as it is. An engine it does not recognise is translated unchanged and the build prints a warning. If the log says `no addresses left`, start here.
 
-List every DLL the program loads by name, with its path inside the game folder if it is not beside the program. The build tool names each 64-bit DLL it was not asked to translate.
+List every DLL the program loads by name, with its path inside the game folder if it is not beside the program. The build tool names each 64-bit DLL it was not asked to translate. A build with `tools/port_setup.py` finds them itself, as the next section says.
+
+### Libraries of a 64-bit game
+
+`--auto` takes the DLLs beside the program that it imports. `tools/libraries64.py` looks through the whole game folder, for the scan and for the build of `tools/port_setup.py`. From the program on, it follows imports, delay imports and names of DLLs in the text of each file. When a library in a folder of its own is used, the others in that folder come too, because an engine puts some names together as it runs. The scan's `libraries` has one row for each 64-bit DLL, with the reason that it is in or out.
+
+These stay out, and the build's log and `built-<target>.json` name each one: Steam's files (the Steam choice decides), anti-cheat, web browsers, libraries that Transplant has its own version of, helpers for NVIDIA and AMD cards, a second file with the same name, packed files, and those that nothing mentions.
+
+A program that opens two or more games as `<game>/<game>.dll` is a collection. Each game that is in the folder can be left out, along with what only it needs. The names of games that are not in the folder are listed.
+
+Microsoft's C++ libraries come from the first of these that has them: a file the person added, or else the newest of DAISY's copy and the one in the game's own `vc_redist.x64.exe`. The 2015 and 2017 installers have no `vcruntime140_1.dll`. If a library is nowhere, the scan names it and the download that has it. The builder gets them with `--runtime-dll`, and the game folder stays as it is.
+
+The setting `libraries` in `port.json` maps the path of a library in the game to true or false, and holds only what differs from the suggestion. `{}` is the suggestion. Without the key, the game is built with `--auto` alone, as before there was a choice, so older ports keep their builds. If nothing beyond `--auto` is needed, the command is the same with and without it. `modules.args` always has `--auto`. The log of the build has the full command. With a [file set](#file-sets) the suggested libraries are added to its plan, and one that lacks something the set requires is left out and named. The desktop build (`--for desktop`) does not use the setting.
+
+The sizes that the app shows are estimates: the image of a module and 7 times its code. Over the 31 modules of one large game on a Mac this gave 787 MB, and the program had 811 MB. Other games were not measured.
 
 ### Building a game again
 
@@ -475,13 +489,13 @@ A 64-bit launcher, a 64-bit game with a launcher, and a .NET launcher are not su
 
 iOS does not let an app start a second process, and the runtime cannot be emptied for a second program. So the launcher has a copy of the runtime to itself, in `Frameworks/GuestLauncher.dylib`, and the game finds one that nothing has used. The two can have the same address. An iPhone has room for only one 4 GB guest window unless the app is signed with the extended address space. The launcher then runs in the game's window, before the game has used it. iOS does not let every mapping be replaced, so the launcher's image goes behind the alias of the game's. The app empties the window when the launcher ends, once none of its threads can write there any more, and the log says so. `PE2_ONE_WINDOW=1` does the same on a device with room for two. `ios/GuestHost.h` is where they meet, `runtime/process.inc` has the Windows side, and `tests/ios/launcher.sh catalyst` or a booted simulator's UDID plays it through with two small programs. On a Mac such an app has the entitlement `com.apple.security.cs.disable-library-validation`, because macOS otherwise refuses a library that is signed for that Mac only.
 
-### Libraries that a 32-bit game lacks
+### Microsoft's libraries that a game lacks
 
 A Windows installer often adds Microsoft's C++ libraries, which a copied game folder does not have. Pass each with `--runtime-dll /path/to/msvcp90.dll`. It is translated with the game and goes in the `Runtime` folder of the app, so the game folder and the zip stay as they are. The game's own copy wins when it has one. For `msvcr*.dll` the runtime has its own functions, and takes casts and C++ exceptions from `vcruntime140.dll`: add that one for a game that imports any `msvcr*.dll` it does not ship. `--auto` does so by itself when it finds DAISY's copy.
 
 A game that imports `d3dx9_NN.dll` or `D3DCompiler_NN.dll` functions which `runtime/d3dx9.m` and `runtime/d3dx9_load.c` do not have needs Microsoft's own library, from the DirectX End-User Runtimes (June 2010). Without it, L.A. Noire crashes right after `D3DXCompileShader`. `d3dx9_43.dll` loads `D3DCompiler_43.dll` while it runs, so add both. A copy in the app or the game wins over the built-in functions.
 
-`tools/ms_runtime.py` works out what a game lacks and opens Microsoft's installers. The Transplant app uses it.
+`tools/ms_runtime.py` works out what a 32-bit game lacks and opens Microsoft's installers. The Transplant app uses it. `--runtime-dll` takes x64 libraries for a 64-bit game. Those become modules of the app like the game's own. [Which ones](#libraries-of-a-64-bit-game) is worked out in `tools/libraries64.py`.
 
 ### Windows Media videos
 

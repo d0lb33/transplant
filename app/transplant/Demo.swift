@@ -36,8 +36,32 @@ import SwiftUI
                         programs: programs, groups: [FileGroup(id: "game", title: "Game libraries", detail: "The program asks for these when it starts", files: [file("engine.dll"), file("physics.dll"), file("sound.dll", own: true)]),
                                                      FileGroup(id: "tools", title: "Tools", detail: "Not part of playing the game", files: [file("editor.dll", false), file("crashreport.dll", false)])],
                         stop: "", notes: [], preset: "", steam: .init(files: [file("steam_api.dll")], appID: 0, choices: ["none": "", "account": "", "game": ""]),
-                        suggested: .init(steam: "none", launch: "", touch: "xinput", menuEscape: false, launcher: launcher ? "Launcher.exe" : nil), port: place.path, launcher: nil, launcherFiles: nil)
+                        suggested: .init(steam: "none", launch: "", touch: "xinput", menuEscape: false, launcher: launcher ? "Launcher.exe" : nil, libraries: nil), port: place.path, launcher: nil, launcherFiles: nil)
         return Port(demo: scan, settings: Port.first(scan), place: place)
+    }
+
+    /// A 64-bit program with several games in it, of which one is not in the folder.
+    static func collection() -> Port {
+        let p = port("Lantern Trilogy", bits: 64, gigabytes: 31.4)
+        func file(_ path: String, _ mb: Int64, _ why: String, reason: String = "name", from: String = "", on: Bool = true, fixed: Bool = false, auto: Bool = false, parts: [String] = [], product: String = "", source: String = "") -> Libraries.File {
+            .init(path: path, name: (path as NSString).lastPathComponent, bytes: mb * 1_000_000, on: on, fixed: fixed, auto: auto, reason: reason, why: why, askedBy: from.isEmpty ? [] : [from], parts: parts, product: product, source: source)
+        }
+        let one = "lantern1/lantern1.dll", two = "lantern2/lantern2.dll"
+        p.scan.runtime = .init(needs: [], missing: [], absent: [])
+        p.scan.libraries = .init(programBytes: 210_000_000, files: [
+            file("bin/network.dll", 14, "game.exe needs it to start", reason: "import", from: "game.exe", fixed: true, auto: true),
+            file("concrt140.dll", 1, "network.dll needs it to start", reason: "import", from: "network.dll", fixed: true, product: "Visual C++ 2015-2022 Redistributable (x64)", source: "Redist/vc_redist.x64.exe"),
+            file("engine/physics.dll", 26, "game.exe asks for it while the game runs", reason: "delay", from: "game.exe"),
+            file("engine/physicscooking.dll", 4, "It is kept with physics.dll, which the game uses", reason: "set", from: "physics.dll"),
+            file(one, 118, "game.exe opens it by name", from: "game.exe", parts: [one]),
+            file("lantern1/reverb.dll", 6, "lantern1.dll opens it by name", from: "lantern1.dll", parts: [one]),
+            file(two, 163, "game.exe opens it by name", from: "game.exe", parts: [two]),
+            file("bin/steam_api64.dll", 1, "Transplant answers for Steam. The Steam choice decides about it", reason: "steam", on: false, fixed: true),
+            file("web/libcef.dll", 600, "Part of a web browser, which writes code while it runs. That cannot be translated", reason: "browser", on: false, fixed: true),
+            file("tools/leveleditor.dll", 31, "Nothing that is included mentions it", reason: "", on: false),
+        ], parts: [.init(path: one, title: "Lantern", bytes: 124_000_000), .init(path: two, title: "Lantern II: The Long Night", bytes: 163_000_000)], absentParts: ["Lantern III"])
+        p.settings.libraries = [:]
+        return p
     }
 
     static func nearby(sending: Bool = false, pairing: Bool = false) {
@@ -69,7 +93,7 @@ import SwiftUI
         tide.showAway("Game Drive")
         nearby()
         Nearby.shared.showLog(Nearby.shared.devices[0], (0..<220).map { String(format: "[%8.3f] perf: 60.0 fps, frame %.1f ms, GPU %.1f ms, processor %.1f ms", Double($0) * 1.02, 16.6, 6 + Double($0 % 7) * 0.4, 9 + Double($0 % 5) * 0.3) })
-        return [copper, harbor, moth, paper, rally, nine, orchard, tide]
+        return [copper, harbor, collection(), moth, paper, rally, nine, orchard, tide]
     }
 
     /// Stands in for a picture that someone chose.

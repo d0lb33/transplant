@@ -48,6 +48,7 @@ import game_data  # noqa: E402
 import dx12_shaders  # noqa: E402
 import game_kept  # noqa: E402
 import game_place  # noqa: E402
+import libraries64  # noqa: E402
 import movies  # noqa: E402
 import ms_runtime  # noqa: E402
 import port_config as config  # noqa: E402
@@ -346,6 +347,12 @@ def scan(folder, exe=None, launcher="", dest=None):
         with tempfile.TemporaryDirectory() as tmp:       # a scan writes nothing. The build takes them out again to keep them
             needs, missing, absent = lacking(folder, exe, [f["name"] for g in groups for f in g["files"]] + [f["name"] for f in steam if f["name"].lower() == STEAM_API],
                                              launcher, [f["name"] for f in extra], Path(dest) if dest else None, Path(tmp))
+    else:
+        saved = game_place.read(Path(dest) / PORT, {}) if dest else {}
+        with tempfile.TemporaryDirectory() as tmp:
+            libraries = libraries64.find(folder, exe, Path(dest) / GIVEN if dest else None, Path(tmp), saved.get("libraries"))
+        needs, missing, absent = (libraries.pop(k) for k in ("needs", "missing", "absent"))
+        del libraries["from"]
     choice = "account" if handled_stub or (tested and (tested.provision_steam or int(tested.steam_appid or 0))) else "none"
     choices = steam_choices(bits, steam)
     if handled_stub:
@@ -358,6 +365,7 @@ def scan(folder, exe=None, launcher="", dest=None):
         "bytes": size, "count": count, "exe": exe, "programs": rows, "groups": groups,
         "stop": stop, "notes": notes, "preset": known[0] if known else "",
         "launcher": launcher, "launcher_files": extra,
+        **({"libraries": libraries} if bits == 64 else {}),
         "runtime": {"needs": [{k: v for k, v in n.items() if k != "path"} for n in needs],
                     "missing": [{"product": "", "source": "", **n} for n in missing], "absent": [n["name"] for n in absent if n["name"] != "d3d8.dll"]},
         "steam": {"files": steam, "app_id": app_id or 0, "choices": choices},
@@ -366,6 +374,7 @@ def scan(folder, exe=None, launcher="", dest=None):
             "touch": (tested.touch_input if tested else "") or "xinput",
             "menu_escape": tested.touch_menu_escape if tested else source,
             "launcher": likely[0] if likely else "",
+            **({"libraries": {}} if bits == 64 else {}),
         },
     }
 
@@ -485,6 +494,11 @@ def checked(port):
             raise Problem(f"The settings have no usable {key}")
     if not isinstance(port.get("prepared_shaders", True), bool):
         raise Problem("The settings have no usable prepared_shaders")
+    libraries = port.get("libraries", {})        # without it, a 64-bit game is built as before there was a choice
+    if not isinstance(libraries, dict) or not all(
+            isinstance(on, bool) and path.isprintable() and not path.startswith(("-", "@")) and not {"", ".", ".."} & set(path.split("/"))
+            for path, on in libraries.items()):
+        raise Problem("The settings have no usable libraries")
     launcher = port.get("launcher", "")
     if launcher:
         parts = launcher.split("/")
@@ -674,8 +688,48 @@ def lacking(folder, exe, files, launcher, launcher_files, dest, keep):
     return ms_runtime.look(Path(folder), paths, own, dest / GIVEN if dest else keep, keep)
 
 
+def libraries_of(dest, port, folder=None, exe=None):
+    """What libraries64.find says for a build and the rows that go in, or None for a port that never had the choice."""
+    if port["bits"] != 64 or port.get("libraries") is None:
+        return None
+    found = libraries64.find(folder or port["folder"], exe or port["exe"], dest / GIVEN, dest / "runtime", port["libraries"])
+    return found, libraries64.included(found, port["libraries"])
+
+
+def told_libraries(found, rows):
+    """The log says what is in the build beside the program's own imports, and what is not. The record of the build keeps it."""
+    on = {f["path"] for f in rows}
+    for f in rows:
+        if not f["auto"]:
+            print(f"Also in the app: {f['path']}" + (f", from {f['source']}" if f["product"] else "") + f". {f['why']}", flush=True)
+    left = [{"path": f["path"], "why": f["why"] if not f["on"] else "Switched off"} for f in found["files"] if f["path"] not in on]
+    for f in left:
+        print(f"Left out: {f['path']}. {f['why']}", flush=True)
+    return {"included": [f["path"] for f in rows], "left_out": left}
+
+
+def with_libraries(dest, folder, choice, port):
+    """A file set together with the libraries the game needs beyond it: (the set, the paths that were added). What the set
+    itself says about a library wins."""
+    exe = next((p for p in game_data.scan(folder)[0] if variants64.key(p) == variants64.key(choice["exe"])), None)
+    if choice["steam"] == "bridge" or not exe or not (found := libraries_of(dest, port, folder, exe)):
+        return choice, []
+    choice = {**choice, "files": dict(choice["files"]), "choices": dict(choice["choices"])}
+    own = {os.path.basename(variants64.key(p)) for p in (*choice["files"], *choice["choices"])}
+    added = []
+    for f in found[1]:
+        if f["auto"] or f["name"].lower() in own:
+            continue
+        if f["product"]:
+            variants64.add(dest, choice, found[0]["from"][f["name"]], (PurePosixPath(exe).parent / f["name"]).as_posix())
+        else:
+            choice["choices"][variants64.key(f["path"])] = "guest"
+            added.append(variants64.key(f["path"]))
+    return choice, added
+
+
 def runtime_files(dest, port):
-    """(Microsoft's libraries to put in the app, what the game goes without) for a build."""
+    """(Microsoft's libraries to put in the app, what the game goes without) for a build of a 32-bit game."""
     if port["bits"] != 32:
         return [], []
     files = port["files"] + ([STEAM_API] if port["steam"] == "game" else [])
@@ -762,14 +816,15 @@ def provide(dest, source):
             after.enter_context(game_place.held(dest))
             after.enter_context(stoppable())
         folder = after.enter_context(game_kept.at_hand(dest, port["folder"]))
-        needs, _, _ = lacking(folder, port["exe"], port["files"], launcher_of(port), port.get("launcher_files", []), dest, dest / "runtime")
+        needs = libraries64.find(folder, port["exe"], dest / GIVEN, dest / "runtime", port.get("libraries"))["needs"] if port["bits"] == 64 else \
+            lacking(folder, port["exe"], port["files"], launcher_of(port), port.get("launcher_files", []), dest, dest / "runtime")[0]
     wanted = {n["name"]: n["product"] for n in needs if not n["path"]}
     if not wanted:
         raise Problem("Nothing is missing any more")
-    got = ms_runtime.take_out(source, wanted, dest / GIVEN)
+    got = ms_runtime.take_out(source, wanted, dest / GIVEN, port["bits"] == 64)
     ms_runtime.note_origin(dest / GIVEN, got, source.name)
     if not got:
-        raise Problem(f"{source.name} does not have {', '.join(wanted)} for 32-bit programs. Look for {' and '.join(sorted(set(wanted.values()) - {''}))}")
+        raise Problem(f"{source.name} does not have {', '.join(wanted)} for {port['bits']}-bit programs. Look for {' and '.join(sorted(set(wanted.values()) - {''}))}")
     return got
 
 
@@ -968,7 +1023,8 @@ def variant(dest, request):
                     paths = [p for p in originals if p.lower().endswith((".exe", ".dll", ".asi"))]
                     game_place.write(candidates, paths)
                     if choice:
-                        answer["plan"] = resolved(view, name, choice, port)
+                        full, added = with_libraries(dest, real, choice, port)
+                        answer["plan"] = planned(dest, real, name, full, added, port, view if full is choice else None)
         except (SystemExit, OSError) as e:
             answer["problem"] = str(e)
         if choice:
@@ -986,6 +1042,28 @@ variant_id = variants64.variant_id
 def resolved(view, name, choice, port):
     return variants64.resolve(view, name, choice) if port["bits"] == 64 else \
         variants64.resolve32(view, name, choice, port, bool(launcher_of(port)))
+
+
+def planned(dest, folder, name, choice, added, port, view=None):
+    """The plan of a file set. A set needs every library that its own ask for, also those they only ask for later. One that was
+    added for the game and lacks something stays out, and the plan says so."""
+    view = view or variants64.inputs(dest, folder, choice)[0]
+    try:
+        return resolved(view, name, choice, port)
+    except Problem:
+        if not added:
+            raise
+    keep, limits = {p: m for p, m in choice["choices"].items() if p not in added}, []
+    resolved(view, name, {**choice, "choices": keep}, port)       # what is wrong with the set itself
+    for path in added:
+        try:
+            resolved(view, name, {**choice, "choices": {**keep, path: "guest"}}, port)
+            keep[path] = "guest"
+        except Problem as e:
+            limits.append(f"{view[path][0]} is left out of this file set: {e}")
+    plan = resolved(view, name, {**choice, "choices": keep}, port)
+    plan["limits"] += limits
+    return plan
 
 
 def build(dest, target):
@@ -1012,13 +1090,18 @@ def build(dest, target):
                         raise Problem("The Steam client bridge needs the desktop Mac builder (--for desktop)")
                     if target == "desktop" and wide and choice["steam"] in ("none", "account"):
                         raise Problem("Use This Mac (Mac Catalyst) for Transplant’s Steam support")
+                    if target != "desktop" and choice["files"] and settings["game_files"] == "none":
+                        raise Problem("Choose a zip or Inside the app so the supplied files travel with this build")
                     here(dest, settings)
                     say("start", 0.0, "Checking " + name)
-                    plan = resolved(variants64.inputs(dest, real, choice)[0], name, choice, settings)
+                    full, added = with_libraries(dest, real, choice, settings) if target != "desktop" else (choice, [])
+                    plan = planned(dest, real, name, full, added, settings)
+                    for line in plan["limits"][1:] if wide else []:
+                        print(line, flush=True)
                     if choice["steam"] == "account" and not choice.get("appID", settings["steam_app_id"]):
                         raise Problem("Enter the Steam App ID before building")
                     say("start", 0.0, "Preparing a separate copy of the game")
-                    real = after.enter_context(variants64.materialize(dest, real, choice))
+                    real = after.enter_context(variants64.materialize(dest, real, full))
                     build_port(dest, target, real, plan)
                 else:
                     build_port(dest, target, real)
@@ -1241,8 +1324,6 @@ def build_port(dest, target, folder=None, plan=None):
             port["steam"] = "none"          # the plan says who answers Steam, not this option
         if port["steam"] == "account":
             port["steam_app_id"] = variants64.active(dest)[1].get("appID", port["steam_app_id"])
-        if target != "desktop" and plan["files"] and port["game_files"] == "none":
-            raise Problem("Choose a zip or Inside the app so the supplied files travel with this build")
     for exe in filter(None, (port["exe"], launcher_of(port))):
         exe_path = Path(port["folder"]) / exe
         stubs, stub_supported, stub_app_id, stub_problem = (
@@ -1290,11 +1371,22 @@ def build_port(dest, target, folder=None, plan=None):
         except (Problem, OSError) as e:
             print(f"The Transplant app will not list this game: {e}", flush=True)
     if target == "desktop":
+        if port.get("libraries"):
+            print("The choice of libraries is for the Mac and the iPhone and iPad app. The desktop build finds its own", flush=True)
+
         def build_started(p):
             nonlocal child
             child = p
         return build_port_mac64(dest, port, settings, build_started, plan)
     runtime, without = runtime_files(dest, port)
+    libraries, extra = None, []
+    if not plan and (found := libraries_of(dest, port)):
+        libraries = told_libraries(*found)
+        runtime = [found[0]["from"][f["name"]] for f in found[1] if f["product"]]
+        extra = [f["path"] for f in found[1] if not f["auto"] and not f["product"]]
+        without = [n["name"] for n in found[0]["needs"] + found[0]["missing"]]
+        for n in found[0]["needs"] + found[0]["missing"]:
+            print(f"Missing: {n['name']}, which {', '.join(n['asked_by'][:3])} needs" + (f". It is in {n['product']}" if n.get("product") else ""), flush=True)
     added = [os.path.basename(a) for a in runtime]
     videos, silent = videos_for(dest, port)
     sdk = os.environ.get("TRANSPLANT_LIBRARY_SDK", "iphoneos") if target == "library" else ""      # another one, for tests
@@ -1308,6 +1400,8 @@ def build_port(dest, target, folder=None, plan=None):
     if (out / "data").is_symlink() and os.path.realpath(out / "data") != os.path.realpath(folder):
         (out / "data").unlink()   # the game folder moved, or a copy took its place
     modules = (dest / "modules.args").read_text().splitlines()
+    if extra:
+        modules = [port["exe"], *extra]                  # these, and what the program imports as with --auto
     flags = [f"@{dest / 'options.args'}"]
     if plan and port["bits"] == 32:
         modules = module_list(port, modules[1:])         # the files of the game itself keep their addresses
@@ -1393,6 +1487,8 @@ def build_port(dest, target, folder=None, plan=None):
     progress = Progress(out, len(plan["modules"]) if plan and port["bits"] == 64 else count, kind if make else "")
     record = {"for": target, "started": now(), "transplant": transplant_version(), "settings": settings, "modules": modules,
               "options": (dest / "options.args").read_text().splitlines(), "added": added, "missing": without, "videos": len(videos), "videos_without_copy": silent, "jobs": jobs, "result": "stopped before the end"}
+    if libraries:
+        record["libraries"] = libraries
     if plan:
         record.update(providers=plan, modules=[m["path"] for m in plan["modules"]] if port["bits"] == 64 else modules, options=options(port))
     note = dest / f"built-{target}.json"      # what this build used. The settings may change after it
@@ -1532,6 +1628,7 @@ def now():
 # ---- after it has run ----------------------------------------------------------------------------------------------
 
 NO_CODE = re.compile(r"pe2: (?:callback to|indirect branch to) (0x[0-9a-f]+).*no (?:rewritten|lifted) code")
+LACKS64 = re.compile(r"w64: MISSING ([^!\s]+)!(\S+) called")
 LACKS = re.compile(r"pe2: (?:game called unimplemented (\S+)!(\S+)|(\S+)!(\S+) is not implemented yet)")
 SIGNAL = re.compile(r"pe2: signal (\d+) ")
 INSIDE = re.compile(r"pe2: in n_([A-Za-z0-9]+(?:_\d+)?)_(\w+)")       # the runtime's own function (runtime/pe2.h, NATIVE)
@@ -1588,6 +1685,10 @@ def reason(lines, port, build, words=""):
                           "Build it again. Transplant puts these files in the app now")
         return answer("The game closed after it asked for something Transplant does not have", f"The last thing was {function} from {dll}. "
                       + ("The game cannot go on without it." if stopped else "That may be why it closed."), advice)
+    cxx = next((m for m in map(LACKS64.search, reversed(lines)) if m and ms_runtime.CXX.match(m[1].lower())), None)
+    if cxx and not build.get("libraries") and not build.get("providers"):
+        return answer("The game needs Microsoft's C++ files, which this build does not have", f"It asked for {cxx[2]} from {cxx[1]}.",
+                      "Include the libraries it needs on the game's page, then build it again")
     crash = next((m for m in map(SIGNAL.search, reversed(lines)) if m), None)
     helper = next(((dll, f) for dll, f in reversed(lacks) if ms_runtime.D3DX.match(dll.lower())), None) if crash else None
     if helper and helper[0].lower() not in build.get("added", []):
@@ -1694,6 +1795,9 @@ def describe(port, plan=None):
         rows[:3] = [("File set", plan["name"]), ("Program", plan["exe"]), ("Kind", f"{port['bits']}-bit"),
                     ("Steam", plan["steam"]), ("Guest", ", ".join(m["path"] for m in plan["modules"])),
                     ("Host", ", ".join(plan["host"])), ("Absent", ", ".join(plan["absent"]))]
+    for on, words in ((False, "Switched off"), (True, "Switched on")):
+        if paths := [p for p, v in (port.get("libraries") or {}).items() if v == on]:
+            rows.append((words, ", ".join(sorted(paths))))
     if port.get("launcher"):
         rows[:1] = [("Starts with", port["launcher"] + (", skipped" if port.get("skip_launcher") else "")), ("Then runs", port["exe"])]
         if launcher_of(port):
@@ -1812,7 +1916,7 @@ def export(dest, out, replace=False):
     heading = f"Original settings (selected file set is {active})" if active else "Settings now"
     coverage = "Files that are not translated" if off else "Every file that was found is translated"
     if port["bits"] == 64:
-        coverage = "See each build log for the 64-bit modules translated for it."
+        coverage = "See each build log for the 64-bit modules translated for it, and what was left out."
     summary = [port["title"], f"Exported {now()}", "", heading, *describe(port), "", *(builds or ["Not built yet", ""]), *ran,
                coverage, *off, "", "This Mac", *system, "",
                *(["Not included", *(f"  {n}" for n in notes), ""] if notes else []),

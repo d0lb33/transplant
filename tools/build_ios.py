@@ -1008,6 +1008,8 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
                     raise SystemExit(f"{d} is not translated: w64/steam_none.c answers for Steam on iOS. Leave it out of the list")
                 files[dn] = dp
                 explicit.append(dn)
+        for path in args.runtime_dll:       # the game's own copy wins, as in Windows
+            files.setdefault(os.path.basename(path).lower(), os.path.realpath(path))
     original_files = dict(files)
     skip = set(STEAM64)
     skip |= {f for f in files if AC.search(f)}
@@ -1566,7 +1568,7 @@ def main():
     p.add_argument("--launcher-dll", action="append", default=[], metavar="DLL", help="A DLL to lift for --launcher. Repeat it for each")
     p.add_argument("--launcher-auto", action="store_true", help="Automatically discover the DLLs that --launcher imports or names")
     p.add_argument("--runtime-dll", action="append", default=[], metavar="PATH",
-                   help="A 32-bit DLL that the game lacks, such as msvcp90.dll. It goes in the app, not in the game's files. Repeat it for each")
+                   help="A DLL that the game lacks, such as msvcp90.dll. It goes in the app, not in the game's files. Repeat it for each")
     p.add_argument("--name", help="iOS app display / target name (default: stem of exe)")
     p.add_argument("--bundle-id", help="iOS bundle identifier (default: local.daisy.<name>)")
     p.add_argument("--team-id", default="", help="Optional Apple Developer Team ID for automatic signing")
@@ -1672,8 +1674,11 @@ def main():
             p.error("DirectInput and keyboard touch modes require a PE32 executable")
         if args.tap_pointer:
             p.error("--tap-pointer supports PE32 only")
-        if args.runtime_dll:
-            p.error("--runtime-dll supports PE32 only")
+        for path in args.runtime_dll:
+            if not path.lower().endswith(".dll") or not os.path.isfile(path) or not is_pe64(path):
+                p.error(f"--runtime-dll: {path} is not a 64-bit DLL")
+            if args.providers64:
+                p.error("--providers64 has the libraries of its file set")
         if args.launcher:
             p.error("--launcher supports PE32 only. This game's own program is 64-bit")
         if args.steam == "game":
