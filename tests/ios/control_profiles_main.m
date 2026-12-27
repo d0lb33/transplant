@@ -5,7 +5,7 @@
 
 static NSUserDefaults *defaults;
 static NSDictionary *deck;
-static DaisyControls *start(void) { return [[DaisyControls alloc] initWithDefaults:defaults decks:@[@[@"mouse", @"Trackpad", deck], @[@"wasd", @"Mouse and Keyboard", deck]] globalName:@"Global"]; }
+static DaisyControls *start(void) { return [[DaisyControls alloc] initWithDefaults:defaults decks:@[@[@"mouse", @"Trackpad", deck], @[@"wasd", @"Mouse and Keyboard", deck], @[@"both", @"Gamepad and Keys", deck, @YES]] globalName:@"Global"]; }
 static void clear(void) { for (NSString *k in defaults.dictionaryRepresentation) [defaults removeObjectForKey:k]; }
 
 int main(void) { @autoreleasepool {
@@ -14,9 +14,9 @@ int main(void) { @autoreleasepool {
     deck = @{@"version": @1, @"items": @[@{@"kind": @"trackpad", @"x": @.7}]};
 
     // Nothing was set: the standard pad
-    DaisyControls *all = start();
+    __block DaisyControls *all = start();
     assert(all.global.mode == 1 && all.global.floats && all.global.haptics && all.global.pad && fabs(all.global.opacity - .84) < 1e-6 && !all.global.layout && !all.global.deck);
-    assert(all.fixed.count == 3 && all.fixed[0].fixed && !all.made.count && [all.global same:all.fixed[0]]);
+    assert(all.fixed.count == 4 && all.fixed[0].fixed && !all.made.count && [all.global same:all.fixed[0]]);
     DaisyProfile *wasd = [all profile:@"preset.wasd"];
     assert(!wasd.pad && wasd.mode == 0 && [wasd.deck isEqual:deck] && [wasd.name isEqual:@"Mouse and Keyboard"]);
 
@@ -70,7 +70,27 @@ int main(void) { @autoreleasepool {
     assert([[all makeGlobal:a.ident] isEqual:@"Earlier Global"] && all.made.count == count + 1 && [all.global.deck isEqual:deck] && [all.global.name isEqual:@"Global"]);
     assert(![all makeGlobal:@"preset.gamepad"] && ![all makeGlobal:DaisyGlobal] && all.made.count == count + 1);      // a.ident is still like it
     [all remove:a.ident]; [all remove:DaisyGlobal]; [all remove:@"preset.wasd"]; [all remove:nil];
-    assert(![all profile:a.ident] && ![all choiceOf:@"game.one"] && [all profile:DaisyGlobal] && all.fixed.count == 3);
+    assert(![all profile:a.ident] && ![all choiceOf:@"game.one"] && [all profile:DaisyGlobal] && all.fixed.count == 4);
+
+    // The quick switch: to the other kind at first, then between the last two, also after a restart
+    clear(); all = start();
+    NSString *(^used)(NSString *) = ^(NSString *s) { return [all usedBy:@"g" start:s].ident; }, *(^other)(NSString *) = ^(NSString *s) { return [all otherOf:@"g" start:s].ident; };
+    void (^tap)(NSString *) = ^(NSString *s) { [all switch:other(s) for:@"g" title:@"G" start:s]; };
+    assert([all profile:@"preset.both"].pad && [all profile:@"preset.both"].mode == 1 && [all profile:@"preset.both"].deck);
+    assert([other(nil) isEqual:@"preset.wasd"] && [other(@"preset.wasd") isEqual:DaisyGlobal] && [other(@"preset.mouse") isEqual:DaisyGlobal]);
+    tap(nil); assert([used(nil) isEqual:@"preset.wasd"] && [other(nil) isEqual:DaisyGlobal]);
+    tap(nil); assert([used(nil) isEqual:DaisyGlobal] && [other(nil) isEqual:@"preset.wasd"]);
+    [all switch:@"preset.both" for:@"g" title:@"G" start:nil]; all = start();
+    assert([used(nil) isEqual:@"preset.both"] && [other(nil) isEqual:DaisyGlobal] && [[all titleOf:@"g"] isEqual:@"G"]);
+    [all switch:@"preset.both" for:@"g" title:@"G" start:nil]; [all switch:@"p.none" for:@"g" title:@"G" start:nil];      // the same again, and one that is gone
+    assert([used(nil) isEqual:@"preset.both"] && [other(nil) isEqual:DaisyGlobal]);
+    DaisyProfile *mine = [all add:[all profile:@"preset.both"] named:@"Mine"];
+    [all choose:mine.ident for:@"g" title:@"G"]; assert([other(nil) isEqual:DaisyGlobal]);  // a copy that a change made leaves the pair alone
+    [all set:@"g" switchesTo:@"preset.mouse"]; assert([other(nil) isEqual:@"preset.mouse"]); tap(nil); assert([other(nil) isEqual:mine.ident]);
+    [all remove:mine.ident]; assert([other(nil) isEqual:DaisyGlobal]);                      // deleted: the guess again
+    [all set:@"g" switchesTo:used(nil)]; assert(![other(nil) isEqual:used(nil)]);
+    g = all.global; g.pad = NO; g.deck = deck; [all keep:g]; assert([other(nil) isEqual:@"preset.gamepad"]);      // keys in Global are no gamepad to go to
+    assert([all otherOf:nil start:nil] && [all otherOf:@"new" start:@"preset.gone"]);
 
     // Damaged: nothing of this may end the app, and what can be read is kept
     NSArray *junk = @[@"text", @42, @[], @[@1, @{}], @{}, NSDate.date, [NSData data], @{@"wide": @7, @"narrow": @[@1]}, @{@"wide": @{@"Menu": @"x"}}, @(NAN), @(INFINITY), @-1e300, @{@"global": @3, @"profiles": @[], @"games": @"x", @"titles": @9}];
@@ -83,9 +103,9 @@ int main(void) { @autoreleasepool {
         clear();
         [defaults setObject:@{@"global": @{@"mode": j, @"opacity": j, @"layout": j, @"deck": j, @"name": j, @"floats": j, @"pad": j, @"base": j},
             @"profiles": @{@"p.1": j, @"p.2": @{@"name": j, @"layout": @{@"wide": @{@"Menu": @{@"x": j, @"y": j, @"size": j, @"hidden": j}}}}, @"p.3": @{@"name": @"Good", @"opacity": @.5}, @"global": @{}, @"preset.wasd": @{}},
-            @"games": @{@"g": j, @"h": @"p.3"}, @"titles": @{@"g": j}} forKey:@"DaisyControlProfiles"];
+            @"games": @{@"g": j, @"h": @"p.3"}, @"titles": @{@"g": j}, @"others": @{@"g": j, @"h": @"p.3"}} forKey:@"DaisyControlProfiles"];
         all = start();
-        assert([[all usedBy:@"h" start:nil].name isEqual:@"Good"] && [all usedBy:@"g" start:nil] && [all titleOf:@"g"] && [all profile:@"p.2"].name.length);
+        assert([[all usedBy:@"h" start:nil].name isEqual:@"Good"] && [all usedBy:@"g" start:nil] && [all titleOf:@"g"] && [all otherOf:@"g" start:nil] && ![[all otherOf:@"h" start:nil].ident isEqual:@"p.3"] && [all profile:@"p.2"].name.length);
         [all keep:all.global]; [all add:[all profile:@"p.2"] named:nil];
     }
     NSDictionary *clean = daisy_clean_layout(@{@"wide": @{@"Menu": @{@"x": @9, @"y": @-3, @"size": @99}, @"View": @{@"size": @0}, @"LT": @{@"x": @.5}, @"RT": @{@"size": @.01}}});
