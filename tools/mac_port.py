@@ -544,6 +544,21 @@ def resolve(port):
     return root.resolve(), exe
 
 
+def identity(dest, bundle, program, title):
+    """What tells the game from others on a device, where its saves hang on it. A program without an app has its name for that,
+    and one that many games share also the title. The port folder keeps it, so a new title does not make it another game."""
+    if isinstance(bundle, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,99}", bundle):
+        return bundle
+    kept = Path(dest) / "mac-id"
+    if kept.is_file():
+        return kept.read_text().strip()
+    name = program if program.lower() not in ("app", "client", "game", "launcher", "main", "play", "run", "start") else f"{title} {program}"
+    words = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:60]
+    made = "local.transplant.mac." + (words if name.isascii() and words else "game-" + hashlib.sha256(name.encode()).hexdigest()[:8])
+    kept.write_text(made)
+    return made
+
+
 def build(dest, port, package, cover, say):
     import build_library
 
@@ -608,9 +623,7 @@ def build(dest, port, package, cover, say):
                 continue
             if stat.S_ISREG(p.lstat().st_mode) and p not in game.left:
                 entries.append((converted.get(p, p), f"Mac/{top}/{name}"))
-        identifier = info.get("CFBundleIdentifier")
-        if not isinstance(identifier, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,99}", identifier):
-            identifier = "local.transplant.mac." + (re.sub(r"[^a-z0-9]+", "-", port["title"].lower()).strip("-")[:60] or "game-" + hashlib.sha256(port["title"].encode()).hexdigest()[:8])
+        identifier = identity(dest, info.get("CFBundleIdentifier"), Path(exe).name, port["title"])
         version = info.get("CFBundleShortVersionString")
         about = dict(CFBundleIdentifier=identifier, CFBundlePackageType="BNDL", CFBundleName=port["title"], CFBundleDisplayName=port["title"],
                      CFBundleShortVersionString=version if isinstance(version, str) else "1.0", CFBundleVersion="1",

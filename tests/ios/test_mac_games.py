@@ -145,6 +145,17 @@ class MacGames(unittest.TestCase):
         self.assertEqual(found["exe"], "Contents/MacOS/probe")
         self.assertTrue(any("starts probe itself" in n for n in found["notes"]))
 
+    def test_a_new_title_is_the_same_game(self):
+        def made(*about, at="one"):
+            (self.root / at).mkdir(exist_ok=True)
+            return mac_port.identity(self.root / at, *about)
+        self.assertEqual(made("org.game", "probe", "Probe"), "org.game")
+        self.assertEqual(made(None, "probe-bin", "Probe"), "local.transplant.mac.probe-bin")
+        self.assertEqual(made("not an ID", "probe-bin", "Another title", at="two"), "local.transplant.mac.probe-bin")
+        self.assertEqual(made("", "Game", "One", at="three"), "local.transplant.mac.one-game")          # many are called that
+        self.assertEqual(made("", "Game", "Renamed", at="three"), "local.transplant.mac.one-game")
+        self.assertNotEqual(made("", "игра 1", "One", at="four"), made("", "другая 1", "One", at="five"))
+
     def test_each_game_has_its_place(self):
         dest, _ = self.save()
         def place(**other):
