@@ -76,7 +76,9 @@ def get(kind, k, files):
     try:
         try:
             with open(os.path.join(d, '.sums')) as f: sums = dict(l.rstrip('\n').split(' ', 1)[::-1] for l in f)
-        except FileNotFoundError: sums = None         # an entry of an earlier version
+        except FileNotFoundError:
+            if kind in ('lift32', 'lift64'): return False
+            sums = None         # an entry of an earlier version
         for n, t in tmp.items():
             os.makedirs(os.path.dirname(os.path.abspath(t)), exist_ok=True); shutil.copyfile(os.path.join(d, n), t)
         if sums is not None and any(sums.get(n) != content_hash(t) for n, t in tmp.items()): return False   # damaged since: made again

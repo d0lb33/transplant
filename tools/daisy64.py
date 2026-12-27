@@ -176,23 +176,10 @@ _tot = sum(os.path.getsize(files[f]) for f in order); _done = 0
 def a64_module(path, pfx, b):
     """lift one module to C for arm64, and write its relocated image and its w64_mod (the runtime maps the image at
     its base at start-up; the x86-64 build links it there instead)"""
-    if plan:
-        _, msg, _, _ = build_ios._lift64((path, pfx, b, B + '/src', 'desktop'))
-        print(msg, flush=True)
-        open(f'{B}/src/{pfx}.flags', 'w').close()
-        return
-    sys.path.insert(0, H); from pe2mac import lift_a64
-    pe, rw, lf, _ = lift_a64.lift(path, pfx + 'a', f'{B}/src/{pfx}_a64', b)
-    bad = sum(len(v) for v in lf.unimpl.values())
-    print(f'{os.path.basename(path)}: base {pe.base:#x}, lifted {lf.stats["instructions"]} instructions in {lf.stats["blocks"]} blocks' + (f', {bad} not lifted: ' + ', '.join(f'{k} x{len(v)}' for k, v in sorted(lf.unimpl.items(), key=lambda kv: -len(kv[1]))[:8]) if bad else ''))
-    open(f'{B}/src/{pfx}.img', 'wb').write(bytes(pe.img[:pe.size]))
-    nm = os.path.basename(path).lower().encode('utf-8', 'surrogateescape') + b'\0'
-    with open(f'{B}/src/{pfx}.s', 'w') as f:
-        f.write(f'.section __DATA,__a64img\n.p2align 14\n.globl _{pfx}_img\n_{pfx}_img:\n.incbin "{pfx}.img"\n'
-                f'.section __DATA,__data\n.p2align 3\n_{pfx}_slot:\n.quad 0\n'
-                f'.section __DATA,__const\n.p2align 3\n.globl _{pfx}_mod\n_{pfx}_mod:\n.quad {pe.base:#x}, {pe.size:#x}, {pe.entry:#x}\n.quad _{pfx}_slot\n')
-        f.write('.byte %s\n' % ', '.join(str(c) for c in nm))
-    open(f'{B}/src/{pfx}.flags', 'w').write('\n')
+    import lift_cache
+    _, msg, _, _ = lift_cache.lift64(path, pfx, b, B + '/src', use_cache=bool(plan))
+    print(msg, flush=True)
+    open(f'{B}/src/{pfx}.flags', 'w').close()
 # what the program cannot start without: its own imports, followed through. A library outside that (a plug-in, or one
 # loaded by name) that cannot be rewritten is left out with its reason, and the program runs without it (OBS ships
 # Chromium, whose code is made while it runs)
