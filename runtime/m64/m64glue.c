@@ -34,6 +34,9 @@ int m64_trace;
 void m64_die(const char *fmt, ...) {
     char b[700]; va_list ap; va_start(ap, fmt); int n = vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
     if (n > 0) { write(2, "m64: ", 5); write(2, b, n < (int)sizeof b ? (size_t)n : sizeof b - 1); write(2, "\n", 1); }
+#ifdef M64_GAME
+    abort();        /* with a report that has the stack */
+#endif
     _exit(70);
 }
 int m64_in_image(uint64_t a) { return m64_image_of(a) != 0; }
@@ -108,11 +111,25 @@ static __thread volatile uint32_t t_sigflag;
 static volatile uint32_t *g_first_flag;           /* the first program thread's flag: a signal for no thread of the program's goes there */
 static void sig_deliver(cpu_t *c);
 static uint64_t tsd_base(void) { uint64_t v; __asm__ volatile("mrs %0, tpidrro_el0" : "=r"(v)); return v & ~7ull; }
+/* a thread's program stack and registers go with it. Other destructors of the thread may still be the program's code, so not
+   before the third of the four rounds that pthreads makes */
+typedef struct { cpu_t *c; void *stack; size_t size; int round; } own;
+static pthread_key_t g_ownk; static pthread_once_t g_owno = PTHREAD_ONCE_INIT;
+static void own_end(void *p) {
+    own *o = p;
+    if (++o->round < 3) { pthread_setspecific(g_ownk, o); return; }
+    if (t_cpu == o->c) t_cpu = 0;
+    munmap(o->stack, o->size); free(o->c); free(o);
+}
+static void own_key(void) { pthread_key_create(&g_ownk, own_end); }
 cpu_t *m64_cpu(void) {
     if (t_cpu) return t_cpu;
     cpu_t *c; if (posix_memalign((void **)&c, 64, sizeof *c)) abort();
     memset(c, 0, sizeof *c);
-    uint64_t n = 8ull << 20; uint8_t *s = mmap(0, n + 0x4000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    /* 8 MB as a Mac's main thread has, for another what it asked for: iOS gives an app few addresses */
+    uint64_t n = pthread_main_np() ? 8ull << 20 : (pthread_get_stacksize_np(pthread_self()) + 0x3fff) & ~0x3fffull;
+    if (n < 1 << 20) n = 1 << 20;
+    uint8_t *s = mmap(0, n + 0x4000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (s == MAP_FAILED) m64_die("no memory for a thread's program stack");
     mprotect(s, 0x4000, PROT_NONE);              /* a guard page under it: an overflow faults */
     /* below the top by more than any call reads above its stack pointer: the untyped call takes the program's next ten
@@ -126,6 +143,8 @@ cpu_t *m64_cpu(void) {
     c->poll = &t_sigflag;                        /* lifted loops poll it at their back-edges (a64_safepoint) */
     if (!g_first_flag) g_first_flag = &t_sigflag;
     t_cpu = c;
+    own *o = calloc(1, sizeof *o); o->c = c; o->stack = s; o->size = n + 0x4000;
+    pthread_once(&g_owno, own_key); pthread_setspecific(g_ownk, o);
     return c;
 }
 

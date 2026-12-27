@@ -70,6 +70,17 @@ static void loaded(const struct mach_header *h, intptr_t slide) {
     int n = parts;
     if (n < 256) { code[n].from = (uintptr_t)h; code[n].to = end; parts = n + 1; }
 }
+/* An Intel game is translated: its code is a library like any other, but its data, and so its classes, lie at addresses of
+ * their own (tools/build_m64.py). They are taken before anything else can be there. */
+static BOOL take(NSDictionary *images) {
+    uint64_t at = [images[@"Base"] unsignedLongLongValue], size = [images[@"Size"] unsignedLongLongValue];
+    vm_address_t got = (vm_address_t)at;
+    kern_return_t r = vm_allocate(mach_task_self(), &got, (vm_size_t)size, VM_FLAGS_FIXED);
+    if (r) { SAY(@"no room for the game at %#llx, %llu MB: %s", at, size >> 20, mach_error_string(r)); return NO; }
+    int n = parts;
+    code[n].from = (uintptr_t)at; code[n].to = (uintptr_t)(at + size); parts = n + 1;
+    return YES;
+}
 BOOL kit_from_game(const void *p) { for (int i = 0; i < parts; i++) if ((uintptr_t)p >= code[i].from && (uintptr_t)p < code[i].to) return YES; return NO; }
 #define CALLER kit_from_game(__builtin_return_address(0))
 
@@ -327,7 +338,8 @@ int NSApplicationMain(int argc, const char *argv[]) {
         Class *all = objc_copyClassList(&n);
         for (unsigned i = 0; i < n && !a.delegate; i++) {
             const char *from = class_getImageName(all[i]);
-            if (!from || !p || !class_conformsToProtocol(all[i], p) || ![@(from).stringByResolvingSymlinksInPath hasPrefix:kit_app.path.stringByResolvingSymlinksInPath]) continue;
+            BOOL its = kit_from_game((__bridge void *)all[i]) || (from && [@(from).stringByResolvingSymlinksInPath hasPrefix:kit_app.path.stringByResolvingSymlinksInPath]);
+            if (!its || !p || !class_conformsToProtocol(all[i], p)) continue;
             static id kept;
             kept = [all[i] new];
             a.delegate = kept;
@@ -355,6 +367,8 @@ static int (*entry(const char *image))(int, const char **, const char **, const 
 __attribute__((visibility("default"))) int transplant_mac_start(UIView *view, NSBundle *from, NSURL *data, NSArray<NSString *> *options, void *(*lookup)(void *, const char *)) {
     find = lookup;
     package = from.bundlePath;
+    NSDictionary *images = [from objectForInfoDictionaryKey:@"TransplantImages"];
+    if (images && !take(images)) return -1;
     libraries = [from objectForInfoDictionaryKey:@"TransplantCode"];
     NSString *exe = [from objectForInfoDictionaryKey:@"TransplantProgram"], *app = [from objectForInfoDictionaryKey:@"TransplantApp"];
     kit_app = [from.bundleURL URLByAppendingPathComponent:app];
@@ -381,9 +395,11 @@ __attribute__((visibility("default"))) int transplant_mac_start(UIView *view, NS
     if (setjmp(out)) return code_out;               // from here on the game can end: loading runs its constructors
     // What those may ask for is ready by now
     SAY(@"loading %@", exe.lastPathComponent);
-    if (!((void *(*)(const char *, int))kit_real("dlopen"))(program.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL)) { SAY(@"%s", dlerror()); return -1; }
+    void *lib = ((void *(*)(const char *, int))kit_real("dlopen"))(program.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
+    if (!lib) { SAY(@"%s", dlerror()); return -1; }
     int (*start)(int, const char **, const char **, const char **) = entry(program.fileSystemRepresentation);
-    if (!start) { kit_say(@"no start in the game's program"); return -1; }
+    int (*translated)(const char *, int, const char **, const char **, const char **) = images ? find(lib, "transplant_intel_main") : NULL;
+    if (!start && !translated) { kit_say(@"no start in the game's program"); return -1; }
     BOOL inside = [app.pathExtension isEqual:@"app"];
     // An app that is opened from the Finder starts in the root folder. A plain program is started from its own
     [NSFileManager.defaultManager changeCurrentDirectoryPath:inside ? data.path : program.stringByDeletingLastPathComponent];
@@ -400,7 +416,8 @@ __attribute__((visibility("default"))) int transplant_mac_start(UIView *view, NS
     env[n] = mine;
     const char *apple[] = {argv[0], NULL};
     SAY(@"starting, with a stack of %zu KB", pthread_get_stacksize_np(pthread_self()) >> 10);
-    int code = start((int)extra.count + 1, argv, env, apple);
+    int code = translated ? translated([package stringByAppendingPathComponent:images[@"Folder"]].fileSystemRepresentation, (int)extra.count + 1, argv, env, apple)
+                          : start((int)extra.count + 1, argv, env, apple);
     finish();
     rest();
     return code;

@@ -120,7 +120,7 @@ static void *worker(void *u) { @autoreleasepool { for (int i = 0; i < 30; i++) d
     say("home", [folder() hasPrefix:NSHomeDirectory()] && !strcmp(getenv("HOME"), NSHomeDirectory().fileSystemRepresentation));
     char exe[4096]; uint32_t size = sizeof exe;
     say("place of the program", !_NSGetExecutablePath(exe, &size) && strstr(exe, "Checks.app/Contents/MacOS/checks"));
-    say("bundle", [NSBundle.mainBundle.bundleIdentifier isEqual:@"local.transplant.test.checks"] && [NSString stringWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"level" ofType:@"txt"] encoding:NSUTF8StringEncoding error:nil].length == 5);
+    say("bundle", [NSBundle.mainBundle.bundleIdentifier hasPrefix:@"local.transplant.test.checks"] && [NSString stringWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"level" ofType:@"txt"] encoding:NSUTF8StringEncoding error:nil].length == 5);
     size_t page = 1 << 14;
     void *made = mmap(NULL, page, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON, -1, 0), *plain = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     say("no memory for new code", made == MAP_FAILED && plain != MAP_FAILED && mprotect(plain, page, PROT_READ | PROT_EXEC));

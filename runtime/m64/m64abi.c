@@ -262,7 +262,8 @@ static void write_ret(cpu_t *c, const m64_t *t, const char *cls, const uint8_t *
 
 #include "m64format.h"
 static const char *ns_utf8(uint64_t s) {
-    if (!s) return 0;
+    static Class string; if (!string) string = objc_getClass("NSString");
+    if (!s || !((BOOL (*)(id, SEL, Class))objc_msgSend)((id)(uintptr_t)s, sel_registerName("isKindOfClass:"), string)) return 0;   /* setOutputFormat: has another object */
     return ((const char *(*)(id, SEL))objc_msgSend)((id)(uintptr_t)s, sel_registerName("UTF8String"));
 }
 
@@ -352,6 +353,7 @@ void m64_call_host(cpu_t *c, void *fn, const char *const *enc, int n, int variad
    from self), or -1; nilterm: the further arguments are objects up to and with a nil (arrayWithObjects:) */
 void m64_send_types(cpu_t *c, void *fn, const char *types, int fmt, int fmtkind, int nilterm) {
     psig *s = psig_types(types);
+    if (fmt >= 0 && (fmt + 1 >= s->n || s->t[fmt + 1].k != 'p')) fmt = -1;   /* setPixelFormat: has a number */
     if (nilterm) {
         rd r = {c, 0, 0, c->r[4] + 8}; uint8_t b[1024];
         if (s->t[0].k == 'S' && !s->cls[0][0]) gnext(&r);

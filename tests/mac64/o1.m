@@ -41,6 +41,8 @@ typedef struct { double x, y, w, h; } box;
 - (NSString *)m64_shout { return [[self uppercaseString] stringByAppendingString:@"!"]; }
 @end
 
+@interface Texture : NSObject @property NSUInteger pixelFormat; @property(strong) id outputFormat; @end
+@implementation Texture @end
 int main(void) {
     @autoreleasepool {
         MyRect *r = [MyRect rectWithW:3 h:4];
@@ -64,6 +66,10 @@ int main(void) {
         NSMutableString *m = [NSMutableString string];
         for (int i = 0; i < 3; i++) [m appendFormat:@"[%d %.1f %@]", i, i / 2.0, @"x"];
         printf("%s\n", m.UTF8String);
+        /* setters whose names end as those of formats do */
+        NSNumberFormatter *nf = [NSNumberFormatter new]; nf.positiveFormat = @"0.00"; [nf setNegativeFormat:@"-0.0"];
+        Texture *t = [Texture new]; t.pixelFormat = 80; t.outputFormat = @[@1, @2];
+        printf("formats %s %lu %lu\n", [nf stringFromNumber:@2.5].UTF8String, (unsigned long)t.pixelFormat, (unsigned long)[t.outputFormat count]);
         NSLog(@"NSLog %d %@ %.3f", 7, @"works", 0.125);
         dispatch_queue_t q = dispatch_queue_create("m64", 0); __block int v = 0;
         dispatch_sync(q, ^{ v = 41 + 1; });

@@ -28,7 +28,11 @@
 #include <unistd.h>
 
 /* MAP_FIXED would replace whatever is there; without it the kernel moves the mapping elsewhere, which is checked */
+#ifdef M64_GAME
+#define MAP_FIXED_NOREPLACE_COMPAT MAP_FIXED    /* the kit took all the images' addresses before anything else could (macios/kit/System.m) */
+#else
 #define MAP_FIXED_NOREPLACE_COMPAT 0
+#endif
 
 /* ---------------------------------------------------------------- missing imports */
 #define MAXMISS 65536
@@ -84,9 +88,16 @@ const m64_image *m64_image_of(uint64_t a) {
     }
     return 0;
 }
+#ifdef M64_GAME
+static const char *g_images;   /* the folder with 0.img, 1.img, ... (tools/mac_port.py) */
+#endif
 static int open_img(const char *exe, uint32_t k) {
     char p[2400], sfx[16] = "", d[2048];
     if (k) snprintf(sfx, sizeof sfx, ".%u", k);
+#ifdef M64_GAME
+    snprintf(p, sizeof p, "%s/%u.img", g_images, k);
+    return open(p, O_RDONLY);
+#endif
     const char *ov = getenv("M64_IMAGE");
     int fd = -1;
     if (ov) { snprintf(p, sizeof p, "%s%s", ov, sfx); fd = open(p, O_RDONLY); }
@@ -300,7 +311,19 @@ static void start(int argc, char **argv, char **envp, char **apple) {
     init_tree(0);
     pthread_mutex_unlock(&g_loadm);
 }
-#ifndef M64_LIBRARY
+#if defined M64_GAME
+/* a game in Transplant's library on iOS: this runtime and the lifted code are the library that stands where the game's
+   program was, and macios/kit calls this in place of its main */
+int transplant_intel_main(const char *images, int argc, char **argv, char **envp, char **apple) {
+    g_images = images;
+    start(argc, argv, envp, apple);
+    m64_objc_bundles();
+    const m64_image *I = m64_prog.images[0];
+    if (!I->main_fn) m64_die("the program has no main (LC_MAIN)");
+    uint64_t a[4] = {(uint64_t)argc, (uint64_t)(uintptr_t)argv, (uint64_t)(uintptr_t)envp, (uint64_t)(uintptr_t)apple};
+    return (int)m64_call(I->main_fn, 4, a, 0, 0, 0, 0, 0, 0, 0);
+}
+#elif !defined M64_LIBRARY
 int main(int argc, char **argv, char **envp, char **apple) {
     start(argc, argv, envp, apple);
     m64_objc_bundles();

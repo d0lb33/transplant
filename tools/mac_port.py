@@ -4,6 +4,7 @@ Any arm64 Mac game goes the same way. Nothing here is about one title: tools/mac
 libraries for iOS, and macios/kit stands in for the parts of macOS that iOS lacks. A preset in games/mac only chooses
 settings, like the ones for Windows games. docs/MAC-GAMES.md has the whole."""
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import ctypes
 from functools import lru_cache
 import hashlib
@@ -18,6 +19,7 @@ import shutil
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -298,7 +300,7 @@ def scan(path, games=None, exe=None):
     if not arch:
         stop = "This program is made for Apple's own arm64e architecture only, which other apps cannot use."
     elif arch == "x86_64":
-        stop = "This game is made for Intel Macs only, and Transplant needs one for Apple silicon. Look for a newer version of it."
+        notes.append("This game is made for Intel Macs. Transplant translates it, which takes longer to build and to run. A version for Apple silicon is better, if there is one.")
     code = list(binaries(root))
     names = [p.name for p in code]
     if arch == "arm64":
@@ -559,6 +561,34 @@ def identity(dest, bundle, program, title):
     return made
 
 
+# What an iPhone has free for the images of a translated game: the addresses that the app holds for a Windows game and gives
+# back when a Mac game starts (w64/a64glue.c), below those that it needs itself. (from, how many)
+INTEL = {"iphoneos": (0x7040000000, 0x64000000), "iphonesimulator": (0x10000000000, 0x64000000)}
+
+
+def intel(game, sdk, host, out, log, say):
+    """Translates an Intel game with all its libraries to one library for iOS: (the library, what the package says of its images)."""
+    sys.path.insert(0, str(ROOT))
+    import build_m64
+    to, (base, most) = out / "intel", INTEL[sdk]
+    to.mkdir()
+    extras = [str(p) for p in game.images if p != game.main]
+    try:
+        with contextlib.redirect_stderr(log):
+            made = build_m64.build(str(game.main), str(to), log=lambda line: print(line, file=log, flush=True), extras=extras,
+                                   ios=dict(sdk=sdk, target=compiler(sdk)[-1], base=base, room=most, host=str(host),
+                                            rpath="@loader_path/" + "../" * (len(game.main.relative_to(game.root).parts) + 1)),
+                                   say=lambda part: say("link", 0.3 + 0.2 * part, "Translating the game's Intel code"))
+    except SystemExit as e:
+        print(e, file=log)
+        raise Problem(f"The game's Intel code cannot be translated: {str(e).splitlines()[0][:200]}") from e
+    (to / "images").mkdir()
+    for k in range(len(made["images"])):
+        os.replace(to / ("program.img" if not k else f"program.{k}.img"), to / "images" / f"{k}.img")
+    end = max(int(i["base"], 16) + i["size"] for i in made["images"])
+    return Path(made["program"]), dict(Base=base, Size=end - base, Folder="Intel")
+
+
 def build(dest, port, package, cover, say):
     import build_library
 
@@ -568,9 +598,8 @@ def build(dest, port, package, cover, say):
     say("start", 0.03, "Reading the Mac game")
     root, exe = resolve(port)
     info = plist(root / "Contents/Info.plist")
-    if port.get("mac_arch", "arm64") != "arm64":
-        raise Problem("Intel-only Mac games cannot be built yet. Look for an Apple silicon version of this game.")
-    game = Game(root, exe)
+    arch = port.get("mac_arch", "arm64")
+    game = Game(root, exe, arch)
     key, spec = port["mac_profile"], presets().get(port["mac_profile"], {})
     package.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=package.parent) as tmp, (dest / "library.log").open("w") as log:
@@ -607,14 +636,22 @@ def build(dest, port, package, cover, say):
             rel = p.relative_to(game.root)
             to = out / f"code{i}"
             up = "../" * (len(rel.parts) + 1)           # out of the game's folder and of "Mac"
+            if arch != "arm64":
+                continue
             try:
                 mac_image.convert(image, to, sdk == "iphonesimulator", game.link(image, up), up)
             except mac_image.Unreadable as e:
                 raise Problem(f"The game cannot be converted: {e}.") from e
             run(["xcrun", "dyld_info", "-validate_only", to], log, f"{p.name} is not a valid library after the conversion")
             converted[p] = to
+        entries, images = [], None
+        if arch != "arm64":
+            to, images = intel(game, sdk, host, out, log, say)
+            converted[game.main] = to
+            entries += sorted((p, f"Intel/{p.name}") for p in (to.parent / "images").iterdir())
+            empty = out / "empty"
+            empty.touch()
         links = {}
-        entries = []
         for p, name in files(game.root):
             if p.is_symlink():
                 real = p.resolve()
@@ -622,7 +659,8 @@ def build(dest, port, package, cover, say):
                     links[f"Mac/{top}/{name}"] = os.path.relpath(real, p.parent.resolve())
                 continue
             if stat.S_ISREG(p.lstat().st_mode) and p not in game.left:
-                entries.append((converted.get(p, p), f"Mac/{top}/{name}"))
+                # An Intel library is in what was made of the program. A game may still look whether its file is there
+                entries.append((converted.get(p) or (empty if p in game.images else p), f"Mac/{top}/{name}"))
         identifier = identity(dest, info.get("CFBundleIdentifier"), Path(exe).name, port["title"])
         version = info.get("CFBundleShortVersionString")
         about = dict(CFBundleIdentifier=identifier, CFBundlePackageType="BNDL", CFBundleName=port["title"], CFBundleDisplayName=port["title"],
@@ -631,6 +669,8 @@ def build(dest, port, package, cover, say):
                      TransplantApp=f"Mac/{top}", TransplantProgram=f"Mac/{top}/{exe}", TransplantLinks=links,
                      TransplantCode=[mac_image.HOST] + [f"Mac/{top}/{p.relative_to(game.root).as_posix()}" for p in converted],
                      TransplantEnvironment=spec.get("environment", {}), DAISYArguments=shlex.split(port.get("launch", "")))
+        if images:
+            about["TransplantImages"] = images
         for lib in (host, *converted.values()):
             build_library.unsigned(lib)
         # A build replaces the package. What names its functions stays, under the ID of its Mac library
