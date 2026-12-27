@@ -22,6 +22,7 @@ class FindFiles(unittest.TestCase):
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include "install_path.h"
 typedef DIR DaisyModDir;
 #define daisy_mod_open opendir
 #define daisy_mod_next readdir
@@ -31,7 +32,7 @@ typedef DIR DaisyModDir;
 static uint32_t last; static void err(uint32_t e) { last = e; }
 static int hpath(const char *n, char *p, int c) { return snprintf(p, c, "%s", n) < c; }
 static int wide(const uint16_t *n, char *b, int c) { return 0; }
-static uint32_t sattr(struct stat *s) { return S_ISDIR(s->st_mode) ? 0x10 : 0x80; }
+static uint32_t sattr(const struct stat *s) { return S_ISDIR(s->st_mode) ? 0x10 : 0x80; }
 static uint64_t ft(time_t t) { return t; }
 K(MultiByteToWideChar, int, uint32_t c, uint32_t f, const uint8_t *s, int n, uint16_t *o, int m) { return 0; }
 """ + body + "\n" + ex + """
@@ -52,7 +53,7 @@ int main(int c, char **v) {
     puts("passed");
 }
 """)
-            subprocess.run(["clang", "-w", f"{t}/f.c", "-o", f"{t}/f"], check=True)
+            subprocess.run(["clang", "-w", "-I", HERE / "w64", f"{t}/f.c", "-o", f"{t}/f"], check=True)
             r = subprocess.run([f"{t}/f", t], capture_output=True, text=True)
             self.assertIn("passed", r.stdout, r.stderr)
 

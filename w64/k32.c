@@ -130,7 +130,25 @@ K(TerminateProcess, int, void *p, uint32_t c) { fprintf(stderr, "w64: TerminateP
 #endif
 const char *w64_exedir(void) { static char b[512];
     if (!b[0]) { const char *s = getenv("W64_SUB"); snprintf(b, 512, "%s%s%s", w64_install_dir(), s && *s ? "\\" : "", s ? s : ""); for (char *q = b; *q; q++) if (*q == '/') *q = '\\'; } return b; }
-const char *w64_cwdwin(void) { static __thread char b[1100]; char c[1024], r[1024]; const char *e = getenv("W64_ROOT"); if (!getcwd(c, 1024)) return w64_install_dir(); if (e && realpath(e, r)) { size_t n = strlen(r); if (!strncmp(c, r, n) && (!c[n] || c[n] == '/')) snprintf(b, 1100, "%s%s", w64_install_dir(), c + n); else snprintf(b, 1100, "C:%s", c); } else snprintf(b, 1100, "%s", w64_install_dir()); for (char *q = b; *q; q++) if (*q == '/') *q = '\\'; return b; }
+/* getcwd and F_GETPATH give physical paths. Match the resolved install directory
+   at a component boundary, so a sibling with the same prefix stays outside.
+   Return whether the root was available. Without one, cwd defaults to the install directory. */
+static int host_to_windows(const char *path, char *out, size_t size) {
+    char root[PATH_MAX];
+    const char *dir = getenv("W64_ROOT");
+    size_t n = dir && realpath(dir, root) ? strlen(root) : 0;
+    if (n && !strncmp(path, root, n) && (!path[n] || path[n] == '/'))
+        snprintf(out, size, "%s%s", w64_install_dir(), path + n);
+    else
+        snprintf(out, size, "C:%s", path);
+    for (char *q = out; *q; q++) if (*q == '/') *q = '\\';
+    return n != 0;
+}
+const char *w64_cwdwin(void) {
+    static __thread char b[1100];
+    char cwd[PATH_MAX];
+    return getcwd(cwd, sizeof cwd) && host_to_windows(cwd, b, sizeof b) ? b : w64_install_dir();
+}
 int w64_fullpath(const char *n, char *o, int c) { char t[2300]; if (!strncmp(n, "\\\\", 2) || !strncmp(n, "//", 2)) { int k = snprintf(o, c, "%s", n); return k; } if (n[0] && n[1] == ':') snprintf(t, sizeof t, "%s", n); else if (n[0] == '\\' || n[0] == '/') snprintf(t, sizeof t, "C:%s", n); else snprintf(t, sizeof t, "%s\\%s", w64_cwdwin(), n); int slash = 0, k = 0; for (char *q = t; *q; q++) if (*q == '/') *q = '\\'; size_t tl = strlen(t); slash = tl > 3 && t[tl - 1] == '\\';
     o[0] = t[0]; o[1] = ':'; k = 2; char *p = t + 2, *seg; while ((seg = strsep(&p, "\\"))) { if (!*seg || !strcmp(seg, ".")) continue; if (!strcmp(seg, "..")) { while (k > 2 && o[--k] != '\\') ; if (k < 2) k = 2; continue; } if (k + (int)strlen(seg) + 2 >= c) break; o[k++] = '\\'; strcpy(o + k, seg); k += strlen(seg); } if (k == 2 || slash) o[k++] = '\\'; o[k] = 0; return k; }
 static void nar(const uint16_t *w, char *b, int n) { int i = 0; for (; w[i] && i < n - 1; i++) b[i] = (char)w[i]; b[i] = 0; }
@@ -319,7 +337,8 @@ K(GetFullPathNameA, uint32_t, const char *n, uint32_t c, char *b, char **fp) { c
 K(LCMapStringW, int, uint32_t l, uint32_t f, const uint16_t *s, int n, uint16_t *o, int c) { if (n < 0) { n = 0; while (s[n]) n++; n++; } if (!c) return n; if (c < n) { err(122); return 0; } for (int i = 0; i < n && i < c; i++) o[i] = s[i] < 128 ? (f & 0x100 ? tolower(s[i]) : f & 0x200 ? toupper(s[i]) : s[i]) : s[i]; return n; }
 /* Both install paths refer to W64_ROOT, default the current directory. Handles are 0x100 + descriptor. */
 #include "../runtime/ModFS.h"
-static int hpath(const char *w, char *o, int n) { const char *r = getenv("W64_ROOT"); int k; if (!strncmp(w, "\\\\?\\", 4)) w += 4; if (!strncmp(w, "\\\\.\\", 4)) w += 4;
+static int hpath(const char *w, char *o, int n) { const char *r = getenv("W64_ROOT"); int k;
+    w = w64_unprefix(w);
     /* "<the game folder or the current folder>/C:/daisy/..." - a Mac folder with a Windows path joined on (the .NET class
        library put the Mac current folder in front of "C:/daisy/x" it took for relative: Jenga's settings.json): the
        Windows path from its drive on is what was meant */
@@ -708,8 +727,59 @@ static int wmatch(const char *p, const char *s) {
     return !*p; }
 static int ncmp(const void *a, const void *b) { return strcasecmp(*(char *const *)a, *(char *const *)b); }
 static void flist(fobj *f) { struct dirent *e; int cap = 0; while ((e = daisy_mod_next(f->d))) { if (!wmatch(f->pat, e->d_name)) continue; if (f->n == cap) { cap = cap ? cap * 2 : 64; f->names = realloc(f->names, sizeof *f->names * (size_t)cap); } f->names[f->n++] = strdup(e->d_name); } if (f->n) qsort(f->names, (size_t)f->n, sizeof *f->names, ncmp); }
-static int fnext(fobj *f, uint8_t *o, int w) { while (f->at < f->n) { const char *name = f->names[f->at++]; struct { const char *d_name; } ee = { name }, *e = &ee; char p[2048]; struct stat s; snprintf(p, 2048, "%s/%s", f->dir, e->d_name); if (daisy_mod_stat(p, &s)) continue; memset(o, 0, w ? 592 : 320); uint32_t a = sattr(&s), hi = (uint32_t)(s.st_size >> 32), lo = (uint32_t)s.st_size; uint64_t t[3] = {ft(s.st_ctime), ft(s.st_atime), ft(s.st_mtime)}; memcpy(o, &a, 4); memcpy(o + 4, t, 24); memcpy(o + 28, &hi, 4); memcpy(o + 32, &lo, 4); if (w) w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)e->d_name, -1, (uint16_t *)(o + 44), 260); else strncpy((char *)o + 44, e->d_name, 259); return 1; } err(18); return 0; }
-static uint64_t ffirst(const char *n, uint8_t *o, int w) { char p[1024]; if (!hpath(n, p, 1024)) return ~0ull; fobj *f = calloc(1, sizeof *f); char *s = strrchr(p, '/'); snprintf(f->pat, 256, "%s", s ? s + 1 : p); if (s) { *s = 0; snprintf(f->dir, 1024, "%s", s == p ? "/" : p); } else strcpy(f->dir, ".");   /* "C:\*" is "/*": the directory is the root, not "" */ if (!strcmp(f->pat, "*.*")) strcpy(f->pat, "*"); f->d = daisy_mod_open(f->dir); if (!f->d) { free(f); err(3); return ~0ull; } flist(f); if (!fnext(f, o, w)) { for (int i = 0; i < f->n; i++) free(f->names[i]); free(f->names); daisy_mod_close(f->d); free(f); err(2); return ~0ull; } return (uint64_t)f; }
+static void find_data(uint8_t *o, int w, const char *name, const struct stat *s) {
+    memset(o, 0, w ? 592 : 320);
+    uint32_t a = sattr(s), hi = (uint32_t)(s->st_size >> 32), lo = (uint32_t)s->st_size;
+    uint64_t t[3] = {ft(s->st_ctime), ft(s->st_atime), ft(s->st_mtime)};
+    memcpy(o, &a, 4); memcpy(o + 4, t, 24); memcpy(o + 28, &hi, 4); memcpy(o + 32, &lo, 4);
+    if (w) w_KERNEL32_MultiByteToWideChar(65001, 0, (const uint8_t *)name, -1, (uint16_t *)(o + 44), 260);
+    else strncpy((char *)o + 44, name, 259);
+}
+static int fnext(fobj *f, uint8_t *o, int w) {
+    while (f->at < f->n) {
+        const char *name = f->names[f->at++];
+        char p[2048]; struct stat s;
+        snprintf(p, sizeof p, "%s/%s", f->dir, name);
+        if (daisy_mod_stat(p, &s)) continue;
+        find_data(o, w, name, &s);
+        return 1;
+    }
+    err(18);
+    return 0;
+}
+static void find_free(fobj *f) {
+    for (int i = 0; i < f->n; i++) free(f->names[i]);
+    free(f->names);
+    if (f->d) daisy_mod_close(f->d);
+    free(f);
+}
+static uint64_t ffirst(const char *n, uint8_t *o, int w) {
+    char p[1024];
+    if (!hpath(n, p, sizeof p)) return ~0ull;
+    fobj *f = calloc(1, sizeof *f);
+    if (!f) { err(8); return ~0ull; }
+    /* Engines query each component to recover its spelling. The install root
+       itself has a virtual name. Never search its physical parent for it. */
+    const char *root, *rel = w64_match_install(w64_unprefix(n), &root);
+    if (rel && !*rel) {
+        struct stat info;
+        if (daisy_mod_stat(p, &info)) { free(f); err(2); return ~0ull; }
+        find_data(o, w, strrchr(root, '\\') + 1, &info);
+        return (uint64_t)f;
+    }
+    char *s = strrchr(p, '/');
+    snprintf(f->pat, sizeof f->pat, "%s", s ? s + 1 : p);
+    if (s) {
+        *s = 0;
+        snprintf(f->dir, sizeof f->dir, "%s", s == p ? "/" : p);
+    } else strcpy(f->dir, ".");
+    if (!strcmp(f->pat, "*.*")) strcpy(f->pat, "*");
+    f->d = daisy_mod_open(f->dir);
+    if (!f->d) { free(f); err(3); return ~0ull; }
+    flist(f);
+    if (!fnext(f, o, w)) { find_free(f); err(2); return ~0ull; }
+    return (uint64_t)f;
+}
 K(FindFirstFileA, uint64_t, const char *n, uint8_t *o) { return ffirst(n, o, 0); }
 K(FindFirstFileW, uint64_t, const uint16_t *n, uint8_t *o) { char b[1024]; return wide(n, b, 1024) ? ffirst(b, o, 1) : ~0ull; }
 /* a search that found nothing gave INVALID_HANDLE_VALUE, and programs close it all the same (Farming Simulator 2019):
@@ -717,7 +787,7 @@ K(FindFirstFileW, uint64_t, const uint16_t *n, uint8_t *o) { char b[1024]; retur
 static int nofind(const fobj *f) { if ((uint64_t)f + 1 > 0x10000) return 0; err(6); return 1; }
 K(FindNextFileA, int, fobj *f, uint8_t *o) { return nofind(f) ? 0 : fnext(f, o, 0); }
 K(FindNextFileW, int, fobj *f, uint8_t *o) { return nofind(f) ? 0 : fnext(f, o, 1); }
-K(FindClose, int, fobj *f) { if (nofind(f)) return 0; for (int i = 0; i < f->n; i++) free(f->names[i]); free(f->names); daisy_mod_close(f->d); free(f); return 1; }
+K(FindClose, int, fobj *f) { if (nofind(f)) return 0; find_free(f); return 1; }
 K(GetFullPathNameW, uint32_t, const uint16_t *n, uint32_t c, uint16_t *o, uint16_t **fp) { char b[1024], t[1100]; if (!wide(n, b, 1024)) return 0; int k = w64_fullpath(b, t, 1100); if (!o || c <= (uint32_t)k) return k + 1; w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)t, -1, o, c); if (fp) { uint16_t *r = o; for (uint16_t *q = o; *q; q++) if (*q == '\\') r = q + 1; *fp = r; } return k; }
 K(GetTempPathW, uint32_t, uint32_t n, uint16_t *o) { char t[200]; int k = tmpw(t, sizeof t); if (!o || (uint32_t)k + 1 > n) return k + 1; return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)t, -1, o, n) - 1; }
 K(GetCurrentDirectoryW, uint32_t, uint32_t n, uint16_t *o) { int k = w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)w64_cwdwin(), -1, 0, 0); if (!o || n < (uint32_t)k) return k; return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)w64_cwdwin(), -1, o, n) - 1; }   /* too little room: the size with the 0 */
@@ -893,7 +963,14 @@ K(SetFileInformationByHandle, int, uint64_t h, int c, void *p, uint32_t n) {
     }
     return 1;
 }
-K(GetFinalPathNameByHandleW, uint32_t, uint64_t h, uint16_t *o, uint32_t n, uint32_t f) { char b[1100] = "\\\\?\\C:", p[1024]; if (fcntl(FD(h), F_GETPATH, p) < 0) { herr(); return 0; } strncat(b, p, 1000); for (char *q = b; *q; q++) if (*q == '/') *q = '\\'; uint32_t l = (uint32_t)strlen(b); if (l >= n) return l + 1; for (uint32_t i = 0; i <= l; i++) o[i] = (uint8_t)b[i]; return l; }
+K(GetFinalPathNameByHandleW, uint32_t, uint64_t h, uint16_t *o, uint32_t n, uint32_t f) {
+    char p[PATH_MAX], b[1100] = "\\\\?\\";
+    if (fcntl(FD(h), F_GETPATH, p) < 0) { herr(); return 0; }
+    host_to_windows(p, b + 4, sizeof b - 4);
+    int need = w_KERNEL32_MultiByteToWideChar(65001, 0, (const uint8_t *)b, -1, NULL, 0);
+    if (!o || n < (uint32_t)need) return need;
+    return w_KERNEL32_MultiByteToWideChar(65001, 0, (const uint8_t *)b, -1, o, need) - 1;
+}
 static void fts(uint64_t f, uint16_t *o) { time_t t = (time_t)((f - 116444736000000000ull) / 10000000); struct tm k; gmtime_r(&t, &k); o[0] = k.tm_year + 1900; o[1] = k.tm_mon + 1; o[2] = k.tm_wday; o[3] = k.tm_mday; o[4] = k.tm_hour; o[5] = k.tm_min; o[6] = k.tm_sec; o[7] = f / 10000 % 1000; }
 K(FileTimeToSystemTime, int, const uint64_t *f, uint16_t *o) { fts(*f, o); return 1; }
 K(FileTimeToLocalFileTime, int, const uint64_t *f, uint64_t *o) { time_t t = (time_t)((*f - 116444736000000000ull) / 10000000); struct tm k; localtime_r(&t, &k); *o = *f + k.tm_gmtoff * 10000000ll; return 1; }
