@@ -1,4 +1,5 @@
 /* The C runtime names 64-bit programs import (msvcrt and the api-ms-win-crt family). Windows long is 32-bit. */
+#include "disk_memory.h"
 #include "w64.h"
 #include <TargetConditionals.h>
 #include <stdio.h>
@@ -333,7 +334,7 @@ C(powf, float, float a, float b) { return powf(a, b); }
 C(_onexit, void *, WINAPI64 int (*f)(void)) { if (g_nax < 16384) g_ax[g_nax++] = (void *)f; return (void *)f; }
 C(__dllonexit, void *, void *f, void *a, void *b) { if (g_nax < 16384) g_ax[g_nax++] = f; return f; }
 C(_purecall, int, void) { fprintf(stderr, "w64: pure virtual call\n"); abort(); }
-static WINAPI64 void *op_new(uint64_t n) { void *p = malloc(n ? n : 1); if (!p) abort(); return p; }
+static WINAPI64 void *op_new(uint64_t n) { void *p = w64_alloc(n, 0); if (!p) abort(); return p; }
 static WINAPI64 void op_del(void *p) { free(p); }
 static WINAPI64 void ti_dtor(void *p) {}
 #define CXX(id, nm, f) __attribute__((used, section("__DATA,w64nat"))) static const w64_native r_cxx_##id = {"msvcrt.dll", nm, (void *)f};
@@ -347,7 +348,7 @@ static char *nrw(const uint16_t *w) { static __thread char b[64]; int i = 0; for
 static char *g_acmd; __attribute__((constructor)) static void acmd(void) { g_acmd = "app.exe"; }
 W64ADDR(msvcrt, _acmdln, &g_acmd)
 static WINAPI64 void lci(void) {} static void *g_lci = (void *)lci; W64ADDR(msvcrt, __lconv_init, lci)
-C(_aligned_malloc, void *, uint64_t n, uint64_t a) { void *p = 0; return posix_memalign(&p, a < 8 ? 8 : a, n ? n : 1) ? 0 : p; }
+C(_aligned_malloc, void *, uint64_t n, uint64_t a) { void *p = n >= W64_BIG && a <= 16384 ? w64_disk_alloc(n) : 0; return p ? p : posix_memalign(&p, a < 8 ? 8 : a, n ? n : 1) ? 0 : p; }
 C(_aligned_free, void, void *p) { free(p); }
 C(_assert, void, const char *m, const char *f, uint32_t l) { fprintf(stderr, "w64: assert %s %s:%u\n", m, f, l); abort(); }
 void w64_tend(uint32_t);
@@ -582,6 +583,7 @@ C(_msize, uint64_t, void *p) { size_t malloc_size(const void *); return malloc_s
 C(_recalloc, void *, void *p, uint64_t a, uint64_t b) { return realloc(p, a * b); }
 W64(KERNEL32, HeapSize, uint64_t, void *h, uint32_t f, void *p) { size_t malloc_size(const void *); return malloc_size(p); }
 C(div, uint64_t, int a, int b) { return (uint32_t)(a / b) | (uint64_t)(uint32_t)(a % b) << 32; }
+C(ldiv, uint64_t, int a, int b) { return w_msvcrt_div(a, b); }   /* long is 32 bits on Windows */
 /* math */
 S1(exp2, double, double) S1(log2, double, double) S1(log1p, double, double) S1(expm1, double, double) S1(tgamma, double, double) S1(lgamma, double, double) S1(lgammaf, float, float) S1(erf, double, double) S1(erfc, double, double) S1(cbrt, double, double) S1(cbrtf, float, float) S1(acosh, double, double) S1(asinh, double, double) S1(atanh, double, double) S1(logb, double, double) S1(nearbyint, double, double) S1(rint, double, double) S1(truncf, float, float) S1(roundf, float, float)
 C(lround, int32_t, double x) { return (int32_t)lround(x); }

@@ -20,6 +20,7 @@ from game_place import Problem
 
 CEF = {"libcef.dll", "chrome_elf.dll"}
 BROWSER = re.compile(r"^(libcef|chrome_elf|icudt\w*|libegl|libglesv2|widevinecdm\w*)\.dll$")
+HLSL = re.compile(r"d3dcompiler_\d+\.dll$")      # w64/d3d11.m answers for it, but only a program from DAISY has the compiler
 CARDS = re.compile(r"^(gfsdk_|nvapi|nvngx|nvlowlatency|amd_?ags|atiadl|sl\.|libxess|igxess|vulkan-1)")      # libraries of one maker's graphics cards
 INSTALLERS = {"_commonredist", "commonredist", "_redist", "redist", "redistributables", "__installer", "_installer", "installers"}
 KINDS = ("import", "delay", "name", "set", "chosen")       # from what the game cannot start without to what it may never use
@@ -124,7 +125,7 @@ def find(folder, exe, given=None, keep=None, choice=None):
         name = os.path.basename(path).lower()
         return ("steam" if name in build_ios.STEAM64 else "anticheat" if AC.search(path) else
                 "browser" if name in CEF or path in broken_by_browser or BROWSER.match(name) and os.path.dirname(path).lower() in browsers else
-                "host" if name.startswith(build_ios.NATIVE64) or variants64.windows(name) and path not in auto else
+                "host" if (name.startswith(build_ios.NATIVE64) or variants64.windows(name) and path not in auto) and not HLSL.match(name) else
                 "cards" if CARDS.match(name) and path not in auto else "unreadable" if path in broken else "")
 
     def read(path):

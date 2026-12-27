@@ -1085,7 +1085,6 @@ NATIVE(kernel32, OutputDebugStringW, 1) {
     return 0;
 }
 NATIVE(kernel32, GetTickCount64, 0) { return clock_ns() / 1000000; }
-NATIVE(kernel32, QueryDepthSList, 1) { return 0; }
 
 /* ---------------- multimedia timers (winmm): one thread per timer calls the program's procedure
    (id, 0, dwUser, 0, 0), every `delay` ms when periodic, or sets/pulses an event (TIME_CALLBACK_EVENT_SET/PULSE).

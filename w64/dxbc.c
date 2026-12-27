@@ -352,6 +352,9 @@ static int simple(gen *g, const ins *x) {
     else return 0;
     return 1;
 }
+/* whether word i is in the buffer that is bound. Direct3D gives zero for what is read past its end and drops what is written there; Metal
+   reads and writes what lies behind it. Threadgroup memory has no such rule: 0. */
+static const char *inside(gen *g, const opnd *o, const res *r, const char *i) { if (o->type == TGSM) return 0; g->needlens = 1; return F(g, "%s < lens[%u] / 4u", i, r->slot); }
 static void atomic(gen *g, const ins *x) {
     static const form IMAGE[] = {{"iadd", "fetch_add"}, {"and", "fetch_and"}, {"or", "fetch_or"}, {"xor", "fetch_xor"}, {"umax", "fetch_max"}, {"umin", "fetch_min"}, {"imax", "fetch_max"}, {"imin", "fetch_min"}, {"exch", "exchange"}, {0}};
     static const form BUFFER[] = {{"iadd", "add"}, {"and", "and"}, {"or", "or"}, {"xor", "xor"}, {"umax", "max"}, {"umin", "min"}, {"imax", "max"}, {"imin", "min"}, {0}};
@@ -370,10 +373,11 @@ static void atomic(gen *g, const ins *x) {
     const opnd *a = op(g, x, q + 1); const char *i = at(g, a, 0, 'u');
     if (!r->typed) i = word(g, r, i, r->stride ? at(g, a, 1, 'u') : 0);
     int sign = in(o, "imax imin"); const char *T = sign ? "int" : "uint";
-    const char *p = F(g, "(%s atomic_%s*)&%s[%s]", op(g, x, q)->type == TGSM ? "threadgroup" : "device", T, r->n, i); w(g, "{");
-    if ((f = find(BUFFER, o))) P("  %s q = atomic_fetch_%s_explicit(%s, %s, memory_order_relaxed);", T, f, p, S(g, x, q + 2, one, sign ? 'i' : 'u'));
-    else if (is(o, "exch")) P("  uint q = atomic_exchange_explicit(%s, %s, memory_order_relaxed);", p, S(g, x, q + 2, one, 'u'));
-    else P("  uint q = %s, c = q; while (!atomic_compare_exchange_weak_explicit(%s, &q, %s, memory_order_relaxed, memory_order_relaxed) && q == c) {}", S(g, x, q + 2, one, 'u'), p, S(g, x, q + 3, one, 'u'));
+    const char *p = F(g, "(%s atomic_%s*)&%s[a]", op(g, x, q)->type == TGSM ? "threadgroup" : "device", T, r->n), *ok, *to; w(g, "{"); P("  uint a = %s;", i);
+    ok = inside(g, op(g, x, q), r, "a"); to = ok ? F(g, "  if (%s) ", ok) : "  "; P("  %s q = 0;", T);
+    if ((f = find(BUFFER, o))) P("%sq = atomic_fetch_%s_explicit(%s, %s, memory_order_relaxed);", to, f, p, S(g, x, q + 2, one, sign ? 'i' : 'u'));
+    else if (is(o, "exch")) P("%sq = atomic_exchange_explicit(%s, %s, memory_order_relaxed);", to, p, S(g, x, q + 2, one, 'u'));
+    else P("%s{ uint c = %s; q = c; while (!atomic_compare_exchange_weak_explicit(%s, &q, %s, memory_order_relaxed, memory_order_relaxed) && q == c) {} }", to, S(g, x, q + 2, one, 'u'), p, S(g, x, q + 3, one, 'u'));
     if (imm) put(g, op(g, x, 0), sign ? "as_type<uint>(q)" : "uint(q)", 'u', 0);
     w(g, "}");
 }
@@ -480,23 +484,25 @@ static void one_instruction(gen *g, const ins *x) {
     else if (in(nm, "ld ld_ms")) load(g, x);
     else if (is(nm, "ld_uav_typed")) {
         const res *t = known(g, g->uav, op(g, x, 2)); const opnd *a = op(g, x, 1);
-        texel(g, op(g, x, 0), x->ops[2], t->typed ? F(g, "%s4(%s[%s], 0, 0, 1)", tname(t->T), t->n, at(g, a, 0, 'u')) : F(g, "%s.read(%s)", t->n, uavcoord(g, a, t)), t->T, 0);
+        texel(g, op(g, x, 0), x->ops[2], t->typed ? F(g, "%s4((%s ? %s[%s] : 0u), 0, 0, 1)", tname(t->T), inside(g, x->ops[2], t, at(g, a, 0, 'u')), t->n, at(g, a, 0, 'u')) : F(g, "%s.read(%s)", t->n, uavcoord(g, a, t)), t->T, 0);
     }
     else if (is(nm, "store_uav_typed")) {
         const res *t = known(g, g->uav, op(g, x, 0));
-        if (t->typed) P("%s[%s] = %s;", t->n, S(g, x, 1, one, 'u'), S(g, x, 2, one, 'u'));
+        if (t->typed) P("if (%s) %s[%s] = %s;", inside(g, op(g, x, 0), t, S(g, x, 1, one, 'u')), t->n, S(g, x, 1, one, 'u'), S(g, x, 2, one, 'u'));
         else P("%s.write(%s, %s);", t->n, S(g, x, 2, first(4), t->T), uavcoord(g, op(g, x, 1), t));
     }
     else if (in(nm, "ld_raw ld_structured")) {
         int st = is(nm, "ld_structured"), k = g->tmp++; const opnd *ro = op(g, x, st ? 3 : 2); const res *r = memory(g, ro); text v = {0};
         P("uint a%d = %s;", k, word(g, r, S(g, x, 1, one, 'u'), st ? S(g, x, 2, one, 'u') : 0));
-        for (int z = 0; z < c.n; z++) sep(g, &v, F(g, "%s[a%d + %du]", r->n, k, ro->swz[c.c[z]]));
-        put(g, x->ops[0], F(g, "%s(%s)", ty(g, 'u', c.n), str(&v)), 'u', 0);
+        int most = 0, shared = ro->type == TGSM;
+        for (int z = 0; z < c.n; z++) { int j = ro->swz[c.c[z]]; if (j > most) most = j; const char *i = F(g, "a%d + %du", k, j), *e = F(g, "%s[%s]", r->n, i); sep(g, &v, shared || st ? e : F(g, "(%s ? %s : 0u)", inside(g, ro, r, i), e)); }
+        const char *T = ty(g, 'u', c.n), *e = F(g, "%s(%s)", T, str(&v)); if (!shared && st) e = F(g, "(%s ? %s : %s(0u))", inside(g, ro, r, F(g, "a%d + %du", k, most)), e, T);
+        put(g, x->ops[0], e, 'u', 0);
     }
     else if (in(nm, "store_raw store_structured")) {
         int st = is(nm, "store_structured"), k = g->tmp++; const res *r = memory(g, op(g, x, 0));
         P("uint a%d = %s;", k, word(g, r, S(g, x, 1, one, 'u'), st ? S(g, x, 2, one, 'u') : 0));
-        for (int j = 0; j < c.n; j++) P("%s[a%d + %du] = %s;", r->n, k, j, at(g, op(g, x, x->nops - 1), c.c[j], 'u'));
+        for (int j = 0; j < c.n; j++) { const char *ok = inside(g, op(g, x, 0), r, F(g, "a%d + %du", k, j)); P("%s%s[a%d + %du] = %s;", ok ? F(g, "if (%s) ", ok) : "", r->n, k, j, at(g, op(g, x, x->nops - 1), c.c[j], 'u')); }
     }
     else if (strstr(nm, "atomic_")) atomic(g, x);
     else if (is(nm, "sync")) {

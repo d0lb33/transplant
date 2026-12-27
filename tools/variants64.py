@@ -315,8 +315,9 @@ def inspect_pe(path, name, exe, preparing=False):
         raise Problem(f"Cannot inspect {name} as a Windows image: {e}") from e
 
 
-def resolve(view, name, choice):
-    """The order in modules is also the index of each module in app_mods. No local source paths leave here."""
+def resolve(view, name, choice, *, imports_only=()):
+    """The order in modules is also the index of each module in app_mods. No local source paths leave here.
+    During a retry, libraries in imports_only can satisfy an import without being loaded as plug-ins."""
     from anticheat import AC
     exe = key(logical(choice["exe"]))
     modes, steam = choice["choices"], choice["steam"]
@@ -440,7 +441,8 @@ def resolve(view, name, choice):
     visit(exe, "program")
     for paths in selected.values():
         for p in paths:
-            visit(p, "plug-in")
+            if p not in imports_only:
+                visit(p, "plug-in")
     order.remove(exe)
     order.append(exe)
     if len(order) > 1024:

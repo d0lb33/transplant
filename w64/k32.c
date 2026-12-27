@@ -20,6 +20,7 @@
 #include <mach/mach_time.h>
 #include "../runtime/ZipFS.h"
 #include <malloc/malloc.h>
+#include "disk_memory.h"
 extern const w64_mod *w64_main;
 void *w64_module(const char *), *w64_proc(void *, const char *);
 #define K(nm, ret, ...) W64(KERNEL32, nm, ret, __VA_ARGS__)
@@ -118,10 +119,6 @@ K(GetTickCount, uint32_t, void) { return (uint32_t)(clock_gettime_nsec_np(CLOCK_
 K(GetTickCount64, uint64_t, void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000; }
 K(TerminateProcess, int, void *p, uint32_t c) { fprintf(stderr, "w64: TerminateProcess(%u) from %p\n", c, __builtin_return_address(0)); fflush(0); _exit(c); }
 /* lock-free list: one lock is enough for correctness */
-static pthread_mutex_t g_sl = PTHREAD_MUTEX_INITIALIZER;
-K(InterlockedPushEntrySList, void *, void **h, void **e) { pthread_mutex_lock(&g_sl); void *o = h[1]; *e = o; h[1] = e; pthread_mutex_unlock(&g_sl); return o; }
-K(InterlockedFlushSList, void *, void **h) { pthread_mutex_lock(&g_sl); void *o = h[1]; h[1] = 0; pthread_mutex_unlock(&g_sl); return o; }
-K(InitializeSListHead, void, void **h) { h[0] = h[1] = 0; }
 /* the program's own folder (W64_SUB below the install directory), the current folder, and full names with . and .. taken out */
 /* a system DLL's file name: a .NET program reads the file's version (RichTextBox reads MsftEdit.dll's) through its own
    file functions, so in DAISY_MANAGED it names a file that exists, the program's own */
@@ -243,10 +240,10 @@ K(HeapDestroy, int, void *h) { return 1; }
    past the old REQUESTED size zero (the block does not remember that size). */
 void *w64_zslack(void *q, uint64_t n) { if (q) { size_t z = malloc_size(q); if (z > n) memset((uint8_t *)q + n, 0, z - n); } return q; }
 void *w64_rezero(void *p, uint64_t n, int zero) { size_t old = p ? malloc_size(p) : 0; uint8_t *q = realloc(p, n ? n : 1); if (q && zero && n > old) memset(q + old, 0, n - old); return w64_zslack(q, n); }
-K(HeapAlloc, void *, void *h, uint32_t f, uint64_t n) { return calloc(1, n ? n : 1); }   /* always zeroed (slack included): see msvcrt malloc */
+K(HeapAlloc, void *, void *h, uint32_t f, uint64_t n) { return w64_alloc(n, 1); }   /* always zeroed (slack included): see msvcrt malloc */
 K(HeapReAlloc, void *, void *h, uint32_t f, void *p, uint64_t n) { if (f & 0x10) { if (n > malloc_size(p)) return 0; w64_zslack(p, n); return p; } return w64_rezero(p, n, f & 8); }
 K(HeapFree, int, void *h, uint32_t f, void *p) { free(p); return 1; }
-K(LocalAlloc, void *, uint32_t f, uint64_t n) { return w64_zslack(f & 0x40 ? calloc(1, n ? n : 1) : malloc(n ? n : 1), n); }
+K(LocalAlloc, void *, uint32_t f, uint64_t n) { return w64_zslack(w64_alloc(n, f & 0x40), n); }
 K(LocalFree, void *, void *p) { free(p); return 0; }
 /* reserve and commit are the same here: memory is only used when touched. Placement at 64 KB like Windows. */
 /* every reservation, so VirtualFree and a later commit find it; grows with the program (a fixed 16384 entries left the
@@ -285,7 +282,7 @@ K(VirtualAlloc, void *, uint64_t a, uint64_t n, uint32_t t, uint32_t p) {
         if (mprotect((void *)lo, hi - lo, (lo != a || hi != a + n) ? pr | PROT_READ | PROT_WRITE : pr) == 0) r = (void *)a; } pthread_mutex_unlock(&g_vam); return r; }
     if (a) { uint64_t w = hp_lo(a), wn = hp_hi(a + n) - w; void *q = mmap((void *)w, wn, t & 0x1000 ? pr : PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0);
         if (q != (void *)w) { if (q != MAP_FAILED) munmap(q, wn); r = 0; } else { r = (void *)a; n = a + n - w; a = w; } }
-    else { /* well above 4 GB, where Windows puts them: engines compress pointers on that assumption */ static uint64_t hint = 0x20000000000ull; uint8_t *m = mmap((void *)hint, n + 0x10000, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0); if (m != MAP_FAILED) { if ((uint64_t)m >= hint && (uint64_t)m < hint + (1ull << 40)) hint = (uint64_t)m + n + 0x10000; uint64_t b = ((uint64_t)m + 0xffff) & ~0xffffull; if (b > (uint64_t)m) munmap(m, b - (uint64_t)m); uint64_t e = (uint64_t)m + n + 0x10000; if (e > b + n) munmap((void *)(b + n), e - b - n); if (t & 0x1000) mprotect((void *)b, n, pr); r = (void *)b; } }
+    else { /* well above 4 GB, where Windows puts them: engines compress pointers on that assumption */ static uint64_t hint = 0x20000000000ull; uint8_t *m = mmap((void *)hint, n + 0x10000, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0); if (m != MAP_FAILED) { if ((uint64_t)m >= hint && (uint64_t)m < hint + (1ull << 40)) hint = (uint64_t)m + n + 0x10000; uint64_t b = ((uint64_t)m + 0xffff) & ~0xffffull; if (b > (uint64_t)m) munmap(m, b - (uint64_t)m); uint64_t e = (uint64_t)m + n + 0x10000; if (e > b + n) munmap((void *)(b + n), e - b - n); if ((t & 0x1000) && !(pr == (PROT_READ | PROT_WRITE) && n >= W64_BIG && w64_disk_memory((void *)b, n))) mprotect((void *)b, n, pr); r = (void *)b; } }
     if (r) { int i = 0; while (i < g_vatop && g_va[i].n) i++; if (i == g_vacap) { int nc = g_vacap ? g_vacap * 2 : 16384; struct vae *nv = realloc(g_va, sizeof *nv * (size_t)nc); if (nv) { memset(nv + g_vacap, 0, sizeof *nv * (size_t)(nc - g_vacap)); g_va = nv; g_vacap = nc; } } if (i < g_vacap) { if (i >= g_vatop) g_vatop = i + 1; g_va[i].a = a ? a : (uint64_t)r; g_va[i].n = hp_hi(n); g_va[i].only = !a && !(t & 0x1000) ? n : 0; } } else { err(8);
         static int said; if (!a && said < 8) { said++; uint64_t sum = 0; for (int i = 0; i < g_vatop; i++) sum += g_va[i].n; fprintf(stderr, "w64: no addresses left for %llu MB (the program holds %llu MB)\n", (unsigned long long)n >> 20, (unsigned long long)sum >> 20); } }
     if (getenv("W64_VA")) fprintf(stderr, "VA %llx+%llx t%x p%x -> %p\n", a, n, t, p, r);
@@ -744,7 +741,7 @@ K(VerifyVersionInfoA, int, void *i, uint32_t t, uint64_t m) { return 1; }
 K(VerifyVersionInfoW, int, void *i, uint32_t t, uint64_t m) { return 1; }
 K(VirtualLock, int, void *p, uint64_t n) { return !mlock(p, n); }
 K(VirtualUnlock, int, void *p, uint64_t n) { return !munlock(p, n); }
-K(GlobalAlloc, void *, uint32_t f, uint64_t n) { return w64_zslack(f & 0x40 ? calloc(1, n ? n : 1) : malloc(n ? n : 1), n); }
+K(GlobalAlloc, void *, uint32_t f, uint64_t n) { return w64_zslack(w64_alloc(n, f & 0x40), n); }
 K(GlobalLock, void *, void *p) { return p; }
 K(GlobalUnlock, int, void *p) { return 1; }
 K(GlobalFree, void *, void *p) { free(p); return 0; }
@@ -1041,7 +1038,6 @@ K(FlushProcessWriteBuffers, void, void) { __sync_synchronize(); }
 K(RaiseFailFastException, void, void *a, void *b, uint32_t f) { fprintf(stderr, "w64: fail fast\n"); abort(); }
 K(HeapSetInformation, int, void *h, int c, void *p, uint64_t n) { return 1; }
 K(HeapValidate, int, void *h, uint32_t f, void *p) { return 1; }
-K(InterlockedPopEntrySList, void *, void **h) { pthread_mutex_lock(&g_sl); void *o = h[1]; if (o) h[1] = *(void **)o; pthread_mutex_unlock(&g_sl); return o; }
 W64(bcryptprimitives, ProcessPrng, int, void *p, uint64_t n) { arc4random_buf(p, n); return 1; }
 K(RtlNtStatusToDosError, uint32_t, uint32_t s) { return 31; }
 K(RtlGetVersion, uint32_t, uint32_t *o) { o[1] = 10; o[2] = 0; o[3] = 19045; return 0; }

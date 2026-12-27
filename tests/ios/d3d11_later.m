@@ -27,7 +27,7 @@ int main(void) { @autoreleasepool {
     g_dev = MTLCreateSystemDefaultDevice(); if (!g_dev) { puts("no GPU"); return 0; }
     g_q = [g_dev newCommandQueue]; g_vis = [g_dev newBufferWithLength:65536 options:MTLResourceStorageModeShared]; g_pso = [NSMutableDictionary new]; g_defsamp = [g_dev newSamplerStateWithDescriptor:[[MTLSamplerDescriptor new] autorelease]]; pipes_ahead();
     NSError *e = nil; lib = [g_dev newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal; vertex float4 vs_a(uint i [[vertex_id]]) { return float4(i == 2 ? 3 : -1, i == 1 ? 3 : -1, .5, 1); }"
-        "fragment float4 ps_r() { return float4(1, 0, 0, 1); } fragment float4 ps_g() { return float4(0, 1, 0, 1); } fragment float4 ps_b() { return float4(0, 0, 1, 1); } fragment float4 ps_c() { return float4(1, 0, 0, 1); } fragment float4 ps_d() { return float4(0, 1, 0, 1); }" options:nil error:&e]; assert(lib);
+        "fragment float4 ps_r() { return float4(1, 0, 0, 1); } fragment float4 ps_g() { return float4(0, 1, 0, 1); } fragment float4 ps_b() { return float4(0, 0, 1, 1); } fragment float4 ps_c() { return float4(1, 0, 0, 1); } fragment float4 ps_d() { return float4(0, 1, 0, 1); } fragment float4 ps_e() { return float4(0, 0, 1, 1); }" options:nil error:&e]; assert(lib);
     color = tex(RGBA, 0, 0x28); depth = tex(DEPTH, 0, 0x40); uint32_t d[5] = {RGBA, 4}, dd[6] = {DEPTH, 3};
     assert(!w_ID3D11Device_CreateRenderTargetView(0, color, d, &colorv) && !w_ID3D11Device_CreateDepthStencilView(0, depth, dd, &depthv));
     float vp[6] = {0, 0, N, N, 0, 1}; CTX(RSSetViewports, 1, vp); CTX(IASetPrimitiveTopology, 4);
@@ -49,4 +49,11 @@ int main(void) { @autoreleasepool {
     /* the shaders are there and only their pipeline is not: also left out for a moment */
     for (int i = 0; i < 4; i++) assert(frame() == RED);
     CTX(PSSetShader, shader("ID3D11PixelShader", "ps_d"), 0, 0); made("ps_d"); soon(GREEN);
-    puts("pipeline ok"); return 0; } }
+    puts("pipeline ok");
+    /* one that is ready after a few ms is there in the first frame; and many that are not hold a frame up once, not each */
+    for (int i = 0; i < 4; i++) assert(frame() == GREEN); CTX(PSSetShader, shader("ID3D11PixelShader", "ps_e"), 0, 0); pthread_mutex_lock(&g_madem); pthread_mutex_unlock(&g_madem); g_left = 0;
+    dispatch_after(dispatch_time(0, 2 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{ made("ps_e"); }); t = CACurrentMediaTime(); uint32_t first = frame(); assert(first == BLUE || g_left); if (first == BLUE) assert(CACurrentMediaTime() - t < .1);
+    obj *slow[6]; for (int i = 0; i < 6; i++) { char n[8]; snprintf(n, 8, "ps_%d", i); slow[i] = shader("ID3D11PixelShader", n); } soon(BLUE); CTX(OMSetRenderTargets, 1, &colorv, depthv); g_left = 0; t = CACurrentMediaTime();
+    for (int i = 0; i < 6; i++) { CTX(PSSetShader, slow[i], 0, 0); CTX(Draw, 3, 0); } t = 1e3 * (CACurrentMediaTime() - t); if (g_left != 6 || t < 9 || t > 40) printf("6 slow shaders: %u left out after %.1f ms\n", g_left, t);
+    g_frames++; t = CACurrentMediaTime(); for (int i = 0; i < 6; i++) { CTX(PSSetShader, slow[i], 0, 0); CTX(Draw, 3, 0); } t = 1e3 * (CACurrentMediaTime() - t); if (t > 5) printf("the next frame waited again: %.1f ms\n", t);
+    fprintf(stderr, "MEASURED first frame %s\n", first == BLUE ? "blue" : "left out"); puts("in time ok"); return 0; } }

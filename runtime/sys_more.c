@@ -624,17 +624,14 @@ NATIVE(kernel32, EncodePointer, 1) { return a[0]; }
 NATIVE(kernel32, DecodePointer, 1) { return a[0]; }
 NATIVE(kernel32, EncodeSystemPointer, 1) { return a[0]; }
 NATIVE(kernel32, DecodeSystemPointer, 1) { return a[0]; }
+/* The header is 8 bytes: the first entry, how many there are (16 bits), and a number that every change raises (16 bits). */
+static pthread_mutex_t g_slist = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t slist_set(uint32_t *h, uint32_t first, uint16_t depth) { uint32_t old = h[0]; h[0] = first; __atomic_store_n(h + 1, ((h[1] & 0xffff0000u) + 0x10000) | depth, __ATOMIC_SEQ_CST); return old; }
 NATIVE(kernel32, InitializeSListHead, 1) { memset(P(a[0]), 0, 8); return 0; }
-NATIVE(kernel32, InterlockedFlushSList, 1) { return __atomic_exchange_n((uint32_t *)P(a[0]), 0, __ATOMIC_SEQ_CST); }
-NATIVE(kernel32, InterlockedPushEntrySList, 2) {
-    uint32_t *h = P(a[0]), *e = P(a[1]), old;
-    do { old = __atomic_load_n(h, __ATOMIC_SEQ_CST); *e = old; } while (!__atomic_compare_exchange_n(h, &old, a[1], 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
-    return old;
-}
-NATIVE(kernel32, InterlockedPopEntrySList, 1) {
-    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; pthread_mutex_lock(&m);   /* a lock, not a tagged pointer: no ABA */
-    uint32_t *h = P(a[0]), top = *h; if (top) *h = *(uint32_t *)P(top); pthread_mutex_unlock(&m); return top;
-}
+NATIVE(kernel32, InterlockedPushEntrySList, 2) { uint32_t *h = P(a[0]), old; pthread_mutex_lock(&g_slist); *(uint32_t *)P(a[1]) = h[0]; old = slist_set(h, a[1], h[1] + 1); pthread_mutex_unlock(&g_slist); return old; }
+NATIVE(kernel32, InterlockedPopEntrySList, 1) { uint32_t *h = P(a[0]), top; pthread_mutex_lock(&g_slist); if ((top = h[0])) slist_set(h, *(uint32_t *)P(top), h[1] - 1); pthread_mutex_unlock(&g_slist); return top; }
+NATIVE(kernel32, InterlockedFlushSList, 1) { uint32_t *h = P(a[0]), top; pthread_mutex_lock(&g_slist); if ((top = h[0])) slist_set(h, 0, 0); pthread_mutex_unlock(&g_slist); return top; }
+NATIVE(kernel32, QueryDepthSList, 1) { return __atomic_load_n((uint32_t *)P(a[0]) + 1, __ATOMIC_SEQ_CST) & 0xffff; }
 /* slim reader/writer locks: the lock word is 0 (free), 1 (exclusive) or 2 * readers */
 NATIVE(kernel32, InitializeSRWLock, 1) { *(uint32_t *)P(a[0]) = 0; return 0; }
 NATIVE(kernel32, AcquireSRWLockExclusive, 1) { uint32_t *l = P(a[0]), z; for (int n = 0;; n++) { z = 0; if (__atomic_compare_exchange_n(l, &z, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 0; if (n > 64) sched_yield(); } }

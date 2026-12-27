@@ -15,7 +15,7 @@ class BufferViews(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             Path(t, "b.m").write_text("""#import <Metal/Metal.h>
 enum { K_BUF, K_SRV, K_UAV };
-typedef struct obj { int kind; uint32_t vfmt, first, num; id<MTLBuffer> buf; id<MTLTexture> tex; struct obj *res; } obj;
+typedef struct obj { int kind; uint32_t vfmt, first, num; id<MTLBuffer> buf; id<MTLTexture> tex; struct obj *res; int moves, seen; } obj; static int g_sec; static void wake(obj *o, int why) {}
 typedef struct { MTLPixelFormat pf; uint32_t bpp; } fmtinfo; static fmtinfo fi(uint32_t f, int d) { return (fmtinfo){MTLPixelFormatR32Uint, 4}; }
 """ + code + """
 int main(void) { @autoreleasepool {

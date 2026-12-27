@@ -172,6 +172,13 @@ class Libraries(unittest.TestCase):
         found = self.find({"Bin/EasyAntiCheat_x64.dll": True, "Bin/steam_api64.dll": True})      # settings cannot bring these back
         self.assertEqual([f["path"] for f in libraries64.included(found, {"bin/easyanticheat_x64.dll": True, "bin/steam_api64.dll": True})], ["a/both.dll"])
 
+    def test_a_games_own_shader_compiler(self):
+        # one that a game asks for is included: the app cannot compile HLSL text by itself. One that nothing asks for is not
+        self.program(names=["d3dcompiler_47.dll"])
+        for path in ("d3dcompiler_47.dll", "web/d3dcompiler_47.dll", "web/d3dcompiler_43.dll", "web/libcef.dll"):
+            library(self.game / path)
+        self.assertEqual({p for p, r in self.rows().items() if r["on"]}, {"d3dcompiler_47.dll"})
+
     def test_a_collection_and_a_game_switched_off(self):
         self.collection()
         found = self.find()

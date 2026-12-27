@@ -1053,15 +1053,20 @@ def planned(dest, folder, name, choice, added, port, view=None):
     except Problem:
         if not added:
             raise
-    keep, limits = {p: m for p, m in choice["choices"].items() if p not in added}, []
-    resolved(view, name, {**choice, "choices": keep}, port)       # what is wrong with the set itself
+    # An import may live outside the program's folder. Dropping all the suggestions here
+    # would hide the actual failure behind a missing dependency that was present on the first try.
+    optional, limits = set(added), []
+    plan = variants64.resolve(view, name, choice, imports_only=optional)
     for path in added:
+        optional.remove(path)
+        if any(variants64.key(m["path"]) == path for m in plan["modules"]):
+            continue
         try:
-            resolved(view, name, {**choice, "choices": {**keep, path: "guest"}}, port)
-            keep[path] = "guest"
+            plan = variants64.resolve(view, name, choice, imports_only=optional)
         except Problem as e:
+            optional.add(path)
             limits.append(f"{view[path][0]} is left out of this file set: {e}")
-    plan = resolved(view, name, {**choice, "choices": keep}, port)
+    plan["choices"] = {p: m for p, m in choice["choices"].items() if p not in optional}
     plan["limits"] += limits
     return plan
 

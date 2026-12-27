@@ -1,6 +1,7 @@
 /* Windows functions that large games' engines and online libraries import: the C runtime's own heap and wide text,
    thread-pool timers, the list of loaded modules, regions, and stored passwords. Where a Mac or an iPhone has no such
    thing the call fails with the Windows code for that. tests/ios/test_engines64.py runs this file by itself. */
+#include "disk_memory.h"
 #include "w64.h"
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -20,11 +21,64 @@ static void err(uint32_t e) { *(uint32_t *)(w64_teb() + 0x68) = e; }
 static size_t wlen(const u16 *s) { size_t n = 0; while (s[n]) n++; return n; }
 
 /* ---- the C runtime's heap under its other names (msvcp140, vcruntime140). Zeroed, as malloc is (natives.c) */
-C(_malloc_base, void *, uint64_t n) { return calloc(1, n ? n : 1); }
-C(_calloc_base, void *, uint64_t a, uint64_t b) { return calloc(a ? a : 1, b ? b : 1); }
+C(_malloc_base, void *, uint64_t n) { return w64_alloc(n, 1); }
+C(_calloc_base, void *, uint64_t a, uint64_t b) { uint64_t n; return __builtin_mul_overflow(a, b, &n) ? 0 : w64_alloc(n, 1); }
 C(_realloc_base, void *, void *p, uint64_t n) { if (p && !n) { free(p); return 0; } return realloc(p, n ? n : 1); }
 C(_free_base, void, void *p) { free(p); }
 C(_heapchk, int, void) { return -2; }   /* _HEAPOK */
+
+/* ---- what Microsoft's shader compiler (d3dcompiler_47.dll) reads its source with */
+C(__isascii, int, int c) { return (unsigned)c < 128; }
+/* sscanf where each %s, %c and %[ has the size of its room after it. Text that does not fit ends the scan, with its room empty */
+C(sscanf_s, int, const char *s, const char *f, ...) {
+    if (!s || !f) { errno = 22; return -1; }
+    struct { char *to, *made; uint32_t room; int text; } v[12]; void *p[12] = {0}; char g[512]; int k = 0, n = 0, bad = 0; size_t most = strlen(s) + 2; __builtin_ms_va_list a; __builtin_ms_va_start(a, f);
+    for (int i = 0; f[i] && !bad; i++) {
+        if (k > 480) { bad = 1; break; }
+        g[k++] = f[i]; if (f[i] != '%') continue;
+        if (f[i + 1] == '%') { g[k++] = f[++i]; continue; }
+        int star = 0, wide = 0; size_t w = 0; if (f[i + 1] == '*') { star = 1; g[k++] = f[++i]; }
+        while (isdigit((uint8_t)f[i + 1]) && k < 480) { w = w * 10 + (size_t)(f[i + 1] - '0'); g[k++] = f[++i]; }
+        if (f[i + 1] == 'I' && f[i + 2] == '6' && f[i + 3] == '4') { g[k++] = 'l'; g[k++] = 'l'; i += 3; }
+        else if (f[i + 1] == 'l' && f[i + 2] == 'l') { g[k++] = 'l'; g[k++] = 'l'; i += 2; }
+        else if (f[i + 1] == 'l' && f[i + 2] && strchr("diuxXon", f[i + 2])) i++;     /* 32 bits on Windows */
+        else if (f[i + 1] == 'l' && f[i + 2] && strchr("sc[", f[i + 2])) wide = 1;
+        else while (f[i + 1] && strchr("hlLw", f[i + 1])) { wide |= f[i + 1] == 'w'; g[k++] = f[++i]; }
+        char c = f[++i]; if (!c || wide || c == 'S' || c == 'C') { bad = 1; break; }
+        g[k++] = c; int text = c == 's' || c == 'c' || c == '[';
+        if (c == '[') { if (f[i + 1] == '^') g[k++] = f[++i]; if (f[i + 1] == ']') g[k++] = f[++i]; while (f[i + 1] && k < 500) if ((g[k++] = f[++i]) == ']') break; }
+        if (star) continue;
+        if (n == 12) { bad = 1; break; }
+        v[n].text = text; v[n].made = 0; p[n] = v[n].to = __builtin_ms_va_arg(a, char *);
+        if (text) { v[n].room = __builtin_ms_va_arg(a, uint32_t); if (c == 'c') { v[n].text = 2; w = w ? w : 1; } if (w > 100000) { bad = 1; break; } p[n] = v[n].made = calloc(1, (w > most ? w : most) + 1); if (c == 'c') v[n].text = (int)w + 1; }
+        n++;
+    }
+    __builtin_ms_va_end(a); g[k] = 0;
+    int r = -1; if (bad) { fprintf(stderr, "w64: sscanf_s cannot read \"%.60s\"\n", f); errno = 22; }
+    else r = sscanf(s, g, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11]);
+    for (int i = 0; i < n; i++) if (v[i].text && v[i].made) {
+        if (i < r) { size_t z = v[i].text > 1 ? (size_t)v[i].text - 1 : strlen(v[i].made) + 1;
+            if (z <= v[i].room) memcpy(v[i].to, v[i].made, z); else { if (v[i].room) *v[i].to = 0; r = i; } }
+        free(v[i].made); }
+    return r; }
+/* a wide path's drive, folder, name and extension, each optional; and a path made of them */
+C(_wsplitpath_s, int, const u16 *p, u16 *dr, uint64_t ndr, u16 *di, uint64_t ndi, u16 *fn, uint64_t nfn, u16 *ex, uint64_t nex) {
+    u16 *o[4] = {dr, di, fn, ex}; uint64_t n[4] = {ndr, ndi, nfn, nex}; int r = p ? 0 : 22; for (int i = 0; i < 4; i++) if (!o[i] != !n[i]) r = 22;
+    if (!r) { const u16 *q = p[0] && p[1] == ':' ? p + 2 : p, *name = q, *dot = 0; for (const u16 *c = q; *c; c++) if (*c == '\\' || *c == '/') { name = c + 1; dot = 0; } else if (*c == '.') dot = c;
+        const u16 *end = p + wlen(p), *at[5] = {p, q, name, dot ? dot : end, end};
+        for (int i = 0; i < 4; i++) if (o[i]) { uint64_t z = (uint64_t)(at[i + 1] - at[i]); if (z >= n[i]) { r = 34; break; } memcpy(o[i], at[i], z * 2); o[i][z] = 0; } }
+    if (r) { for (int i = 0; i < 4; i++) if (o[i] && n[i]) *o[i] = 0; errno = r; }
+    return r; }
+C(_wmakepath_s, int, u16 *o, uint64_t n, const u16 *dr, const u16 *di, const u16 *fn, const u16 *ex) {
+    if (!o || !n) return errno = 22;
+    uint64_t k = 0; int full = 0;
+    #define ADD(c) do { if (k + 1 < n) o[k++] = (u16)(c); else full = 1; } while (0)
+    if (dr && *dr) { ADD(*dr); ADD(':'); }
+    if (di && *di) { u16 last = 0; for (; *di; di++) ADD(last = *di); if (last != '\\' && last != '/') ADD('\\'); }
+    if (fn) for (; *fn; fn++) ADD(*fn);
+    if (ex && *ex) { if (*ex != '.') ADD('.'); for (; *ex; ex++) ADD(*ex); }
+    #undef ADD
+    o[full ? 0 : k] = 0; return full ? errno = 34 : 0; }
 
 /* ---- numbers to text */
 static int digits(uint64_t v, int neg, char *t, int r) {   /* the text, last character first */
@@ -210,6 +264,28 @@ W64(ole32, CoWaitForMultipleHandles, uint32_t, uint32_t f, uint32_t ms, uint32_t
     uint32_t r = wait ? wait(n, h, f & 1, ms) : 0xffffffffu;
     if (r == 0x102) return 0x80010115u; if (r == 0xffffffffu) return 0x80070006u;   /* RPC_S_CALLPENDING, E_HANDLE */
     *which = r; return 0; }
+
+/* The sandbox publishes no Windows shares. These calls return their error directly, not through GetLastError. */
+W64(netapi32, NetShareGetInfo, uint32_t, const u16 *server, const u16 *share, uint32_t level, void **out) {
+    if (!out) return 87;
+    *out = 0;
+    if (!share || !*share) return 87;   /* ERROR_INVALID_PARAMETER */
+    switch (level) {
+        case 0: case 1: case 2: case 501: case 502: case 503: case 1005: return 2310;   /* NERR_NetNameNotFound */
+        default: return 124;   /* ERROR_INVALID_LEVEL */
+    }
+}
+W64(netapi32, NetApiBufferAllocate, uint32_t, uint32_t bytes, void **out) {
+    if (!out) return 87;
+    *out = malloc(bytes ? bytes : 1);
+    return *out ? 0 : 8;
+}
+W64(netapi32, NetApiBufferFree, uint32_t, void *buffer) { free(buffer); return 0; }
+
+/* No Windows power policy or processor frequency data. Success would tell the caller to read an unwritten buffer. */
+W64(powrprof, CallNtPowerInformation, uint32_t, uint32_t level, void *in, uint32_t size, void *out, uint32_t room) {
+    return 0xc00000bbu;   /* STATUS_NOT_SUPPORTED */
+}
 
 /* ---- socket addresses as wide text. A Windows sockaddr_in is 16 bytes and a sockaddr_in6 28, their families 2 and 23 */
 W64(ws2_32, WSAStringToAddressW, int, const u16 *s, int family, void *proto, uint8_t *o, int *n) {

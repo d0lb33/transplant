@@ -24,6 +24,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Intake, dependency discovery and Mac baseline | `tools/intake.py`, `tools/build.py`, `tools/daisy64.py` |
 | Guest translation, imports and memory layout | `pe2mac/`, `tools/sign_masks.py`, `runtime/arm64/glue.c`, `runtime/k32_core.c`, `w64/` |
 | The Mac app that sets up and builds a game | `app/transplant/` (`LibraryView.swift`, `GamePage.swift`, `PhoneApp.swift`, `Cover.swift`), `tools/port_setup.py`, `tests/ios/test_port_setup.py` |
+| What a Mac needs before the app can build, and its checklist | `app/transplant/ThisMac.swift`, `app/transplant/Setup.swift`, `tests/ios/test_this_mac.py` |
 | Steam choices, added files, file sets and DLL providers | `app/transplant/FileSets.swift`, `tools/variants64.py`, `tools/port_setup.py` (`variant`), `w64/providers.h`, `w64/loader.c`, `tests/ios/test_variants64.py`, `tests/ios/variants64.sh` |
 | Libraries of a 64-bit game, and the games of a collection to include | `tools/libraries64.py`, `tools/port_setup.py` (`libraries_of`, `with_libraries`), `app/transplant/Libraries.swift`, `tests/ios/test_libraries64.py`, `docs/IOS.md` |
 | Microsoft libraries a game lacks, and why a game closed | `tools/ms_runtime.py`, `tools/port_setup.py` (`why`), `docs/IOS.md` |
@@ -42,7 +43,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Pairing with a Mac or another device, sending games and the app to a device, keeping names and covers the same on both, and its live log | `ios/Nearby.h`, `ios/Nearby.m`, `ios/NearbyWire.h`, `ios/NearbyOut.m`, `ios/LibraryUI.m` (`DaisyFromMac`), `app/transplant/Nearby.swift`, `app/transplant/Devices.swift`, `app/transplant/SendSheet.swift`, `tests/ios/nearby.sh`, `tests/ios/transfer.sh` |
 | One app that holds many games, packages, signing on the device | `docs/IOS.md` (Many games in one app), `tools/build_library.py`, `runtime/game_library.h`, `runtime/arm64/game_library.c`, `runtime/arm64/game_library64.c`, `ios/Engine64.h`, `ios/Library.m`, `ios/GameSign.m`, `tests/ios/library.sh`, `tests/ios/certificate.sh` |
 | A launcher that starts the game | `runtime/process.inc`, `runtime/guest_launch.h`, `ios/GuestHost.h`, `ios/GuestLauncher.m`, `tests/ios/launcher.sh` |
-| Direct3D 11 pipelines kept for the next launch, and draws left out until theirs is ready | `w64/d3d11_pipes.h`, `w64/d3d11.m` (`may_skip`), `tests/ios/test_pipes64.py`, `tests/ios/test_later64.py` |
+| Direct3D 11 pipelines kept for the next launch, and draws left out until theirs is ready | `w64/d3d11_pipes.h`, `w64/d3d11.m` (`may_skip`, `wait_a_little`), `tests/ios/test_pipes64.py`, `tests/ios/test_later64.py` |
 | Direct3D 12 pipelines made on other threads, draws left out until theirs is ready, and vertex strides kept for the next launch | `w64/d3d12_pipes.h`, `w64/d3d12.h` (`gfx12`, `draw12`), `tests/ios/test_later12.py` |
 | Depth that a shader reads while it is attached | `w64/d3d11.m` (`depth_state`), `tests/ios/test_read_only_depth64.py` |
 | Windows functions that large 64-bit engines ask for, file calls that end in a routine, and PCM conversion | `w64/engines.c`, `w64/gap.c`, `w64/k32.c` (`file_ex`), `w64/acm.c`, `tests/ios/test_engines64.py`, `tests/ios/test_file_calls64.py` |
@@ -50,7 +51,23 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Sign-ins that a game saves (Windows' Credential Manager) | `docs/IOS.md` (Large game engines), `w64/cred.m`, `tests/ios/test_cred64.py` |
 | A game's Steam add-ons: which are owned and installed | `docs/IOS.md`, `tools/steam_ios_helper.py`, `ios/SteamProfile.m`, `w64/steam_account.c`, `ios/steam_ios.m`, `tests/ios/test_steam_dlc.py` |
 | A web page that a game shows through `libcef.dll` | `docs/IOS.md` (Large game engines), `w64/cef.m`, `tests/ios/test_browser64.py` |
+| Which pipeline a Direct3D 11 draw gets, and what it is remembered by | `w64/d3d11.m` (`pso`, `ID`), `w64/d3d12.h` (`d11pso`), `tests/ios/test_stale_layout64.py` |
+| Constants that a shader reads past the end of its buffer | `w64/d3d11.m` (`reach`, `renewed`), `tests/ios/test_short_constants64.py` |
+| What a shader reads and writes past the end of a buffer | `pe2mac/dxbc.py` and `w64/dxbc.c` (`inside`), `w64/d3d11.m` (`bindstage`, `lens`), `tests/ios/test_buffer_bounds64.py` |
+| Large blocks of a 64-bit game that do not count against the memory limit of iOS | `w64/disk_memory.c`, `w64/disk_memory.h`, `w64/k32.c` (`VirtualAlloc`, `HeapAlloc`), `w64/natives.c`, `w64/a64glue.c` (`w64_map_images`), `tests/ios/test_disk_memory64.py` |
+| Direct3D 11 textures that nothing uses: moved to files, and back when something uses them; new ones that start there | `w64/d3d11_park.h` (`park`, `start_in_file`), `w64/d3d11.m` (`viewtex`, `newtex`, `copysub`, `upload`), `tests/ios/test_parked_textures64.py` |
+| What a Direct3D 11 object costs, and how much graphics memory a 64-bit game is told | `w64/d3d11.m` (`struct obj`, `mk`, `a_desc`), `w64/d3d12.h` (`QueryVideoMemoryInfo`), `tests/ios/test_object_size64.py` |
+| Vertices past the end of their buffer, or from a slot with nothing in it | `w64/d3d11.m` (`reach_vertices`, `d11vb`), `tests/ios/test_short_vertices64.py` |
+| A Direct3D 11 job that fails on the GPU: what the log says, and drawing on | `w64/d3d11.m` (`watched`, `new_queue`), `tests/ios/test_gpu_fails64.py` |
+| Objects that a game lets go of while they are set, and buffer slots with nothing in them | `w64/d3d11.m` (`c_release`, `reap`, `bindstage`), `tests/ios/test_bound_release64.py` |
+| A picture that flashes in a 64-bit Direct3D 11 game: record its frames while it runs and find the draw | `w64/d3d11_record.h`, `tools/record_frames.py`, `tests/ios/test_record_frames64.py` |
+| A program's splash window: its picture, and which windows keep their own size in the app | `w64/draw.h` (`DrawStateW`), `w64/user32.m` (`apart`), `tests/ios/test_splash64.py` |
+| The window that raw input goes to | `w64/user32.m` (`RAW_TO`), `tests/ios/test_raw_input64.py` |
+| Lists that threads share through Windows (`InterlockedPushEntrySList`) and how many entries they hold | `w64/gap.c`, `runtime/sys_more.c`, `tests/ios/test_slist.py` |
+| The DirectInput mouse of a 64-bit game | `w64/dinput.c`, `w64/user32.m` (`rawpush`), `tests/ios/test_dinput_mouse64.py` |
+| What a game keeps on a Direct3D object (`SetPrivateData`) | `w64/private_data.h`, `w64/d3d11.m`, `w64/d3d12.h`, `tests/ios/test_private_data64.py` |
 | Direct3D 11 deferred contexts, and `D3DGetInputSignatureBlob` | `w64/d3d11_deferred.h`, `w64/d3d11.m`, `w64/d3dreflect.c`, `tests/ios/test_deferred64.py`, `tests/ios/test_signature64.py` |
+| A mouse button that stays down in a 64-bit game after switching back to it | `w64/mac_pointer.h` (`mac_watch`), `w64/user32.m` (`buttons_up`), `tests/ios/test_mouse_release64.py` |
 | A 64-bit game in a Mac Catalyst app | `docs/IOS.md` (On a Mac), `w64/mac_pointer.h`, `w64/picture.h`, `tools/port_setup.py` |
 | Addresses a 64-bit game reserves | `w64/k32.c` (`VirtualAlloc`), `w64/vm_free.h`, `tools/unity_regions.py` |
 | Room to load a game's library while 64-bit addresses are held | `w64/places.h`, `w64/a64glue.c`, `ios/Library.m` (`room`), `tests/ios/test_places64.py` |

@@ -1251,7 +1251,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
     write_info_plist(outdir, app_name, bundle_id, 0, args.display_name, args.build_number, args.app_version,
                      program=exe_path, controls=args.controls)
 
-    code_paths = [os.path.relpath(original_files[f], gamedir) for f in order]
+    code_paths = own_modules((original_files[f] for f in order), gamedir)
     resources = game_resources(args, gamedir, outdir, app_name, code_paths)
     resources += extra_resources(None, args.asset_catalog) + launcher_art(args.launcher_art, outdir)
     resources += d3d11
@@ -1479,6 +1479,13 @@ def d3d11_resources(folder, sdk):
     if not out:
         raise SystemExit(f"No Direct3D 11 shaders in {root}")
     return out
+
+
+def own_modules(files, gamedir):
+    """Where those of the translated files that are the game's lie in its folder. A Microsoft library that Transplant adds comes
+    from elsewhere: it is in the app, and the game's folder and zip never have it."""
+    paths = (os.path.relpath(f, gamedir).replace(os.sep, "/") for f in files)
+    return [p for p in paths if not p.startswith("../")]
 
 
 def game_resources(args, gamedir, outdir, app_name, code):
