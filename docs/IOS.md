@@ -132,6 +132,8 @@ Rebuild a managed project with `tools/rebuild_ios.py <project folder> build` whi
 
 ### Where 64-bit modules go
 
+When a 64-bit game's executable is in a subfolder, Windows sees the game folder as `C:\Games\Transplant`. A game with its executable at the top level sees `C:\daisy`. Both names work for saved paths. Looking up the game folder with `FindFirstFile` returns the Windows name used in the lookup. `GetFinalPathNameByHandleW` and the current directory use the installation name for that build.
+
 On the iPhone this was measured on (iOS 27.3, the app loaded by another app), addresses end at `0x7180000000`, about 5 GB below that is free, and almost everything lower is taken. A device build puts the modules just under the top; a simulator build, which is a Mac process, puts them at 1 TB. If a device has no room there, the app says which ranges it does have free, on screen and in the log: build again with `--base64` in one of them. The program itself moves too when it has a relocation table, because its usual `0x140000000` is where a large app's own image lies. The addresses are part of the translated code, so `--sdk both` translates twice. The app takes these ranges before it does anything else.
 
 What the program reserves while it runs has to fit there too. A 64-bit Unity player keeps each allocator in regions of 256 MB on a 256 MB boundary and asks Windows for 512 MB to place each one: twenty allocators ask for about 10 GB before the first frame, and the engine crashes when one is refused. Two things handle this. `VirtualFree` in `w64/k32.c` gives back the part of such a reservation the program does not use, for any program. `tools/unity_regions.py` changes the region size in the translated engine to 32 MB, which a device or simulator build does by itself for `UnityPlayer.dll`; the game's own file stays as it is. An engine it does not recognise is translated unchanged and the build prints a warning. If the log says `no addresses left`, start here.
@@ -139,6 +141,8 @@ What the program reserves while it runs has to fit there too. A 64-bit Unity pla
 List every DLL the program loads by name, with its path inside the game folder if it is not beside the program. The build tool names each 64-bit DLL it was not asked to translate. A build with `tools/port_setup.py` finds them itself, as the next section says.
 
 ### Libraries of a 64-bit game
+
+Two DLLs can import functions or data from each other. Transplant resolves imports and sets up thread storage for the group before its first TLS callback or `DllMain` runs. A plug-in the program opens later goes through the same steps when it is requested. Each DLL receives process attach once.
 
 `--auto` takes the DLLs beside the program that it imports. `tools/libraries64.py` looks through the whole game folder, for the scan and for the build of `tools/port_setup.py`. From the program on, it follows imports, delay imports and names of DLLs in the text of each file. When a library in a folder of its own is used, the others in that folder come too, because an engine puts some names together as it runs. The scan's `libraries` has one row for each 64-bit DLL, with the reason that it is in or out.
 
@@ -243,6 +247,7 @@ For a game package, update the Transplant library app as well. The host supplies
 
 Unreal, Halo's own engine and the libraries around them ask for more of Windows than a small game does. These parts answer on Mac Catalyst, iPhone and iPad alike.
 
+- **Processor groups** (`w64/k32.c`). `GetLogicalProcessorInformationEx` reports one group with up to 64 logical processors, one package and one NUMA node. It shares core masks and cache records with `GetLogicalProcessorInformation`. If the host cannot report its CPU count, the game sees one processor. The host still schedules threads.
 - **Web requests** (`w64/winhttp.m`): `winhttp.dll` on the system's own HTTPS. Certificates are always checked, and a program cannot turn that off. Plain `http` is refused by the system except on the local network. A build with `--offline` reaches nothing. `W64_NTRACE=1` logs the method, host, path and answer of each request, never its query, headers or body.
 - **Keys** (`w64/keys.c`): `bcrypt.dll` signs and checks with ECDSA (P-256, P-384, P-521) and RSA, and encrypts with AES in CBC and ECB. GCM is not there.
 - **Sign-in pages** (`w64/cef.m`): a program that shows a web page through `libcef.dll` (version 3.3071.1611, the C interface) gets the system's web view, in a sheet over the game with the site's name on top. What is typed goes to the site only: the program sees the addresses, as it would on Windows, and an empty picture of the page. **Close** puts the sheet away and leaves the program's own window, whose own button cancels; a click in that window brings the page back. Links that open a window go to the device's browser. JavaScript calls into the program, requests that the program answers itself, developer tools and printing are not there. `W64_TRACE_BROWSER=1` logs the calls between the two.

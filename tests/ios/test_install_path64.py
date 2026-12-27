@@ -8,6 +8,25 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class InstallPath(unittest.TestCase):
+    def test_names_returned_by_search_and_file_handles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            root = folder / "data"
+            (root / "Engine/Binaries/Win64").mkdir(parents=True)
+            (root / "Content").mkdir()
+            (root / "Content/雪.pak").write_bytes(b"sample")
+            (folder / "data-old").mkdir()
+            alias = folder / "alias"
+            alias.symlink_to(root)
+            probe = folder / "probe"
+            subprocess.run(["clang", "-arch", "arm64", "-O1", "-undefined", "dynamic_lookup",
+                            *(f"-I{ROOT / d}" for d in ("w64", "runtime", "runtime/arm64")),
+                            Path(__file__).with_name("install_path64.c"), "-o", probe], check=True)
+            for mode, install in (("search", root), ("handle", root), ("flat", root), ("handle", alias)):
+                with self.subTest(mode=mode, install=install.name):
+                    run = subprocess.run([probe, install, mode], cwd=root, capture_output=True, text=True, timeout=10)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+
     def test_executable_current_directory_and_saved_paths(self):
         src = (ROOT / "w64/k32.c").read_text()
         cwd = src[src.index("const char *w64_exedir(void)"):src.index("static void nar(")]
@@ -19,6 +38,7 @@ class InstallPath(unittest.TestCase):
             probe.with_suffix(".c").write_text(r"""
 #include <assert.h>
 #include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>

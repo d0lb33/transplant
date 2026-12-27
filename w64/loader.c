@@ -169,7 +169,7 @@ static int system_copy(const char *name, const char *dll) {
     for (int i = 0; i < planned_count; i++) if (plan->proxy[i] && !strcasecmp(app_mods[i]->name, dll)) return 1;
     return 0;
 }
-static const w64_mod *planned_load(int i);
+static const w64_mod *load_index(int i);
 static void *find_native(const char *dll, const char *fn) {
     if (!fn) return 0;
     unsigned long n; const w64_native *r = (void *)getsectiondata((void *)&_mh_execute_header, "__DATA", "w64nat", &n);
@@ -204,7 +204,7 @@ static void *find_native(const char *dll, const char *fn) {
     if (!strcasecmp(want, "msvcrt.dll") && !strcmp(fn, "__C_specific_handler")) return find_native("KERNEL32.dll", fn);
     return 0;
 }
-static const w64_mod *load_deferred(const char *dll);
+static int app_index(const char *dll);
 static void *export_at(const w64_mod *m, const char *name, int depth) {
     if (depth > 32) return 0;
     uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t), *d = AT(m, nt[(24 + 112) / 4], uint32_t);
@@ -220,7 +220,7 @@ static void *export_at(const w64_mod *m, const char *name, int depth) {
             int i = plan_index(d);
             if (i == -2) return 0;
             if (i >= 0 && (app_mods[i] != m || !plan->proxy[i])) {
-                const w64_mod *to = planned_load(i);
+                const w64_mod *to = load_index(i);
                 return to ? export_at(to, q + 1, depth + 1) : NULL;
             }
             void *f = find_native(d, q + 1);
@@ -228,7 +228,11 @@ static void *export_at(const w64_mod *m, const char *name, int depth) {
             return f;
         }
         for (int k = 0; k < g_nmods; k++) if (g_mods[k] != m && !strcasecmp(g_mods[k]->name, d)) return export_at(g_mods[k], q + 1, depth + 1);
-        { const w64_mod *dm = load_deferred(d); if (dm) return export_at(dm, q + 1, depth + 1); }
+        int index = app_index(d);
+        if (index >= 0 && app_mods[index] != m) {
+            const w64_mod *to = load_index(index);
+            return to ? export_at(to, q + 1, depth + 1) : NULL;
+        }
         return find_native(d, q + 1); }
     return 0;
 }
@@ -341,9 +345,8 @@ const w64_mod *w64_mod_at(uint64_t);
    obs-webrtc ran its initializers before obs_startup and read obs.dll's still-empty core (obs.dll+0x761a7, address
    0x110). The libraries the program links to, directly or through each other, still load first, in order.
    W64_EAGER=1 starts everything at once, as before. */
-__attribute__((weak)) const w64_mod *const app_mods[] = {0};
-static uint8_t g_need[W64_MAXMODS], g_needok; static const w64_mod *g_defer[W64_MAXMODS]; static int g_ndefer;
-static pthread_mutex_t g_ldm = PTHREAD_RECURSIVE_MUTEX_INITIALIZER; static __thread int t_force;
+static uint8_t g_need[W64_MAXMODS], g_needok;
+static pthread_mutex_t g_ldm = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
 static int app_index(const char *dll) { if (plan) return plan_index(dll); for (int i = 0; i < W64_MAXMODS && app_mods[i]; i++) if (!strcasecmp(app_mods[i]->name, dll)) return i; return -1; }
 static void need_of(const w64_mod *m) {   /* mark every library m links to, normally or delay-loaded, and theirs */
     uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t); if (nt[0] != 0x4550) return; uint32_t imp = nt[(24 + 112 + 8) / 4], dly = nt[(24 + 112 + 104) / 4];
@@ -351,82 +354,111 @@ static void need_of(const w64_mod *m) {   /* mark every library m links to, norm
     for (uint32_t *d = AT(m, imp, uint32_t); imp && d[3]; d += 5) { int i = app_index(AT(m, d[3], char)); if (i >= 0 && !g_need[i]) { g_need[i] = 1; need_of(app_mods[i]); } }
     for (uint32_t *d = AT(m, dly, uint32_t); dly && d[1]; d += 8) { int va = !(d[0] & 1); uint64_t v = d[1]; int i = app_index(AT(m, va ? (uint32_t)(v >= pref ? v - pref : v >= (uint64_t)m->base ? v - (uint64_t)m->base : v) : d[1], char));   /* as DLY_RVA in w64_load */ if (i >= 0 && !g_need[i]) { g_need[i] = 1; need_of(app_mods[i]); } }
 }
-static int defer_load(const w64_mod *m) {
-    extern const w64_mod *w64_main; if (t_force || !w64_main || m == w64_main || getenv("W64_EAGER")) return 0;
-    int i = app_index(m->name);
-    if (plan) for (int j = 0; j < planned_count; j++) if (app_mods[j] == m) i = j;
-    if (i < 0) return 0;
-    pthread_mutex_lock(&g_ldm);
-    if (!g_needok) {
-        int k = app_index(w64_main->name);
-        if (k >= 0) g_need[k] = 1;
-        need_of(w64_main);
-        /* A required DLL's process-attach callback can open a later optional DLL.
-           Register the whole deferred set before the first callback. A module
-           consumed by load_deferred must not be queued again by the startup loop. */
-        for (int j = 0; j < W64_MAXMODS && app_mods[j]; j++) {
-            if (!strncasecmp(app_mods[j]->name, "vcruntime", 9)) g_need[j] = 1;
-            if (!plan && !g_need[j]) g_defer[g_ndefer++] = app_mods[j];
-        }
-        g_needok = 1;
-    }
-    int r = !g_need[i];
-    pthread_mutex_unlock(&g_ldm); return r;
-}
-/* the program opens a library that waits: bind and start it now (and, through its imports, what it links to) */
-static const w64_mod *load_deferred(const char *dll) {
-    if (!g_ndefer) return 0; pthread_mutex_lock(&g_ldm); const w64_mod *r = 0;
-    for (int i = 0; i < g_ndefer; i++) if (g_defer[i] && !strcasecmp(g_defer[i]->name, dll)) { r = g_defer[i]; g_defer[i] = 0; t_force++; int bad = w64_load(r); t_force--; if (bad) r = 0; break; }
-    if (!r) for (int i = 0; i < g_nmods; i++) if (!strcasecmp(g_mods[i]->name, dll)) r = g_mods[i];   /* another thread finished it first */
-    pthread_mutex_unlock(&g_ldm); return r;
-}
-static void missing_names(const char *module, uint32_t from, uint32_t to) {
-    for (uint32_t i = from; i < to; i++) fprintf(stderr, "w64: missing %s in %s\n", g_miss[i], module);
-}
+/* An import cycle can use an export as soon as its image is mapped. But even the first TLS
+   callback may call through the other image's imports and use its thread storage. Bind the
+   whole dependency group before running any of its callbacks. Keep dependency completion
+   order for attach, and give a LoadLibrary inside a callback a group of its own. */
+typedef struct {
+    enum { waiting, binding, bound, ready, failed } state;
+    uint32_t imports, missing;
+} module_load;
+static module_load loads[W64_MAXMODS];
+static int pending[W64_MAXMODS], npending, bind_depth;
+static const w64_mod *attached[W64_MAXMODS];
+static _Atomic int nattached;
+static int bind_module(const w64_mod *m, module_load *load);
+static int attach_module(const w64_mod *m, const module_load *load);
 
-static int bind_module(const w64_mod *m);
-static const w64_mod *planned_load(int i) {
-    enum { waiting, binding, ready, failed };
-    static uint8_t state[W64_MAXMODS];
-    if (i < 0 || i >= planned_count) return NULL;
+/* Make handles and GetProcAddress work across a cycle before its first callback.
+   Thread notifications, in contrast, go only to modules that have completed attach. */
+static void register_module(const w64_mod *m) {
+    if (g_nmods == W64_MAXMODS) { fprintf(stderr, "w64: more than %d modules\n", W64_MAXMODS); abort(); }
+    g_mods[g_nmods++] = m;
+    hooks(m);
+}
+static void unregister_module(const w64_mod *m) {
+    for (int i = 0; i < g_nmods; i++) if (g_mods[i] == m) {
+        memmove(g_mods + i, g_mods + i + 1, (--g_nmods - i) * sizeof *g_mods);
+        break;
+    }
+}
+static void load_result(int i, int bad) {
+    loads[i].state = bad ? failed : ready;
+    if (plan) fprintf(stderr, "w64: provider %s %s\n", plan->paths[i], bad ? "failed" : "loaded");
+}
+static const w64_mod *load_index(int i) {
+    if (i < 0 || i >= (plan ? planned_count : W64_MAXMODS)) return NULL;
     pthread_mutex_lock(&g_ldm);
     const w64_mod *m = app_mods[i];
-    if (state[i] == waiting) {
-        state[i] = binding;  /* recursive imports can resolve exports without re-entering DllMain */
-        state[i] = bind_module(m) ? failed : ready;
-        fprintf(stderr, "w64: provider %s %s\n", plan->paths[i], state[i] == ready ? "loaded" : "failed");
+    if (loads[i].state == waiting) {
+        int first = npending;
+        loads[i].state = binding;
+        bind_depth++;
+        int bad = bind_module(m, &loads[i]);
+        bind_depth--;
+        if (bad) load_result(i, 1);
+        else {
+            loads[i].state = bound;
+            pending[npending++] = i;
+        }
+        if (!bind_depth) {
+            int end = npending, registered = !bad;
+            if (registered) for (int k = first; k < end; k++) register_module(app_mods[pending[k]]);
+            for (int k = first; k < end; k++) {
+                int j = pending[k];
+                if (!bad) bad = attach_module(app_mods[j], &loads[j]);
+                if (registered && bad) unregister_module(app_mods[j]);
+                load_result(j, bad);
+            }
+            npending = first;
+        }
     }
-    if (state[i] == failed) m = NULL;
+    if (loads[i].state == failed) m = NULL;
     pthread_mutex_unlock(&g_ldm);
     return m;
 }
 int w64_load(const w64_mod *m) {
-    if (defer_load(m)) return 0;
-    if (plan) {
-        for (int i = 0; i < planned_count; i++) if (app_mods[i] == m) return !planned_load(i);
+    extern const w64_mod *w64_main;
+    int i = 0;
+    while (i < W64_MAXMODS && app_mods[i] && app_mods[i] != m) i++;
+    if (i == W64_MAXMODS || !app_mods[i]) {
+        /* Standalone probes supply modules one at a time without an app_mods table. */
+        module_load load = {0};
+        if (plan || bind_module(m, &load)) return 1;
+        register_module(m);
+        if (!attach_module(m, &load)) return 0;
+        unregister_module(m);
         return 1;
     }
-    return bind_module(m);
+    if (w64_main && m != w64_main && !getenv("W64_EAGER")) {
+        if (!g_needok) {
+            need_of(w64_main);
+            g_needok = 1;
+        }
+        if (!g_need[i] && strncasecmp(m->name, "vcruntime", 9)) return 0;
+    }
+    return !load_index(i);
 }
 /* A successful lookup with no guest means the host. Delay and direct imports must agree. */
 static int import_module(const char *dll, const w64_mod **from) {
+    int i = app_index(dll);
     *from = NULL;
-    if (plan) {
-        int i = plan_index(dll);
-        if (i == -1) {
-            fprintf(stderr, "w64: provider %s host import\n", dll);
-            return 1;
-        }
-        *from = planned_load(i);
-        if (!*from) fprintf(stderr, "w64: cannot load selected provider for %s\n", dll);
-        return *from != NULL;
+    if (i == -1) {
+        if (plan) fprintf(stderr, "w64: provider %s host import\n", dll);
+        else for (int j = 0; j < g_nmods; j++) if (!strcasecmp(g_mods[j]->name, dll)) *from = g_mods[j];
+        return 1;
     }
-    for (int i = 0; i < g_nmods; i++) if (!strcasecmp(g_mods[i]->name, dll)) *from = g_mods[i];
-    if (!*from) *from = load_deferred(dll);
-    return 1;
+    *from = load_index(i);
+    if (!*from) fprintf(stderr, "w64: cannot load selected provider for %s\n", dll);
+    return *from != NULL;
 }
-static int bind_module(const w64_mod *m) {
-    uint32_t miss0 = g_nmiss;
+static void *missing_import(const w64_mod *m, const char *dll, const char *fn) {
+    char *w;
+    asprintf(&w, "%s!%s", dll, fn);
+    fprintf(stderr, "w64: missing %s in %s\n", w, m->name);
+    return missing_stub(w);
+}
+static int bind_module(const w64_mod *m, module_load *load) {
     uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t), imp = nt[(24 + 112 + 8) / 4], tls = nt[(24 + 112 + 72) / 4], dly = nt[(24 + 112 + 104) / 4], miss = 0, n = 0;
     if (nt[0] != 0x4550) { fprintf(stderr, "w64: %s is not mapped at %#llx\n", m->name, m->base); return 1; }
     *(uint64_t *)m->slot = (uint64_t)g_key * 8;
@@ -444,7 +476,7 @@ static int bind_module(const w64_mod *m) {
             }
             for (int i = 0; !plan && !f && !from && fn[0] != '#' && i < g_nmods; i++) if (!strncasecmp(g_mods[i]->name, "vcruntime", 9)) f = w64_export(g_mods[i], fn);   /* by name only: SHLWAPI #12 bound to vcruntime's 12th export */
             if (!plan && !f && !from && !strcmp(fn, "__CxxFrameHandler")) for (int i = 0; !f && i < g_nmods; i++) f = w64_export(g_mods[i], "__CxxFrameHandler3");
-            if (!f) { char *w; asprintf(&w, "%s!%s", dll, fn); f = missing_stub(w); miss++; if (getenv("W64_MISSING")) fprintf(stderr, "w64: missing %s\n", w); }
+            if (!f) { f = missing_import(m, dll, fn); miss++; }
             /* never wrap a placeholder: exception dispatch recognises some (__C_specific_handler) by their address */
             if (f && g_calls && !from && !((uint8_t *)f >= (uint8_t *)w64_missing_tab && (uint8_t *)f < (uint8_t *)w64_missing_tab + 16 * 4096) && w64_in_text(f)) { char *w; asprintf(&w, "%s!%s", dll, fn); f = traced(w, f); } static int rg = -1; if (rg < 0) rg = getenv("W64_REGS") != 0; if (f && rg && !strstr(fn, "Rtl") && !strstr(fn, "RaiseEx") && !strstr(fn, "jmp") && !strstr(fn, "@") && !strstr(fn, "Frame") && !strstr(fn, "_C_spec") && strncasecmp(dll, "vcruntime", 9) && strncasecmp(dll, "msvcp", 5) && (w64_mod_at((uint64_t)f) == 0) && *(uint8_t *)f != 0) { if (!strstr(fn, "_iob") && !strstr(fn, "_acmdln") && !strstr(fn, "_environ")) f = checked(strdup(fn), f); }
             *iat = (uint64_t)f;
@@ -468,11 +500,12 @@ static int bind_module(const w64_mod *m) {
                 fprintf(stderr, "w64: %s needs missing %s!%s\n", m->name, dll, fn);
                 return 1;
             }
-            if (!f) { char *w; asprintf(&w, "%s!%s", dll, fn); f = missing_stub(w); miss++; if (getenv("W64_MISSING")) fprintf(stderr, "w64: missing %s\n", w); }
+            if (!f) { f = missing_import(m, dll, fn); miss++; }
             *iat = (uint64_t)f;
         }
     }
-    if (miss) missing_names(m->name, miss0, g_nmiss);
+    load->imports = n;
+    load->missing = miss;
     uint64_t *td = tls ? AT(m, tls, uint64_t) : 0;
     if (td) pthread_mutex_lock(&g_tlsm);
     if (td && g_tls_count < W64_MAXMODS) {
@@ -480,27 +513,26 @@ static int bind_module(const w64_mod *m) {
         *(uint32_t *)td[2] = i;
         for (int k = 0; k < g_ntarr; k++) tls_fill(g_tarr[k], i);   /* threads made before this module loaded, the current one included */
         pthread_mutex_unlock(&g_tlsm);
-        for (uint64_t *cb = (uint64_t *)td[3]; cb && *cb; cb++) ((WINAPI64 void (*)(void *, uint32_t, void *))A64_FN((void *)*cb))((void *)m->base, 1, 0);
     } else if (td) { pthread_mutex_unlock(&g_tlsm); fprintf(stderr, "w64: more than %d modules with thread storage; this one gets none\n", W64_MAXMODS); }
-    if (g_nmods == W64_MAXMODS) { fprintf(stderr, "w64: more than %d modules\n", W64_MAXMODS); abort(); }
-    g_mods[g_nmods++] = m;
-    hooks(m);
+    return 0;
+}
+static int attach_module(const w64_mod *m, const module_load *load) {
+    uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t), tls = nt[(24 + 112 + 72) / 4];
+    uint64_t *td = tls ? AT(m, tls, uint64_t) : 0;
+    if (td) for (uint64_t *cb = (uint64_t *)td[3]; cb && *cb; cb++) ((WINAPI64 void (*)(void *, uint32_t, void *))A64_FN((void *)*cb))((void *)m->base, 1, 0);
     int dll = (nt[22 / 4] >> 16) & 0x2000, ok = 1;
     if (dll && m->entry) ok = ((WINAPI64 int (*)(void *, uint32_t, void *))A64_FN((void *)(m->base + m->entry)))((void *)m->base, 1, 0);
-    fprintf(stderr, "w64: %s at %#llx, %u imports (%u missing), DllMain %s\n", m->name, m->base, n, miss, ok ? "ok" : "FAILED");
-    if (plan && !ok) {
-        for (int i = 0; i < g_nmods; i++) if (g_mods[i] == m) {
-            memmove(g_mods + i, g_mods + i + 1, (--g_nmods - i) * sizeof *g_mods);
-            break;
-        }
+    fprintf(stderr, "w64: %s at %#llx, %u imports (%u missing), DllMain %s\n", m->name, m->base, load->imports, load->missing, ok ? "ok" : "FAILED");
+    if (ok) {
+        attached[nattached] = m;
+        nattached++;
     }
     return !ok;
 }
 static void w64_thread_notify(uint32_t reason) {
-    /* a new thread: Windows calls every loaded image's TLS callbacks, then its DllMain, with the reason.
-       Process attach (reason 1) is already done inline in w64_load; this is for DLL_THREAD_ATTACH (reason 2). */
-    for (int k = 0; k < g_nmods; k++) {
-        const w64_mod *m = g_mods[k];
+    /* A callback can load another DLL. Only notify the ones already attached at thread entry or exit. */
+    for (int k = 0, count = nattached; k < count; k++) {
+        const w64_mod *m = attached[k];
         uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t), tls = nt[(24 + 112 + 72) / 4];
         uint64_t *td = tls ? AT(m, tls, uint64_t) : 0;
         if (td) for (uint64_t *cb = (uint64_t *)td[3]; cb && *cb; cb++) ((WINAPI64 void (*)(void *, uint32_t, void *))A64_FN((void *)*cb))((void *)m->base, reason, 0);
@@ -552,7 +584,7 @@ static void *w64_module_(const char *name) {
         int i = plan_index(name);
         if (i == -2) return NULL;
         if (i >= 0) {
-            const w64_mod *m = planned_load(i);
+            const w64_mod *m = load_index(i);
             return m ? (void *)m->base : NULL;
         }
     }
@@ -574,7 +606,11 @@ static void *w64_module_(const char *name) {
         if (find_native("mono_bridge.dll", "mono_jit_init_version")) return (void *)"mono_bridge.dll";
     static char *missd[64]; static int missn; for (int i = 0; i < missn && i < 64; i++) if (missd[i] && !strcasecmp(missd[i], b)) return 0; /* programs ask for the same absent library thousands of times */
     for (int i = 0; i < g_nmods; i++) if (!strcasecmp(g_mods[i]->name, b)) return (void *)g_mods[i]->base;
-    { const w64_mod *d = load_deferred(b); if (d) return (void *)d->base; }
+    int index = app_index(b);
+    if (index >= 0) {
+        const w64_mod *d = load_index(index);
+        return d ? (void *)d->base : NULL;
+    }
     unsigned long n; const w64_native *r = (void *)getsectiondata((void *)&_mh_execute_header, "__DATA", "w64nat", &n);
     for (unsigned long i = 0; i < n / sizeof *r; i++) if (!strcasecmp(r[i].dll, b)) return (void *)r[i].dll;
     if (!strcasecmp(b, "combase.dll")) return (void *)"combase.dll";   /* C++/WinRT opens it by name for RoGetActivationFactory (see find_native) */
@@ -629,10 +665,13 @@ int w64_run(const w64_mod *m, int argc, char **argv) { w64_prepare(m, argc, argv
 static void *runtime_proc(const char *dll, const char *fn) {
     int i = plan_index(dll);
     if (i == -1) return find_native(dll, fn);
-    const w64_mod *m = planned_load(i);
+    const w64_mod *m = load_index(i);
     void *f = m ? w64_export(m, fn) : NULL;
     return f && w64_mod_at((uint64_t)f) ? A64_FN(f) : f;
 }
 void *w64_find_native(const char *dll, const char *fn) { return runtime_proc(dll, fn); }   /* 0 when there is none (wglGetProcAddress) */
 void *w64_proc_or_missing(const char *dll, const char *name) { void *f = runtime_proc(dll, name); if (f) return f; char *w; asprintf(&w, "%s!%s", dll, name); return missing_stub(w); }
 void *w64_native_fn(const char *dll, const char *name) { return runtime_proc(dll, name); }
+
+/* Keep the weak fallback after all uses. The generated array can have more than one element. */
+__attribute__((weak)) const w64_mod *const app_mods[] = {0};

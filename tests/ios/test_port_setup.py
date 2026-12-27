@@ -387,6 +387,16 @@ class EndingTest(unittest.TestCase):
         self.assertIn("bink.dll", self.ending("pe2: cannot read /a/b/bink.dll")["detail"])
         self.assertIn("does not say", self.ending("DAISY +10.0s running")["title"])
 
+    def test_64_bit_exit_process(self):
+        called = "w64: MISSING engine.dll!?Init@@ called (answered 0, the program goes on)"
+        unused = "w64: missing engine.dll!Other in renderer.dll"
+        failed = "w64: ExitProcess(42) from 0x10432c458"
+        got = self.ending(called, unused, failed)
+        self.assertIn("code 42", got["detail"])
+        self.assertIn("?Init@@ from engine.dll", got["detail"])
+        self.assertEqual(self.ending(unused, failed)["title"], "The game closed itself")
+        self.assertEqual(self.ending(called, "w64: ExitProcess(0) from 0x1")["title"], "The game closed normally")
+
     def test_a_crash_without_microsofts_direct3d_helper(self):
         log = ("pe2: d3dx9_43.dll!D3DXCompileShader is not implemented yet (returned 0x80004001, the program goes on)", "pe2: signal 10 pc=0x1 addr=0x2")
         self.assertIn("DirectX", self.ending(*log)["title"])

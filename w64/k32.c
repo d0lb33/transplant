@@ -16,7 +16,7 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/time.h>
-#include <sys/sysctl.h>
+#include "processors.h"
 #include <mach/mach_time.h>
 #include "../runtime/ZipFS.h"
 #include <malloc/malloc.h>
@@ -130,7 +130,25 @@ K(TerminateProcess, int, void *p, uint32_t c) { fprintf(stderr, "w64: TerminateP
 #endif
 const char *w64_exedir(void) { static char b[512];
     if (!b[0]) { const char *s = getenv("W64_SUB"); snprintf(b, 512, "%s%s%s", w64_install_dir(), s && *s ? "\\" : "", s ? s : ""); for (char *q = b; *q; q++) if (*q == '/') *q = '\\'; } return b; }
-const char *w64_cwdwin(void) { static __thread char b[1100]; char c[1024], r[1024]; const char *e = getenv("W64_ROOT"); if (!getcwd(c, 1024)) return w64_install_dir(); if (e && realpath(e, r)) { size_t n = strlen(r); if (!strncmp(c, r, n) && (!c[n] || c[n] == '/')) snprintf(b, 1100, "%s%s", w64_install_dir(), c + n); else snprintf(b, 1100, "C:%s", c); } else snprintf(b, 1100, "%s", w64_install_dir()); for (char *q = b; *q; q++) if (*q == '/') *q = '\\'; return b; }
+/* getcwd and F_GETPATH give physical paths. Match the resolved install directory
+   at a component boundary, so a sibling with the same prefix stays outside.
+   Return whether the root was available. Without one, cwd defaults to the install directory. */
+static int host_to_windows(const char *path, char *out, size_t size) {
+    char root[PATH_MAX];
+    const char *dir = getenv("W64_ROOT");
+    size_t n = dir && realpath(dir, root) ? strlen(root) : 0;
+    if (n && !strncmp(path, root, n) && (!path[n] || path[n] == '/'))
+        snprintf(out, size, "%s%s", w64_install_dir(), path + n);
+    else
+        snprintf(out, size, "C:%s", path);
+    for (char *q = out; *q; q++) if (*q == '/') *q = '\\';
+    return n != 0;
+}
+const char *w64_cwdwin(void) {
+    static __thread char b[1100];
+    char cwd[PATH_MAX];
+    return getcwd(cwd, sizeof cwd) && host_to_windows(cwd, b, sizeof b) ? b : w64_install_dir();
+}
 int w64_fullpath(const char *n, char *o, int c) { char t[2300]; if (!strncmp(n, "\\\\", 2) || !strncmp(n, "//", 2)) { int k = snprintf(o, c, "%s", n); return k; } if (n[0] && n[1] == ':') snprintf(t, sizeof t, "%s", n); else if (n[0] == '\\' || n[0] == '/') snprintf(t, sizeof t, "C:%s", n); else snprintf(t, sizeof t, "%s\\%s", w64_cwdwin(), n); int slash = 0, k = 0; for (char *q = t; *q; q++) if (*q == '/') *q = '\\'; size_t tl = strlen(t); slash = tl > 3 && t[tl - 1] == '\\';
     o[0] = t[0]; o[1] = ':'; k = 2; char *p = t + 2, *seg; while ((seg = strsep(&p, "\\"))) { if (!*seg || !strcmp(seg, ".")) continue; if (!strcmp(seg, "..")) { while (k > 2 && o[--k] != '\\') ; if (k < 2) k = 2; continue; } if (k + (int)strlen(seg) + 2 >= c) break; o[k++] = '\\'; strcpy(o + k, seg); k += strlen(seg); } if (k == 2 || slash) o[k++] = '\\'; o[k] = 0; return k; }
 static void nar(const uint16_t *w, char *b, int n) { int i = 0; for (; w[i] && i < n - 1; i++) b[i] = (char)w[i]; b[i] = 0; }
@@ -190,7 +208,7 @@ static int module_path(const w64_mod *m, const char *name, char s[512]) {
 }
 K(GetModuleFileNameA, uint32_t, void *h, char *b, uint32_t n) { const char *nm = w64_main ? w64_main->name : "app.exe"; const w64_mod *w64_mod_at(uint64_t), *q = h ? w64_mod_at((uint64_t)h) : 0; if (q) nm = q->name; else if (h && (uint64_t)h > 0x10000) nm = W64_NATNAME(h); char s[512]; int k = module_path(h ? q : w64_main, nm, s); for (int i = 0; i <= k && i < (int)n; i++) b[i] = s[i]; if (k >= (int)n) { if (n) b[n - 1] = 0; err(122); return n; } return k; }
 K(GetModuleFileNameW, uint32_t, void *h, uint16_t *b, uint32_t n) { const char *nm = w64_main ? w64_main->name : "app.exe"; const w64_mod *w64_mod_at(uint64_t), *q = h ? w64_mod_at((uint64_t)h) : 0; if (q) nm = q->name; else if (h && (uint64_t)h > 0x10000) nm = W64_NATNAME(h); char s[512]; module_path(h ? q : w64_main, nm, s); uint16_t t[512]; int k = mod_u16(s, t, 512); for (int i = 0; i <= k && i < (int)n; i++) b[i] = t[i]; if (k >= (int)n) { if (n) b[n - 1] = 0; err(122); return n; } return k; }
-K(GetSystemInfo, void, uint32_t *s) { memset(s, 0, 48); s[0] = 9; s[1] = 4096; ((uint64_t *)s)[1] = 0x10000; ((uint64_t *)s)[2] = 0x7ffffffeffffull; int n = 1; size_t z = 4; sysctlbyname("hw.logicalcpu", &n, &z, 0, 0); ((uint64_t *)s)[3] = n >= 64 ? ~0ull : (1ull << n) - 1; s[8] = n; s[9] = 8664; s[10] = 0x10000; ((uint16_t *)s)[22] = 6; }
+K(GetSystemInfo, void, uint32_t *s) { memset(s, 0, 48); s[0] = 9; s[1] = 4096; ((uint64_t *)s)[1] = 0x10000; ((uint64_t *)s)[2] = 0x7ffffffeffffull; int n = ncpu(); ((uint64_t *)s)[3] = processor_mask(n); s[8] = n; s[9] = 8664; s[10] = 0x10000; ((uint16_t *)s)[22] = 6; }
 /* what the system lets this app use before it stops it, or 0 where only the machine is the limit. A program that asks how
    much memory there is chooses what to load by the answer. */
 #if TARGET_OS_IOS
@@ -319,7 +337,8 @@ K(GetFullPathNameA, uint32_t, const char *n, uint32_t c, char *b, char **fp) { c
 K(LCMapStringW, int, uint32_t l, uint32_t f, const uint16_t *s, int n, uint16_t *o, int c) { if (n < 0) { n = 0; while (s[n]) n++; n++; } if (!c) return n; if (c < n) { err(122); return 0; } for (int i = 0; i < n && i < c; i++) o[i] = s[i] < 128 ? (f & 0x100 ? tolower(s[i]) : f & 0x200 ? toupper(s[i]) : s[i]) : s[i]; return n; }
 /* Both install paths refer to W64_ROOT, default the current directory. Handles are 0x100 + descriptor. */
 #include "../runtime/ModFS.h"
-static int hpath(const char *w, char *o, int n) { const char *r = getenv("W64_ROOT"); int k; if (!strncmp(w, "\\\\?\\", 4)) w += 4; if (!strncmp(w, "\\\\.\\", 4)) w += 4;
+static int hpath(const char *w, char *o, int n) { const char *r = getenv("W64_ROOT"); int k;
+    w = w64_unprefix(w);
     /* "<the game folder or the current folder>/C:/daisy/..." - a Mac folder with a Windows path joined on (the .NET class
        library put the Mac current folder in front of "C:/daisy/x" it took for relative: Jenga's settings.json): the
        Windows path from its drive on is what was meant */
@@ -708,8 +727,59 @@ static int wmatch(const char *p, const char *s) {
     return !*p; }
 static int ncmp(const void *a, const void *b) { return strcasecmp(*(char *const *)a, *(char *const *)b); }
 static void flist(fobj *f) { struct dirent *e; int cap = 0; while ((e = daisy_mod_next(f->d))) { if (!wmatch(f->pat, e->d_name)) continue; if (f->n == cap) { cap = cap ? cap * 2 : 64; f->names = realloc(f->names, sizeof *f->names * (size_t)cap); } f->names[f->n++] = strdup(e->d_name); } if (f->n) qsort(f->names, (size_t)f->n, sizeof *f->names, ncmp); }
-static int fnext(fobj *f, uint8_t *o, int w) { while (f->at < f->n) { const char *name = f->names[f->at++]; struct { const char *d_name; } ee = { name }, *e = &ee; char p[2048]; struct stat s; snprintf(p, 2048, "%s/%s", f->dir, e->d_name); if (daisy_mod_stat(p, &s)) continue; memset(o, 0, w ? 592 : 320); uint32_t a = sattr(&s), hi = (uint32_t)(s.st_size >> 32), lo = (uint32_t)s.st_size; uint64_t t[3] = {ft(s.st_ctime), ft(s.st_atime), ft(s.st_mtime)}; memcpy(o, &a, 4); memcpy(o + 4, t, 24); memcpy(o + 28, &hi, 4); memcpy(o + 32, &lo, 4); if (w) w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)e->d_name, -1, (uint16_t *)(o + 44), 260); else strncpy((char *)o + 44, e->d_name, 259); return 1; } err(18); return 0; }
-static uint64_t ffirst(const char *n, uint8_t *o, int w) { char p[1024]; if (!hpath(n, p, 1024)) return ~0ull; fobj *f = calloc(1, sizeof *f); char *s = strrchr(p, '/'); snprintf(f->pat, 256, "%s", s ? s + 1 : p); if (s) { *s = 0; snprintf(f->dir, 1024, "%s", s == p ? "/" : p); } else strcpy(f->dir, ".");   /* "C:\*" is "/*": the directory is the root, not "" */ if (!strcmp(f->pat, "*.*")) strcpy(f->pat, "*"); f->d = daisy_mod_open(f->dir); if (!f->d) { free(f); err(3); return ~0ull; } flist(f); if (!fnext(f, o, w)) { for (int i = 0; i < f->n; i++) free(f->names[i]); free(f->names); daisy_mod_close(f->d); free(f); err(2); return ~0ull; } return (uint64_t)f; }
+static void find_data(uint8_t *o, int w, const char *name, const struct stat *s) {
+    memset(o, 0, w ? 592 : 320);
+    uint32_t a = sattr(s), hi = (uint32_t)(s->st_size >> 32), lo = (uint32_t)s->st_size;
+    uint64_t t[3] = {ft(s->st_ctime), ft(s->st_atime), ft(s->st_mtime)};
+    memcpy(o, &a, 4); memcpy(o + 4, t, 24); memcpy(o + 28, &hi, 4); memcpy(o + 32, &lo, 4);
+    if (w) w_KERNEL32_MultiByteToWideChar(65001, 0, (const uint8_t *)name, -1, (uint16_t *)(o + 44), 260);
+    else strncpy((char *)o + 44, name, 259);
+}
+static int fnext(fobj *f, uint8_t *o, int w) {
+    while (f->at < f->n) {
+        const char *name = f->names[f->at++];
+        char p[2048]; struct stat s;
+        snprintf(p, sizeof p, "%s/%s", f->dir, name);
+        if (daisy_mod_stat(p, &s)) continue;
+        find_data(o, w, name, &s);
+        return 1;
+    }
+    err(18);
+    return 0;
+}
+static void find_free(fobj *f) {
+    for (int i = 0; i < f->n; i++) free(f->names[i]);
+    free(f->names);
+    if (f->d) daisy_mod_close(f->d);
+    free(f);
+}
+static uint64_t ffirst(const char *n, uint8_t *o, int w) {
+    char p[1024];
+    if (!hpath(n, p, sizeof p)) return ~0ull;
+    fobj *f = calloc(1, sizeof *f);
+    if (!f) { err(8); return ~0ull; }
+    /* Engines query each component to recover its spelling. The install root
+       itself has a virtual name. Never search its physical parent for it. */
+    const char *root, *rel = w64_match_install(w64_unprefix(n), &root);
+    if (rel && !*rel) {
+        struct stat info;
+        if (daisy_mod_stat(p, &info)) { free(f); err(2); return ~0ull; }
+        find_data(o, w, strrchr(root, '\\') + 1, &info);
+        return (uint64_t)f;
+    }
+    char *s = strrchr(p, '/');
+    snprintf(f->pat, sizeof f->pat, "%s", s ? s + 1 : p);
+    if (s) {
+        *s = 0;
+        snprintf(f->dir, sizeof f->dir, "%s", s == p ? "/" : p);
+    } else strcpy(f->dir, ".");
+    if (!strcmp(f->pat, "*.*")) strcpy(f->pat, "*");
+    f->d = daisy_mod_open(f->dir);
+    if (!f->d) { free(f); err(3); return ~0ull; }
+    flist(f);
+    if (!fnext(f, o, w)) { find_free(f); err(2); return ~0ull; }
+    return (uint64_t)f;
+}
 K(FindFirstFileA, uint64_t, const char *n, uint8_t *o) { return ffirst(n, o, 0); }
 K(FindFirstFileW, uint64_t, const uint16_t *n, uint8_t *o) { char b[1024]; return wide(n, b, 1024) ? ffirst(b, o, 1) : ~0ull; }
 /* a search that found nothing gave INVALID_HANDLE_VALUE, and programs close it all the same (Farming Simulator 2019):
@@ -717,7 +787,7 @@ K(FindFirstFileW, uint64_t, const uint16_t *n, uint8_t *o) { char b[1024]; retur
 static int nofind(const fobj *f) { if ((uint64_t)f + 1 > 0x10000) return 0; err(6); return 1; }
 K(FindNextFileA, int, fobj *f, uint8_t *o) { return nofind(f) ? 0 : fnext(f, o, 0); }
 K(FindNextFileW, int, fobj *f, uint8_t *o) { return nofind(f) ? 0 : fnext(f, o, 1); }
-K(FindClose, int, fobj *f) { if (nofind(f)) return 0; for (int i = 0; i < f->n; i++) free(f->names[i]); free(f->names); daisy_mod_close(f->d); free(f); return 1; }
+K(FindClose, int, fobj *f) { if (nofind(f)) return 0; find_free(f); return 1; }
 K(GetFullPathNameW, uint32_t, const uint16_t *n, uint32_t c, uint16_t *o, uint16_t **fp) { char b[1024], t[1100]; if (!wide(n, b, 1024)) return 0; int k = w64_fullpath(b, t, 1100); if (!o || c <= (uint32_t)k) return k + 1; w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)t, -1, o, c); if (fp) { uint16_t *r = o; for (uint16_t *q = o; *q; q++) if (*q == '\\') r = q + 1; *fp = r; } return k; }
 K(GetTempPathW, uint32_t, uint32_t n, uint16_t *o) { char t[200]; int k = tmpw(t, sizeof t); if (!o || (uint32_t)k + 1 > n) return k + 1; return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)t, -1, o, n) - 1; }
 K(GetCurrentDirectoryW, uint32_t, uint32_t n, uint16_t *o) { int k = w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)w64_cwdwin(), -1, 0, 0); if (!o || n < (uint32_t)k) return k; return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)w64_cwdwin(), -1, o, n) - 1; }   /* too little room: the size with the 0 */
@@ -893,7 +963,14 @@ K(SetFileInformationByHandle, int, uint64_t h, int c, void *p, uint32_t n) {
     }
     return 1;
 }
-K(GetFinalPathNameByHandleW, uint32_t, uint64_t h, uint16_t *o, uint32_t n, uint32_t f) { char b[1100] = "\\\\?\\C:", p[1024]; if (fcntl(FD(h), F_GETPATH, p) < 0) { herr(); return 0; } strncat(b, p, 1000); for (char *q = b; *q; q++) if (*q == '/') *q = '\\'; uint32_t l = (uint32_t)strlen(b); if (l >= n) return l + 1; for (uint32_t i = 0; i <= l; i++) o[i] = (uint8_t)b[i]; return l; }
+K(GetFinalPathNameByHandleW, uint32_t, uint64_t h, uint16_t *o, uint32_t n, uint32_t f) {
+    char p[PATH_MAX], b[1100] = "\\\\?\\";
+    if (fcntl(FD(h), F_GETPATH, p) < 0) { herr(); return 0; }
+    host_to_windows(p, b + 4, sizeof b - 4);
+    int need = w_KERNEL32_MultiByteToWideChar(65001, 0, (const uint8_t *)b, -1, NULL, 0);
+    if (!o || n < (uint32_t)need) return need;
+    return w_KERNEL32_MultiByteToWideChar(65001, 0, (const uint8_t *)b, -1, o, need) - 1;
+}
 static void fts(uint64_t f, uint16_t *o) { time_t t = (time_t)((f - 116444736000000000ull) / 10000000); struct tm k; gmtime_r(&t, &k); o[0] = k.tm_year + 1900; o[1] = k.tm_mon + 1; o[2] = k.tm_wday; o[3] = k.tm_mday; o[4] = k.tm_hour; o[5] = k.tm_min; o[6] = k.tm_sec; o[7] = f / 10000 % 1000; }
 K(FileTimeToSystemTime, int, const uint64_t *f, uint16_t *o) { fts(*f, o); return 1; }
 K(FileTimeToLocalFileTime, int, const uint64_t *f, uint64_t *o) { time_t t = (time_t)((*f - 116444736000000000ull) / 10000000); struct tm k; localtime_r(&t, &k); *o = *f + k.tm_gmtoff * 10000000ll; return 1; }
@@ -904,7 +981,7 @@ K(GetSystemTimePreciseAsFileTime, void, uint64_t *t) { w_KERNEL32_GetSystemTimeA
 K(CompareFileTime, int, const uint64_t *a, const uint64_t *b) { return *a < *b ? -1 : *a > *b; }
 K(FileTimeToDosDateTime, int, const uint64_t *f, uint16_t *d, uint16_t *t) { uint16_t s[8]; fts(*f, s); *d = (s[0] - 1980) << 9 | s[1] << 5 | s[3]; *t = s[4] << 11 | s[5] << 5 | s[6] / 2; return 1; }
 K(GetProcessTimes, int, void *p, uint64_t *c, uint64_t *e, uint64_t *k, uint64_t *u) { *c = *e = 0; *k = 0; *u = clock() * 10ull; return 1; }
-K(GetProcessAffinityMask, int, void *p, uint64_t *a, uint64_t *b) { int n = 1; size_t z = 4; sysctlbyname("hw.logicalcpu", &n, &z, 0, 0); *a = *b = n >= 64 ? ~0ull : (1ull << n) - 1; return 1; }
+K(GetProcessAffinityMask, int, void *p, uint64_t *a, uint64_t *b) { int n = ncpu(); *a = *b = processor_mask(n); return 1; }
 K(SetProcessAffinityMask, int, void *p, uint64_t m) { return 1; }
 K(SetThreadAffinityMask, uint64_t, void *t, uint64_t m) { return 1; }
 K(GetThreadPriority, int, void *t) { obj *o = tobj(t); return o ? o->prio : 0; }
@@ -1011,24 +1088,105 @@ K(CreateWaitableTimerExW, uint64_t, void *s, const void *n, uint32_t f, uint32_t
 K(SignalObjectAndWait, uint32_t, sobj *a, void *b, uint32_t ms, int al) { w_KERNEL32_SetEvent(a); return alerted(al) ? 0xc0 : waitn(1, &b, 0, ms); }
 K(GetThreadId, uint32_t, obj *o) { uint64_t t = 0; if (o->kind == 1) pthread_threadid_np(o->t, &t); return (uint32_t)t; }
 K(GetCurrentProcessorNumber, uint32_t, void) { return 0; }
-/* the machine's real topology from sysctl: one entry per physical core (mask = its logical CPUs), caches, one package,
-   one NUMA node. Returning no entries made the Final Fantasy XIV benchmark count 0 cores and divide by it. 32 bytes each. */
+/* Both Windows queries describe the same cores and caches. The older one has
+   fixed 32-byte entries. The extended one has a header and group-relative masks. */
+enum { CpuCore, CpuNode, CpuCache, CpuPackage, CpuGroup, CpuNodeEx = 6, CpuAll = 0xffff };
+typedef struct { uint8_t level, ways; uint16_t line; uint32_t size, type; } cpu_cache;
+typedef struct { uint64_t mask; uint16_t group, reserved[3]; } cpu_affinity;
+typedef struct { uint32_t relation, size; } cpu_header;
+typedef struct {
+    cpu_header header;
+    uint8_t flags, reserved[21];   /* also covers node number 0 for RelationNumaNode */
+    uint16_t groups;
+    cpu_affinity affinity;
+} cpu_relation;
+typedef struct {
+    cpu_header header;
+    cpu_cache cache;
+    uint8_t reserved[18];
+    uint16_t groups;
+    cpu_affinity affinity;
+} cpu_cache_relation;
+typedef struct {
+    cpu_header header;
+    uint16_t maximum, active;
+    uint8_t reserved[20];
+    uint8_t capacity, count, padding[38];
+    uint64_t mask;
+} cpu_group_relation;
+
 static uint64_t sysv(const char *k, uint64_t d) { uint64_t v = 0; size_t z = sizeof v; return sysctlbyname(k, &v, &z, 0, 0) || !v ? d : v; }
-K(GetLogicalProcessorInformation, int, void *b, uint32_t *n) {
-    int lg = (int)sysv("hw.logicalcpu", 1), ph = (int)sysv("hw.physicalcpu", 1); if (lg > 64) lg = 64; if (ph > lg) ph = lg; if (ph < 1) ph = 1; int per = lg / ph;
-    uint64_t all = lg == 64 ? ~0ull : (1ull << lg) - 1, line = sysv("hw.cachelinesize", 64);
-    uint32_t cnt = ph * 4 + 3, need = cnt * 32; if (!n) { err(87); return 0; } if (!b || *n < need) { *n = need; err(122); return 0; }
-    uint8_t *e = b; memset(e, 0, need);
-#define ENT(mask, rel) (*(uint64_t *)e = (mask), *(uint32_t *)(e + 8) = (rel), e += 32, e - 32)
-#define CACHE(mask, lvl, assoc, size, type) do { uint8_t *c = ENT(mask, 2); c[16] = (lvl); c[17] = (assoc); *(uint16_t *)(c + 18) = (uint16_t)line; *(uint32_t *)(c + 20) = (uint32_t)(size); *(uint32_t *)(c + 24) = (type); } while (0)
-    for (int c = 0; c < ph; c++) {
-        uint64_t m = (per >= 64 ? ~0ull : ((1ull << per) - 1)) << (c * per); uint8_t *k = ENT(m, 0); k[16] = per > 1;   /* RelationProcessorCore, flags = SMT */
-        CACHE(m, 1, 8, sysv("hw.l1dcachesize", 32768), 2); CACHE(m, 1, 8, sysv("hw.l1icachesize", 32768), 1); CACHE(m, 2, 8, sysv("hw.l2cachesize", 262144), 0);
+
+static uint8_t *cpu_entry(uint8_t *out, int extended, uint32_t relation, uint64_t mask, const cpu_cache *cache) {
+    int smt = relation == CpuCore && (mask & (mask - 1));
+    if (!extended) {
+        uint8_t entry[32] = {0};
+        memcpy(entry, &mask, 8);
+        memcpy(entry + 8, &relation, 4);
+        if (cache) memcpy(entry + 16, cache, sizeof *cache);
+        else entry[16] = smt;
+        memcpy(out, entry, sizeof entry);
+        return out + sizeof entry;
     }
-    CACHE(all, 3, 16, sysv("hw.l3cachesize", 8 << 20), 0); ENT(all, 3); ENT(all, 1);   /* L3, package, NUMA node 0 */
-#undef ENT
-#undef CACHE
-    *n = need; return 1; }
+    if (cache) {
+        cpu_cache_relation entry = {.header = {relation, sizeof entry}, .cache = *cache,
+                                    .groups = 1, .affinity.mask = mask};
+        memcpy(out, &entry, sizeof entry);
+        return out + sizeof entry;
+    }
+    cpu_relation entry = {.header = {relation, sizeof entry}, .flags = smt,
+                          .groups = 1, .affinity.mask = mask};
+    memcpy(out, &entry, sizeof entry);
+    return out + sizeof entry;
+}
+
+static int processor_information(int extended, uint32_t filter, void *buffer, uint32_t *length) {
+    if (filter == CpuNodeEx) filter = CpuNode;   /* the sole node spans just group zero */
+    if (!length || (filter > CpuGroup && filter != CpuAll)) { err(87); return 0; }
+    int logical = ncpu(), physical = (int)sysv("hw.physicalcpu", 1);
+    if (physical < 1) physical = 1;
+    if (physical > logical) physical = logical;
+    int cores = filter == CpuAll || filter == CpuCore;
+    int caches = filter == CpuAll || filter == CpuCache;
+    int package = filter == CpuAll || filter == CpuPackage;
+    int node = filter == CpuAll || filter == CpuNode;
+    int group = extended && (filter == CpuAll || filter == CpuGroup);
+    uint32_t need = (physical * cores + package + node) * (extended ? sizeof(cpu_relation) : 32)
+                  + (physical * 3 + 1) * caches * (extended ? sizeof(cpu_cache_relation) : 32)
+                  + group * sizeof(cpu_group_relation);
+    if (!buffer || *length < need) { *length = need; err(122); return 0; }
+
+    uint8_t *out = buffer;
+    uint64_t all = processor_mask(logical);
+    cpu_cache cache[4];
+    if (caches) {
+        uint16_t line = sysv("hw.cachelinesize", 64);
+        cache[0] = (cpu_cache){1, 8, line, sysv("hw.l1dcachesize", 32768), 2};
+        cache[1] = (cpu_cache){1, 8, line, sysv("hw.l1icachesize", 32768), 1};
+        cache[2] = (cpu_cache){2, 8, line, sysv("hw.l2cachesize", 262144), 0};
+        cache[3] = (cpu_cache){3, 16, line, sysv("hw.l3cachesize", 8 << 20), 0};
+    }
+    /* Partition even an uneven thread count without losing any processor bits. */
+    uint64_t previous = 0;
+    for (int i = 1; (cores || caches) && i <= physical; i++) {
+        uint64_t through = processor_mask(i * logical / physical), mask = through ^ previous;
+        previous = through;
+        if (cores) out = cpu_entry(out, extended, CpuCore, mask, NULL);
+        if (caches) for (int j = 0; j < 3; j++) out = cpu_entry(out, extended, CpuCache, mask, &cache[j]);
+    }
+    if (caches) out = cpu_entry(out, extended, CpuCache, all, &cache[3]);
+    if (package) out = cpu_entry(out, extended, CpuPackage, all, NULL);
+    if (node) out = cpu_entry(out, extended, CpuNode, all, NULL);
+    if (group) {
+        cpu_group_relation entry = {.header = {CpuGroup, sizeof entry}, .maximum = 1, .active = 1,
+                                    .capacity = logical, .count = logical, .mask = all};
+        memcpy(out, &entry, sizeof entry);
+    }
+    *length = need;
+    return 1;
+}
+K(GetLogicalProcessorInformation, int, void *b, uint32_t *n) { return processor_information(0, CpuAll, b, n); }
+K(GetLogicalProcessorInformationEx, int, uint32_t relation, void *b, uint32_t *n) { return processor_information(1, relation, b, n); }
 K(SetThreadStackGuarantee, int, uint32_t *n) { return 1; }
 K(SetHandleInformation, int, void *h, uint32_t m, uint32_t f) { return 1; }
 K(SetDllDirectoryW, int, const void *p) { return 1; }
