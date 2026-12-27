@@ -173,6 +173,11 @@ base = 0x200000000 if ARCH == 'x86_64' else 0x10000000000
 JOBS = int(os.environ.get('DAISY_JOBS') or 0) or max(1, min(os.cpu_count() or 4, os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') // (2 << 30)))
 def progress(stage, done, total): print('@P %s %.4f' % (stage, min(1.0, done / total) if total else 1.0), flush=True)   # read by app/convert.sh for the progress bar
 _tot = sum(os.path.getsize(files[f]) for f in order); _done = 0
+if ARCH == 'arm64':
+    import atexit
+    _session = buildcache.session()
+    _session.__enter__()
+    atexit.register(_session.__exit__, None, None, None)
 def a64_module(path, pfx, b):
     """lift one module to C for arm64, and write its relocated image and its w64_mod (the runtime maps the image at
     its base at start-up; the x86-64 build links it there instead)"""

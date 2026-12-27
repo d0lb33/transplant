@@ -479,4 +479,5 @@ def link(arch, gui, plugin, rt, outdir, exe_out, srcs, objs):
     return subprocess.run(cmd, capture_output=True, text=True)
 
 if __name__ == '__main__':
-    main()
+    with buildcache.session():
+        main()

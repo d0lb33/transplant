@@ -7,12 +7,14 @@ whole compile). A step whose inputs changed in any byte has another key and is m
   DAISY_BUILD_CACHE_GB=<n>     the most it holds (default 12); the least recently used go first
   buildcache.py --selftest"""
 import sys; sys.dont_write_bytecode = True
-import hashlib, os, re, shutil, subprocess, tempfile, threading, time
-_lk = threading.Lock()
+import ctypes, fcntl, gzip, hashlib, os, re, shutil, subprocess, tempfile, zlib
+from contextlib import contextmanager, ExitStack
+
+_clone = getattr(ctypes.CDLL(None), 'clonefile', None)
 
 def root():
     r = os.environ.get('DAISY_BUILD_CACHE') or os.path.expanduser('~/Library/Caches/DAISY/build')
-    return None if r == 'off' else r
+    return None if r == 'off' else os.path.abspath(r)
 
 def content_hash(p):
     with open(p, 'rb') as f: return hashlib.file_digest(f, 'sha256').hexdigest()
@@ -20,7 +22,7 @@ def content_hash(p):
 _fh = {}
 def file_hash(p):
     """a file's SHA-256, remembered by path, size and modification time within this process"""
-    st = os.stat(p); k = (os.path.abspath(p), st.st_size, st.st_mtime_ns)
+    st = os.stat(p); k = (os.path.abspath(p), st.st_size, st.st_mtime_ns, st.st_ctime_ns)
     if k not in _fh:
         h = hashlib.sha256()
         with open(p, 'rb') as f:
@@ -66,62 +68,191 @@ def compile_guest(cc, src, obj, env=None, wider=None):
     if k and r.returncode == 0: put('guest-obj', k, {'o': obj})
     return r
 
+@contextmanager
+def _lock(folder, exclusive=False):
+    # Readers and writers preparing files can run together. Publication and
+    # eviction are exclusive, including across unrelated builder processes.
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, '.lock'), 'ab') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        yield
+
+
+_SESSION = 'DAISY_BUILD_SESSION'
+
+
+def _pin(r, kind, k):
+    # One append per entry. Spawned workers inherit the build's journal name.
+    name = os.environ.get(_SESSION)
+    if name and os.path.dirname(name) == r:
+        with open(name, 'ab', buffering=0) as f:
+            f.write(f'{kind}/{k}\n'.encode())
+
+
+@contextmanager
+def session():
+    """Pin hits and writes until this builder finishes. A killed builder drops
+    its journal lock automatically. Another builder then reclaims the journal."""
+    r = root()
+    previous = os.environ.get(_SESSION)
+    if not r or (previous and os.path.dirname(previous) == r and os.path.isfile(previous)):
+        yield
+        return
+    try:
+        with _lock(r, True):
+            journal = tempfile.NamedTemporaryFile(prefix='.active-', dir=r, delete=False)
+            fcntl.flock(journal, fcntl.LOCK_EX)
+    except OSError as e:
+        print(f'buildcache: disabled ({e})', file=sys.stderr)
+        old = os.environ.get('DAISY_BUILD_CACHE')
+        os.environ['DAISY_BUILD_CACHE'] = 'off'
+        try:
+            yield
+        finally:
+            if old is None: os.environ.pop('DAISY_BUILD_CACHE', None)
+            else: os.environ['DAISY_BUILD_CACHE'] = old
+        return
+    os.environ[_SESSION] = journal.name
+    try:
+        yield
+    finally:
+        if previous: os.environ[_SESSION] = previous
+        else: os.environ.pop(_SESSION, None)
+        try:
+            with _lock(r, True):
+                # Include this build in the protected set until pruning finishes.
+                _prune(r)
+                os.unlink(journal.name)
+        except OSError as e:
+            print(f'buildcache: could not prune ({e})', file=sys.stderr)
+        finally:
+            journal.close()
+
+
+def _copy(src, dst):
+    # clonefile makes independent files even on a later write. Never hard link.
+    if _clone and _clone(os.fsencode(src), os.fsencode(dst), 0) == 0:
+        return
+    shutil.copyfile(src, dst)
+
+
+def _compressed(kind, name):
+    return kind in ('lift32', 'lift64') and name.endswith(('.c', '.h'))
+
+
 def get(kind, k, files):
-    """copies the cached files (names) for this key into place ({name: destination}); True when all were there"""
+    """Verify all members before installing any of them."""
     r = root()
     if not r: return False
     d = os.path.join(r, kind, k)
-    if not all(os.path.isfile(os.path.join(d, n)) for n in files): return False
-    tmp = {n: dst + '.cache-tmp' for n, dst in files.items()}
     try:
-        try:
-            with open(os.path.join(d, '.sums')) as f: sums = dict(l.rstrip('\n').split(' ', 1)[::-1] for l in f)
-        except FileNotFoundError:
-            if kind in ('lift32', 'lift64'): return False
-            sums = None         # an entry of an earlier version
-        for n, t in tmp.items():
-            os.makedirs(os.path.dirname(os.path.abspath(t)), exist_ok=True); shutil.copyfile(os.path.join(d, n), t)
-        if sums is not None and any(sums.get(n) != content_hash(t) for n, t in tmp.items()): return False   # damaged since: made again
-        for n, t in tmp.items(): os.replace(t, files[n])
-        os.utime(d)   # used now: the last to go
-        return True
-    except OSError: return False                      # another build made room meanwhile
-    finally:
-        for t in tmp.values():
-            if os.path.exists(t): os.remove(t)
+        with _lock(r), ExitStack() as stack:
+            if not os.path.isdir(d): return False
+            try:
+                with open(os.path.join(d, '.sums')) as f:
+                    sums = dict(l.rstrip('\n').split(' ', 1)[::-1] for l in f)
+            except FileNotFoundError:
+                if kind in ('lift32', 'lift64'): return False
+                sums = None
+            tmp = {}
+            for n, dst in files.items():
+                parent = os.path.dirname(os.path.abspath(dst))
+                os.makedirs(parent, exist_ok=True)
+                t = os.path.join(stack.enter_context(tempfile.TemporaryDirectory(dir=parent)), 'file')
+                src = os.path.join(d, n)
+                if _compressed(kind, n) and os.path.isfile(src + '.gz'):
+                    with gzip.open(src + '.gz', 'rb') as a, open(t, 'wb') as b:
+                        shutil.copyfileobj(a, b, 1 << 20)
+                else:
+                    _copy(src, t)
+                if sums is not None and sums.get(n) != content_hash(t): return False
+                tmp[n] = t
+            _pin(r, kind, k)
+            os.utime(d)
+            for n, t in tmp.items(): os.replace(t, files[n])
+            return True
+    except (OSError, ValueError, EOFError, zlib.error):
+        return False
+
 
 def put(kind, k, files):
-    """keeps the files ({name: source}) for this key; a failure to keep them is said and the build goes on"""
     r = root()
     if not r: return
+    parent = os.path.join(r, kind)
+    d = os.path.join(parent, k)
     try:
-        with _lk:
-            d = os.path.join(r, kind, k); os.makedirs(os.path.join(r, kind), exist_ok=True)
-            t = tempfile.mkdtemp(prefix='.put-', dir=os.path.join(r, kind))
-            for n, src in files.items(): shutil.copyfile(src, os.path.join(t, n))
-            with open(os.path.join(t, '.sums'), 'w') as f: f.writelines(f'{content_hash(src)} {n}\n' for n, src in files.items())
-            shutil.rmtree(d, ignore_errors=True); os.replace(t, d)
-            prune(r)
+        with ExitStack() as stack:
+            with _lock(r):
+                os.makedirs(parent, exist_ok=True)
+                t = stack.enter_context(tempfile.TemporaryDirectory(prefix='.put-', dir=parent))
+                writing = stack.enter_context(open(os.path.join(t, '.writing'), 'wb'))
+                fcntl.flock(writing, fcntl.LOCK_EX)
+            with open(os.path.join(t, '.sums'), 'w') as sums:
+                for n, src in files.items():
+                    dst = os.path.join(t, n)
+                    if _compressed(kind, n):
+                        with open(src, 'rb') as a, gzip.open(dst + '.gz', 'wb', compresslevel=1) as b:
+                            shutil.copyfileobj(a, b, 1 << 20)
+                    else:
+                        _copy(src, dst)
+                    sums.write(f'{content_hash(src)} {n}\n')
+            with _lock(r, True):
+                os.unlink(writing.name)
+                _pin(r, kind, k)
+                if os.path.isdir(d): shutil.rmtree(d)
+                os.replace(t, d)
+                if os.path.dirname(os.environ.get(_SESSION, '')) != r: _prune(r)
     except OSError as e:
         print(f'buildcache: not kept ({e})', file=sys.stderr)
 
+
+def _active(path):
+    try:
+        with open(path, 'rb') as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except FileNotFoundError:
+        pass
+    return False
+
+
 def prune(r):
+    with _lock(r, True):
+        _prune(r)
+
+
+def _prune(r):
     cap = float(os.environ.get('DAISY_BUILD_CACHE_GB') or 12) * (1 << 30)
-    ents = []
+    protected = set()
+    for name in os.listdir(r):
+        if name.startswith('.active-'):
+            path = os.path.join(r, name)
+            if _active(path):
+                with open(path) as f: protected.update(f.read().splitlines())
+            else:
+                os.unlink(path)
+    total, candidates = 0, []
     for kind in os.listdir(r):
         kd = os.path.join(r, kind)
         if not os.path.isdir(kd): continue
         for k in os.listdir(kd):
             d = os.path.join(kd, k)
+            if not os.path.isdir(d): continue
             if k.startswith('.put-'):
-                if time.time() - os.stat(d).st_mtime > 3600: shutil.rmtree(d, ignore_errors=True)
+                if not _active(os.path.join(d, '.writing')): shutil.rmtree(d, ignore_errors=True)
                 continue
             size = sum(os.path.getsize(os.path.join(dp, n)) for dp, _, fn in os.walk(d) for n in fn)
-            ents.append((os.stat(d).st_mtime, size, d))
-    total = sum(s for _, s, _ in ents)
-    for _, s, d in sorted(ents):
+            total += size
+            if f'{kind}/{k}' not in protected:
+                candidates.append((os.stat(d).st_mtime, size, d))
+    for _, size, d in sorted(candidates):
         if total <= cap: break
-        shutil.rmtree(d, ignore_errors=True); total -= s
+        shutil.rmtree(d)
+        total -= size
+    if total > cap:
+        print(f'buildcache: active builds need {total / (1 << 30):.2f} GiB, above the {cap / (1 << 30):g} GiB limit', file=sys.stderr)
+
 
 def selftest():
     fails = 0

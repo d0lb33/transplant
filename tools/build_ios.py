@@ -1875,4 +1875,5 @@ def build_ios_32(args, gamedir, outdir, app_name, bundle_id, env, sdk, exe_path)
 
 if __name__ == "__main__":
     ensure_capstone()
-    main()
+    with buildcache.session():
+        main()
