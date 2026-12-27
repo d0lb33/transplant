@@ -23,6 +23,20 @@ int main(void) {
         f = (int (*)(int))m;
         fprintf(stderr, "jt1: generated code\n");
     } else fprintf(stderr, "jt1: no executable memory: the fallback path\n");
+    /* LuaJIT's way: plain memory within a branch of its code, made executable later. It has a fallback only for the first */
+    uintptr_t near = (uintptr_t)main & ~(uintptr_t)0xffff; int can = 1;
+    for (int i = 1; i <= 32; i++) {
+        char *p = mmap((char *)near + i * 0x1000000l, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (p == MAP_FAILED) continue;
+        memset(p, 1, 65536);
+        long away = (long)((uintptr_t)p - near); int beside = away < 0x40000000 && away > -0x40000000;
+#if defined(__x86_64__)
+        if (beside) can = !mprotect(p, 65536, PROT_READ | PROT_EXEC);
+#endif
+        munmap(p, 65536);
+        if (beside) break;
+    }
+    printf("beside: %s\n", can ? "goes on" : "restricted kernel?");
     int s = 0; for (int i = 0; i < 100; i++) s += f(i);
     printf("sum %d\n", s);
     return 0;

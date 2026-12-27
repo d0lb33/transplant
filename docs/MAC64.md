@@ -123,7 +123,8 @@ while running cannot be run as it is. What is done instead:
 1. **Executable memory is refused** (mmap or mprotect with PROT_EXEC, MAP_JIT: EACCES), exactly as a Mac with the
    hardened runtime refuses an app without the JIT entitlement. JITs check that and take their own fallback -
    V8's jitless mode, LuaJIT's and Mono's interpreters, an emulator's interpreter core - which is the program's own
-   code, lifted like the rest. `jt1` is the test.
+   code, lifted like the rest. LuaJIT asks for plain memory beside its code first and does not take a refusal after
+   that, so memory wished for within a branch of the code that asks comes from farther away. `jt1` is the test.
 2. **A JIT with no fallback** that jumps into memory it asked to make executable stops by name ("code it generated
    while running"), never running x86-64 bytes as arm64.
 3. **Apps on a language runtime (batch 6)**: the runtimes whose programs are not x86-64 code at all are replaced by

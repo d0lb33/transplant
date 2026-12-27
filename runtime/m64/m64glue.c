@@ -305,6 +305,21 @@ static void jit_note(uint64_t a, uint64_t n) {
     static int said; if (!said++) fprintf(stderr, "m64: the program asked for executable memory (code it would generate while running): refused, as a Mac without the JIT entitlement refuses it\n");
 }
 static int jit_region(uint64_t a) { for (int i = 0; i < g_njit; i++) if (a - g_jit[i].lo < g_jit[i].hi - g_jit[i].lo) return 1; return 0; }
+/* LuaJIT asks for plain memory beside its own code first. Without any there it goes on in its interpreter; with that memory in
+   hand, a refusal to make it executable ends the program. So memory that is wished for beside the code that asks comes from
+   farther away than an x86-64 branch goes. A wish is all that it is, for mmap (macios/kit/System.m has the same for arm64) */
+static void *mmap_apart(uint64_t code, void *at, size_t n, int prot, int fl, int fd, off_t off) {
+    const uint64_t near = 0x90000000ull; uint64_t wish = (uint64_t)(uintptr_t)at;
+#define NEAR(p) ((p) < code + near && (p) + n + near > code)
+    if (at && !(fl & MAP_FIXED) && (fl & MAP_ANON) && NEAR(wish))
+        for (int i = 0; i < 6; i++) {
+            void *p = mmap((void *)(uintptr_t)(i ? (code & ~0x3fffull) + (2 * near << i) : 0), n, prot, fl, fd, off);
+            if (p == MAP_FAILED || !NEAR((uint64_t)(uintptr_t)p)) return p;
+            munmap(p, n);
+        }
+#undef NEAR
+    return mmap(at, n, prot, fl, fd, off);
+}
 static void raw_mmap(cpu_t *c, uint64_t fn) {
     (void)fn;
     int prot = (int)c->r[2], fl = (int)c->r[1];
@@ -313,7 +328,7 @@ static void raw_mmap(cpu_t *c, uint64_t fn) {
            there, where memory handed out without the execute bit would only fail later, at the first jump into it */
         static int said; if (!said++) jit_note(0, 0);
         errno = EACCES; c->r[0] = (uint64_t)(intptr_t)MAP_FAILED;
-    } else c->r[0] = (uint64_t)(uintptr_t)mmap((void *)(uintptr_t)c->r[7], (size_t)c->r[6], prot, fl, (int)c->r[8], (off_t)c->r[9]);
+    } else c->r[0] = (uint64_t)(uintptr_t)mmap_apart(LD64(0, c->r[4]), (void *)(uintptr_t)c->r[7], (size_t)c->r[6], prot, fl, (int)c->r[8], (off_t)c->r[9]);
     c->eip = LD64(0, c->r[4]); c->r[4] += 8;
 }
 static void raw_mprotect(cpu_t *c, uint64_t fn) {

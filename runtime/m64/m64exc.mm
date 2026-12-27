@@ -15,7 +15,13 @@
    The program lands with rax = the exception's _Unwind_Exception (what objc_begin_catch / __cxa_begin_catch take) and
    rdx = the clause's selector, its callee-saved registers and stack as they were in that frame. A level's top (the
    end marker of a call from the Mac into the program) with no handler below it: the exception is thrown on to the
-   Mac's caller, exactly as if the program's frames had let it pass. */
+   Mac's caller, exactly as if the program's frames had let it pass.
+
+   A program may bring its own language's way: exceptions that it raises itself (_Unwind_RaiseException) and personality
+   routines of its own, as LuaJIT, Rust and others have. Such a routine is in the program's code. It is asked about its
+   frames here in the two phases of the Itanium ABI, and what it asks of the unwinder (_Unwind_GetCFA, _Unwind_SetIP and so
+   on) is answered from the frame at hand. A frame with one of the Mac's personalities is read from its LSDA as above; an
+   exception of another language is one that only catch (...) takes. */
 #import <Foundation/Foundation.h>
 #include <objc/runtime.h>
 #include <exception>
@@ -39,13 +45,20 @@ extern "C" void __cxa_increment_exception_refcount(void *);
    then named an exception this unwinder no longer held. The current one is t_exc / t_ti / t_hdr; _Unwind_Resume
    makes the one it names current again. */
 #define M64_NEXC 16
-static __thread struct { std::exception_ptr *e; const std::type_info *ti; void *hdr; } t_ex[M64_NEXC];
+static __thread struct { std::exception_ptr *e; const std::type_info *ti; void *hdr; uint64_t at; } t_ex[M64_NEXC];   /* at: the frame that takes it, for one the program raised */
 static __thread int t_exn;                           /* the next slot to take, round */
 static __thread std::exception_ptr *t_exc;
 static __thread const std::type_info *t_ti;
 static __thread void *t_hdr;
+static __thread uint64_t t_at;
 static int exc_find(void *hdr) { for (int i = 0; i < M64_NEXC; i++) if (t_ex[i].e && t_ex[i].hdr == hdr) return i; return -1; }
-static void exc_use(int i) { t_exc = t_ex[i].e; t_ti = t_ex[i].ti; t_hdr = t_ex[i].hdr; }
+static void exc_use(int i) { t_exc = t_ex[i].e; t_ti = t_ex[i].ti; t_hdr = t_ex[i].hdr; t_at = t_ex[i].at; }
+static int exc_slot(void *hdr) {
+    int i = exc_find(hdr);                               /* the same exception again (a rethrow): its own slot */
+    if (i < 0) { i = t_exn; t_exn = (t_exn + 1) % M64_NEXC; if (!t_ex[i].e) t_ex[i].e = new std::exception_ptr(); }
+    t_ex[i].hdr = hdr; t_ex[i].at = 0;
+    return i;
+}
 
 extern "C" int m64_guard(void (*f)(cpu_t *, uint64_t), cpu_t *c, uint64_t a) {
     /* A forced unwind (pthread_cancel's) never enters this: libc++abi's personality runs only cleanups for one, and
@@ -55,9 +68,8 @@ extern "C" int m64_guard(void (*f)(cpu_t *, uint64_t), cpu_t *c, uint64_t a) {
         std::exception_ptr cur = std::current_exception();
         /* the thrown object follows its _Unwind_Exception (libc++abi's __cxa_exception ends with it) */
         void *hdr = (uint8_t *)*(void **)&cur - sizeof(_Unwind_Exception);
-        int i = exc_find(hdr);                           /* the same exception again (a rethrow): its own slot */
-        if (i < 0) { i = t_exn; t_exn = (t_exn + 1) % M64_NEXC; if (!t_ex[i].e) t_ex[i].e = new std::exception_ptr(); }
-        *t_ex[i].e = cur; t_ex[i].ti = __cxa_current_exception_type(); t_ex[i].hdr = hdr;
+        int i = exc_slot(hdr);
+        *t_ex[i].e = cur; t_ex[i].ti = __cxa_current_exception_type();
         exc_use(i);
         return 1;
     }
@@ -131,6 +143,7 @@ static int matches(uint64_t ti) {
     void *thrown = *(void **)t_exc;
     t_adj = thrown;
     if (!ti) return 1;                                          /* catch (...) */
+    if (!*t_exc) return 0;                                      /* another language's */
     const char *name = *(const char *const *)(uintptr_t)(ti + 8);
     int objc_thrown = t_ti && *(const void *const *)t_ti == (const void *)(objc_ehtype_vtable + 2);
     int objc_catch = *(const void *const *)(uintptr_t)ti == (const void *)(objc_ehtype_vtable + 2);
@@ -157,7 +170,42 @@ static const char *said(void) {
     return w ? w : "";
 }
 
-/* ---------------------------------------------------------------- phase 2 over the program's frames */
+/* ---------------------------------------------------------------- a personality routine of the program's */
+/* what the routine sees of a frame (struct _Unwind_Context). Its registers have DWARF's numbers */
+struct frame { uint64_t *r, ra, rsp; const m64_urule *u; uint64_t ip; frame *up; };
+static __thread frame *t_frame;
+static const uint8_t DWARF[16] = {0, 2, 1, 3, 6, 7, 5, 4, 8, 9, 10, 11, 12, 13, 14, 15};
+static int ask(uint64_t routine, int actions, frame *f) {
+    f->up = t_frame; t_frame = f;
+    uint64_t a[5] = {1, (uint64_t)actions, *(uint64_t *)t_hdr, (uint64_t)(uintptr_t)t_hdr, (uint64_t)(uintptr_t)f};
+    std::exception_ptr *e = t_exc; const std::type_info *ti = t_ti; void *h = t_hdr; uint64_t at = t_at;
+    int said = (int)m64_call(routine, 5, a, 0, 0, 0, 0, 0, 0, 0);
+    t_exc = e; t_ti = ti; t_hdr = h; t_at = at;
+    t_frame = f->up;
+    return said;
+}
+static void done(cpu_t *c, uint64_t v) { c->r[0] = v; c->eip = LD64(0, c->r[4]); c->r[4] += 8; }
+/* a frame of this file's, or one of the Mac's unwinder (_Unwind_Backtrace with a routine of the program's) */
+static frame *of(cpu_t *c) { for (frame *f = t_frame; f; f = f->up) if ((uint64_t)(uintptr_t)f == c->r[7]) return f; return 0; }
+#define MACS(fn, c) ((uint64_t (*)(uint64_t, uint64_t, uint64_t))(uintptr_t)(fn))((c)->r[7], (c)->r[6], (c)->r[2])
+static void raw_gr(cpu_t *c, uint64_t fn) { frame *f = of(c); done(c, f ? f->r[DWARF[c->r[6] & 15]] : MACS(fn, c)); }
+static void raw_set_gr(cpu_t *c, uint64_t fn) { frame *f = of(c); if (f) f->r[DWARF[c->r[6] & 15]] = c->r[2]; else MACS(fn, c); done(c, 0); }
+static void raw_ip(cpu_t *c, uint64_t fn) { frame *f = of(c); done(c, f ? f->ra : MACS(fn, c)); }
+static void raw_ip_info(cpu_t *c, uint64_t fn) { frame *f = of(c); if (f) *(int *)(uintptr_t)c->r[6] = 0; done(c, f ? f->ra : MACS(fn, c)); }
+static void raw_set_ip(cpu_t *c, uint64_t fn) { frame *f = of(c); if (f) f->ip = c->r[6]; else MACS(fn, c); done(c, 0); }
+static void raw_cfa(cpu_t *c, uint64_t fn) { frame *f = of(c); done(c, f ? f->rsp : MACS(fn, c)); }
+static void raw_lsda(cpu_t *c, uint64_t fn) { frame *f = of(c); done(c, f ? f->u->lsda : MACS(fn, c)); }
+static void raw_region(cpu_t *c, uint64_t fn) { frame *f = of(c); done(c, f ? f->u->start : MACS(fn, c)); }
+static void raw_delete(cpu_t *c, uint64_t fn) {
+    uint64_t x = c->r[7]; int i = exc_find((void *)(uintptr_t)x);
+    if (i < 0 || !*t_ex[i].e) {                          /* one of C++'s goes with its slot here */
+        uint64_t clean = LD64(0, x + 8), a[2] = {1, x};      /* _URC_FOREIGN_EXCEPTION_CAUGHT */
+        if (m64_in_image(clean)) m64_call(clean, 2, a, 0, 0, 0, 0, 0, 0, 0); else if (clean) MACS(fn, c);
+    }
+    done(c, 0);
+}
+
+/* ---------------------------------------------------------------- the phases over the program's frames */
 static const int SAVED[6] = {3, 5, 12, 13, 14, 15};            /* rbx rbp r12 r13 r14 r15 in cpu_t */
 extern "C" void m64_resume(cpu_t *c) __attribute__((noreturn));
 extern "C" uint64_t m64_end_marker(void);
@@ -165,21 +213,33 @@ extern "C" void m64_leave(void) __attribute__((noreturn));
 extern "C" __attribute__((noreturn)) void m64_rethrow(void) { std::exception_ptr e = *t_exc; std::rethrow_exception(e); }
 /* the calls it passed since it was thrown, cleanups between them: said when nothing in the program takes it */
 static __thread uint64_t way[24]; static __thread int nway;
-static __attribute__((noreturn)) void unwind_from(cpu_t *c, uint64_t ra, uint64_t rsp) {
+/* search: phase 1, which only finds the frame that takes the exception (its rsp; 0: none does). Phase 2 does not return */
+static uint64_t unwind_from(cpu_t *c, uint64_t ra, uint64_t rsp, int search) {
     uint64_t r[16]; memcpy(r, c->r, sizeof r);
     for (int depth = 0; depth < 100000; depth++) {
         if (ra == m64_end_marker()) {
+            if (search) return 0;
             /* the top of this level: the exception goes on to the Mac's code that called into the program */
             char b[1100]; int n = snprintf(b, sizeof b, "m64: an exception (%s: %.400s) leaves the program from the calls at", t_ti ? t_ti->name() : "?", said());
             for (int i = 0; i < nway; i++) n += snprintf(b + n, sizeof b - (size_t)n, " %#llx", (unsigned long long)way[i]);
             fprintf(stderr, "%s\n", b);
             m64_leave();
         }
-        if (nway < 24 && !(nway && way[nway - 1] == ra)) way[nway++] = ra;
+        if (!search && nway < 24 && !(nway && way[nway - 1] == ra)) way[nway++] = ra;
         const m64_urule *u = rule_at(ra);
         if (!u) m64_die("an exception passes a frame with no unwind information (return address %#llx): it cannot reach its handler",
                         (unsigned long long)ra);
-        if (u->lsda) {
+        uint64_t own = u->pers ? LD64(0, u->pers) : 0;
+        if (own && m64_in_image(own)) {
+            frame f = {r, ra, rsp, u, ra, 0};
+            int takes = t_at ? t_at == rsp : ask(own, 1, &f) == 6;   /* _UA_SEARCH_PHASE, _URC_HANDLER_FOUND */
+            if (search && takes) return rsp;
+            if (!search && ask(own, takes ? 2 | 4 : 2, &f) == 7) {   /* _UA_CLEANUP_PHASE, _UA_HANDLER_FRAME, _URC_INSTALL_CONTEXT */
+                memcpy(c->r, r, sizeof r); c->r[4] = rsp; c->eip = f.ip;
+                if (m64_trace) fprintf(stderr, "m64: exception lands at %#llx, by the program's own routine\n", (unsigned long long)c->eip);
+                m64_resume(c);
+            }
+        } else if (u->lsda) {
             const uint8_t *p = (const uint8_t *)(uintptr_t)u->lsda;
             uint8_t lpe = *p++; uint64_t lpstart = lpe == 0xff ? u->start : enc_read(&p, lpe);
             uint8_t tte = *p++; const uint8_t *ttbase = 0;
@@ -217,11 +277,12 @@ static __attribute__((noreturn)) void unwind_from(cpu_t *c, uint64_t ra, uint64_
                     }
                     if (!land && cleanup) land = 1;
                 }
-                if (land) {
+                if (search && sel) return rsp;
+                if (land && !search) {
                     memcpy(c->r, r, sizeof r);
                     c->r[4] = rsp; c->r[0] = (uint64_t)(uintptr_t)t_hdr; c->r[2] = (uint64_t)sel;
                     c->eip = lpstart + lp;
-                    if (sel) {
+                    if (sel && *t_exc) {                        /* another language's has none of this */
                         /* the landing pad's begin_catch counts it caught (and uncaught no more), and its end_catch drops
                            a reference: one is added for it, so the exception outlives the clause as the guard's copy
                            expects (it is released when the next exception replaces it) */
@@ -242,6 +303,16 @@ static __attribute__((noreturn)) void unwind_from(cpu_t *c, uint64_t ra, uint64_
     }
     m64_die("an exception's unwind did not end");
 }
+/* _Unwind_RaiseException by the program: phase 1, and phase 2 if something takes it. If nothing does, the call returns */
+static void raw_raise(cpu_t *c, uint64_t fn) {
+    (void)fn;
+    uint64_t ra = LD64(0, c->r[4]), rsp = c->r[4] + 8;
+    int i = exc_slot((void *)(uintptr_t)c->r[7]);
+    *t_ex[i].e = nullptr; t_ex[i].ti = 0; exc_use(i); nway = 0;
+    if (!(t_ex[i].at = unwind_from(c, ra, rsp, 1))) { done(c, 5); return; }      /* _URC_END_OF_STACK */
+    exc_use(i);
+    unwind_from(c, ra, rsp, 0);
+}
 /* a guarded call threw: the program's frames from the call site (its return address on top of the stack) */
 extern "C" void m64_throw(cpu_t *c) {
     nway = 0;
@@ -250,7 +321,7 @@ extern "C" void m64_throw(cpu_t *c) {
         for (int i = 0; i < 16 && f > c->r[4] && f - c->r[4] < 1 << 20 && !(f & 7); i++) { n += snprintf(b + n, sizeof b - (size_t)n, " %#llx", (unsigned long long)LD64(0, f + 8)); f = LD64(0, f); }
         fprintf(stderr, "m64: calls above the throw:%s\n", b); }
     if (say) fprintf(stderr, "m64: exception %s from a call at %#llx\n", t_ti ? t_ti->name() : "?", (unsigned long long)LD64(0, c->r[4]));
-    unwind_from(c, LD64(0, c->r[4]), c->r[4] + 8);
+    unwind_from(c, LD64(0, c->r[4]), c->r[4] + 8, 0);
 }
 /* _Unwind_Resume(exception) from a cleanup of the program's: phase 2 goes on from the cleanup's caller */
 static void raw_resume(cpu_t *c, uint64_t fn) {
@@ -258,6 +329,13 @@ static void raw_resume(cpu_t *c, uint64_t fn) {
     int i = exc_find((void *)(uintptr_t)c->r[7]);
     if (i < 0) m64_die("_Unwind_Resume of an exception this unwinder did not carry");
     exc_use(i);                                      /* a cleanup's own exception may have been the current one */
-    unwind_from(c, LD64(0, c->r[4]), c->r[4] + 8);
+    unwind_from(c, LD64(0, c->r[4]), c->r[4] + 8, 0);
 }
-extern "C" void m64_exc_init(void) { m64_raw_name("_Unwind_Resume", raw_resume); }
+static void raw_again(cpu_t *c, uint64_t fn) { int i = exc_find((void *)(uintptr_t)c->r[7]); if (i >= 0 && *t_ex[i].e) raw_resume(c, fn); else raw_raise(c, fn); }
+extern "C" void m64_exc_init(void) {
+    m64_raw_name("_Unwind_Resume", raw_resume); m64_raw_name("_Unwind_RaiseException", raw_raise);
+    m64_raw_name("_Unwind_Resume_or_Rethrow", raw_again); m64_raw_name("_Unwind_DeleteException", raw_delete);
+    m64_raw_name("_Unwind_GetGR", raw_gr); m64_raw_name("_Unwind_SetGR", raw_set_gr);
+    m64_raw_name("_Unwind_GetIP", raw_ip); m64_raw_name("_Unwind_SetIP", raw_set_ip); m64_raw_name("_Unwind_GetIPInfo", raw_ip_info);
+    m64_raw_name("_Unwind_GetCFA", raw_cfa); m64_raw_name("_Unwind_GetLanguageSpecificData", raw_lsda); m64_raw_name("_Unwind_GetRegionStart", raw_region);
+}

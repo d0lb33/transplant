@@ -361,12 +361,14 @@ class MachO64:
     REGS = ('rbx', 'rbp', 'r12', 'r13', 'r14', 'r15')   # the order of the rules' saved-register offsets
 
     def unwind_funcs(self):
-        """[(start, encoding, lsda, fde)] from __unwind_info, sorted; fde: an __eh_frame offset (DWARF mode)"""
+        """[(start, encoding, lsda, fde, personality)] from __unwind_info, sorted; fde: an __eh_frame offset (DWARF mode);
+        personality: the address of the pointer to the function's personality routine, 0: none"""
         s = self.sect('__unwind_info', ('__TEXT',))
         if not s: return []
         b, o = self.img, s['addr'] - self.base
         ver, cea, cec, pa, pc, ia, ic = struct.unpack_from('<7I', b, o)
         common = [struct.unpack_from('<I', b, o + cea + 4 * k)[0] for k in range(cec)]
+        pers = [struct.unpack_from('<I', b, o + pa + 4 * k)[0] for k in range(pc)]
         lsdas = {}
         out = []
         for k in range(ic - 1):
@@ -390,7 +392,8 @@ class MachO64:
         res = []
         for f, e in sorted(out):
             mode = e & 0x0f000000
-            res.append((self.base + f, e, self.base + lsdas[f] if f in lsdas else 0, e & 0xffffff if mode == 0x04000000 else None))   # offsets from the header
+            res.append((self.base + f, e, self.base + lsdas[f] if f in lsdas else 0, e & 0xffffff if mode == 0x04000000 else None,
+                        self.base + pers[(e >> 28 & 3) - 1] if 0 < (e >> 28 & 3) <= len(pers) else 0))   # offsets from the header
         return res
 
     def _cfi(self, fde_addr, pc):
@@ -471,7 +474,7 @@ class MachO64:
         return ('rsp' if st['reg'] == 7 else 'rbp', st['off'], {DW[r]: o for r, o in st['saved'].items() if r in DW and DW[r] != 'rsp'})
 
     def unwind_rules(self, ras):
-        """{return address: (cfa_reg, cfa_off, {reg: off from CFA}, function start, lsda)} for the given call sites"""
+        """{return address: (cfa_reg, cfa_off, {reg: off from CFA}, function start, lsda, personality)} for the given call sites"""
         fs = self.unwind_funcs()
         starts = [f[0] for f in fs]
         eh = self.sect('__eh_frame', ('__TEXT',))
@@ -480,7 +483,7 @@ class MachO64:
         for ra in sorted(ras):
             k = bisect.bisect_right(starts, ra - 1) - 1
             if k < 0: bad += 1; continue
-            start, e, lsda, fde = fs[k]
+            start, e, lsda, fde, pers = fs[k]
             mode = e & 0x0f000000; rule = None
             try:
                 if mode == 0x01000000:          # RBP_FRAME
@@ -519,13 +522,16 @@ class MachO64:
                 rule = None
             if rule is None: bad += 1; continue
             if mode == 0x04000000 and eh:
-                # the LSDA of a DWARF-described function is in its FDE (read again for its augmentation data)
-                lsda = self._fde_lsda(eh['addr'] + fde) or lsda
-            out[ra] = (rule[0], rule[1], rule[2], start, lsda)
+                # the LSDA of a DWARF-described function is in its FDE (read again for its augmentation data), and so is
+                # its personality routine, in the FDE's CIE
+                own = self._fde_aug(eh['addr'] + fde); lsda, pers = own[0] or lsda, own[1] or pers
+            out[ra] = (rule[0], rule[1], rule[2], start, lsda, pers)
         self.unwind_missing = bad
         return out
 
-    def _fde_lsda(self, fde_addr):
+    def _fde_aug(self, fde_addr):
+        """(the LSDA, the address of the pointer to the personality routine) of an FDE; 0: none"""
+        pers = 0
         try:
             b, base = self.img, self.base
             rd = lambda f, a: struct.unpack_from(f, b, a - base)[0]
@@ -533,23 +539,26 @@ class MachO64:
             while b[p - base]: aug += bytes([b[p - base]]); p += 1
             p += 1
             for f in (uleb, sleb, uleb): _, q = f(b, p - base); p = base + q
-            if not aug.startswith(b'z'): return 0
+            if not aug.startswith(b'z'): return 0, 0
             al, q = uleb(b, p - base); p = base + q; lenc = 0xff; fenc = 0
             a = p
             for ch in aug[1:]:
-                if ch == ord('P'): pe = b[a - base]; a += 1 + ({0: 8, 3: 4, 0x0b: 4, 4: 8, 0x0c: 8}.get(pe & 0x0f, 4))
+                if ch == ord('P'):
+                    pe = b[a - base]
+                    if pe == 0x9b: pers = a + 1 + rd('<i', a + 1)          # indirect, from here: how every Mac compiler has it
+                    a += 1 + ({0: 8, 3: 4, 0x0b: 4, 4: 8, 0x0c: 8}.get(pe & 0x0f, 4))
                 elif ch == ord('L'): lenc = b[a - base]; a += 1
                 elif ch == ord('R'): fenc = b[a - base]; a += 1
             sz = {0: 8, 3: 4, 0x0b: 4, 4: 8, 0x0c: 8}.get(fenc & 0x0f, 4)
             q = fde_addr + 8 + 2 * sz
             _, qq = uleb(b, q - base); q = base + qq
-            if lenc == 0xff: return 0
+            if lenc == 0xff: return 0, pers
             lsz = {0: 8, 3: 4, 0x0b: 4, 4: 8, 0x0c: 8}.get(lenc & 0x0f, 4)
             v = int.from_bytes(b[q - base:q - base + lsz], 'little', signed=(lenc & 0x0f) in (0x0b, 0x0c))
             if (lenc & 0x70) == 0x10: v += q
-            return v & 0xffffffffffffffff
+            return v & 0xffffffffffffffff, pers
         except (ValueError, struct.error, IndexError):
-            return 0
+            return 0, pers
 
     def landings(self):
         """where exceptions land: every landing pad of every function's LSDA. Only that table names them, as offsets from
@@ -561,8 +570,8 @@ class MachO64:
             else: q = p + size[e & 0x0f]; v = int.from_bytes(b[p:q], 'little', signed=e & 8 != 0)
             return v + (base + p if e & 0x70 == 0x10 else 0), q
         eh = self.sect('__eh_frame', ('__TEXT',))
-        for start, _, lsda, fde in self.unwind_funcs():
-            if fde is not None and eh: lsda = self._fde_lsda(eh['addr'] + fde) or lsda
+        for start, _, lsda, fde, _ in self.unwind_funcs():
+            if fde is not None and eh: lsda = self._fde_aug(eh['addr'] + fde)[0] or lsda
             if not lsda: continue
             try:
                 p = lsda - base; e = b[p]; p += 1; lp = start
