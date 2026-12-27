@@ -710,15 +710,18 @@ class ProgressTest(Case):
                 p.line(text)
             self.assertEqual([words for _, _, words in said], ["Translating the game", "Translated engine.dll", "Translated Game.exe"])
             self.assertAlmostEqual(said[-1][1], 0.02 + 0.28 * 2 / 3)
+            p.line("other.dll: reused translation")
+            self.assertAlmostEqual(said[-1][1], 0.30)
+            self.assertEqual(said[-1][2], "Reused 1 of 3 translations")
             for n in range(3):
                 (out / "obj64_iphoneos" / f"lift_{n}.o").touch()
             os.utime(out / "obj64_iphoneos" / "lift_2.o", (1, 1))          # of an earlier build
             p.line("Compiling 4 parts of the 64-bit guest code (iphoneos)...")
             for _ in range(100):
-                if said[-1][0] == "compile":
+                if said[-1][2].startswith("Checked "):
                     break
                 time.sleep(0.1)
-            self.assertEqual(said[-1], ("compile", 0.55, "Compiled 2 of 4 parts"))
+            self.assertEqual(said[-1], ("compile", 0.55, "Checked 2 of 4 parts"))
             p.line("Archived 64-bit guest code (iphoneos): /x/libGame.a")
             self.assertTrue(p.stop.is_set())
             self.assertEqual(said[-1][2], "Compressing the game files")

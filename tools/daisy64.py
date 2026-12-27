@@ -3,7 +3,7 @@
 Modules are prepared here; the Mac code is compiled on this Mac (DAISY_HOST=local, the default) or on the test Mac named in DAISY_HOST.
 DAISY_DATA: the folder of the developer's own build data (system DLLs, shader tools); the app passes each path itself."""
 import sys; sys.dont_write_bytecode = True   # no .pyc cache: it records the folder the tools ran from
-import sys, os, subprocess, shutil
+import sys, os, subprocess, shutil, time
 H = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, H + '/pe2mac'); import pe64
 folder, exe, name = sys.argv[1:4]; opt = lambda k, d='': sys.argv[sys.argv.index(k) + 1] if k in sys.argv else d
 # --arch x86_64 (the default): the program's code is kept byte for byte and runs in place (Rosetta on Apple silicon).
@@ -183,6 +183,7 @@ def a64_module(path, pfx, b):
     its base at start-up; the x86-64 build links it there instead)"""
     import lift_cache
     _, msg, _, _ = lift_cache.lift64(path, pfx, b, B + '/src')
+    buildcache.stats.module(msg)
     print(msg, flush=True)
     open(f'{B}/src/{pfx}.flags', 'w').close()
 # what the program cannot start without: its own imports, followed through. A library outside that (a plug-in, or one
@@ -197,6 +198,8 @@ def _need(f):
 if plan: _req.update(order)
 else: _need(exe.lower())
 late = []
+print(f'@MODULES {len(order)}', flush=True)
+_translation_start = time.monotonic()
 for i, f in enumerate(order):
   try:
     pfx = 'm%d' % i; b = None; pe64.inspect(files[f]); p = pe64.PE64(files[f])
@@ -216,6 +219,7 @@ for i, f in enumerate(order):
     if pfx in regs: regs.remove(pfx)
     if pfx in late: late.remove(pfx)
     print(f'not built ({e}): {f} - the program runs without it', flush=True)
+buildcache.stats.elapsed('translate', _translation_start)
 open(B + '/src/mods.c', 'w').write('#include "w64/w64.h"\n' + 'const char *const app_standins[] = {' + ''.join('"%s", ' % x for x in cef_out if x.lower() not in CEF) + '0};\n' + ''.join(f'extern const w64_mod {r}_mod;\n' for r in regs) + 'const w64_mod *const app_mods[] = {' + ','.join(f'&{r}_mod' for r in regs) + ',0};\n'
     + ''.join(f'extern const char {r}_lt[];\n' for r in late) + 'const void *const app_late[] = {' + ''.join(f'{r}_lt, ' for r in late) + '0};\n'
     + ('' if ARCH != 'arm64' else 'typedef struct { const w64_mod *m; const void *code; const uint8_t *img; } a64_reg;\n'
@@ -406,11 +410,15 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
         if r.returncode == 0:
             buildcache.put('macarm64-obj', k, {'o': o})
         return r
+    started = time.monotonic()
     stot = sum(os.path.getsize(f) for f in srcs); sdone = 0; bad = []
     with cf.ThreadPoolExecutor(JOBS) as ex:
         for f, r in zip(srcs, ex.map(one, srcs)):
+            if '_a64/' in f: buildcache.stats.part(getattr(r, 'reused', False))
             sdone += os.path.getsize(f); progress('compile', sdone, stot)
             if r.returncode: bad += [l for l in (r.stdout + r.stderr).splitlines() if 'error' in l][:5] or [f'{f}: compile failed']
+    buildcache.stats.elapsed('compile', started)
+    started = time.monotonic()
     if bad: print('\n'.join(bad[:20])); sys.exit('compile failed')
     if cache:
         import rebuild_mac64
@@ -470,6 +478,10 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
             _c = subprocess.run(['codesign', '-s', '-', '-f', _f], capture_output=True, text=True)
             if _c.returncode: sys.exit(f'daisy64: codesign {_f}: {_c.stderr.strip()}')
         print(f'unity: runtime in the app, {len(_out) - len([f for f in os.listdir(UNITY + "/runtime") if f.endswith(".dylib")])} ahead-of-time images beside their assemblies', flush=True)
+    if ARCH == 'arm64':
+        buildcache.stats.output = L
+        buildcache.stats.elapsed('app', started)
+        buildcache.stats.report()
 else:
     subprocess.run(['ssh', host, f'rm -rf {R}/src {R}/Resources; mkdir -p {R}/data'], check=True); subprocess.run(['rsync', '-a', B + '/src', B + '/Resources', f'{host}:{R}/'], check=True)
     subprocess.run(['rsync', '-a', '--exclude', '*.exe', *[a for x in cef_out if x.lower() in CEF for a in ('--exclude', x)], top.rstrip('/') + '/', f'{host}:{R}/data/'], check=True)

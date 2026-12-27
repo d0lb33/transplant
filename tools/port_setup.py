@@ -926,7 +926,7 @@ class Progress:
 
     def __init__(self, out, modules, zipping):
         self.out, self.modules, self.zipping = out, max(1, modules), zipping
-        self.lifted = self.total = 0
+        self.lifted = self.total = self.reused = 0
         self.began = time.time()
         self.stop = threading.Event()
         self.seen, self.stage = [], ""
@@ -949,12 +949,18 @@ class Progress:
         if m := re.match(r"64-bit modules: (.+)", text):
             self.modules = len(m[1].split())
             say("translate", 0.02, "Translating the game")
-        elif re.match(r"\S.*: (32-bit|64-bit|up to date|base 0x[0-9a-f]+, lifted )", text):
+        elif re.match(r"\S.*: (32-bit|64-bit|up to date|reused translation|base 0x[0-9a-f]+, lifted )", text):
             self.lifted += 1
             name = text.rsplit("/", 1)[-1].split(":")[0]
-            say("translate", 0.02 + 0.28 * min(1, self.lifted / self.modules), f"Translated {name}")
+            if ": reused translation" in text or ": up to date" in text:
+                self.reused += 1
+                words = f"Reused {self.reused} of {self.modules} translations"
+            else:
+                words = f"Translated {name}"
+            say("translate", 0.02 + 0.28 * min(1, self.lifted / self.modules), words)
         elif m := re.match(r"Compiling (\d+) (?:lifted C files|parts of the 64-bit guest code)", text):
             self.total = int(m[1])
+            say("compile", 0.30, "Checking compiled game code")
             threading.Thread(target=self.count, daemon=True).start()
         elif re.match("Archived (64-bit )?guest code", text):
             self.stop.set()
@@ -976,7 +982,7 @@ class Progress:
                 except OSError:
                     pass
             done = min(done, self.total)
-            say("compile", 0.30 + 0.50 * done / self.total, f"Compiled {done} of {self.total} parts")
+            say("compile", 0.30 + 0.50 * done / self.total, f"Checked {done} of {self.total} parts")
 
 
 ERRORS = (
@@ -1309,6 +1315,7 @@ def build_port_mac64(dest, port, settings, started, plan=None):
     child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
                              env=env, start_new_session=True)
     started(child)
+    reused = total_modules = 0
     with open(dest / "mac.log", "w") as log:
         Status.now.set(log=True)
         for text in child.stdout:
@@ -1317,14 +1324,20 @@ def build_port_mac64(dest, port, settings, started, plan=None):
             text = text.rstrip("\n")
             print(text, flush=True)
             tail = (tail + [text])[-200:]
+            if text.startswith("@CACHE "):
+                record["cache"] = json.loads(text[7:])
+            if m := re.fullmatch(r"@MODULES (\d+)", text):
+                total_modules = int(m[1])
+            if ": reused translation" in text:
+                reused += 1
             if m := re.match(r"@P (data|rewrite|compile) ([0-9.]+)$", text):
                 stage, v = m.group(1), float(m.group(2))
                 if stage == "data":
                     say("data", 0.01 + 0.04 * v, "Copying the game files")
                 elif stage == "rewrite":
-                    say("translate", 0.05 + 0.20 * v, "Translating the game")
+                    say("translate", 0.05 + 0.20 * v, f"Reused {reused} of {total_modules} translations" if reused else "Translating the game")
                 else:
-                    say("compile", 0.25 + 0.70 * v, "Compiling the translated game")
+                    say("compile", 0.25 + 0.70 * v, "Checking compiled game code")
     failed = child.wait()
     record.update(ended=now(), result="failed: " + explain(tail) if failed else "finished")
     note.write_text(json.dumps(record, indent=1, ensure_ascii=False))
@@ -1560,6 +1573,8 @@ def build_port(dest, target, folder=None, plan=None):
                 text = text.rstrip("\n")
                 print(text, flush=True)
                 tail = (tail + [text])[-200:]
+                if text.startswith("@CACHE "):
+                    record["cache"] = json.loads(text[7:])
                 progress.line(text)
             failed = child.wait()
             if failed:

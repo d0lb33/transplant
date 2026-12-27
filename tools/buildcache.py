@@ -7,7 +7,7 @@ whole compile). A step whose inputs changed in any byte has another key and is m
   DAISY_BUILD_CACHE_GB=<n>     the most it holds (default 12); the least recently used go first
   buildcache.py --selftest"""
 import sys; sys.dont_write_bytecode = True
-import ctypes, fcntl, gzip, hashlib, os, re, shutil, subprocess, tempfile, zlib
+import ctypes, fcntl, gzip, hashlib, json, time, os, re, shutil, subprocess, tempfile, zlib
 from contextlib import contextmanager, ExitStack
 
 _clone = getattr(ctypes.CDLL(None), 'clonefile', None)
@@ -63,10 +63,49 @@ def compile_guest(cc, src, obj, env=None, wider=None):
     wider: a key for a file whose text does not show all it uses. Returns the CompletedProcess"""
     import sign_masks
     k = (compiler_input(cc, src, ('file', sign_masks.__file__), env=env) or wider) if root() else None
-    if k and get('guest-obj', k, {'o': obj}): return subprocess.CompletedProcess(cc, 0, '', '')
+    if k and get('guest-obj', k, {'o': obj}):
+        result = subprocess.CompletedProcess(cc, 0, '', '')
+        result.reused = True
+        return result
     r = sign_masks.compile(cc, src, obj, env=env)
     if k and r.returncode == 0: put('guest-obj', k, {'o': obj})
     return r
+
+class BuildStats:
+    """The parent collects worker results. Count translated C only, excluding runtime and assembly."""
+    def __init__(self):
+        self.start = time.monotonic()
+        self.output = None
+        self.counts = dict(modules_checked=0, modules_reused=0, modules_translated=0,
+                           c_reused=0, c_compiled=0)
+        self.seconds = dict(translate=0., compile=0., app=0.)
+
+    def module(self, message):
+        reused = 'reused translation' in message or 'up to date' in message
+        self.counts['modules_checked'] += 1
+        self.counts['modules_reused' if reused else 'modules_translated'] += 1
+
+    def part(self, reused):
+        self.counts['c_reused' if reused else 'c_compiled'] += 1
+
+    def elapsed(self, stage, since):
+        self.seconds[stage] += time.monotonic() - since
+
+    def report(self):
+        if not self.output or not self.counts['modules_checked']: return
+        self.seconds['total'] = time.monotonic() - self.start
+        data = dict(self.counts, seconds={k: round(v, 3) for k, v in self.seconds.items()})
+        print('Modules checked: {modules_checked}, reused: {modules_reused}, translated: {modules_translated}. '
+              'Translated C files reused: {c_reused}, compiled: {c_compiled}.'.format(**data), flush=True)
+        print('@CACHE ' + json.dumps(data), flush=True)
+        path = os.path.join(self.output, 'build-stats.json')
+        with open(path + '.new', 'w') as f:
+            json.dump(data, f, indent=2)
+        os.replace(path + '.new', path)
+
+
+stats = BuildStats()
+
 
 @contextmanager
 def _lock(folder, exclusive=False):

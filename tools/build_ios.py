@@ -817,6 +817,11 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
 
 
 def _compile_obj64(job):
+    # rebuild_ios.py also calls this function and expects three fields.
+    return _compile_part64(job)[:3]
+
+
+def _compile_part64(job):
     src, obj, sdk_name, sdk_path, target_triple, dev_dir, extra_flags = job
     env = dict(os.environ)
     if dev_dir:
@@ -830,7 +835,8 @@ def _compile_obj64(job):
         r = buildcache.compile_guest(cmd, src, obj, env=env)
     else:
         r = subprocess.run(cmd + ["-c", src, "-o", obj], capture_output=True, text=True, env=env)
-    return src, r.returncode, r.stderr
+    reused = getattr(r, "reused", False) if os.path.basename(os.path.dirname(src)).endswith("_a64") else None
+    return src, r.returncode, r.stderr, reused
 
 
 def _gen_thunk64(job):
@@ -1105,11 +1111,14 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         os.makedirs(d, exist_ok=True)
         jobs = [(files[f], pfx, b, d) for f, pfx, b in zip(order, regs, place)]
         lifted_cs, asm_files = [], []
+        started = time.monotonic()
         with ProcessPoolExecutor(max_workers=build_jobs(len(jobs))) as ex:
             for pfx, msg, cs, asm_path in ex.map(_lift64, jobs):
                 print(msg, flush=True)
+                buildcache.stats.module(msg)
                 lifted_cs += cs
                 asm_files.append(asm_path)
+        buildcache.stats.elapsed("translate", started)
         lifted[place] = (lifted_cs, asm_files, d)
 
     mods_c = os.path.join(src_dir, "mods.c")
@@ -1179,13 +1188,17 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         compile_jobs.append((mods_c, mods_o, sdk_name, s_path, target_triple, dev_dir, ["-O1"] + c_inc))
         extra_objs.append(mods_o)
 
+        started = time.monotonic()
         cworkers = build_jobs(len(compile_jobs))
         print(f"Compiling {len(compile_jobs)} parts of the 64-bit guest code ({sdk_name})...", flush=True)
         with ProcessPoolExecutor(max_workers=cworkers) as ex:
-            for src, rc, se in ex.map(_compile_obj64, compile_jobs):
+            for src, rc, se, reused in ex.map(_compile_part64, compile_jobs):
+                if reused is not None:
+                    buildcache.stats.part(reused)
                 if rc:
                     raise SystemExit(f"Compile failed ({sdk_name}) for {src}:\n{se[:3000]}")
 
+        buildcache.stats.elapsed("compile", started)
         # Combine mark_a + lifted_objs + mark_z with `ld -r` so a64lift_begin..a64lift_end stay contiguous.
         lifted_combined = os.path.join(obj_dir, "lifted_all.o")
         subprocess.run(
@@ -1580,6 +1593,7 @@ def main():
 
     gamedir = os.path.abspath(args.gamedir)
     outdir = os.path.abspath(args.outdir)
+    buildcache.stats.output = outdir
     if Path(outdir).resolve().is_relative_to(Path(gamedir).resolve()):
         p.error("Keep generated files outside the game directory")
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", args.app_version):
@@ -1704,9 +1718,11 @@ def run_xcode(outdir, name, gamedir, target, env, external_data, package=None, q
     app = derived / "Build" / "Products" / ("Release-" + target) / (name + ".app")
     if app.exists() and (app / "data").exists() == external_data:
         shutil.rmtree(app)   # an incremental build would keep the other mode's resources
+    started = time.monotonic()
     subprocess.run(["xcodebuild", *(["-quiet"] if quiet else []), "-project", project, "-scheme", name, "-configuration", "Release",
                     *sdk, "-destination", platform, "-derivedDataPath", derived, "ARCHS=arm64", *sign, "build"],
                    check=True, env=env)
+    buildcache.stats.elapsed("app", started)
     print(f"Built {app}", flush=True)
     symbols = Path(outdir) / "launcher" / (LAUNCHER_LIB + ".dSYM")
     if symbols.is_dir():
@@ -1877,3 +1893,4 @@ if __name__ == "__main__":
     ensure_capstone()
     with buildcache.session():
         main()
+    buildcache.stats.report()
