@@ -119,7 +119,7 @@ app/transplant/build.sh
 open build/Transplant.app
 ```
 
-Keep the folder where it is, because the app uses the tools in it.
+Keep the folder where it is, because the app uses the tools in it. If this Mac still lacks DAISY or Xcode, the app shows what to get, and **File > Check This Mac** shows it again.
 
 **2. Build a game.** Add its folder, check what Transplant found, and choose **This Mac** or **iPhone and iPad**. Then press **Build**.
 

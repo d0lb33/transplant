@@ -10,7 +10,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
 #if SNAPSHOT
     func applicationDidFinishLaunching(_ n: Notification) { Task { @MainActor in await Snapshot.run(Delegate.library) } }
 #else
-    func applicationDidFinishLaunching(_ n: Notification) { if !Demo.on { Nearby.shared.restore() } }
+    func applicationDidFinishLaunching(_ n: Notification) { if !Demo.on { Nearby.shared.restore() }; Task { @MainActor in await ThisMac.shared.look() } }
 #endif
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
@@ -54,6 +54,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
                     Divider()
                     Button("Library Location…") { Delegate.library.locating = true }
                     Button("Get Transplant for iPhone and iPad…") { Delegate.library.gettingApp = true }
+                    Divider()
+                    Button("Check This Mac…") { ThisMac.shared.asking = true }
                 }
                 CommandGroup(after: .textEditing) {
                     Button("Find Game") { findGame() }.keyboardShortcut("f")

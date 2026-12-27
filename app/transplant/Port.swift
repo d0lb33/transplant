@@ -91,24 +91,21 @@ struct Failure: LocalizedError { var errorDescription: String? }
 /// Runs tools/port_setup.py from the checkout this app was built in.
 enum Tool {
     static let checkout = Bundle.main.object(forInfoDictionaryKey: "TransplantCheckout") as? String ?? ""
-    static var python: String? {
-        ["/Applications", NSHomeDirectory() + "/Applications"]
-            .map { $0 + "/DAISY.app/Contents/Resources/py/arm64/bin/python3" }
-            .first { FileManager.default.isExecutableFile(atPath: $0) }
-    }
 
     static func process(_ arguments: [String]) throws -> Process {
         let script = checkout + "/tools/port_setup.py"
         guard FileManager.default.fileExists(atPath: script) else {
             throw Failure(errorDescription: "Transplant's tools are not at \(checkout). Build this app again with app/transplant/build.sh")
         }
-        guard let python else { throw Failure(errorDescription: "Install the DAISY app in Applications first. Transplant uses its tools") }
+        let places = MacPlaces()
+        guard let python = places.python else { throw Failure(errorDescription: "Install the DAISY app in Applications first. Transplant uses its tools") }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: python)
         p.arguments = ["-I", "-B", "-u", script] + arguments
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
         env["PYTHONUTF8"] = "1"
+        if env["DEVELOPER_DIR"] == nil, let xcode = places.developer, xcode != places.selected { env["DEVELOPER_DIR"] = xcode }     // Apple's command line tools are selected
         p.environment = env
         return p
     }
@@ -798,7 +795,7 @@ struct Progress: Decodable {
     }
 
     func build() async {
-        guard !building, !moving else { return }
+        guard !building, !moving, await ThisMac.shared.ready(), !building, !moving else { return }
         saving?.cancel()
         phase = .building; fraction = 0; words = "Reading the game"; step = nil; log = []; stopped = false; ending = nil; closed = false
         guard await save() else { phase = .failed(problem); return }
@@ -974,6 +971,7 @@ struct Progress: Decodable {
         adding = url.lastPathComponent
         defer { adding = nil }
         if Demo.on { try? await Task.sleep(for: .seconds(2)); let port = Demo.port(url.lastPathComponent); ports.append(port); selected = port; return }
+        guard await ThisMac.shared.ready(xcode: false) else { return }
         do {
             let found = try JSONDecoder().decode(Scan.self, from: try await Tool.run(["scan", url.path]))
             if let known = ports.first(where: { $0.place.path == found.port }) {

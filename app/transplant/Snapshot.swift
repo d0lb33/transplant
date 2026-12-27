@@ -167,7 +167,7 @@ import Network
         port.settings.title = " "; try? await Task.sleep(for: .seconds(1)); await shot("7-problem")
         port.settings.title = named
         if let target = env["SNAPSHOT_BUILD"] {
-            if port.scan.steam.choices[port.settings.steam] != "" { port.settings.steam = "none" }
+            if port.scan.bits == 64 || port.scan.steam.choices[port.settings.steam] != "" { port.settings.steam = "none" }
             port.target = target
             let building = Task { await port.build() }
             try? await Task.sleep(for: .seconds(2))
@@ -336,6 +336,10 @@ import Network
                 }
                 if ProcessInfo.processInfo.environment["SNAPSHOT_TOUR"] == "devices" { await devices(); continue }
                 library.ports = []; await shot("empty" + end)
+                var places = MacPlaces(); places.applications = ["/nowhere"]; places.selected = nil; places.others = []; places.steam = nil; places.steamOpen = false; places.room = 31_000_000_000
+                ThisMac.shared.show(places.needs()); await shot("setup" + end)
+                ThisMac.shared.show(MacPlaces().needs()); ThisMac.shared.asking = true; await shot("setup-ready" + end)
+                ThisMac.shared.asking = false; ThisMac.shared.show([]); try? await Task.sleep(for: .milliseconds(600))
                 library.ports = all
                 for (name, title) in [("ready", "Harbor Lights"), ("building", "Moth & Lantern"), ("yellow", "The Long Orchard"), ("failed", "Rally Dust 98"), ("away", "Tidebreaker"), ("iphone", "Station Nine")] {
                     library.selected = game(title); await shot(name + end)

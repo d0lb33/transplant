@@ -66,6 +66,7 @@ struct Main: View {
         .modifier(RenameAlert(library: library))
         .sheet(item: $library.choosing) { SavesSheet(choice: $0) }
         .sheet(isPresented: $library.gettingApp) { PhoneAppSheet() }
+        .sheet(isPresented: Binding { ThisMac.shared.asking } set: { ThisMac.shared.asking = $0 }) { SetupSheet() }
         .sheet(isPresented: $library.locating) { LocationSheet(library: library) }
         .confirmationDialog("Remove \(library.removing?.title ?? "")?", isPresented: Binding { library.removing != nil } set: { if !$0 { library.removing = nil } }, presenting: library.removing) { port in
             Button("Remove from Library") { Task { await library.remove(port, trash: false) } }
@@ -136,7 +137,7 @@ struct Shelf: View {
         let ports = library.found.filter(library.shelf.holds)
         Group {
             if library.ports.isEmpty {
-                if let name = library.adding { Looking(name: name) } else { Welcome(library: library).modifier(ClearToolbar()) }
+                if let name = library.adding { Looking(name: name) } else if !ThisMac.shared.missing.isEmpty { SetupPage().modifier(ClearToolbar()) } else { Welcome(library: library).modifier(ClearToolbar()) }
             } else if ports.isEmpty && library.adding == nil {
                 if library.search.isEmpty {
                     ContentUnavailableView("No Games Here", systemImage: library.shelf.symbol, description: Text(["Ready": "A game moves here when its build is finished.", "Not Built": "Every game in the library has been built."][library.shelf.rawValue] ?? "Nothing needs your attention."))
