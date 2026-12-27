@@ -300,8 +300,9 @@ static const Row rows[] = {{0,1,0,0,0,0}, {1,4,2,0,0,0}, {5,4,6.5,0,0,0}, {9,4,1
     {86,4,0,1.2,0,2}, {90,4,0,2.2,0,2}, {94,3,0,3.2,0,2}, {97,4,0,4.2,0,2}, {101,1,0,5.2,zeroRow,2}, {102,1,2,5.2,0,2}};
 @implementation DeckPicker {
     UIScrollView *_scroll, *_wide;
-    NSMutableArray<UIButton *> *_keys, *_other;
-    NSArray<UILabel *> *_titles;
+    NSMutableArray<UIButton *> *_keys, *_other, *_pieces;
+    UISegmentedControl *_part;                              // one page each, so that no key is far down
+    UILabel *_hint;
     CGFloat _made;
 }
 - (UIButton *)button:(NSString *)title spoken:(NSString *)spoken action:(SEL)action tag:(int)tag {
@@ -323,7 +324,11 @@ static const Row rows[] = {{0,1,0,0,0,0}, {1,4,2,0,0,0}, {5,4,6.5,0,0,0}, {9,4,1
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(done)];
     _scroll = [UIScrollView new]; [self.view addSubview:_scroll];
     _wide = [UIScrollView new]; [_scroll addSubview:_wide];
-    _keys = [NSMutableArray array]; _other = [NSMutableArray array];
+    _keys = [NSMutableArray array]; _other = [NSMutableArray array]; _pieces = [NSMutableArray array];
+    for (NSString *name in _deck.pieces) {
+        UIButton *b = [self button:name spoken:name action:@selector(piece:) tag:(int)_pieces.count];
+        [_pieces addObject:b]; [_scroll addSubview:b];
+    }
     for (int i=0; i<Keys; i++) {
         UIButton *b = [self button:@(keys[i].label) spoken:@(keys[i].spoken ?: keys[i].name) action:@selector(key:) tag:i];
         [_keys addObject:b]; [_scroll addSubview:b];
@@ -333,14 +338,18 @@ static const Row rows[] = {{0,1,0,0,0,0}, {1,4,2,0,0,0}, {5,4,6.5,0,0,0}, {9,4,1
     [_other addObject:[self button:@"W A S D" spoken:@"W, A, S and D together" action:@selector(cluster:) tag:0]];
     [_other addObject:[self button:@"← ↑ ↓ →" spoken:@"The four arrow keys together" action:@selector(cluster:) tag:1]];
     for (UIButton *b in _other) [_scroll addSubview:b];
-    NSMutableArray *titles = [NSMutableArray array];
-    for (NSString *text in @[@"MOUSE",@"TOGETHER",@"KEYBOARD"]) {
-        UILabel *l = [UILabel new];
-        l.text = text; l.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold]; l.textColor = UIColor.secondaryLabelColor;
-        l.accessibilityTraits = UIAccessibilityTraitHeader;
-        [_scroll addSubview:l]; [titles addObject:l];
-    }
-    _titles = titles;
+    _hint = [UILabel new];
+    _hint.text = @"Tap to add or take off. Drag it into place when you are back.";
+    _hint.font = [UIFont systemFontOfSize:13]; _hint.textColor = UIColor.secondaryLabelColor;
+    _hint.adjustsFontSizeToFitWidth = YES;
+    [_scroll addSubview:_hint];
+    _part = [[UISegmentedControl alloc] initWithItems:_pieces.count ? @[@"Keyboard",@"Mouse",@"Gamepad"] : @[@"Keyboard",@"Mouse"]];
+    [_part addTarget:self action:@selector(turn) forControlEvents:UIControlEventValueChanged];
+    // Keys for a gamepad, and gamepad pieces for a deck that has none.
+    BOOL gamepad = NO;
+    for (UIButton *b in _pieces) gamepad |= _deck.hasPiece(b.tag);
+    _part.selectedSegmentIndex = _pieces.count && !gamepad && !_deck.empty ? 2 : 0;
+    self.navigationItem.titleView = _part;
     [self light];
 }
 - (void)light {
@@ -349,6 +358,7 @@ static const Row rows[] = {{0,1,0,0,0,0}, {1,4,2,0,0,0}, {5,4,6.5,0,0,0}, {9,4,1
         [b setTitleColor:on ? ink(0x071018,1) : UIColor.whiteColor forState:UIControlStateNormal];
         b.accessibilityTraits = UIAccessibilityTraitButton | (on ? UIAccessibilityTraitSelected : 0);
     };
+    for (UIButton *b in _pieces) show(b,_deck.hasPiece(b.tag));
     for (UIButton *b in _keys) show(b,[_deck all:DeckKey key:keys+b.tag].count > 0);
     for (int i=0; i<(int)_other.count; i++)
         show(_other[i],i == 0 ? [_deck all:DeckPad key:NULL].count > 0 : i <= Buttons && [_deck all:DeckMouse key:buttons+i-1].count > 0);
@@ -358,6 +368,8 @@ static const Row rows[] = {{0,1,0,0,0,0}, {1,4,2,0,0,0}, {5,4,6.5,0,0,0}, {9,4,1
     if (there.count) [_deck removeItems:there]; else [_deck addKind:kind key:key];
     [self light];
 }
+- (void)turn { _made = 0; _scroll.contentOffset = CGPointZero; [self.view setNeedsLayout]; }
+- (void)piece:(UIButton *)b { _deck.flipPiece(b.tag); [self light]; }
 - (void)key:(UIButton *)b { [self flip:DeckKey key:keys+b.tag]; }
 - (void)other:(UIButton *)b { if (b.tag < 0) [self flip:DeckPad key:NULL]; else [self flip:DeckMouse key:buttons+b.tag]; }
 - (void)cluster:(UIButton *)b { [_deck addCluster:b.tag ? @[@"Up",@"Left",@"Down",@"Right"] : @[@"W",@"A",@"S",@"D"]]; [self light]; }
@@ -369,23 +381,24 @@ static const Row rows[] = {{0,1,0,0,0,0}, {1,4,2,0,0,0}, {5,4,6.5,0,0,0}, {9,4,1
     CGFloat w = area.size.width-32, x0 = area.origin.x+16, y = 14;
     if (w <= 0 || w == _made) return;
     _made = w;
+    NSInteger part = _part.selectedSegmentIndex;
+    NSArray<UIButton *> *mouse = [_other subarrayWithRange:NSMakeRange(0,1+Buttons)], *together = [_other subarrayWithRange:NSMakeRange(1+Buttons,2)];
+    NSArray<UIButton *> *chips = part == 2 ? _pieces : part == 1 ? mouse : together;
+    for (NSArray *some in @[_pieces,mouse,together]) for (UIButton *b in some) b.hidden = some != chips;
+    for (UIButton *b in _keys) b.hidden = part != 0;
+    _hint.frame = CGRectMake(x0,y,w,18); y += 28;
     CGFloat x = x0;
-    for (int i=0; i<(int)_other.count; i++) {
-        if (i == 0 || i == 1+Buttons) {
-            if (i) { y += 58; x = x0; }
-            _titles[i > 0].frame = CGRectMake(x0,y,w,16); y += 22;
-        }
-        CGFloat wide = MAX(64,ceil([_other[i] sizeThatFits:CGSizeMake(400,44)].width)+20);
+    for (UIButton *b in chips) {
+        CGFloat wide = MAX(64,ceil([b sizeThatFits:CGSizeMake(400,44)].width)+20);
         if (x > x0 && x+wide > x0+w) { x = x0; y += 50; }
-        _other[i].frame = CGRectMake(x,y,wide,44);
+        b.frame = CGRectMake(x,y,wide,44);
         x += wide+6;
     }
-    y += 58;
-    _titles[2].frame = CGRectMake(x0,y,w,16); y += 22;
+    y += 54;
     // All of it side by side where it fits. Else the letters first, in a strip that scrolls if they would get too narrow.
     BOOL whole = w/22.8 >= 32;
     CGFloat u = whole ? w/22.8 : MAX(34,w/15), high = MIN(48,MAX(u,40));
-    _wide.hidden = whole;
+    _wide.hidden = whole || part;
     _wide.frame = CGRectMake(area.origin.x,y,area.size.width,6.2*high+10);
     _wide.contentInset = UIEdgeInsetsMake(0,16,0,16);
     _wide.contentSize = CGSizeMake(15*u,6.2*high);
@@ -404,7 +417,7 @@ static const Row rows[] = {{0,1,0,0,0,0}, {1,4,2,0,0,0}, {5,4,6.5,0,0,0}, {9,4,1
             at += keyWide;
         }
     }
-    _scroll.contentSize = CGSizeMake(self.view.bounds.size.width,y+(whole ? 6.2 : 12.8)*high+30+self.view.safeAreaInsets.bottom);
+    _scroll.contentSize = CGSizeMake(self.view.bounds.size.width,y+(part ? 0 : whole ? 6.2 : 12.8)*high+30+self.view.safeAreaInsets.bottom);
 }
 @end
 
@@ -619,6 +632,11 @@ static CGFloat unitOf(CGSize s) {               // a thumb's size, less only whe
         if (!best || gap <= near) { best = i; near = gap; }
     }
     return best;
+}
+- (CGFloat)gapAt:(CGPoint)at {
+    if (_editing && [self onHandle:at]) return 0;
+    DeckItem *i = [self itemAt:at];
+    return !i ? CGFLOAT_MAX : [i gap:at]+(i->kind == DeckPad ? .01 : 0);     // what lies on the trackpad comes first
 }
 - (UIView *)hitTest:(CGPoint)at withEvent:(UIEvent *)event {
     if (self.hidden || !self.userInteractionEnabled) return nil;
@@ -1101,6 +1119,7 @@ static CGFloat snap(CGFloat low, CGFloat high, CGFloat olow, CGFloat ohigh, CGFl
     CGRect room = CGRectInset(_safe,2,2);
     CGPoint best = want;
     CGFloat far = CGFLOAT_MAX;
+    NSArray<NSValue *> *others = _taken ? _taken() : nil;
     for (CGFloat y=CGRectGetMinY(room)+size.height/2; y<=CGRectGetMaxY(room)-size.height/2; y+=8)
         for (CGFloat x=CGRectGetMinX(room)+size.width/2; x<=CGRectGetMaxX(room)-size.width/2; x+=8) {
             CGFloat d = hypot(x-want.x,y-want.y);
@@ -1108,9 +1127,44 @@ static CGFloat snap(CGFloat low, CGFloat high, CGFloat olow, CGFloat ohigh, CGFl
             if (d >= far || (!CGRectIsNull(_avoid) && CGRectIntersectsRect(r,_avoid))) continue;
             BOOL taken = NO;
             for (DeckItem *o in _items) taken |= CGRectIntersectsRect(r,o.frame);
+            for (NSValue *o in others) taken |= CGRectIntersectsRect(r,o.CGRectValue);
             if (!taken) { best = CGPointMake(x,y); far = d; }
         }
     return best;
+}
+- (BOOL)clear:(CGRect)rect {
+    for (DeckItem *i in _items) if (CGRectIntersectsRect(rect,i.frame)) return NO;
+    return YES;
+}
+// What has a place for the other way to hold the screen only gives way to anything. What was put here is moved if a button
+// hides a quarter of it, which is so on a screen of another size: it may well be close to one on purpose, or on the trackpad.
+- (void)giveWay {
+    BOOL n = [self narrow];
+    NSArray<NSValue *> *others = _taken ? _taken() : nil, *solid = _solid && !_editing ? _solid() : nil;
+    NSMutableSet *seen = [NSMutableSet set];
+    for (DeckItem *i in _items.copy) if (![seen containsObject:i]) {
+        BOOL known = i->spots[n].known;
+        if (known && i->kind == DeckPad) continue;
+        NSMutableArray<DeckItem *> *some = [NSMutableArray array];       // a group stays one
+        CGRect all = CGRectNull;
+        for (DeckItem *o in _items) if (o == i || (i->group && o->group == i->group && o->spots[n].known == known)) { [some addObject:o]; all = CGRectUnion(all,o.frame); }
+        [seen addObjectsFromArray:some];
+        BOOL clash = NO;
+        if (!known) for (NSValue *o in others) clash |= CGRectIntersectsRect(all,o.CGRectValue);
+        else for (DeckItem *o in some) for (NSValue *v in solid) {
+            CGRect hidden = CGRectIntersection(o.frame,v.CGRectValue);
+            clash |= !CGRectIsEmpty(hidden) && hidden.size.width*hidden.size.height > o.bounds.size.width*o.bounds.size.height/4;
+        }
+        if (!clash) continue;
+        for (DeckItem *o in some) [_items removeObject:o];               // not in the way of themselves
+        CGPoint was = CGPointMake(CGRectGetMidX(all),CGRectGetMidY(all)), to = [self roomFor:all.size near:was];
+        for (DeckItem *o in some) {
+            [_items addObject:o];
+            o.center = CGPointMake(o.center.x+to.x-was.x,o.center.y+to.y-was.y);
+            if (_editing) { Spot s = [self spotOf:o]; o->spots[n] = [self spotAt:o.center w:s.w h:s.h]; }
+        }
+    }
+    [self outline];
 }
 - (Spot)spotAt:(CGPoint)c w:(CGFloat)w h:(CGFloat)h {
     return (Spot){YES,NO,NO,NO,(c.x-_safe.origin.x)/MAX(1,_safe.size.width),(c.y-_safe.origin.y)/MAX(1,_safe.size.height),w,h};
@@ -1157,9 +1211,10 @@ static CGFloat snap(CGFloat low, CGFloat high, CGFloat olow, CGFloat ohigh, CGFl
 }
 
 // ---- Decks to start from. Places are in units from the edges, so they keep their shape on a phone and on an iPad.
-+ (NSArray<NSString *> *)presets { return @[@"mouse",@"wasd"]; }
++ (NSArray<NSString *> *)presets { return @[@"mouse",@"wasd",@"both"]; }
++ (BOOL)hasPad:(NSString *)preset { return [preset isEqual:@"both"]; }
 + (NSString *)titleOf:(NSString *)preset {
-    return @{@"mouse":@"Trackpad",@"wasd":@"Trackpad and WASD"}[preset] ?: preset;
+    return @{@"mouse":@"Trackpad",@"wasd":@"Trackpad and WASD",@"both":@"Gamepad and Keys"}[preset] ?: preset;
 }
 static NSDictionary *put(NSString *h, double x, NSString *v, double y, double w, double tall) { return @{h:@(x),v:@(y),@"w":@(w),@"h":@(tall)}; }
 static NSDictionary *one(NSString *type, NSString *key, NSDictionary *wide, NSDictionary *narrow) {
@@ -1192,6 +1247,12 @@ static NSDictionary *one(NSString *type, NSString *key, NSDictionary *wide, NSDi
         }
         items = all;
     }
+    // Above the stick and above A, B, X and Y, where a thumb gets to them from the control below, and under the shoulder buttons.
+    if ([name isEqual:@"both"]) items = @[
+        one(@"key",@"Esc",put(L,1.3,B,5.3,1,1),put(L,1.3,B,6.4,1,1)),
+        one(@"key",@"Tab",put(L,2.4,B,5.3,1,1),put(L,2.4,B,6.4,1,1)),
+        one(@"key",@"T",put(R,2.4,B,5.3,1,1),put(R,2.4,B,6.4,1,1)),
+        one(@"key",@"G",put(R,1.3,B,5.3,1,1),put(R,1.3,B,6.4,1,1))];
     if (!items) return nil;
     NSMutableArray *full = [NSMutableArray array];          // as a deck writes it, so that one that was only looked at is no change
     for (id d in items) [full addObject:itemTo(itemFrom(d))];

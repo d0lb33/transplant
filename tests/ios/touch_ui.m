@@ -325,8 +325,8 @@ static void checkPad(DaisyTouchPad *hud) {
     UISlider *size = [hud valueForKey:@"_editorSize"];
     CGFloat width = left.bounds.size.width;
     size.value = 1.5; [hud resized];
-    [hud grab:keys[Back].center]; press(hud,@"Hide");
-    assert(!keys[Back].hidden && keys[Back].alpha < .5);                // still there to bring back
+    [hud grab:keys[Back].center]; press(hud,@"Remove");
+    assert(keys[Back].hidden && ![[hud valueForKey:@"_editor"] isHidden]);    // gone here too; the list brings it back
     press(hud,@"Done");
     DaisyTouchPad *again = [[DaisyTouchPad alloc] initWithFrame:hud.bounds];
     [again activate]; [again layoutIfNeeded];
@@ -412,6 +412,93 @@ static void checkProfiles(void) {
     [pad reset];
 }
 
+@interface DeckPicker : UIViewController           // ios/TouchDeck.m
+@property(nonatomic, weak) DaisyDeck *deck;
+- (void)key:(UIButton *)key;
+@end
+// Nothing of the gamepad, of the deck and of the buttons at the top lies on something else.
+static void checkApart(DaisyTouchPad *pad, BOOL arranged) {      // arranged: on a screen of this size. On another one a corner may touch
+    NSMutableArray<UIView *> *all = [NSMutableArray array];
+    for (DaisyKey *k in [[pad valueForKey:@"_controls"] subviews]) if (!k.hidden && !k.superview.hidden) [all addObject:k];
+    [all addObjectsFromArray:[[pad valueForKey:@"_deck"] valueForKey:@"_items"]];
+    for (NSString *name in @[@"_gear",@"_type",@"_quick"]) if (![[pad valueForKey:name] isHidden]) [all addObject:[pad valueForKey:name]];
+    for (UIView *a in all) {
+        assert(CGRectContainsRect(pad.bounds,a.frame));
+        for (UIView *b in all) if (a != b && CGRectIntersectsRect(CGRectInset(a.frame,1.5,1.5),b.frame)) {
+            if ([a isKindOfClass:DaisyKey.class] && [b isKindOfClass:DaisyKey.class] && hypot(a.center.x-b.center.x,a.center.y-b.center.y) >= (a.frame.size.height+b.frame.size.height)/2-2) continue;     // round
+            CGRect both = CGRectIntersection(a.frame,b.frame);
+            if (!arranged && both.size.width*both.size.height <= MIN(a.frame.size.width*a.frame.size.height,b.frame.size.width*b.frame.size.height)*.45) continue;
+            printf("%s\n",[NSString stringWithFormat:@"%@ on %@ at %@",a.accessibilityLabel,b.accessibilityLabel,NSStringFromCGSize(pad.bounds.size)].UTF8String); assert(0); }
+    }
+}
+static const CGSize screens[] = {{734,372},{390,740},{951,669},{1194,790},{834,1150}};
+static void turn(DaisyTouchPad *pad, CGSize to) { pad.frame = (CGRect){CGPointZero,to}; [pad setNeedsLayout]; [pad layoutIfNeeded]; }
+// The button that changes between two profiles, and profiles with both a gamepad and keys.
+static void checkMixed(void) {
+    DaisyControls *all = daisy_controls();
+    NSString *game = daisy_controls_playing().ident;
+    [all choose:DaisyGlobal for:game title:@"Probe"];
+    DaisyTouchPad *pad = [[DaisyTouchPad alloc] initWithFrame:CGRectMake(0,0,734,372)];
+    [pad appear]; [pad activate]; [pad layoutIfNeeded];
+    DaisyDeck *deck = [pad valueForKey:@"_deck"];
+    UIView *group = [pad valueForKey:@"_controls"];
+    UIButton *quick = [pad valueForKey:@"_quick"];
+    NSArray<DaisyKey *> *keys = group.subviews;
+    SamplePoint *touch = [SamplePoint new];
+    // There and back with the same button in the same place, and nothing stays held
+    [pad pair:@"preset.wasd"]; [pad layoutIfNeeded];
+    assert(!quick.hidden && deck.empty && quick.menu.children.count == 2);
+    CGPoint at = quick.center;
+    begin(pad,keys[AKey],touch,1900,keys[AKey].center); assert(readPad().b == 4096);
+    [pad swap];
+    assert(!readPad().b && group.hidden && !deck.empty && CGPointEqualToPoint(quick.center,at) && [pad hitTest:at withEvent:nil] == quick);
+    assert([daisy_controls_playing().used.ident isEqual:@"preset.wasd"]);
+    checkApart(pad,YES);
+    [pad swap];
+    assert(!group.hidden && deck.empty && CGPointEqualToPoint(quick.center,at) && [daisy_controls_playing().used.ident isEqual:DaisyGlobal]);
+    [pad pair:nil]; [pad layoutIfNeeded]; assert(quick.hidden && [pad hitTest:at withEvent:nil] != quick);
+    [pad pair:@"preset.both"]; [pad layoutIfNeeded]; assert(!quick.hidden);
+    [pad swap];
+    // The set with both fits every screen
+    for (size_t n=0; n<sizeof screens/sizeof *screens; n++) { turn(pad,screens[n]); assert(!group.hidden && !deck.empty); checkApart(pad,YES); }
+    // A key and a button at once: each finger gets what it is on
+    turn(pad,screens[0]);
+    UIView *t = nil; for (UIView *v in [deck valueForKey:@"_items"]) if ([v.accessibilityLabel hasPrefix:@"T"] && ![v.accessibilityLabel hasPrefix:@"Tab"]) t = v;
+    assert(t && [[pad hitTest:t.center withEvent:nil] isDescendantOfView:deck] && [pad hitTest:keys[YKey].center withEvent:nil] == keys[YKey]);
+    // Gamepad pieces into a set of keys: only those, beside what is there, also when the screen is turned
+    [all choose:@"preset.wasd" for:game title:@"Probe"]; [pad layoutIfNeeded];
+    [pad startEditing]; [pad flipPiece:Faces]; [pad flipPiece:Left]; checkApart(pad,YES); press(pad,@"Done");
+    DaisyProfile *made = daisy_controls_playing().used;
+    assert(!made.fixed && made.pad && [made.name hasPrefix:@"My Trackpad and WASD"]);
+    int seen = 0; for (DaisyKey *k in keys) seen += !k.hidden;
+    assert(seen == 5 && !group.hidden && !deck.empty);
+    for (size_t n=0; n<sizeof screens/sizeof *screens; n++) { turn(pad,screens[n]); checkApart(pad,YES); }
+    // Turned while it is edited, then taken off there: gone both ways
+    turn(pad,screens[0]); [pad startEditing]; turn(pad,screens[1]); checkApart(pad,YES);
+    [pad flipPiece:Left]; press(pad,@"Done");
+    turn(pad,screens[0]); assert(keys[Left].hidden && !keys[AKey].hidden); checkApart(pad,YES);
+    // The last one off leaves the keys alone, and Cancel would have brought it back
+    [pad startEditing]; [pad flipPiece:Faces]; press(pad,@"Cancel"); assert(!group.hidden && !keys[AKey].hidden);
+    [pad startEditing]; [pad flipPiece:Faces]; press(pad,@"Done"); assert(group.hidden && !deck.empty && !daisy_controls_playing().used.pad);
+    // Keys into a gamepad, one after the other
+    [all choose:DaisyGlobal for:game title:@"Probe"]; [pad layoutIfNeeded];
+    [pad setValue:@YES forKey:@"_alone"]; [pad startEditing];
+    DeckPicker *list = [DeckPicker new]; list.deck = deck; list.view.frame = CGRectMake(0,0,734,372); [list.view layoutIfNeeded];
+    for (int k=30; k<36; k++) [list key:((NSArray *)[list valueForKey:@"_keys"])[k]];
+    checkApart(pad,YES); press(pad,@"Done");
+    for (size_t n=0; n<sizeof screens/sizeof *screens; n++) { turn(pad,screens[n]); checkApart(pad,n < 2); }
+    // The page that says which one is a tap away
+    __block NSString *chosen = @"";
+    DaisyPadTable *page = (DaisyPadTable *)daisy_controls_switch([pad everyProfile],nil,^(NSString *ident) { chosen = ident; });
+    page.view.frame = CGRectMake(0,0,390,800); [page viewWillAppear:NO];
+    [page tableView:page.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]]; assert(chosen.length);
+    [page tableView:page.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:1]]; assert(!chosen);
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:quickKey];
+    for (DaisyProfile *p in all.made) [all remove:p.ident];
+    [all choose:DaisyGlobal for:game title:@"Probe"];
+    [pad reset];
+}
+
 extern const char *built_options;
 // The launch options in the sheet over the launcher: kept as typed, given to the program one by one, and put back.
 static void launchOptions(void) {
@@ -461,6 +548,7 @@ int main(void) {
         for (NSString *key in NSUserDefaults.standardUserDefaults.dictionaryRepresentation)      // what an earlier run left
             if ([key hasPrefix:@"DaisyPad"] || [key hasPrefix:@"DaisyControl"] || [key hasPrefix:@"DaisyRest"] || [key hasPrefix:@"DaisyPerf"] || [key hasPrefix:@"DaisyMetal"] || [key hasPrefix:@"DaisyFrame"])
                 [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:quickKey];
 #if TARGET_OS_MACCATALYST
         DaisyTouchPad *first = [[DaisyTouchPad alloc] initWithFrame:CGRectMake(0,0,951,669)];
         assert([[first valueForKey:@"_mode"] selectedSegmentIndex] == Hidden);                // hidden on a Mac until the player wants them
@@ -474,7 +562,8 @@ int main(void) {
         assert(!hud.hidden && [hud settings].groups.count == 5);
         UIView *gear = [hud valueForKey:@"_gear"];
         UIView *type = [hud valueForKey:@"_type"];
-        for (UIView *key in hud.subviews.firstObject.subviews) if (!CGRectContainsPoint(type.frame, key.center)) assert(![hud hitTest:key.center withEvent:nil]);
+        UIView *quick = [hud valueForKey:@"_quick"];
+        for (UIView *key in hud.subviews.firstObject.subviews) if (!CGRectContainsPoint(type.frame, key.center) && (quick.hidden || !CGRectContainsPoint(quick.frame, key.center))) assert(![hud hitTest:key.center withEvent:nil]);
         assert([hud hitTest:gear.center withEvent:nil] == gear && [hud hitTest:type.center withEvent:nil] == type);
         [hud activate];
         [hud layoutIfNeeded];
@@ -528,6 +617,7 @@ int main(void) {
         checkPad(hud);
         checkTwoFingers(hud);
         checkProfiles();
+        checkMixed();
         [hud menu];                          // nothing to present it from here: the pad stays usable
         [hud reset];
         assert(!touch_bits(readPad()) && hud.userInteractionEnabled);
@@ -652,7 +742,7 @@ int main(void) {
             assert([NSUserDefaults.standardUserDefaults integerForKey:@"DaisyFrameRate"] == rates[i]);
         }
         DaisySettings *list = [hud settings];
-        list.view.frame = CGRectMake(0,0,480,1100);     // no UIApplication here, so no window
+        list.view.frame = CGRectMake(0,0,480,1200);     // no UIApplication here, so no window
         [list.view layoutIfNeeded];
         assert(list.groups.count == 5 && list.navigationItem.rightBarButtonItem.action == @selector(closeSettings));
         for (NSString *key in @[@"_mode",@"_float",@"_haptics",@"_counter",@"_stats",@"_metal",@"_rest",@"_spin",@"_debug",@"_opacity",@"_rate"]) {

@@ -465,7 +465,7 @@ HOST64 = [("AppHost64.m", ""), ("TouchController.m", ""), ("Diagnostics.m", ""),
           ("GameSource.m", ""), ("Launcher.m", ""), ("PadMenu.m", ""),
           ("ControlProfiles.m", ""), ("ControlsUI.m", ""), ("TouchDeck.m", "")]
 # what a game can start with until the player chooses something else (ios/ControlProfiles.h, the presets of ios/TouchDeck.m)
-CONTROLS = ("mouse", "wasd")
+CONTROLS = ("mouse", "wasd", "both")
 
 
 def _uid(seed):
@@ -1558,7 +1558,7 @@ def main():
     p.add_argument("--touch-input", choices=["xinput", "dinput", "keyboard"], default="xinput",
                    help="Touch pad output. PE32 also supports a DirectInput gamepad or WASD and mouse buttons")
     p.add_argument("--controls", choices=CONTROLS, default="",
-                   help="The on-screen controls the game starts with until the player chooses: a trackpad, or one with movement keys. "
+                   help="The on-screen controls the game starts with until the player chooses: a trackpad, one with movement keys, or a gamepad with a few keys. "
                         "Default: the player's Global profile, or what Transplant knows of the game")
     p.add_argument("--tap-pointer", type=float, default=0, metavar="N",
                    help="PE32: a tap moves a pointer that the game draws itself. N is how much mouse movement takes it one pixel further")

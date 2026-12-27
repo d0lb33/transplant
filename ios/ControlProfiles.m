@@ -4,7 +4,7 @@
 
 NSString *const DaisyControlsChanged = @"DaisyControlsChanged", *const DaisyGlobal = @"global";
 NSString *const DaisyProgramKey = @"DaisyProgram", *const DaisyControlsStartKey = @"DaisyControlsStart";
-static NSString *const storeKey = @"DaisyControlProfiles", *const fixedStart = @"preset.", *const gamepad = @"preset.gamepad";
+static NSString *const storeKey = @"DaisyControlProfiles", *const fixedStart = @"preset.", *const gamepad = @"preset.gamepad", *const keyboard = @"preset.wasd";
 enum { longestName = 40, mostProfiles = 5000, mostPieces = 200, largestDeck = 1 << 17 };
 
 // ---------------------------------------------------------------- what may be in it
@@ -91,7 +91,7 @@ static NSDictionary *cleanDeck(id v) {
 @implementation DaisyControls {
     NSUserDefaults *_defaults;
     NSMutableDictionary<NSString *, DaisyProfile *> *_profiles;     // the player's
-    NSMutableDictionary<NSString *, NSString *> *_games, *_titles;  // by the game's bundle ID
+    NSMutableDictionary<NSString *, NSString *> *_games, *_titles, *_others;    // by the game's bundle ID; others: what the quick switch goes to
     DaisyProfile *_global;
     NSString *_globalName;
 }
@@ -102,10 +102,12 @@ static NSDictionary *cleanDeck(id v) {
     _profiles = [NSMutableDictionary dictionary];
     _games = [NSMutableDictionary dictionary];
     _titles = [NSMutableDictionary dictionary];
+    _others = [NSMutableDictionary dictionary];
     NSMutableArray *fixed = [NSMutableArray arrayWithObject:[DaisyProfile from:@{@"name": @"Gamepad", @"base": gamepad} ident:gamepad]];
     for (NSArray *d in decks) {                             // a mouse and a keyboard stay in sight, and there is no gamepad in the way
         NSString *ident = [fixedStart stringByAppendingString:d[0]];
-        [fixed addObject:[DaisyProfile from:@{@"name": d[1], @"mode": @0, @"pad": @NO, @"deck": d[2], @"base": ident} ident:ident]];
+        BOOL both = d.count > 3 && [d[3] boolValue];        // keys beside a gamepad behave as the gamepad does
+        [fixed addObject:[DaisyProfile from:@{@"name": d[1], @"mode": both ? @1 : @0, @"pad": @(both), @"deck": d[2], @"base": ident} ident:ident]];
     }
     _fixed = fixed;
     NSDictionary *all = dictionary([defaults objectForKey:storeKey]), *global = dictionary(all[@"global"]);
@@ -117,6 +119,7 @@ static NSDictionary *cleanDeck(id v) {
     }
     for (id game in dictionary(all[@"games"])) if (string(game) && string(all[@"games"][game])) _games[game] = all[@"games"][game];
     for (id game in dictionary(all[@"titles"])) if (string(game) && string(all[@"titles"][game])) _titles[game] = all[@"titles"][game];
+    for (id game in dictionary(all[@"others"])) if (string(game) && string(all[@"others"][game])) _others[game] = all[@"others"][game];
     _global = global ? [DaisyProfile from:global ident:DaisyGlobal] : [self before];
     _global.name = name;
     if (!global) [self write];
@@ -138,7 +141,7 @@ static NSDictionary *cleanDeck(id v) {
 - (void)write {
     NSMutableDictionary *profiles = [NSMutableDictionary dictionary];
     for (NSString *ident in _profiles) profiles[ident] = [_profiles[ident] saved];
-    [_defaults setObject:@{@"version": @1, @"global": [_global saved], @"profiles": profiles, @"games": _games, @"titles": _titles} forKey:storeKey];
+    [_defaults setObject:@{@"version": @1, @"global": [_global saved], @"profiles": profiles, @"games": _games, @"titles": _titles, @"others": _others} forKey:storeKey];
 }
 - (void)changed { [self write]; [NSNotificationCenter.defaultCenter postNotificationName:DaisyControlsChanged object:self]; }
 
@@ -159,6 +162,27 @@ static NSDictionary *cleanDeck(id v) {
     if (!game.length || (ident && ![self profile:ident])) return;
     _games[game] = ident;
     _titles[game] = ident ? cleanName(title) : nil;
+    [self changed];
+}
+- (DaisyProfile *)otherOf:(NSString *)game start:(NSString *)start {
+    DaisyProfile *used = [self usedBy:game start:start];
+    DaisyProfile *(^different)(NSString *) = ^DaisyProfile *(NSString *ident) { return ident && ![ident isEqual:used.ident] ? [self profile:ident] : nil; };
+    DaisyProfile *kept = game ? different(_others[game]) : nil;
+    if (kept) return kept;
+    if (used.pad && !used.deck.count) return different(start) ?: different(keyboard) ?: different(gamepad);
+    DaisyProfile *global = different(DaisyGlobal);          // a gamepad that the player arranged goes before the standard one
+    BOOL plain = global.pad && !global.deck.count;
+    return (plain ? global : nil) ?: different(gamepad) ?: global;
+}
+- (void)switch:(NSString *)ident for:(NSString *)game title:(NSString *)title start:(NSString *)start {
+    NSString *was = [self usedBy:game start:start].ident;
+    if (!game.length || ![self profile:ident]) return;
+    if (![ident isEqual:was]) _others[game] = was;
+    [self choose:ident for:game title:title];
+}
+- (void)set:(NSString *)game switchesTo:(NSString *)ident {
+    if (!game.length || (ident && ![self profile:ident])) return;
+    _others[game] = ident;
     [self changed];
 }
 - (NSArray<NSString *> *)gamesOf:(NSString *)ident {
@@ -202,6 +226,7 @@ static NSDictionary *cleanDeck(id v) {
 - (void)remove:(NSString *)ident {
     if (!ident || !_profiles[ident]) return;
     for (NSString *game in [self allOf:ident]) { _games[game] = nil; _titles[game] = nil; }
+    [_others removeObjectsForKeys:[_others allKeysForObject:ident]];
     _profiles[ident] = nil;
     [self changed];
 }

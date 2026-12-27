@@ -12,8 +12,10 @@
 DaisyControls *daisy_controls(void);                            /* this app's */
 DaisyControlGame *daisy_controls_playing(void);                 /* the game of this process; in the library, once one is chosen */
 NSString *daisy_controls_of(DaisyControlGame *game);            /* for a row: the profile's name, and whether it is the recommended one */
+NSString *daisy_controls_symbol(DaisyProfile *profile);         /* a system symbol that shows what kind it is */
 UIViewController *daisy_controls_picker(DaisyControlGame *game);
 UIViewController *daisy_controls_list(void);
+UIViewController *daisy_controls_switch(NSArray<DaisyProfile *> *profiles, NSString *other, void (^pair)(NSString *ident));    /* which one is a tap away from the one in use; nil: none */
 #ifdef DAISY_LIBRARY_HOST
 NSArray<DaisyControlGame *> *daisy_library_controls(void);      /* every game that is here (ios/Library.m) */
 #endif

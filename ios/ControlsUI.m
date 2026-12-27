@@ -20,7 +20,7 @@ DaisyControls *daisy_controls_kept;                         // a test starts aga
 DaisyControls *daisy_controls(void) {
     if (daisy_controls_kept) return daisy_controls_kept;
     NSMutableArray *decks = [NSMutableArray array];
-    for (NSString *n in [DaisyDeck presets]) if ([DaisyDeck preset:n].count) [decks addObject:@[n, [DaisyDeck titleOf:n] ?: n, [DaisyDeck preset:n]]];
+    for (NSString *n in [DaisyDeck presets]) if ([DaisyDeck preset:n].count) [decks addObject:@[n, [DaisyDeck titleOf:n] ?: n, [DaisyDeck preset:n], @([DaisyDeck hasPad:n])]];
     daisy_controls_kept = [[DaisyControls alloc] initWithDefaults:NSUserDefaults.standardUserDefaults decks:decks globalName:many ? @"Global" : @"Default"];
     if (many) daisy_controls_kept.here = ^{
         NSMutableSet *all = [NSMutableSet setWithObject:daisy_controls_playing().ident ?: @""];
@@ -127,10 +127,10 @@ NSString *daisy_controls_of(DaisyControlGame *g) {
 }
 @end
 
-static NSString *symbolOf(DaisyProfile *p) {
-    if ([p.ident isEqual:DaisyGlobal]) return many ? @"globe" : @"gamecontroller";
+NSString *daisy_controls_symbol(DaisyProfile *p) {
     return !p.deck.count ? @"gamecontroller" : p.pad ? @"rectangle.3.group" : @"keyboard";
 }
+static NSString *symbolOf(DaisyProfile *p) { return many && [p.ident isEqual:DaisyGlobal] ? @"globe" : daisy_controls_symbol(p); }
 static NSArray<NSString *> *usersOf(NSString *ident, NSArray<DaisyControlGame *> *all) {
     NSMutableArray *names = [NSMutableArray array];
     for (DaisyControlGame *g in all) if ([g.used.ident isEqual:ident]) [names addObject:g.title];
@@ -307,12 +307,21 @@ static NSArray<NSString *> *usersOf(NSString *ident, NSArray<DaisyControlGame *>
     NSMutableArray *mine = [NSMutableArray array], *fixed = [NSMutableArray array];
     for (DaisyProfile *p in all.made) [mine addObject:row(p)];
     for (DaisyProfile *p in all.fixed) [fixed addObject:row(p)];
-    DaisyControlsRow *new = [DaisyControlsRow named:@"New Profile" detail:nil symbol:@"plus" does:^{ [weak open:[daisy_controls() add:daisy_controls().global named:@"My Controls"].ident]; }];
+    DaisyControlsRow *new = [DaisyControlsRow named:@"New Profile" detail:nil symbol:@"plus" does:^{ [weak make]; }];
     new.strong = YES;
     [mine addObject:new];
     self.groups = @[@[many ? @"Every game" : @"", @[row(all.global)], many ? @"A game uses Global until you choose something else on its page." : @"What the game uses until you choose something else."],
-        @[@"Your profiles", mine, [NSString stringWithFormat:@"A new profile starts as a copy of %@. %@", all.global.name, many ? @"Several games can share one." : @""]],
+        @[@"Your profiles", mine, many ? @"Several games can share one." : @""],
         @[@"Included with Transplant", fixed, @"To change one of these, duplicate it."]];
+}
+- (void)make {                                               // it starts as one of those that are there, and all of it can be changed
+    __weak typeof(self) weak = self;
+    NSMutableArray *answers = [NSMutableArray array];
+    DaisyControls *all = daisy_controls();
+    for (DaisyProfile *p in [@[all.global] arrayByAddingObjectsFromArray:all.fixed])
+        [answers addObject:[DaisyAnswer named:p.fixed ? p.name : [@"Copy of " stringByAppendingString:p.name] kind:AnswerPlain does:^{ [weak open:[daisy_controls() add:p named:@"My Controls"].ident]; }]];
+    [answers addObject:[DaisyAnswer named:@"Cancel" kind:AnswerCancel does:nil]];
+    daisy_ask(self, @"Start with", @"Any of them can have gamepad buttons, a trackpad and keys. Add and move them in a game, with Edit Layout.", answers);
 }
 - (void)open:(NSString *)ident {
     DaisyProfilePage *p = [DaisyProfilePage new];
@@ -338,7 +347,7 @@ static NSArray<NSString *> *usersOf(NSString *ident, NSArray<DaisyControlGame *>
         NSArray *others = [all gamesOf:p.ident];
         others = [others filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF != %@", g.ident]];
         NSString *ident = p.ident, *with = others.count == 1 ? [@"Also " stringByAppendingString:[all titleOf:others[0]]] : others.count ? [NSString stringWithFormat:@"Also %lu other games", (unsigned long)others.count] : nil;
-        DaisyControlsRow *r = [DaisyControlsRow named:p.name detail:p.fixed || !many ? nil : with symbol:symbolOf(p) does:^{ [daisy_controls() choose:ident for:g.ident title:g.title]; [weak look]; }];
+        DaisyControlsRow *r = [DaisyControlsRow named:p.name detail:p.fixed || !many ? nil : with symbol:symbolOf(p) does:^{ [daisy_controls() switch:ident for:g.ident title:g.title start:g.start]; [weak look]; }];
         r.on = !told && [used isEqual:p.ident];
         return r;
     };
@@ -370,3 +379,32 @@ static NSArray<NSString *> *usersOf(NSString *ident, NSArray<DaisyControlGame *>
 @end
 UIViewController *daisy_controls_picker(DaisyControlGame *game) { DaisyControlsPicker *p = [DaisyControlsPicker new]; p.game = game; return p; }
 UIViewController *daisy_controls_list(void) { return [DaisyControlsList new]; }
+
+// ---------------------------------------------------------------- which one is a tap away
+
+@interface DaisyControlsSwitch : DaisyControlsPage
+@property(nonatomic) NSArray<DaisyProfile *> *profiles;
+@property(nonatomic) NSString *other;                       /* nil: no button */
+@property(nonatomic, copy) void (^pair)(NSString *ident);
+@end
+@implementation DaisyControlsSwitch
+- (void)viewDidLoad { [super viewDidLoad]; self.title = @"Quick Switch"; }
+- (void)look {
+    __weak typeof(self) weak = self;
+    NSString *now = daisy_controls_playing().used.ident;
+    DaisyControlsRow *(^row)(NSString *, NSString *, NSString *) = ^(NSString *title, NSString *symbol, NSString *ident) {
+        DaisyControlsRow *r = [DaisyControlsRow named:title detail:nil symbol:symbol does:^{ weak.other = ident; weak.pair(ident); [weak look]; }];
+        r.on = ident == weak.other || [ident isEqual:weak.other];
+        return r;
+    };
+    NSMutableArray *rows = [NSMutableArray array];
+    for (DaisyProfile *p in _profiles) if (![p.ident isEqual:now]) [rows addObject:row(p.name,symbolOf(p),p.ident)];
+    self.groups = @[@[[NSString stringWithFormat:@"From %@ to",daisy_controls_playing().used.name],rows,@"Tap the two arrows beside the settings button to change to this one, and again to change back. Hold them for all of your profiles."],
+                    @[@"",@[row(@"No Button",@"eye.slash",nil)]]];
+}
+@end
+UIViewController *daisy_controls_switch(NSArray<DaisyProfile *> *profiles, NSString *other, void (^pair)(NSString *)) {
+    DaisyControlsSwitch *p = [DaisyControlsSwitch new];
+    p.profiles = profiles; p.other = other; p.pair = pair;
+    return p;
+}
