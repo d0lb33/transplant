@@ -21,7 +21,8 @@ __attribute__((weak)) int pe2_resting(int which) { (void)which; return -1; }
 __attribute__((weak)) void pe2_spin_times(double t[3]) { t[0] = t[1] = t[2] = 0; }
 #ifdef DAISY_LIBRARY_HOST       // the app has the runtimes of 32-bit and 64-bit games
 #import "Engine64.h"
-#define pe2_resting(which) (daisy_wide ? daisy_engine64.resting(which) : pe2_resting(which))
+#import "MacControls.h"
+#define pe2_resting(which) (daisy_mac ? -1 : daisy_wide ? daisy_engine64.resting(which) : pe2_resting(which))
 #define pe2_spin_times(t) (daisy_wide ? daisy_engine64.spin_times(t) : pe2_spin_times(t))
 #endif
 

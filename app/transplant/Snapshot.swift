@@ -48,7 +48,7 @@ import Network
             await shot("9-finished")
             guard let saved = Port(saved: port.place), saved.isMacGame, saved.settings == port.settings,
                   saved.parcels.count == 1, let game = saved.parcels.first, game.kind == .game,
-                  game.file.pathExtension == "transplant", game.version.hasSuffix("-mac1") else {
+                  game.file.pathExtension == "transplant", game.version.hasSuffix("-mac2") else {
                 print("FAILED Mac library package: \(port.phase) \(port.problem)")
                 exit(1)
             }

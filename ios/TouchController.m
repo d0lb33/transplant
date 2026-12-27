@@ -87,10 +87,11 @@ __attribute__((weak)) int daisy_second(int on) { (void)on; return 0; }
 __attribute__((weak)) int daisy_scroll(UIWindow *from, CGPoint point, double by) { (void)from; (void)point; (void)by; return 0; }
 #ifdef DAISY_LIBRARY_HOST       // the app has the runtimes of 32-bit and 64-bit games
 #import "Engine64.h"
-#define daisy_key(vk, down, ch) (daisy_wide ? daisy_engine64.key(vk, down, ch) : daisy_key(vk, down, ch))
-#define daisy_tap(from, point, right) (daisy_wide ? daisy_engine64.tap(from, point, right) : daisy_tap(from, point, right))
-#define daisy_second(on) (daisy_wide ? daisy_engine64.second(on) : daisy_second(on))
-#define daisy_scroll(from, point, by) (daisy_wide ? daisy_engine64.scroll(from, point, by) : daisy_scroll(from, point, by))
+#import "MacControls.h"
+#define daisy_key(vk, down, ch) (daisy_mac ? daisy_mac->key(vk, down, ch) : daisy_wide ? daisy_engine64.key(vk, down, ch) : daisy_key(vk, down, ch))
+#define daisy_tap(from, point, right) (daisy_mac ? daisy_mac->tap(from, point, right) : daisy_wide ? daisy_engine64.tap(from, point, right) : daisy_tap(from, point, right))
+#define daisy_second(on) (daisy_mac ? 0 : daisy_wide ? daisy_engine64.second(on) : daisy_second(on))
+#define daisy_scroll(from, point, by) (daisy_mac ? daisy_mac->scroll(from, point, by) : daisy_wide ? daisy_engine64.scroll(from, point, by) : daisy_scroll(from, point, by))
 #endif
 
 typedef NS_ENUM(NSInteger, PadPart) {
@@ -416,8 +417,8 @@ static const int rateChoices[] = {0, 30, 40, 60};
 __attribute__((weak)) int pe2_clock_rest(int on) { (void)on; return 0; }
 __attribute__((weak)) int pe2_spin_rest(int on) { (void)on; return 0; }
 #ifdef DAISY_LIBRARY_HOST
-#define pe2_clock_rest(on) (daisy_wide ? 0 : pe2_clock_rest(on))
-#define pe2_spin_rest(on) (daisy_wide ? daisy_engine64.spin_rest(on) : pe2_spin_rest(on))
+#define pe2_clock_rest(on) (daisy_mac || daisy_wide ? 0 : pe2_clock_rest(on))
+#define pe2_spin_rest(on) (daisy_mac ? 0 : daisy_wide ? daisy_engine64.spin_rest(on) : pe2_spin_rest(on))
 #endif
 
 // The app has a program, with the options of its build (AppHost.m, AppHost64.m).
@@ -1957,6 +1958,9 @@ static const CGFloat smallest = .6, largest = 1.6;
         p.b &= ~16;
     }
     if (_touchKeys) [self sendKeys:p];
+#ifdef DAISY_LIBRARY_HOST
+    else if (daisy_mac) daisy_mac->pad((TransplantPad){p.b,p.lt,p.rt,p.lx,p.ly,p.rx,p.ry});
+#endif
     else {
         os_unfair_lock_lock(&padLock);
         touch_publish(&state,p,CACurrentMediaTime());

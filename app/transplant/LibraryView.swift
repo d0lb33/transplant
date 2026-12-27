@@ -177,7 +177,7 @@ struct Shelf: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Button { library.choose() } label: { Label("Add Game", systemImage: "plus") }
-                    .disabled(library.adding != nil).help("Add a Windows game folder or supported Mac game")
+                    .disabled(library.adding != nil).help("Add a Windows game folder or a Mac game")
             }
         }
         .navigationTitle(library.shelf.rawValue)
@@ -294,7 +294,7 @@ struct Welcome: View {
             }
             .padding(.bottom, 18).accessibilityHidden(true)
             Text("Add Your First Game").font(.system(size: 26, weight: .black).width(.expanded))
-            Text("Drop a Windows game folder or a supported Mac game here. Experimental Mac support accepts apps, folders, ZIPs and DMGs.")
+            Text("Drop a Windows game folder here, or a Mac game as an app, folder, ZIP or DMG.")
                 .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 400)
             Button("Choose Game…") { library.choose() }.modifier(MainButton()).padding(.top, 6)
         }

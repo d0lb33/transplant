@@ -498,7 +498,7 @@ static BOOL writeAll(int fd, const uint8_t *p, size_t n) {
 
 static BOOL signMapped(uint8_t *file, size_t size, const char *to, NSString *identifier, SecIdentityRef who, NSString *team, NSError **error) {
     struct mach_header_64 *h = (void *)file;
-    if (size < sizeof *h || h->magic != MH_MAGIC_64 || h->cputype != CPU_TYPE_ARM64 || h->filetype != MH_DYLIB || h->sizeofcmds > size - sizeof *h) {
+    if (size < sizeof *h || h->magic != MH_MAGIC_64 || h->cputype != CPU_TYPE_ARM64 || (h->filetype != MH_DYLIB && h->filetype != MH_BUNDLE) || h->sizeofcmds > size - sizeof *h) {
         *error = fail(@"The game's code is not an ARM64 library."); return NO; }
     struct segment_command_64 *text = NULL, *linkedit = NULL;
     struct linkedit_data_command *signature = NULL;

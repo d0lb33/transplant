@@ -77,19 +77,32 @@ struct PageSpacer: ToolbarContent {
 }
 
 struct MacGameSettings: View {
-    var port: Port
+    @Bindable var port: Port
     var body: some View {
         Form {
-            Section(port.scan.macArch == "x86_64" ? "Intel Mac · Experimental" : "Apple silicon · Experimental") {
-                LabeledContent("Mac release", value: port.scan.programs.first?.why ?? port.settings.exe)
-                LabeledContent("Source") {
-                    Button(port.settings.exe) { port.showFiles() }
-                        .buttonStyle(.link).help(port.settings.folder)
+            Section {
+                NameField(port: port)
+                TextField(text: $port.settings.launch, prompt: Text("None")) {
+                    Text("Launch options")
+                    Text("You can also change them on the device")
                 }
-                ForEach(port.scan.notes, id: \.self) { Text($0).foregroundStyle(.secondary) }
+            }
+            Section("Game") {
+                if let version = port.scan.programs.first?.why, !version.isEmpty { LabeledContent("Version", value: version) }
+                LabeledContent("Program", value: (port.settings.exe as NSString).lastPathComponent)
+                LabeledContent("Folder") {
+                    HStack {
+                        Text((port.settings.folder as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
+                        Button("Show") { port.showFiles() }
+                    }
+                }
+                if !port.scan.preset.isEmpty {
+                    Label("Started from the settings tested in games/mac/\(port.scan.preset).json", systemImage: "checkmark.seal").foregroundStyle(.secondary)
+                }
+                ForEach(port.scan.notes, id: \.self) { Label($0, systemImage: "info.circle").foregroundStyle(.secondary) }
             }
             Section("iPhone and iPad") {
-                Text("Build one .transplant file with the game and its data. Send it to the updated Transplant app, which signs it using your certificate.")
+                Text("The build is one file with the game and its data. Transplant on your device signs it with your certificate. The game's own files stay as they are.").foregroundStyle(.secondary)
                 if let file = port.finished("library") {
                     Button("Show Package in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: file.file)]) }
                 }
@@ -138,7 +151,7 @@ struct Hero: View {
     }
 
     private var kind: String {
-        [port.scan.engine, port.isMacGame ? "Mac ARM64" : "\(port.scan.bits)-bit", port.scan.bytes.formatted(.byteCount(style: .file))].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+        [port.scan.engine, port.isMacGame ? (port.scan.macArch == "x86_64" ? "Mac, Intel" : "Mac") : "\(port.scan.bits)-bit", port.scan.bytes.formatted(.byteCount(style: .file))].filter { !$0.isEmpty }.joined(separator: "  ·  ")
     }
 
     private func progress(_ field: Field) -> some View {

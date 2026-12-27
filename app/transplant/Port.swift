@@ -1010,7 +1010,7 @@ struct Progress: Decodable {
         guard adding == nil else { return }
         let p = NSOpenPanel()
         p.canChooseDirectories = true; p.canChooseFiles = true
-        p.message = "Choose a Windows game folder or a supported Mac app, folder, ZIP or DMG"; p.prompt = "Add Game"
+        p.message = "Choose a Windows game folder, or a Mac game as an app, folder, ZIP or DMG"; p.prompt = "Add Game"
         if p.runModal() == .OK, let url = p.url { Task { await add(url) } }
     }
 }

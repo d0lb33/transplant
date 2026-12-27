@@ -16,8 +16,8 @@
 
 /* Shows the library over the window. chosen: on the main queue, once a game is loaded and the runtime knows it. */
 void daisy_library(UIWindow *over, dispatch_block_t chosen);
-BOOL daisy_mac_game(void);
-int daisy_mac_start(UIView *view);
+BOOL daisy_mac_game(void);                          /* the chosen one is a Mac game (macios/kit) */
+int daisy_mac_start(UIView *view);                  /* runs it to its end, on the main thread. It answers UIKit itself */
 BOOL daisy_library_accepts(NSString *abi);
 void daisy_library_started(void);                   /* the chosen game runs from now on */
 void daisy_library_pause(UIWindow *over);           /* holds it and shows the library */

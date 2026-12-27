@@ -12,10 +12,11 @@ __attribute__((weak)) void daisy_deck_wheel(int notches) { (void)notches; }
 __attribute__((weak)) int daisy_deck_pointer(UIWindow *to, CGPoint *at) { (void)to; (void)at; return 0; }
 #ifdef DAISY_LIBRARY_HOST       // the app has the runtimes of 32-bit and 64-bit games
 #import "Engine64.h"
-#define daisy_deck_key(vk, down, twice) (daisy_wide ? daisy_engine64.deck_key(vk, down, twice) : daisy_deck_key(vk, down, twice))
-#define daisy_deck_move(dx, dy) (daisy_wide ? daisy_engine64.deck_move(dx, dy) : daisy_deck_move(dx, dy))
-#define daisy_deck_wheel(notches) (daisy_wide ? daisy_engine64.deck_wheel(notches) : daisy_deck_wheel(notches))
-#define daisy_deck_pointer(to, at) (daisy_wide ? daisy_engine64.deck_pointer(to, at) : daisy_deck_pointer(to, at))
+#import "MacControls.h"
+#define daisy_deck_key(vk, down, twice) (daisy_mac ? daisy_mac->key(vk, down, 0) : daisy_wide ? daisy_engine64.deck_key(vk, down, twice) : daisy_deck_key(vk, down, twice))
+#define daisy_deck_move(dx, dy) (daisy_mac ? daisy_mac->move(dx, dy) : daisy_wide ? daisy_engine64.deck_move(dx, dy) : daisy_deck_move(dx, dy))
+#define daisy_deck_wheel(notches) (daisy_mac ? daisy_mac->wheel(notches) : daisy_wide ? daisy_engine64.deck_wheel(notches) : daisy_deck_wheel(notches))
+#define daisy_deck_pointer(to, at) (daisy_mac ? daisy_mac->pointer(to, at) : daisy_wide ? daisy_engine64.deck_pointer(to, at) : daisy_deck_pointer(to, at))
 #elif defined DAISY_DECK_SINKS  // tests/ios/deck_ui.m records them
 #define daisy_deck_key sink_key
 #define daisy_deck_move sink_move

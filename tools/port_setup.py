@@ -106,7 +106,7 @@ def programs(folder):
         raise Problem("This is a Linux program. Use the DAISY app for it")
     rows = [{"exe": c["exe"].replace("\\", "/"), "why": c.get("why", "")} for c in rows["candidates"]]
     if not rows:
-        raise Problem("No Windows program was found in this folder")
+        raise Problem("No Windows program and no Mac game was found in this folder")
 
     def launcher(row):
         return "launcher" in os.path.basename(row["exe"]).lower()
@@ -280,9 +280,7 @@ def steamstub_status(folder, exe):
 
 
 def scan(folder, exe=None, launcher="", dest=None):
-    if mac := mac_port.scan(folder):
-        if launcher or (exe and exe != mac["exe"]):
-            raise Problem("The Mac profile selects the game executable.")
+    if mac := mac_port.scan(folder, games_folder()):
         return mac
     folder = game_folder(folder)
     rows = programs(folder)
@@ -496,8 +494,8 @@ def checked(port):
         if (port.get("mac_arch", "arm64") not in ("arm64", "x86_64") or
                 not isinstance(port["mac_profile"], str) or not port["mac_profile"] or port["bits"] != 64 or
                 port["game_files"] != "inside" or port["steam"] != "none" or port["files"] or
-                port["launch"] or port.get("launcher") or port.get("launcher_files")):
-            raise Problem("Mac games use their profile and include all game data in the package.")
+                port.get("launcher") or port.get("launcher_files")):
+            raise Problem("A Mac game takes launch options only. Its package holds everything else")
     launch_args(port["launch"])
     # Left out by games without a launcher, and by those from before there was a choice
     for key, kind in (("launcher", str), ("skip_launcher", bool), ("launcher_files", list)):
@@ -627,11 +625,16 @@ def configuration(dest, restore=None, legacy=None):
         return {"schemaVersion": config.SCHEMA, "history": config.snapshots(dest)}
 
 
+def games_folder():
+    return Path(os.environ.get("TRANSPLANT_GAMES") or HERE / "private" / "games").resolve()   # another place, for tests
+
+
 def port_folder(folder, name):
     """Where a new port of this game goes: in its folder under private/games if it has one, else a new one there."""
-    games = Path(os.environ.get("TRANSPLANT_GAMES") or HERE / "private" / "games").resolve()   # another place, for tests
+    games = games_folder()
     folder = Path(folder).resolve()
-    home = games / folder.relative_to(games).parts[0] if folder.is_relative_to(games) and folder != games else games / slug(name)
+    top = folder.relative_to(games).parts[0] if folder.is_relative_to(games) and folder != games else "."
+    home = games / (slug(name) if top.startswith(".") else top)        # .unpacked: where tools/mac_port.py puts archives
     return home / "work" / "app"
 
 

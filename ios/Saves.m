@@ -146,7 +146,7 @@ static NSDictionary *byName(NSDictionary *d) {
         /* Transplant's own notes, and shaders it met, are at the top. The registry of a 64-bit game is in data. */
         if (e->fts_level == 1 && (e->fts_name[0] == '.' || !strcmp(e->fts_name, "learn"))) { if (e->fts_info == FTS_D) fts_set(t, e, FTS_SKIP); continue; }
         if (e->fts_level == 1 && !strcmp(e->fts_name, "pipelines.cache")) continue;
-        if (e->fts_info == FTS_D && (!strcasecmp(rel, "TEMP") || !strcasecmp(rel, "drive_c/TEMP"))) { fts_set(t, e, FTS_SKIP); continue; }
+        if (e->fts_info == FTS_D && (!strcasecmp(rel, "TEMP") || !strcasecmp(rel, "drive_c/TEMP") || !strcmp(rel, "Library/Caches"))) { fts_set(t, e, FTS_SKIP); continue; }
         if (e->fts_info != FTS_F || !*rel) continue;
         NSString *path = @(rel);
         if (!path || program(path) || [path hasSuffix:@".daisy-tmp"] || [path hasSuffix:@".daisy-zip"] || [path hasSuffix:@".w64tmp"] || [path.lastPathComponent isEqual:@".DS_Store"]) continue;
