@@ -14,10 +14,10 @@ typedef struct { uint16_t *s; uint64_t n; void *dtor; } text; static text T(cons
 typedef struct { uint64_t size; void (*add)(void *); int (*release)(void *), (*one)(void *); void *m[16]; int refs; } thing;
 static void t_add(void *s) { __atomic_add_fetch(&((thing *)s)->refs, 1, 5); } static int t_release(void *s) { return !__atomic_sub_fetch(&((thing *)s)->refs, 1, 5); }
 #define NEW {160, t_add, t_release, 0, {0}, 0}
-static thing app = NEW, process = NEW, client = NEW, life = NEW, loads = NEW, shows = NEW, asks = NEW, draws = NEW, task = NEW, visitor = NEW, deleted = NEW;
+static thing app = NEW, process = NEW, client = NEW, life = NEW, page_loads = NEW, shows = NEW, asks = NEW, draws = NEW, task = NEW, visitor = NEW, deleted = NEW;
 static void *give(thing *t) { t_add(t); return t; }
 #define GIVE(t) static void *give_##t(void *s) { return give(&t); }
-GIVE(process) GIVE(life) GIVE(loads) GIVE(shows) GIVE(asks) GIVE(draws)
+GIVE(process) GIVE(life) GIVE(page_loads) GIVE(shows) GIVE(asks) GIVE(draws)
 #define CALL(type, o, i, sig, ...) (((type (*) sig)((void **)(o))[4 + (i)])(__VA_ARGS__))
 static int let(void *o) { return ((int (*)(void *))((void **)o)[2])(o); }
 static pthread_t me; static char said[4000]; static int began, pumped, open_, gone, painted, code, state, task_as, cookies, removed; static void *held;
@@ -46,8 +46,8 @@ static void texts(void) {
 static void load(void *f, int port, const char *path) { char u[200]; snprintf(u, sizeof u, "http://127.0.0.1:%d%s", port, path); text t = {0}; F("cef_string_utf8_to_utf16", int, const char *, uint64_t, text *)(u, strlen(u), &t); said[0] = 0; code = 0; CALL(void, f, 12, (void *, const text *), f, &t); F("cef_string_utf16_clear", void, text *)(&t); }
 static void *program(void *port_) {
     int port = (int)(intptr_t)port_; me = pthread_self(); pthread_setspecific(g_key, teb); texts();
-    uint8_t set[600] = {0}; *(uint64_t *)set = 440; app.m[3] = give_process; process.m[0] = on_begin; process.m[4] = on_pump; client.m[2] = give_shows; client.m[10] = give_life; client.m[11] = give_loads; client.m[12] = give_draws; client.m[13] = give_asks;
-    life.m[1] = on_open; life.m[2] = on_closing; life.m[3] = on_gone; loads.m[0] = on_state; loads.m[1] = on_start; loads.m[2] = on_end; loads.m[3] = on_error; shows.m[0] = on_address; shows.m[1] = on_title; asks.m[0] = on_browse; asks.m[10] = on_other; draws.m[1] = rect; draws.m[6] = on_paint; task.m[0] = on_task; visitor.m[0] = on_cookie; deleted.m[0] = on_deleted;
+    uint8_t set[600] = {0}; *(uint64_t *)set = 440; app.m[3] = give_process; process.m[0] = on_begin; process.m[4] = on_pump; client.m[2] = give_shows; client.m[10] = give_life; client.m[11] = give_page_loads; client.m[12] = give_draws; client.m[13] = give_asks;
+    life.m[1] = on_open; life.m[2] = on_closing; life.m[3] = on_gone; page_loads.m[0] = on_state; page_loads.m[1] = on_start; page_loads.m[2] = on_end; page_loads.m[3] = on_error; shows.m[0] = on_address; shows.m[1] = on_title; asks.m[0] = on_browse; asks.m[10] = on_other; draws.m[1] = rect; draws.m[6] = on_paint; task.m[0] = on_task; visitor.m[0] = on_cookie; deleted.m[0] = on_deleted;
     int (*start)(void *, void *, void *, void *) = need("cef_initialize"); assert(!start(0, set, give(&app), 0) && !app.refs);   /* not before the versions were compared */
     assert(!strcmp(F("cef_api_hash", const char *, int)(0), "3a3b8b0b3201a9838122d434f1a96e2643e307ad") && !*F("cef_api_hash", const char *, int)(1)); set[64] = 1; assert(!start(0, set, give(&app), 0)); set[64] = 0; assert(start(0, set, give(&app), 0) && began == 1 && pumped && !app.refs && process.refs == 1);
     assert(F("cef_currently_on", int, int)(0) && !F("cef_currently_on", int, int)(6) && F("cef_post_task", int, int, void *)(6, give(&task))); WAIT(task_as); assert(!task.refs);
@@ -62,5 +62,5 @@ static void *program(void *port_) {
     void *j = CALL(void *, ctx, 5, (void *, void *), ctx, 0); text site = {0}; char u[60]; snprintf(u, sizeof u, "http://127.0.0.1:%d/", port); F("cef_string_utf8_to_utf16", int, const char *, uint64_t, text *)(u, strlen(u), &site); assert(CALL(int, j, 2, (void *, void *, int, void *), j, &site, 1, give(&visitor))); WAIT(!visitor.refs); assert(cookies == 1 && strstr(said, "cookie visited=yes\n"));
     assert(CALL(int, j, 4, (void *, void *, void *, void *), j, &site, &none, give(&deleted))); WAIT(!deleted.refs); assert(removed == 1); struct { text n, v, d, p; int o[28]; } made = {T(u"made"), T(u"here")}; _Static_assert(sizeof made == 208, "cookie"); assert(CALL(int, j, 3, (void *, void *, void *, void *), j, &site, &made, 0) && CALL(int, j, 1, (void *, void *), j, give(&visitor))); WAIT(!visitor.refs); assert(cookies == 2 && strstr(said, "cookie made=here\n")); let(j); F("cef_string_utf16_clear", void, text *)(&site);
     CALL(void, h, 27, (void *), h); WAIT(painted == 2); CALL(void, h, 1, (void *, int), h, 1); WAIT(gone); assert(!CALL(int, f, 0, (void *), f)); usleep(200000); F("cef_do_message_loop_work", void, void)(); assert(client.refs == 1); let(f); let(h); let(ctx); assert(let(b) && !client.refs);
-    assert(!life.refs && !loads.refs && !shows.refs && !asks.refs && !draws.refs); F("cef_shutdown", void, void)(); assert(!process.refs && !F("cef_browser_host_create_browser_sync", void *, void *, void *, void *, void *, void *)(0, give(&client), 0, 0, 0) && !client.refs); puts("passed"); exit(0); }
+    assert(!life.refs && !page_loads.refs && !shows.refs && !asks.refs && !draws.refs); F("cef_shutdown", void, void)(); assert(!process.refs && !F("cef_browser_host_create_browser_sync", void *, void *, void *, void *, void *, void *)(0, give(&client), 0, 0, 0) && !client.refs); puts("passed"); exit(0); }
 int main(int n, char **v) { pthread_key_create(&g_key, 0); alarm(60); [NSApplication sharedApplication]; [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited]; pthread_t t; pthread_create(&t, 0, program, (void *)(intptr_t)atoi(v[1])); [NSApp run]; }

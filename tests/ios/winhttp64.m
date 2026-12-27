@@ -31,7 +31,7 @@ static uint32_t all(void *r) { uint32_t t = 0, k; do { assert(READB(r, body + t,
 static void *ask(void *c, const uint16_t *verb, const uint16_t *path) { return REQ(c, verb, path, 0, 0, 0, 0); }
 static uint32_t get(void *c, const uint16_t *path) { void *r = ask(c, 0, path); assert(r && SEND(r, 0, 0, 0, 0, 0, 0) && RECV(r, 0)); uint32_t s = code(r); all(r); assert(CLOSE(r)); return s; }
 
-static void waiting(void) {
+static void waits_for_answer(void) {
     void *s = OPEN(u"Probe/1.0", 0, 0, 0, 0), *c = CONNECT(s, u"127.0.0.1", port, 0), *r; uint16_t w[600]; uint32_t n, k;
     const uint16_t *types[] = {u"text/html", u"*/*", 0}; r = REQ(c, u"POST", u"/echo?a=1%20b&c=\u00e9", 0, 0, types, 0);
     assert(HEAD(r, u"X-One: 1\r\nX-Two: 2\r\n", ~0u, 0x20000000) && HEAD(r, u"X-One: 3", ~0u, 0xa0000000) && HEAD(r, u"X-Two: 4", ~0u, 0x40000000));
@@ -66,7 +66,7 @@ static void waiting(void) {
 }
 
 /* the same with callbacks: a small state machine, as C++ REST libraries have it */
-static pthread_mutex_t gm = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t gc = PTHREAD_COND_INITIALIZER; static int closed; static char way[256]; static uint32_t failed; static struct { char d[4096]; uint32_t n; } got; static pthread_t by;
+static pthread_mutex_t gm = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t gc = PTHREAD_COND_INITIALIZER; static int closed; static char way[256]; static uint32_t failures; static struct { char d[4096]; uint32_t n; } got; static pthread_t by;
 static void step(void *h, uint64_t ctx, uint32_t st, void *info, uint32_t n) {
     static char part[100]; size_t w = strlen(way); if (st != 0x400) { if (by) assert(pthread_equal(by, pthread_self()) || st == 0x10 || st == 0x4000); }
 #define SAY(x) (way[w] = x, way[w + 1] = 0)
@@ -75,15 +75,15 @@ static void step(void *h, uint64_t ctx, uint32_t st, void *info, uint32_t n) {
         case 0x20000: SAY('h'); assert(code(h) == 200 && AVAIL(h, 0)); break;
         case 0x40000: assert(n == 4); if (!*(uint32_t *)info) { SAY('e'); assert(CLOSE(h)); } else assert(READB(h, part, sizeof part, 0)); break;
         case 0x80000: assert(info == part && n <= sizeof part); memcpy(got.d + got.n, part, n); got.n += n; assert(AVAIL(h, 0)); break;
-        case 0x200000: failed = ((uint32_t *)info)[2]; assert(n == 16); SAY('f'); CLOSE(h); break;
+        case 0x200000: failures = ((uint32_t *)info)[2]; assert(n == 16); SAY('f'); CLOSE(h); break;
         case 0x800: assert(*(void **)info == h); SAY('c'); pthread_mutex_lock(&gm); closed = 1; pthread_cond_signal(&gc); pthread_mutex_unlock(&gm); break; } }
-static void begin(void) { by = 0; way[0] = 0; closed = 0; failed = 0; got.n = 0; }
+static void begin(void) { by = 0; way[0] = 0; closed = 0; failures = 0; got.n = 0; }
 static void end(void) { pthread_mutex_lock(&gm); while (!closed) pthread_cond_wait(&gc, &gm); pthread_mutex_unlock(&gm); }
 static void calling(void) {
     void *s = OPEN(u"Probe/2.0", 0, 0, 0, 0x10000000), *c = CONNECT(s, u"127.0.0.1", port, 0), *r;
     begin(); r = ask(c, 0, u"/echo?later"); assert(!CALLBACK(r, step, ~0u, 0)); assert(SEND(r, 0, 0, 0, 0, 0, 77)); end(); got.d[got.n] = 0; assert(!strcmp(way, "shec") && strstr(got.d, "GET /echo?later\n") && strstr(got.d, "probe: end"));
-    begin(); { void *c1 = CONNECT(s, u"127.0.0.1", 1, 0); r = ask(c1, 0, u"/"); CALLBACK(r, step, ~0u, 0); assert(SEND(r, 0, 0, 0, 0, 0, 77)); end(); assert(!strcmp(way, "fc") && failed == 12029); CLOSE(c1); }
-    begin(); r = ask(c, 0, u"/slow"); CALLBACK(r, step, ~0u, 0); assert(SEND(r, 0, 0, 0, 0, 0, 77)); usleep(200000); assert(CLOSE(r)); end(); assert(!strcmp(way, "fc") && failed == 12017);   /* closed while it waits */
+    begin(); { void *c1 = CONNECT(s, u"127.0.0.1", 1, 0); r = ask(c1, 0, u"/"); CALLBACK(r, step, ~0u, 0); assert(SEND(r, 0, 0, 0, 0, 0, 77)); end(); assert(!strcmp(way, "fc") && failures == 12029); CLOSE(c1); }
+    begin(); r = ask(c, 0, u"/slow"); CALLBACK(r, step, ~0u, 0); assert(SEND(r, 0, 0, 0, 0, 0, 77)); usleep(200000); assert(CLOSE(r)); end(); assert(!strcmp(way, "fc") && failures == 12017);   /* closed while it waits */
     begin(); r = ask(c, 0, u"/echo"); CALLBACK(r, step, ~0u, 0); assert(CLOSE(r)); end(); assert(!strcmp(way, "c")); CLOSE(c); CLOSE(s);
 }
 typedef struct { uint32_t size; uint16_t *scheme; uint32_t nscheme; int kind; uint16_t *host; uint32_t nhost; uint16_t port; uint16_t *user; uint32_t nuser; uint16_t *pass; uint32_t npass; uint16_t *path; uint32_t npath; uint16_t *extra; uint32_t nextra; } parts;
@@ -94,4 +94,4 @@ static void addresses(void) {
     q.nhost = 5; LAST = 0; assert(!crack(u"http://b.example/", 0, 0, &q) && LAST == 122 && q.nhost == 10); assert(!crack(u"ftp://b.example/", 0, 0, &q) && LAST == 12006); assert(!crack(u"http://b:99999/", 0, 0, &q) && LAST == 12005);
     uint16_t o[80]; uint32_t n = 5; assert(!create(&p, 0, o, &n) && LAST == 122 && n == 40); n = 80; assert(create(&p, 0, o, &n) && n == 39 && !memcmp(o, u, 80));
 }
-int main(int n, char **v) { port = (uint16_t)atoi(v[1]); pthread_key_create(&g_key, 0); pthread_setspecific(g_key, teb); alarm(60); addresses(); waiting(); calling(); puts("passed"); return 0; }
+int main(int n, char **v) { port = (uint16_t)atoi(v[1]); pthread_key_create(&g_key, 0); pthread_setspecific(g_key, teb); alarm(60); addresses(); waits_for_answer(); calling(); puts("passed"); return 0; }
