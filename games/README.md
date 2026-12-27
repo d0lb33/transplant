@@ -1,6 +1,6 @@
 # Games
 
-Build presets and test results for [Transplant](../README.md). The nine Windows games below have started and run on an iPhone (A20 Pro). Each entry identifies where it ran. Bring your own installed game files and build on a Mac with Xcode.
+Build presets and test results for [Transplant](../README.md). The nine Windows games in the first table have started and run on an iPhone (A20 Pro). [One more](#on-a-mac) has only run on a Mac. Each entry identifies where it ran. Bring your own installed game files and build on a Mac with Xcode.
 
 | Game | Settings | On a device | Known limits |
 |---|---|---|---|
@@ -14,13 +14,19 @@ Build presets and test results for [Transplant](../README.md). The nine Windows 
 | Farming Simulator 19 (64-bit, GIANTS Engine, Direct3D 11) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Plays on iPhone (A20 Pro) and in the Mac Catalyst build. See [Farming Simulator 19](#farming-simulator-19) | Frame rate not measured. An early iPhone build drew water in blocks; newer builds have a fix that has not been confirmed on a phone. Shadows can jump back and forth when time runs fast in the game |
 | Farming Simulator 22 (64-bit, GIANTS Engine, Direct3D 12) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Starts on iPhone (A20 Pro) and shows its main menu at 60 fps, with a modified copy. The first Direct3D 12 game to run on a device. See [Farming Simulator 22](#farming-simulator-22) | An unmodified Steam copy is untested. No frame rate from a farm yet |
 
+## On a Mac
+
+| Game | Settings | On a Mac | Known limits |
+|---|---|---|---|
+| Halo: The Master Chief Collection, with Halo: Reach (64-bit, Unreal Engine 4 and Reach's own engine, Direct3D 11) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | The Mac Catalyst build plays Reach's first mission at about 60 fps on an M5 Max. See [Halo: Reach](#halo-reach) | Untested on an iPhone or iPad. No online play that needs Easy Anti-Cheat. The other games of the collection are untested |
+
 ## Mac games
 
-Unmodified Mac games for Apple silicon, converted for iPhone and iPad ([how it works](../docs/MAC-GAMES.md)). Any Mac game can be tried. A profile in [mac](mac) only says what was tested and what to set, and the Transplant app shows it when you drop the game. These four have started on an iPhone (A20 Pro) in short sessions.
+Unmodified Mac games, converted for iPhone and iPad ([how it works](../docs/MAC-GAMES.md)). Any Mac game can be tried, for Apple silicon or Intel. A profile in [mac](mac) only says what was tested and what to set, and the Transplant app shows it when you drop the game. These four have started on an iPhone (A20 Pro) in short sessions.
 
 | Game | Profile | On a device | Known limits |
 |---|---|---|---|
-| Factorio, demo 2.1.23 (Metal) | [factorio-demo.json](mac/factorio-demo.json) | Reaches its menu, 56 to 59 fps at 1280x880 | Uses about 3 GB while it loads. The full game is untested |
+| Factorio, demo 2.1.23 (Metal) | [factorio-demo.json](mac/factorio-demo.json) | Reaches its menu, 56 to 59 fps at 1280x880 | Uses about 3 GB while it loads. The full game is untested. Its Intel version starts the tutorial at 60 fps in the simulator on a Mac, and has not run on a device |
 | The Powder Toy 100.1 (SDL2, LuaJIT) | [powder-toy.json](mac/powder-toy.json) | Reaches its drawing screen at about 60 fps | Scripts run without LuaJIT's compiler |
 | Veloren (Rust, wgpu on Metal) | [veloren.json](mac/veloren.json) | Plays, 57 fps in its menu at 1280x880 | A world was played on the iPhone with the touch controller, at 53 to 58 fps until graphics reached their limit and Frame Rate Auto held an even 30. Uses 2.3 GB of memory |
 | Warzone 2100 4.7.0 (SDL3, Vulkan through MoltenVK) | [warzone-2100.json](mac/warzone-2100.json) | Reaches its menu, 60 fps at 1024x768 | A mission is untested |
@@ -112,6 +118,18 @@ Set it up in the Transplant app with `x64/FarmingSimulator2019Game.exe` as its p
 Its program is `x64/FarmingSimulator2022Game.exe`. The game draws with Direct3D 12, so leave **Precompiled shaders** on: iOS cannot make those shaders while you play. The first build takes about 14,800 of them out of the game's files. On an iPhone the game reached its main menu at 60 fps, with the touch controller on the screen. How a farm runs, saves and longer play have not been recorded yet.
 
 That build used a modified copy with its own Steam library, which is not part of these instructions. The game with Transplant's Steam support is untested.
+
+### Halo: Reach
+
+Set up the Steam copy of the collection in the Transplant app with `MCC/Binaries/Win64/MCC-Win64-Shipping.exe` as its program and **Transplant's Steam**, with Steam open and signed in on the Mac. That program is the game's own start without Easy Anti-Cheat, so matchmaking is not available. Only Halo: Reach was installed for the test.
+
+The game asks for a Microsoft account. Sign in yourself on Microsoft's page, which opens in the app. The sign-in is kept for the next start.
+
+On an M5 Max Mac it plays its videos, reaches the menu, loads the first campaign mission and plays with keyboard and mouse at about 60 fps. While a mission loads, the picture stops twice for about a second. Rocks and other objects flashed in earlier builds. That has not been seen in the latest one, which was played only briefly.
+
+**Memory:** the first mission stayed under 1.9 GB, also while it loaded, with `W64_PARK_TEXTURES=1` set. That keeps textures that nothing uses in files. It is off on a Mac unless you set it, and the game then takes about 3 GB. On a device it turns on by itself when memory gets short ([how](../docs/IOS.md)), which has not been tried with this game.
+
+Later missions, saves, a controller and longer play are untested.
 
 ## Add or update a game
 

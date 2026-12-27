@@ -1,4 +1,5 @@
 /* Windows functions for 64-bit programs. Grows with each program; the 32-bit runtime's logic moves here as it is needed. */
+#include "disk_memory.h"
 #include "w64.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,8 +49,8 @@ W64(msvcrt, _initterm, void, WINAPI64 void (**a)(void), WINAPI64 void (**e)(void
 W64(msvcrt, _errno, int *, void) { return &errno; }
 /* zeroed, like memory fresh from a Windows heap: programs read fields they never set (ScummVM's graphics manager read a
    recycled dirty-rect count and drew before its window existed, 1 start in 3). macOS malloc hands back freed memory. */
-W64(msvcrt, malloc, void *, uint64_t n) { return calloc(1, n ? n : 1); }
-W64(msvcrt, calloc, void *, uint64_t a, uint64_t b) { return calloc(a, b); }
+W64(msvcrt, malloc, void *, uint64_t n) { return w64_alloc(n, 1); }
+W64(msvcrt, calloc, void *, uint64_t a, uint64_t b) { uint64_t n; return __builtin_mul_overflow(a, b, &n) ? 0 : w64_alloc(n, 1); }
 W64(msvcrt, realloc, void *, void *p, uint64_t n) { return realloc(p, n); }
 W64(msvcrt, free, void, void *p) { free(p); }
 W64(msvcrt, memcpy, void *, void *d, const void *s, uint64_t n) { return memcpy(d, s, n); }

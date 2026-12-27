@@ -136,6 +136,18 @@ class ResourceTest(unittest.TestCase):
                 build_ios.extra_resources(wrong, None)
 
 
+class ManifestTest(unittest.TestCase):
+    def test_an_added_library_is_not_the_games(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game, added = Path(tmp) / "game", Path(tmp) / "runtime" / "vcruntime140_1.dll"
+            for f in (game / "bin" / "Game.exe", game / "..odd" / "own.dll", added):
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_bytes(b"MZ")
+            code = build_ios.own_modules([str(game / "bin" / "Game.exe"), str(game / "..odd" / "own.dll"), str(added)], str(game))
+            self.assertEqual(code, ["bin/Game.exe", "..odd/own.dll"])
+            build_ios.game_data.write_manifest(game, Path(tmp) / "m.plist", "Game", code)      # stops at a file that is not there
+
+
 class LauncherTest(unittest.TestCase):
     """--launcher: a second program, with its own DLLs, in a library of its own"""
 

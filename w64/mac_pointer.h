@@ -21,7 +21,15 @@ static void mac_hold(void) {
     g_held = g_warped = want;
     if (getenv("PE2_TRACE_MOUSE")) fprintf(stderr, "mouse: held=%d raw=%d hidden=%d freed=%d\n", g_held, g_raw & 1, g_hide || g_nocurs, g_freed);
     ((void (*)(id, SEL))objc_msgSend)(NSClassFromString(@"NSCursor"), NSSelectorFromString(want ? @"hide" : @"unhide"));   /* AppKit counts these, so one for one */
-    if (!want) for (int b = 0; b < 3; b++) if (g_gcdown & 1 << b) { g_gcdown ^= 1 << b; w64win *w = input_window(); if (w) pointer_button(w, b, 0, 0); } }
+    if (!want) buttons_up(7); }
+/* A button that the program was told is down, while the Mac says it is not, is let go. AppKit keeps some releases to itself: a click on the
+   title bar that brings the app back is tracked until its end without the monitor, and the game went on firing. Two looks in a row, so that
+   a release that is on its way comes by its own path, with its place. */
+static void mac_watch(void) {
+    static BOOL looks; static int up; if (looks || (!g_gcdown && !views_pressed(0))) return; looks = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ looks = NO;
+        int now = [[(id)NSClassFromString(@"NSEvent") valueForKey:@"pressedMouseButtons"] intValue], gone = ~now & 7, sure = gone & up; up = gone;
+        buttons_up(sure); if (sure == 7) views_pressed(1); if (g_gcdown || views_pressed(0)) mac_watch(); else up = 0; }); }
 static void mac_free(BOOL on) { if (g_freed == on || (on && !g_held)) return; g_freed = on; pointer_apply(); if (on) [NSNotificationCenter.defaultCenter postNotificationName:@"DaisyMouseFreed" object:nil]; }
 /* Control and Command together, let go with no other key between */
 static void mac_chord(BOOL both, BOOL other) { static BOOL held, alone; if (other) { alone = NO; return; } if (both) { if (!held) held = alone = YES; return; } BOOL now = alone; held = alone = NO; if (now) mac_free(!g_freed); }
@@ -35,7 +43,7 @@ static id mac_event(id e) {
         return nil; }
     if (!g_held) return e;
     int b = t == 1 || t == 2 ? 0 : t == 3 || t == 4 ? 1 : (t == 25 || t == 26) && [[e valueForKey:@"buttonNumber"] intValue] == 2 ? 2 : -1, down = t == 1 || t == 3 || t == 25;
-    if (b >= 0) { w64win *w = input_window(); if (w && down != (g_gcdown >> b & 1)) { g_gcdown ^= 1 << b; pointer_button(w, b, down, 0); } return e; }
+    if (b >= 0) { w64win *w = input_window(); if (w && down != (g_gcdown >> b & 1)) { g_gcdown ^= 1 << b; pointer_button(w, b, down, 0); } mac_watch(); return e; }
     if (t == 5 || t == 6 || t == 7 || t == 27) { if (g_warped) g_warped = NO; else pointer_turn([[e valueForKey:@"deltaX"] doubleValue], [[e valueForKey:@"deltaY"] doubleValue]); }   /* the first after a warp has its distance in it */
     return e; }
 static void mac_start(void) {

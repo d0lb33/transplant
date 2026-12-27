@@ -57,6 +57,12 @@ int main(void) { @autoreleasepool {
     DEF(d, OMSetRenderTargets, 1, &view_[1], 0); DEF(d, RSSetViewports, 1, all); DEF(d, PSSetConstantBuffers, 0, 1, &dy); DEF(d, Draw, 3, 0);
     l = finish(d, 0); NOWC(ExecuteCommandList, l, 0); is("the first update", at(target[0], 1, 1), 0xff00ff00); is("the second update", at(target[0], N - 1, 1), 0xffff0000); is("mapped", at(target[1], 1, 1), 0xff00ff00); c_release(l);
 
+    /* a part of a buffer. Where the driver has no command lists of its own, Windows reads the data of a part that far behind the address it was given, and a program that knows
+       takes the distance off first (as the reference of UpdateSubresource shows). What CheckFeatureSupport says has to fit what an update does, or every part gets the data of the first */
+    uint32_t threads[2] = {9, 9}, two[6] = {32, 0, 0, 0, 0, 0}, part[6] = {16, 0, 0, 32, 1, 1}; float pool[8] = {1, 0, 0, 1, 0, 1, 0, 1}; obj *parts = 0; assert(!w_ID3D11Device_CreateBuffer(0, two, 0, &parts)); assert(!w_ID3D11Device_CheckFeatureSupport(g_device, 0, threads, 8));
+    const char *from = (const char *)(pool + 4); if (!threads[1]) from -= part[0]; DEF(d, UpdateSubresource, parts, 0, part, from, 0, 0); l = finish(d, 0); NOWC(ExecuteCommandList, l, 0); c_release(l);
+    uint32_t three[6] = {32, 3, 0, 0x20000, 0, 0}; obj *back = 0; assert(!w_ID3D11Device_CreateBuffer(0, three, 0, &back)); NOWC(CopyResource, back, parts); assert(!NOWC(Map, back, 0, 1, 0, m)); is("a part of a buffer", !memcmp((char *)m[0] + 16, GREEN, 16), 1);
+
     /* textures: a part of one, with rows further apart than they are long, and a mapped one */
     uint32_t px[8 * 4]; for (int i = 0; i < 32; i++) px[i] = i % 8 < 4 ? 0xff000000u | i : 0xdeadbeef; uint32_t box[6] = {10, 20, 0, 14, 24, 1}; obj *dt = tex(2, 8, 0x10000);
     DEF(d, UpdateSubresource, target[3], 0, box, px, 32, 0); memset(px, 0, sizeof px); assert(!DEF(d, Map, dt, 0, 4, 0, m)); for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) ((uint32_t *)((char *)m[0] + y * (uint32_t)m[1]))[x] = 0xff000000u | y << 8 | x; DEF(d, Unmap, dt, 0);

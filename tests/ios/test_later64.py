@@ -17,7 +17,7 @@ class Later(unittest.TestCase):
             run = subprocess.run([probe], capture_output=True, text=True, timeout=60, env={"MTL_DEBUG_LAYER": "1"})
             if "no GPU" in run.stdout:
                 self.skipTest("no GPU")
-            self.assertEqual((run.returncode, run.stdout), (0, "first ok\nlater ok\nkept ok\npipeline ok\n"), run.stderr[-2000:])
+            self.assertEqual((run.returncode, run.stdout), (0, "first ok\nlater ok\nkept ok\npipeline ok\nin time ok\n"), run.stderr[-2000:])
 
 
 if __name__ == "__main__":

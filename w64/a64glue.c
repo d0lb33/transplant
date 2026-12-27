@@ -12,6 +12,7 @@
      the program's pages, which are not executable: the fault handler turns the jump into the same level.
    - Exceptions: seh.c's dispatcher and unwinder (plain C over the Windows CONTEXT) are used as they are; the parts
      seh.s does in x86 assembly are done here on the register file. */
+#include "disk_memory.h"
 #include "w64.h"
 #include <TargetConditionals.h>
 #include <pthread.h>
@@ -172,6 +173,7 @@ int w64_map_images(char *err, size_t errcap) {
             if (err && errcap) free_report(err, errcap);
             return -1;
         }
+        if (n >= W64_BIG / 4) w64_disk_memory((void *)dst, n);   /* or it stays as it is */
         memcpy((void *)dst, r->img, r->m->size);
 #else
         /* a hint, never MAP_FIXED: a fixed mapping would silently replace whatever is there already */
@@ -181,6 +183,7 @@ int w64_map_images(char *err, size_t errcap) {
             if (err && errcap) snprintf(err, errcap, "%s: address %#llx unavailable (got %p)", r->m->name, (unsigned long long)r->m->base, p);
             return -1;
         }
+        if (n >= W64_BIG / 4) w64_disk_memory(p, n);   /* or it stays as it is */
 #ifndef DAISY_MAC_RESOURCE_IMAGES
         memcpy(p, r->img, r->m->size);
 #endif

@@ -29,7 +29,7 @@ class MouseLock(unittest.TestCase):
 static PointerSeen g_seen;
 static pthread_mutex_t g_seen_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int g_mode, g_mouse_lock, g_raw;
-static int g_hide, g_nocurs, covered, sheet, applies;
+static void *g_rawto[2]; static int g_hide, g_nocurs, covered, sheet, applies;
 static void *g_curs = (void *)32512;
 static void u32err(int e) { assert(e == 87); }
 static int daisy_covered(void) { return covered; }

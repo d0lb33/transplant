@@ -337,6 +337,7 @@ Store data, profiles, generated files and DerivedData separately for each title.
 
 `app/transplant/build.sh` builds `build/Transplant.app`, a window for the steps above. It runs `tools/port_setup.py` from this checkout with the Python in the installed DAISY app. Add the folder of an installed game, check what it found, and press Build.
 
+- When this Mac still lacks something, such as DAISY or Xcode, the app lists it with where to get it, before you add or build a game. **File > Check This Mac** shows the list again.
 - The game folder is only read. It moves or goes to the Trash only when you ask for that.
 - **Files the game lacks** lists libraries that the game expects Windows to have. Microsoft's C++ files come from DAISY or from the installer that most games have in a `Redist` folder, and go in the app, not in the game folder or the zip. If one is nowhere to be found, the app says which Microsoft download has it, and **Add file** takes it out of that installer. The section also names files that should be in the game folder, and parts of Windows that Transplant does not have. None of this stops a build.
 - **Find out why** appears when a game that you opened from the app has closed. **Check last run** does the same later. It reads the game's log and says in plain words what happened and what to try, with the game's own error message if it left one. macOS can ask first, because the log belongs to another app. In a terminal: `tools/port_setup.py why <port folder>`.

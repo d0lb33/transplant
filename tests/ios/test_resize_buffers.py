@@ -16,7 +16,7 @@ class ResizeBuffers(unittest.TestCase):
 typedef struct obj { int ref; void *priv; struct obj *back; uint32_t st[20]; CAMetalLayer *layer; } obj;
 #define M(I, n, r, ...) static r n(__VA_ARGS__)
 #define POOL
-static void end_enc(void) {} static void layer_changed(void) {} static void swbufs(obj *s) {} static void sw12_count(obj *s, uint32_t n) {}
+static void end_enc(void) {} static void drop_views(obj *o) {} static void layer_changed(void) {} static void swbufs(obj *s) {} static void sw12_count(obj *s, uint32_t n) {}
 static void swsize(void *h, uint32_t *w, uint32_t *g) {}
 static int gone; static void c_release(obj *o) { if (!--o->ref) gone++; }
 static obj made = {.ref = 1}; static int kept; static void size_stays(const obj *s) { kept++; }

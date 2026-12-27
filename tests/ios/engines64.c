@@ -109,6 +109,22 @@ static void work(void) {
     void *z = make(job, (void *)1, 0); give(z); wait(z, 0); assert(calls == 8); go = 1; until(108);   /* a callback that stands apart is not waited for */
     threads_fail = 1; give(w); wait(w, 0); threads_fail = 0;
 }
+__thread char *a64_va;   /* a game's further arguments, 8 bytes each */
+static int (*scan_)(const char *, const char *, ...);
+#define scan(s, ...) scan__(s, __VA_ARGS__, 0, 0, 0, 0, 0, 0)
+#define scan__(s, f, a, b, c, d, e, g, ...) (a64_va = (char *)(uint64_t[]){(uint64_t)(a), (uint64_t)(b), (uint64_t)(c), (uint64_t)(d), (uint64_t)(e), (uint64_t)(g)}, scan_(s, f))
+static void compiler(void) {   /* what d3dcompiler_47.dll asks for */
+    int (*ascii)(int) = need("msvcrt.dll", "__isascii"); assert(ascii(0) && ascii('a') && ascii(127) && !ascii(128) && !ascii(-1));
+    scan_ = need("msvcrt.dll", "sscanf_s"); int i = 0; uint32_t u = 0; float x = 0; char t[8], c = 0, d = 0; int64_t big = 0;
+    assert(scan("ps_5_0", "%2c_%d_%u", t, 8, &i, &u) == 3 && !memcmp(t, "ps", 2) && i == 5 && u == 0); assert(scan("0x1f 2.5 z", "%x %f %c", &u, &x, &c, 1) == 3 && u == 31 && x == 2.5f && c == 'z');
+    assert(scan("name: 7", "%[^:]: %ld", t, 8, &i) == 2 && !strcmp(t, "name") && i == 7); assert(scan("9000000000", "%I64d", &big) == 1 && big == 9000000000ll);
+    i = 1; memset(t, 'x', 8); assert(scan("3 elevenchars 4", "%d %s %*d", &i, t, 8) == 1 && i == 3 && !*t);   /* does not fit: the scan ends there */
+    assert(scan("sevench", "%s", t, 8) == 1 && !strcmp(t, "sevench") && scan("", "%d", &i) == -1 && scan("q", "%d", &i) == 0 && scan("50% a", "%d%% %c", &i, &d, 1) == 2 && i == 50 && d == 'a');
+    int (*split)(const uint16_t *, uint16_t *, uint64_t, uint16_t *, uint64_t, uint16_t *, uint64_t, uint16_t *, uint64_t) = need("msvcrt.dll", "_wsplitpath_s"), (*join)(uint16_t *, uint64_t, const uint16_t *, const uint16_t *, const uint16_t *, const uint16_t *) = need("msvcrt.dll", "_wmakepath_s");
+    uint16_t dr[3], di[20], fn[20], ex[8], o[40]; assert(!split(u"C:\\a.b\\file.tar.gz", dr, 3, di, 20, fn, 20, ex, 8) && same(dr, u"C:") && same(di, u"\\a.b\\") && same(fn, u"file.tar") && same(ex, u".gz"));
+    assert(!join(o, 40, dr, di, fn, ex) && same(o, u"C:\\a.b\\file.tar.gz") && !join(o, 40, 0, u"x", u"y", u"z") && same(o, u"x\\y.z") && join(o, 4, 0, u"x", u"y", u"z") == 34 && !*o);
+    assert(!split(u"a.b/plain", 0, 0, di, 20, fn, 20, ex, 8) && same(di, u"a.b/") && same(fn, u"plain") && !*ex); assert(split(u"d/longname", 0, 0, 0, 0, fn, 4, 0, 0) == 34 && !*fn && split(0, dr, 3, 0, 0, 0, 0, 0, 0) == 22);
+}
 static void answers(void) {
     char *e = F("KERNEL32.dll", "GetEnvironmentStrings", char *, void)(); assert(!memcmp(e, "A=1\0PATH=C:\\x\0", 15)); assert(F("KERNEL32.dll", "FreeEnvironmentStringsA", int, char *)(e));
     uint16_t o[8] = {0}, w[60]; int (*ty)(uint32_t, uint32_t, const char *, int, uint16_t *) = need("KERNEL32.dll", "GetStringTypeA"); assert(ty(0, 1, "ab\xe9", -1, o) && o[0] == 'b' && o[2] == 0xea && o[3] == 1 && !o[4]); LAST = 0; assert(!ty(0, 1, "a", 0, o) && LAST == 87);
@@ -149,4 +165,4 @@ static void small_texts(void) {
     uint16_t w[12]; int (*itow)(int, uint16_t *, uint64_t, int) = need("ucrtbase.dll", "_itow_s"); assert(!itow(-2147483647 - 1, w, 12, 10) && same(w, u"-2147483648") && !itow(-1, w, 12, 16) && same(w, u"ffffffff") && itow(100, w, 3, 10) == 34 && !w[0] && itow(1, 0, 3, 10) == 22);
     char *v = (char *)1; uint64_t n = 9; int (*dup)(char **, uint64_t *, const char *) = need("ucrtbase.dll", "_dupenv_s"); assert(!dup(&v, &n, "temp") && n == 5 && !strcmp(v, "C:\\t")); free(v); assert(!dup(&v, &n, "none") && !v && !n && dup(0, 0, "temp") == 22); assert(!F("ucrtbase.dll", "_set_FMA3_enable", int, int)(1));
 }
-int main(void) { pthread_key_create(&g_key, 0); pthread_setspecific(g_key, teb); names(); no_library(); modules(); heap(); text(); scans(); timers(); work(); answers(); addresses(); converter(); small_texts(); puts("passed"); return 0; }
+int main(void) { pthread_key_create(&g_key, 0); pthread_setspecific(g_key, teb); names(); no_library(); modules(); heap(); text(); scans(); timers(); work(); answers(); compiler(); addresses(); converter(); small_texts(); puts("passed"); return 0; }

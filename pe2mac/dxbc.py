@@ -174,6 +174,11 @@ class Gen:
     def word(g, r, a, b=None):
         """word index expression for raw (byte address a) or structured (element a, byte offset b) memory"""
         return f'(({a}) >> 2)' if b is None else f'(({a}) * {r["stride"] // 4}u + (({b}) >> 2))'
+    def inside(g, o, r, at):
+        """whether word `at` is in the buffer that is bound. Direct3D gives zero for what is read past its end and drops what is
+        written there; Metal reads and writes what lies behind it. Threadgroup memory has no such rule."""
+        if o.type == TGSM: return None
+        g.need.add('lens'); return f'{at} < lens[{r["slot"]}] / 4u'
     def itype(g, T): return 'float' if T == 'float' else T
     def simple(g, x):
         nm, o, d = x.name, x.ops, x.ops[0] if x.ops else None
@@ -280,21 +285,25 @@ class Gen:
             g.texres(o[0], o[2], e, t)
         elif nm == 'ld_uav_typed':
             t = g.uav[o[2].idx[0][0]]
-            if t.get('typed'): g.texres(o[0], o[2], f'{t["T"]}4({t["n"]}[{g.src(o[1], [0], "uint")}], 0, 0, 1)', t)
+            if t.get('typed'): at = g.src(o[1], [0], "uint"); g.texres(o[0], o[2], f'{t["T"]}4(({g.inside(o[2], t, at)} ? {t["n"]}[{at}] : 0u), 0, 0, 1)', t)
             else: g.texres(o[0], o[2], f'{t["n"]}.read({g.uavc(o[1], t)})', t)
         elif nm == 'store_uav_typed':
             t = g.uav[o[0].idx[0][0]]
-            if t.get('typed'): g.w(f'{t["n"]}[{g.src(o[1], [0], "uint")}] = {g.src(o[2], [0], "uint")};')
+            if t.get('typed'): at = g.src(o[1], [0], "uint"); g.w(f'if ({g.inside(o[0], t, at)}) {t["n"]}[{at}] = {g.src(o[2], [0], "uint")};')
             else: g.w(f'{t["n"]}.write({g.src(o[2], [0, 1, 2, 3], t["T"])}, {g.uavc(o[1], t)});')
         elif nm in ('ld_raw', 'ld_structured'):
             st = nm == 'ld_structured'; ro = o[3 if st else 2]; r = g.rawptr(ro); k = g.tmp; g.tmp += 1
             g.w(f'uint a{k} = {g.word(r, g.src(o[1], [0], "uint"), g.src(o[2], [0], "uint") if st else None)};')
-            rn = r["n"]; parts = ", ".join(f"{rn}[a{k} + {ro.swz[z]}u]" for z in c)   # (no nested quotes: Python 3.9)
-            g.put(o[0], f'{ty("uint", len(c))}({parts})', 'uint')
+            rn = r["n"]; T = ty('uint', len(c)); at = [f'a{k} + {ro.swz[z]}u' for z in c]; parts = [f'{rn}[{q}]' for q in at]   # (no nested quotes: Python 3.9)
+            if ro.type != TGSM and not st: parts = [f'({g.inside(ro, r, q)} ? {p} : 0u)' for p, q in zip(parts, at)]
+            e = f'{T}({", ".join(parts)})'
+            if ro.type != TGSM and st: e = f'({g.inside(ro, r, f"a{k} + {max(ro.swz[z] for z in c)}u")} ? {e} : {T}(0u))'
+            g.put(o[0], e, 'uint')
         elif nm in ('store_raw', 'store_structured'):
             st = nm == 'store_structured'; r = g.rawptr(o[0]); k = g.tmp; g.tmp += 1
             g.w(f'uint a{k} = {g.word(r, g.src(o[1], [0], "uint"), g.src(o[2], [0], "uint") if st else None)};')
-            for j, z in enumerate(c): g.w(f'{r["n"]}[a{k} + {j}u] = {g.src(o[-1], [z], "uint")};')
+            for j, z in enumerate(c):
+                ok = g.inside(o[0], r, f'a{k} + {j}u'); g.w((f'if ({ok}) ' if ok else '') + f'{r["n"]}[a{k} + {j}u] = {g.src(o[-1], [z], "uint")};')
         elif 'atomic_' in nm:
             imm = nm.startswith('imm_'); q = o[1:] if imm else o; r = g.rawptr(q[0]); op = nm.split('atomic_')[1]
             if op in ('alloc', 'consume'): raise Bad('append/consume counters')
@@ -309,10 +318,10 @@ class Gen:
                 g.w('}'); return
             a = g.src(q[1], [0], 'uint') if r.get('typed') else g.word(r, g.src(q[1], [0], 'uint'), g.src(q[1], [1], 'uint') if r.get('stride') else None); sp = 'threadgroup' if q[0].type == TGSM else 'device'
             f = {'iadd': 'add', 'and': 'and', 'or': 'or', 'xor': 'xor', 'umax': 'max', 'umin': 'min', 'imax': 'max', 'imin': 'min'}.get(op); T = 'int' if op in ('imax', 'imin') else 'uint'
-            pt = f'({sp} atomic_{T}*)&{r["n"]}[{a}]'; g.w('{')
-            if f: g.w(f'  {T} q = atomic_fetch_{f}_explicit({pt}, {g.src(q[2], [0], T)}, memory_order_relaxed);')
-            elif op == 'exch': g.w(f'  uint q = atomic_exchange_explicit({pt}, {g.src(q[2], [0], "uint")}, memory_order_relaxed);')
-            else: g.w(f'  uint q = {g.src(q[2], [0], "uint")}, c = q; while (!atomic_compare_exchange_weak_explicit({pt}, &q, {g.src(q[3], [0], "uint")}, memory_order_relaxed, memory_order_relaxed) && q == c) {{}}')
+            g.w('{'); g.w(f'  uint a = {a};'); ok = g.inside(q[0], r, 'a'); to = '  ' + (f'if ({ok}) ' if ok else ''); pt = f'({sp} atomic_{T}*)&{r["n"]}[a]'; g.w(f'  {T} q = 0;')
+            if f: g.w(f'{to}q = atomic_fetch_{f}_explicit({pt}, {g.src(q[2], [0], T)}, memory_order_relaxed);')
+            elif op == 'exch': g.w(f'{to}q = atomic_exchange_explicit({pt}, {g.src(q[2], [0], "uint")}, memory_order_relaxed);')
+            else: g.w(f'{to}{{ uint c = {g.src(q[2], [0], "uint")}; q = c; while (!atomic_compare_exchange_weak_explicit({pt}, &q, {g.src(q[3], [0], "uint")}, memory_order_relaxed, memory_order_relaxed) && q == c) {{}} }}')
             if imm: g.put(o[0], 'uint(q)' if T == 'uint' else 'as_type<uint>(q)', 'uint')
             g.w('}')
         elif nm == 'sync':

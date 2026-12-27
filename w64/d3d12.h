@@ -10,7 +10,7 @@ enum { T_DEV = 100, T_QUEUE, T_ALLOC, T_LIST, T_FENCE, T_RES, T_HEAP, T_DHEAP, T
 typedef struct slot { uint64_t e[3]; uint64_t *gpu; uint64_t gva; id<MTLTexture> tex; struct t12 *res; uint32_t level, slice, count, fmt, kind, pad; } slot;
 _Static_assert(sizeof(slot) == 80, "slot");
 typedef struct { uint8_t type; uint32_t off, n; } rparam;
-typedef struct t12 { void **vt; int ref, kind; const char *iface, *also; pthread_mutex_t mu;
+typedef struct t12 { void **vt; int ref, kind; const char *iface, *also; struct kept_data *data; pthread_mutex_t mu;
     /* resource */ id<MTLBuffer> buf; id<MTLTexture> tex; uint8_t desc[56]; uint32_t heap; uint64_t va; NSMutableDictionary *views; struct t12 *pheap, *twin; uint64_t poff; long drawn; int run, shown; /* the last frame it was a target, for how many in a row, and whether it is a picture of the window (d3d12_pipes.h) */
     /* heaps */ slot *slots; uint32_t nslots, hflags, htype;
     /* queue, list */ uint32_t ltype; id<MTLCommandBuffer> cb; id<MTLRenderCommandEncoder> re; id<MTLComputeCommandEncoder> ce; id<MTLBlitCommandEncoder> be; struct lst *L;
@@ -49,14 +49,15 @@ static void free12(t12 *o) {
     @autoreleasepool { if (o->kind == T_RES) { if (o->buf) vadel(o->va); if (o->pheap) unplace(o); }
     if (o->kind == T_LIST) { endl(o); [o->cb release]; free(o->L); }
     if (o->P) { [o->P->cps release]; [o->P->rps release]; [o->P->rd release]; [o->P->var release]; [o->P->dss release]; [o->P->vs release]; [o->P->ps release]; [o->P->ms release]; if (o->P->rs) t_release(o->P->rs); for (int i = 0; i < 4; i++) if (o->P->pull[i]) t_release(o->P->pull[i]); pdfree(o->P->src); free(o->P); }
-    bury(o->buf, o->kind == T_RES || o->kind == T_DHEAP); bury(o->tex, o->kind == T_RES); bury(o->views, 0); [o->ev release]; [o->samp release]; free(o->blob); free(o->slots); free(o); } }
+    bury(o->buf, o->kind == T_RES || o->kind == T_DHEAP); bury(o->tex, o->kind == T_RES); bury(o->views, 0); [o->ev release]; [o->samp release]; free(o->blob); free(o->slots); struct kept_data *data = o->data; free(o); kept_free(data); } }
 static WINAPI64 uint32_t t_qi(t12 *o, const uint8_t *iid, void **out) {
     for (size_t i = 0; i < sizeof iids / sizeof *iids; i++) if (!memcmp(iids[i].g, iid, 16)) { char pad[512]; snprintf(pad, 512, " IUnknown %s %s ", o->iface, o->also ? o->also : ""); char w[80]; snprintf(w, 80, " %s ", iids[i].name);
         if (strstr(pad, w)) { t_addref(o); if (out) *out = o; return 0; } }
     if (out) *out = 0; return E_NOINTERFACE; }
 static WINAPI64 uint32_t t_dev(t12 *o, const void *iid, t12 **d) { *d = g12; t_addref(g12); return 0; }
 #define IUNKNOWN12(I) W64ADDR(I, QueryInterface, t_qi) W64ADDR(I, AddRef, t_addref) W64ADDR(I, Release, t_release)
-#define UNK12(I) IUNKNOWN12(I) W64ADDR(I, SetName, c_zero) W64ADDR(I, GetPrivateData, c_getpriv) W64ADDR(I, SetPrivateData, c_zero) W64ADDR(I, SetPrivateDataInterface, c_zero)
+PRIVATE_DATA(t12, t_getpriv, t_setpriv, t_setobj)
+#define UNK12(I) IUNKNOWN12(I) W64ADDR(I, SetName, c_zero) W64ADDR(I, GetPrivateData, t_getpriv) W64ADDR(I, SetPrivateData, t_setpriv) W64ADDR(I, SetPrivateDataInterface, t_setobj)
 #define CH12(I) UNK12(I) W64ADDR(I, GetDevice, t_dev)
 UNK12(ID3D12Device) CH12(ID3D12CommandQueue) CH12(ID3D12CommandAllocator) CH12(ID3D12GraphicsCommandList) CH12(ID3D12Fence) CH12(ID3D12Resource) CH12(ID3D12Heap) CH12(ID3D12DescriptorHeap) CH12(ID3D12RootSignature) CH12(ID3D12PipelineState) CH12(ID3D12QueryHeap) CH12(ID3D12CommandSignature) CH12(ID3D12PipelineLibrary)
 /* ---- blobs */
@@ -767,7 +768,7 @@ static WINAPI64 uint32_t x_badcall(void *t) { return DXGI_BAD; }
 static WINAPI64 uint32_t x_cookie(void *t, void *h, uint32_t *c) { if (c) *c = 1; return 0; }
 static WINAPI64 uint32_t x_parent_adapter(obj *t, const void *iid, void **o) { obj *f = fac(); c_release(f); return qi_of(g_ada, iid, o); }
 static WINAPI64 uint32_t x_parent_factory(obj *t, const void *iid, void **o) { obj *f = fac(); uint32_t r = qi_of(f, iid, o); c_release(f); return r; }
-#define PRIV(I) W64ADDR(I, GetPrivateData, c_getpriv) W64ADDR(I, SetPrivateData, c_zero) W64ADDR(I, SetPrivateDataInterface, c_zero)
+#define PRIV(I) W64ADDR(I, GetPrivateData, c_getpriv) W64ADDR(I, SetPrivateData, c_setpriv) W64ADDR(I, SetPrivateDataInterface, c_setobj)
 PRIV(IDXGIFactory1) PRIV(IDXGIAdapter1) PRIV(IDXGIOutput) PRIV(IDXGISwapChain) PRIV(IDXGIDevice1)
 W64ADDR(IDXGIFactory1, GetParent, x_badcall) W64ADDR(IDXGIOutput, GetParent, x_parent_adapter) W64ADDR(IDXGIDevice1, GetParent, x_parent_adapter) W64ADDR(IDXGISwapChain, GetParent, x_parent_factory)
 /* the swap chain's device is the queue it presents on (Direct3D 12) or the device (Direct3D 11) */
@@ -793,7 +794,7 @@ M(IDXGIFactory6, EnumAdapterByGpuPreference, uint32_t, obj *t, uint32_t i, uint3
 M(IDXGIFactory2, GetSharedResourceAdapterLuid, uint32_t, obj *t, void *h, uint64_t *l) { *l = 0; return 0; }
 M(IDXGIAdapter2, GetDesc2, uint32_t, obj *t, uint8_t *d) { a_desc1(t, d); memset(d + 312, 0, 8); return 0; }
 M(IDXGIAdapter4, GetDesc3, uint32_t, obj *t, uint8_t *d) { a_desc1(t, d); memset(d + 312, 0, 8); return 0; }
-M(IDXGIAdapter3, QueryVideoMemoryInfo, uint32_t, obj *t, uint32_t node, uint32_t seg, uint64_t *o) { uint64_t m = g_dev.recommendedMaxWorkingSetSize; o[0] = seg ? 4ull << 30 : m; o[1] = seg ? 0 : g_dev.currentAllocatedSize; o[2] = o[0] / 2; o[3] = 0; return 0; }
+M(IDXGIAdapter3, QueryVideoMemoryInfo, uint32_t, obj *t, uint32_t node, uint32_t seg, uint64_t *o) { uint64_t m = g_dev.recommendedMaxWorkingSetSize, l = w64_memory_limit(); if (l && m > l / 2) m = l / 2; /* as GetDesc says (a_desc) */ o[0] = seg ? 4ull << 30 : m; o[1] = seg ? 0 : g_dev.currentAllocatedSize; o[2] = o[0] / 2; o[3] = 0; return 0; }
 M(IDXGIAdapter3, SetVideoMemoryReservation, uint32_t, obj *t, uint32_t n, uint32_t s, uint64_t v) { return 0; }
 M(IDXGIAdapter3, RegisterVideoMemoryBudgetChangeNotificationEvent, uint32_t, obj *t, void *h, uint32_t *c) { *c = 1; return 0; } M(IDXGIAdapter3, UnregisterVideoMemoryBudgetChangeNotification, void, obj *t, uint32_t c) {}
 M(IDXGIAdapter3, RegisterHardwareContentProtectionTeardownStatusEvent, uint32_t, obj *t, void *h, uint32_t *c) { *c = 1; return 0; } M(IDXGIAdapter3, UnregisterHardwareContentProtectionTeardownStatus, void, obj *t, uint32_t c) {}
@@ -813,7 +814,7 @@ static t12 *d11rs(void) { static t12 *rs; if (rs) return rs; init12(); uint8_t c
     w[4] = at; memcpy(c, "DXBC", 4); uint32_t h[5] = {1, 44 + at, 1, 36, 0}; memcpy(c + 20, h, 16); memcpy(c + 36, "RTS0", 4); memcpy(c + 40, &at, 4);
     if (w_ID3D12Device_CreateRootSignature(g12, 0, c, 44 + at, 0, &rs) || !rs) { fprintf(stderr, "d3d11: stage root signature refused\n"); rs = 0; } return rs; }
 static t12 *d11pso(void) { static NSMutableDictionary *cache; if (!cache) cache = [NSMutableDictionary new]; t12 *rs = d11rs(); if (!rs) return 0;
-    struct { obj *sh[5], *il; uint32_t bl[66], topo, f[9], smp; } k; memset(&k, 0, sizeof k); for (int j = 0; j < 5; j++) k.sh[j] = C.s[d11st[j]].sh; k.il = C.il; if (C.blend) memcpy(k.bl, C.blend->st, 264);
+    struct { uint64_t sh[5], il; uint32_t bl[66], topo, f[9], smp; } k; memset(&k, 0, sizeof k); for (int j = 0; j < 5; j++) k.sh[j] = ID(C.s[d11st[j]].sh); k.il = ID(C.il); if (C.blend) memcpy(k.bl, C.blend->st, 264);
     k.topo = C.topo >= 33 ? 4 : C.topo >= 12 || C.topo == 4 || C.topo == 5 ? 3 : C.topo >= 2 ? 2 : 1; k.smp = 1;
     for (int i = 0; i < 8; i++) if (C.rtv[i]) { k.f[i] = C.rtv[i]->vfmt ? C.rtv[i]->vfmt : C.rtv[i]->res->fmt; k.smp = (uint32_t)C.rtv[i]->tex.sampleCount; } if (C.dsv) { k.f[8] = C.dsv->vfmt ? C.dsv->vfmt : C.dsv->res->fmt; k.smp = (uint32_t)C.dsv->tex.sampleCount; }
     NSData *key = [NSData dataWithBytes:&k length:sizeof k]; NSValue *hit = cache[key]; if (hit) return hit.pointerValue;

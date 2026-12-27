@@ -89,7 +89,16 @@ K(GetSystemTimes, int, uint64_t *idle, uint64_t *kern, uint64_t *user) { host_cp
 K(SetCriticalSectionSpinCount, uint32_t, void *c, uint32_t n) { return 0; }
 K(CreateMemoryResourceNotification, void *, int t) { H void *(*f)(void *, int, int, void *) = w64_native_fn("KERNEL32.dll", "CreateEventW"); return f(0, 1, 0, 0); }
 K(QueryMemoryResourceNotification, int, void *h, int *o) { *o = 0; return 1; }
-K(QueryDepthSList, uint16_t, const uint16_t *h) { return h[0]; }
+/* Lists that threads share without a lock of the program's own. The header is 16 bytes: how many entries (16 bits), a
+   number that every change raises (48 bits), then the first entry. Halo: Reach reads its messages only when
+   QueryDepthSList says that there are some, so a depth that is not counted leaves them unread for good. */
+static pthread_mutex_t g_sl = PTHREAD_MUTEX_INITIALIZER;
+static void counted(uint64_t *h, uint16_t depth) { __atomic_store_n(h, ((h[0] & ~0xffffull) + 0x10000) | depth, __ATOMIC_SEQ_CST); }
+K(InitializeSListHead, void, uint64_t *h) { h[0] = h[1] = 0; }
+K(InterlockedPushEntrySList, uint64_t, uint64_t *h, uint64_t *e) { pthread_mutex_lock(&g_sl); uint64_t o = h[1]; *e = o; h[1] = (uint64_t)e; counted(h, h[0] + 1); pthread_mutex_unlock(&g_sl); return o; }
+K(InterlockedPopEntrySList, uint64_t, uint64_t *h) { pthread_mutex_lock(&g_sl); uint64_t o = h[1]; if (o) { h[1] = *(uint64_t *)o; counted(h, h[0] - 1); } pthread_mutex_unlock(&g_sl); return o; }
+K(InterlockedFlushSList, uint64_t, uint64_t *h) { pthread_mutex_lock(&g_sl); uint64_t o = h[1]; if (o) { h[1] = 0; counted(h, 0); } pthread_mutex_unlock(&g_sl); return o; }
+K(QueryDepthSList, uint16_t, const uint64_t *h) { return __atomic_load_n(h, __ATOMIC_SEQ_CST); }
 K(CreateWaitableTimerW, void *, void *s, int man, const void *n) { H void *(*f)(void *, const void *, uint32_t, uint32_t) = w64_native_fn("KERNEL32.dll", "CreateWaitableTimerExW"); return f(s, n, man ? 1 : 0, 0x1f0003); }
         
 FAIL(KERNEL32, InitializeProcThreadAttributeList, 50) FAIL(KERNEL32, UpdateProcThreadAttribute, 50) RET(KERNEL32, DeleteProcThreadAttributeList, 0) FAIL(KERNEL32, ReOpenFile, 5) FAIL(KERNEL32, ReadConsoleA, 6) FAIL(KERNEL32, SetConsoleScreenBufferSize, 6) FAIL(KERNEL32, SetConsoleWindowInfo, 6) FAIL(KERNEL32, GetDllDirectoryW, 0)
@@ -182,7 +191,7 @@ RET(dwmapi, DwmEnableMMCSS, 0) RET(dwmapi, DwmFlush, 0) RET(dwmapi, DwmGetCompos
 RET(uiautomationcore, UiaClientsAreListening, 0) RET(uiautomationcore, UiaHostProviderFromHwnd, 0x80004001) RET(uiautomationcore, UiaRaiseAutomationEvent, 0) RET(uiautomationcore, UiaRaiseAutomationPropertyChangedEvent, 0) RET(uiautomationcore, UiaReturnRawElementProvider, 0)
 RET(imm32, ImmCreateContext, 0) RET(imm32, ImmDestroyContext, 1) RET(imm32, ImmGetDescriptionW, 0) RET(imm32, ImmGetIMEFileNameW, 0) RET(imm32, ImmGetConversionStatus, 0) RET(imm32, ImmEscapeW, 0) RET(imm32, ImmSetCompositionFontW, 0)
 FAIL(iphlpapi, IcmpCreateFile, 50) RET(iphlpapi, IcmpCloseHandle, 1) FAIL(iphlpapi, IcmpSendEcho, 11010)
-RET(user32, ActivateKeyboardLayout, 0x4090409) RET(user32, AllowSetForegroundWindow, 1) RET(user32, DisableProcessWindowsGhosting, 0) RET(user32, DrawStateW, 0) RET(user32, GetProcessWindowStation, 0x5754) RET(user32, GetThreadDesktop, 0x4454) FAIL(user32, LoadCursorFromFileW, 2) RET(user32, SetWindowDisplayAffinity, 1) W64(user32, GetWindowDisplayAffinity, int, void *w, uint32_t *o) { *o = 0; return 1; }
+RET(user32, ActivateKeyboardLayout, 0x4090409) RET(user32, AllowSetForegroundWindow, 1) RET(user32, DisableProcessWindowsGhosting, 0) RET(user32, GetProcessWindowStation, 0x5754) RET(user32, GetThreadDesktop, 0x4454) FAIL(user32, LoadCursorFromFileW, 2) RET(user32, SetWindowDisplayAffinity, 1) W64(user32, GetWindowDisplayAffinity, int, void *w, uint32_t *o) { *o = 0; return 1; }
 RET(user32, DisplayConfigGetDeviceInfo, 50) RET(user32, GetDisplayConfigBufferSizes, 50) RET(user32, QueryDisplayConfig, 50) W64(user32, GetRawInputDeviceInfoW, uint32_t, void *h, uint32_t c, void *o, uint32_t *n) { *n = 0; return 0; } W64(user32, GetRawInputBuffer, uint32_t, void *o, uint32_t *n, uint32_t h) { *n = 0; return 0; }
 W64(user32, GetWindowInfo, int, void *w, uint8_t *o) { H int (*f)(void *, void *) = w64_native_fn("user32.dll", "GetWindowRect"); H int64_t (*g)(void *, int) = w64_native_fn("user32.dll", "GetWindowLongPtrW"); if (!f(w, o + 4)) return 0; memcpy(o + 20, o + 4, 16); uint32_t s = (uint32_t)g(w, -16), e = (uint32_t)g(w, -20); memcpy(o + 36, &s, 4); memcpy(o + 40, &e, 4); memset(o + 44, 0, 16); return 1; }
 W64(user32, EnumDisplayDevicesA, int, const void *d, uint32_t i, uint8_t *o, uint32_t f) { if (i) return 0; memset(o + 4, 0, 420); strcpy((char *)o + 4, "\\\\.\\DISPLAY1"); strcpy((char *)o + 36, "Mac display"); uint32_t st = 5; memcpy(o + 164, &st, 4); return 1; }

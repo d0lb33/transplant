@@ -1,6 +1,5 @@
 /* Windows inside windows: parents, children, painting, focus, scroll bars, menus, dialogs. Included by user32.m. */
 #include "gdi.h"
-#define W(h) ((uint64_t)(h) > 0x10000 && (uint64_t)(h) < 0xffff800000000000ull && ((w64win *)(h))->magic == 0x57363457 ? (w64win *)(h) : 0)
 static int32_t imax(int32_t a, int32_t b) { return a > b ? a : b; } static int32_t imin(int32_t a, int32_t b) { return a < b ? a : b; }
 static uint16_t *w16(const char *s) { int n = s ? (int)strlen(s) : 0; uint16_t *o = malloc(n * 2 + 2); for (int i = 0; i < n; i++) o[i] = (uint8_t)s[i]; o[n] = 0; return o; }
 static int wl(const uint16_t *s) { int n = 0; while (s && s[n]) n++; return n; }
@@ -119,7 +118,7 @@ static int setpos(w64win *w, void *after, int x, int y, int cx, int cy, uint32_t
     int nx = f & 2 ? w->rx : x, ny = f & 2 ? w->ry : y, nw = f & 1 ? w->rw : cx, nh = f & 1 ? w->rh : cy; int mv = nx != ox || ny != oy, sz = nw != ow || nh != oh;
     if (w->parent) { if (vis && (mv || sz)) under(w); w->rx = nx; w->ry = ny; w->rw = nw; w->rh = nh; if (!(f & 4) && w->parent) { relink(w, after == (void *)-1 || after == (void *)-2 ? 0 : after); } if (vis && mv && !sz) invalall(w); }
 #if TARGET_OS_IOS
-    else { if (!nw || !nh) { nw = imax(nw, 1); nh = imax(nh, 1); } w->rx = nx; w->ry = ny; w->rw = nw; w->rh = nh; if (w->win && (mv || sz)) { on_main(^{ UIView *host = w64_ios_host_view(); if (host && !w->owner) w->win.frame = host.bounds; else w->win.frame = w64_ios_rect(nx, ny, nw, nh); [w->win setNeedsLayout]; /* a size of its own is answered with the screen's */ }); } if (!(f & 4) && w->win && w->shown && !(f & 0x10)) on_main(^{ if (w->win.superview) [w->win.superview bringSubviewToFront:w->win]; }); }
+    else { if (!nw || !nh) { nw = imax(nw, 1); nh = imax(nh, 1); } w->rx = nx; w->ry = ny; w->rw = nw; w->rh = nh; if (w->win && (mv || sz)) { on_main(^{ UIView *host = w64_ios_host_view(); if (host && !apart(w)) w->win.frame = host.bounds; else w->win.frame = w64_ios_rect(nx, ny, nw, nh); [w->win setNeedsLayout]; /* a size of its own is answered with the screen's */ }); } if (!(f & 4) && w->win && w->shown && !(f & 0x10)) on_main(^{ if (w->win.superview) [w->win.superview bringSubviewToFront:w->win]; }); }
 #else
     else { if (!nw || !nh) { nw = imax(nw, 1); nh = imax(nh, 1); } w->rx = nx; w->ry = ny; w->rw = nw; w->rh = nh; if (w->win && (mv || sz)) { NSRect c = w64_host_rect(nx, ny, nw, nh); on_main(^{ [w->win setFrame:[w->win frameRectForContentRect:c] display:YES]; }); } if (!(f & 4) && w->win && w->shown && !(f & 0x10)) on_main(^{ [w->win orderFront:nil]; }); }
 #endif
@@ -181,7 +180,7 @@ typedef struct hm hm; static void setmenu(w64win *w, hm *m); static hm *loadmenu
 static void mkns(w64win *o, uint32_t style, uint32_t ex, int x, int y, int w, int h) { (void)style; (void)ex;
     on_main(^{ @autoreleasepool {
         UIView *host = w64_ios_host_view();
-        CGRect fr = (host && !o->owner) ? host.bounds : w64_ios_rect(x, y, w, h);
+        CGRect fr = (host && !apart(o)) ? host.bounds : w64_ios_rect(x, y, w, h);
         W64View *v = [[W64View alloc] initWithFrame:fr];
         v->w = o;
         v.backgroundColor = UIColor.blackColor;
@@ -189,7 +188,7 @@ static void mkns(w64win *o, uint32_t style, uint32_t ex, int x, int y, int w, in
         v.userInteractionEnabled = YES;
         v.layer.contentsGravity = kCAGravityResize;
         v.hidden = YES;
-        if (host && !o->owner) v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        if (host && !apart(o)) v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [v setupGestures];
         if (host) [host addSubview:v];
         o->win = v;

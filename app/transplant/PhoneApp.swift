@@ -26,7 +26,7 @@ import SwiftUI
     }
 
     func make() async {
-        guard !making else { return }
+        guard !making, await ThisMac.shared.ready(), !making else { return }
         making = true; stopped = false; fraction = 0; words = "Starting"; problem = ""
         defer { making = false; running = nil }
         if Demo.on {
