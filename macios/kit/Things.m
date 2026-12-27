@@ -222,7 +222,36 @@ TONE(selectedTextBackgroundColor, .7, .84, 1, 1) TONE(keyboardFocusIndicatorColo
 @property(nonatomic) NSSize size;
 @property(nonatomic, getter=isTemplate) BOOL template;
 @end
-@implementation NSImage { NSMutableArray<NSImageRep *> *_reps; }
+@interface NSGraphicsContext : KitObject
+@property(nonatomic, readonly) CGContextRef CGContext;
+@property(nonatomic, readonly, getter=isFlipped) BOOL flipped;
+@property(nonatomic) NSInteger imageInterpolation;
+@property(nonatomic) NSUInteger compositingOperation;
++ (NSGraphicsContext *)currentContext;
++ (void)setCurrentContext:(NSGraphicsContext *)c;
++ (NSGraphicsContext *)graphicsContextWithCGContext:(CGContextRef)c flipped:(BOOL)f;
+@end
+@implementation NSImage { NSMutableArray<NSImageRep *> *_reps; BOOL (^_draw)(NSRect); BOOL _flipped; }
+/* It is drawn when its picture is asked for */
++ (instancetype)imageWithSize:(NSSize)s flipped:(BOOL)f drawingHandler:(BOOL (^)(NSRect))draw { NSImage *i = [[self alloc] initWithSize:s]; i->_draw = [draw copy]; i->_flipped = f; return i; }
+- (void)drawn {
+    BOOL (^draw)(NSRect) = _draw;
+    size_t w = (size_t)ceil(_size.width), h = (size_t)ceil(_size.height);
+    if (!draw || !w || !h || w > 8192 || h > 8192) return;
+    _draw = nil;
+    NSBitmapImageRep *r = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:nil bytesPerRow:w * 4 bitsPerPixel:32];
+    CGColorSpaceRef s = CGColorSpaceCreateDeviceRGB();
+    CGContextRef c = CGBitmapContextCreate(r.bitmapData, w, h, 8, w * 4, s, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(s);
+    if (!c) return;
+    if (_flipped) { CGContextTranslateCTM(c, 0, h); CGContextScaleCTM(c, 1, -1); }
+    NSGraphicsContext *before = NSGraphicsContext.currentContext;
+    [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithCGContext:c flipped:_flipped]];
+    BOOL good = draw(NSMakeRect(0, 0, _size.width, _size.height));
+    [NSGraphicsContext setCurrentContext:before];
+    CGContextRelease(c);
+    if (good) [_reps addObject:r];
+}
 - (instancetype)init { return [self initWithSize:NSZeroSize]; }
 - (instancetype)initWithSize:(NSSize)s { if ((self = [super init])) { _size = s; _reps = [NSMutableArray new]; } return self; }
 - (instancetype)initWithCGImage:(CGImageRef)i size:(NSSize)s { self = [self initWithSize:s]; NSBitmapImageRep *r = i ? [[NSBitmapImageRep alloc] initWithCGImage:i] : nil; if (r) { [_reps addObject:r]; if (!s.width) _size = r.size; } return self; }
@@ -235,12 +264,12 @@ TONE(selectedTextBackgroundColor, .7, .84, 1, 1) TONE(keyboardFocusIndicatorColo
     for (NSString *e in @[@"", @"png", @"icns", @"tiff", @"jpg"]) { NSString *f = [[NSBundle bundleWithURL:kit_app] pathForResource:n ofType:e.length ? e : nil]; if (f) return [[self alloc] initWithContentsOfFile:f]; }
     return nil;
 }
-- (NSArray *)representations { return [_reps copy]; }
+- (NSArray *)representations { [self drawn]; return [_reps copy]; }
 - (void)addRepresentation:(NSImageRep *)r { if (r) { [_reps addObject:r]; if (!_size.width) _size = r.size; } }
 - (void)addRepresentations:(NSArray *)all { for (id r in all) [self addRepresentation:r]; }
-- (BOOL)isValid { return _reps.count > 0; }
-- (CGImageRef)CGImageForProposedRect:(NSRect *)r context:(id)c hints:(id)h { for (NSImageRep *p in _reps) if ([p isKindOfClass:NSBitmapImageRep.class]) return ((NSBitmapImageRep *)p).CGImage; return NULL; }
-- (NSData *)TIFFRepresentation { for (NSImageRep *p in _reps) if ([p isKindOfClass:NSBitmapImageRep.class]) return [(NSBitmapImageRep *)p representationUsingType:4 properties:nil]; return nil; }
+- (BOOL)isValid { return _draw || _reps.count > 0; }
+- (CGImageRef)CGImageForProposedRect:(NSRect *)r context:(id)c hints:(id)h { [self drawn]; for (NSImageRep *p in _reps) if ([p isKindOfClass:NSBitmapImageRep.class]) return ((NSBitmapImageRep *)p).CGImage; return NULL; }
+- (NSData *)TIFFRepresentation { [self drawn]; for (NSImageRep *p in _reps) if ([p isKindOfClass:NSBitmapImageRep.class]) return [(NSBitmapImageRep *)p representationUsingType:4 properties:nil]; return nil; }
 - (void)lockFocus { }
 - (void)unlockFocus { }
 @end
@@ -250,12 +279,6 @@ TONE(selectedTextBackgroundColor, .7, .84, 1, 1) TONE(keyboardFocusIndicatorColo
 - (NSString *)pathForImageResource:(NSString *)n { return [self pathForResource:n ofType:@"png"]; }
 @end
 
-@interface NSGraphicsContext : KitObject
-@property(nonatomic, readonly) CGContextRef CGContext;
-@property(nonatomic, readonly, getter=isFlipped) BOOL flipped;
-@property(nonatomic) NSInteger imageInterpolation;
-@property(nonatomic) NSUInteger compositingOperation;
-@end
 @implementation NSGraphicsContext
 static NSGraphicsContext *context;
 + (NSGraphicsContext *)currentContext { return context; }

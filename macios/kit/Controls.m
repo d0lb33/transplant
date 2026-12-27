@@ -45,6 +45,15 @@ void kit_wait(void) {
     while (why && parked) pthread_cond_wait(&moved, &gate);
     pthread_mutex_unlock(&gate);
 }
+/* A game can stand still inside its own frame, and the news that it goes on comes from the run loop in kit_wait. A Mac never
+ * calls a game while it is in a call already, and some stop with an error then (winit). So news waits for the next look for events. */
+static NSMutableArray<dispatch_block_t> *news;      // the main thread's
+void kit_news(void) { while (!parked && news.count) { dispatch_block_t b = news[0]; [news removeObjectAtIndex:0]; b(); } }
+void kit_tell(dispatch_block_t b) {
+    if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ kit_tell(b); }); return; }
+    if (!news) news = [NSMutableArray new];
+    if (parked || news.count) [news addObject:b]; else b();
+}
 void kit_rest(void) { pthread_mutex_lock(&gate); why |= Over; parked++; pthread_mutex_unlock(&gate); }
 static void hold(int on) { set(Library, on != 0); }
 

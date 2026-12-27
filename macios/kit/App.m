@@ -207,6 +207,7 @@ void kit_pump(double seconds) {
     if (!NSThread.isMainThread) { if (seconds > 0) [NSThread sleepForTimeInterval:MIN(seconds, 0.01)]; return; }
     kit_check_leave();
     kit_wait();
+    kit_news();
     double end = CACurrentMediaTime() + seconds;
     // Each source once, then wait for the next one if there is time
     while (CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, true) == kCFRunLoopRunHandledSource && CACurrentMediaTime() < end + 0.004) { }
@@ -724,7 +725,7 @@ static NSInteger numbers;
     BOOL full = _styleMask & (1 << 14);
     if (full) NOTE(self, WindowWillExitFullScreen, windowWillExitFullScreen:);
     else NOTE(self, WindowWillEnterFullScreen, windowWillEnterFullScreen:);
-    dispatch_async(dispatch_get_main_queue(), ^{
+    dispatch_async(dispatch_get_main_queue(), ^{ kit_tell(^{
         self->_turning = NO;
         if (self->_closing) return;
         if (full) {
@@ -737,7 +738,7 @@ static NSInteger numbers;
             [self take:NSScreen.mainScreen.frame];
             NOTE(self, WindowDidEnterFullScreen, windowDidEnterFullScreen:);
         }
-    });
+    }); });
 }
 - (void)zoom:(id)sender { [self take:NSScreen.mainScreen.frame]; }
 - (BOOL)makeFirstResponder:(NSResponder *)r {
@@ -978,6 +979,7 @@ static NSSize fitting(CGSize room) {
 }
 
 void kit_mice(void);
+static BOOL resigned;                               // another app or a panel of iOS is in front
 void kit_open(UIView *in) {
     queue = [NSMutableArray new]; windows = [NSMutableArray new]; held = [NSMutableSet new];
     UIScreen *screen = in.window.windowScene.screen;
@@ -988,8 +990,8 @@ void kit_open(UIView *in) {
     [host becomeFirstResponder];
     kit_mice();
     NSNotificationCenter *c = NSNotificationCenter.defaultCenter;
-    [c addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(id n) { if (!kit_waits()) [NSApp turn:YES]; }];
-    [c addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil usingBlock:^(id n) { [NSApp turn:NO]; }];
+    [c addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(id n) { resigned = NO; kit_tell(^{ if (!resigned && !kit_waits()) [NSApp turn:YES]; }); }];
+    [c addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil usingBlock:^(id n) { resigned = YES; kit_tell(^{ if (resigned) [NSApp turn:NO]; }); }];
 }
 
 // ---- what the app's controls do (Controls.m) -----------------------------------------------------------------------
@@ -997,8 +999,7 @@ void kit_open(UIView *in) {
 static BOOL hidden;                                 // the game's own wish
 void kit_show_pointer(BOOL on) { hidden = !on; }
 void kit_active(BOOL on) {
-    dispatch_block_t change = ^{ if (on && kit_waits()) return; [NSApp turn:on]; if (on) [host becomeFirstResponder]; };
-    if (NSThread.isMainThread) change(); else dispatch_async(dispatch_get_main_queue(), change);
+    kit_tell(^{ if (on && kit_waits()) return; [NSApp turn:on]; if (on) [host becomeFirstResponder]; });
 }
 void kit_press(unsigned short code, BOOL down, NSString *text, NSString *plain) { key(code, down, text, plain, NO); }
 void kit_button(int which, BOOL down) { button(which, down); }

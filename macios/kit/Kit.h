@@ -18,6 +18,7 @@ void kit_metal(void);
 void kit_frames(void); void kit_pads(void); void kit_commands(id work);        /* Controls.m */
 BOOL kit_waits(void); void kit_wait(void);          /* the library is open over the game, or the app is in the background */
 void kit_active(BOOL on); void kit_sound(BOOL on);
+void kit_tell(dispatch_block_t news); void kit_news(void);  /* what a game hears between its events: never while it stands still in the middle of a frame */
 void kit_press(unsigned short code, BOOL down, NSString *text, NSString *plain); void kit_button(int which, BOOL down); BOOL kit_shift(void);
 int kit_tap(UIWindow *from, CGPoint at, int right); int kit_scroll(UIWindow *from, CGPoint at, double by); int kit_where(UIWindow *to, CGPoint *at);
 void kit_move(double dx, double dy); void kit_wheel(int notches); int kit_presses(NSSet<UIPress *> *presses, BOOL down);

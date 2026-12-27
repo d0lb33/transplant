@@ -66,6 +66,7 @@ static void gamepad(void) {
 @interface Game : NSObject <NSApplicationDelegate, MTKViewDelegate> @end
 @interface CheckView : NSView @end
 static int keys, frames, clicks, views, ticks; static long run; static CAMetalLayer *layer; static id<MTLCommandQueue> queue; static BOOL away;
+static int inFrame, activated, tooEarly;
 @implementation CheckView
 - (BOOL)acceptsFirstResponder { return YES; }
 - (void)keyDown:(NSEvent *)e { if (e.keyCode == 49 && [e.characters isEqual:@" "]) keys++; }
@@ -155,10 +156,27 @@ static void *worker(void *u) { @autoreleasepool { for (int i = 0; i < 30; i++) d
         say("key", keys == 1); say("click", clicks == 1); say("frames of another thread", frames == 30 && away);
         say("full screen", CGSizeEqualToSize(w.frame.size, NSScreen.mainScreen.frame.size) && CGSizeEqualToSize(v.frame.size, w.frame.size) && w.styleMask & NSWindowStyleMaskFullScreen);
         say("MTKView", views > 20); say("display link", ticks > 20);
+        __block BOOL drew = NO;
+        NSImage *i = [NSImage imageWithSize:NSMakeSize(4, 4) flipped:NO drawingHandler:^BOOL(NSRect r) { drew = NSGraphicsContext.currentContext && r.size.width == 4; return YES; }];
+        say("drawn image", i && !drew && [i CGImageForProposedRect:NULL context:nil hints:nil] && drew);
+        [self pause];
+        [NSTimer scheduledTimerWithTimeInterval:.3 repeats:NO block:^(NSTimer *y) {
+        say("news after the frame", activated == 1);
         if (run == 1) [NSApp terminate:nil];
         else { pthread_t x; pthread_create(&x, NULL, leave, NULL); }       // some games end from another thread
+        }];
     }];
 }
+/* The library opens over the game and closes while the game waits for its next picture. It hears that it goes on after the frame */
+- (void)pause {
+    const Table *t = ((const Table *(*)(void *))dlsym(RTLD_DEFAULT, "transplant_mac_controls"))(NULL);
+    activated = 0;
+    t->hold(1);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ t->hold(0); });
+    inFrame = 1; @autoreleasepool { [layer nextDrawable]; } inFrame = 0;
+    say("no news inside a frame", !tooEarly && !activated);
+}
+- (void)applicationDidBecomeActive:(NSNotification *)n { activated++; tooEarly += inFrame; }
 - (void)applicationWillTerminate:(NSNotification *)n { say("told of its end", run == 1); }
 @end
 int main(int argc, const char **argv) { @autoreleasepool {

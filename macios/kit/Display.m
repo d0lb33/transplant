@@ -72,8 +72,7 @@ int CGDisplaySetDisplayMode(uint32_t d, void *m, CFDictionaryRef o) {
     desk();
     if (!m) return 1001;
     NSSize s = MODE(m)->size;
-    dispatch_block_t change = ^{ kit_set_desktop(s); };
-    if (NSThread.isMainThread) change(); else dispatch_async(dispatch_get_main_queue(), change);
+    kit_tell(^{ kit_set_desktop(s); });
     return 0;
 }
 int CGBeginDisplayConfiguration(void **c) { if (c) *c = (void *)1; return 0; }
