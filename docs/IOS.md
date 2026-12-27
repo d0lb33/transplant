@@ -128,7 +128,7 @@ A path-qualified load must match the selected path in the game. A bare name pref
 
 Use a library app built with file set support for custom packages. The extended game entry carries the provider table. An older host rejects it. The new host also accepts the original entry and existing packages. The process restart between 64-bit games clears module state. To exercise two different selections on a fresh booted simulator, run `bash tests/ios/variants64.sh <UDID>` with clang, llvm-dlltool and lld-link available.
 
-Rebuild a managed project with `tools/rebuild_ios.py <project folder> build` while its file set is selected. The port recreates its inputs and rechecks the plan. Change DLLs through the editor. Cached ARM64 translations depend on image contents, module name, assigned address, prefix, translator and CPU headers. Data-only changes and a new location can reuse them. A change that moves later modules can require more than one new translation.
+Rebuild a managed project with `tools/rebuild_ios.py <project folder> build` while its file set is selected. The port recreates its inputs and rechecks the plan. Change DLLs through the editor. Original and custom builds reuse ARM64 translations by image contents, module name, assigned address, prefix, translator, Capstone version and `DAISY_A64_*` options. CPU headers affect compilation. Build Again recompiles affected objects from the cached source when a header changes. Data-only changes and a new location can reuse them. A change that moves later modules can require more than one new translation.
 
 ### Where 64-bit modules go
 
@@ -168,7 +168,7 @@ python3 tools/rebuild_ios.py build/MyGame add /path/to/game/Plugins/Other.dll /p
 
 Give it the folder with the `.xcodeproj`. For a 32-bit build made with `--sdk both` that is the folder of one SDK. `build` also brings the project's list of runtime files up to date, so an older project gets new features such as the launcher. `module` translates one DLL at the address it already has, relinks it with the other modules' objects and lists the game's files again. `add` does the same for a DLL the first build left out and moves nothing else. In a 64-bit app it also finds a place in the load order after the DLLs it needs. A 32-bit app finds modules by name while it runs.
 
-Its inputs are the guest archive, `Derived`, and `src64`, `obj64_<sdk>` and `w64_thk` for a 64-bit game or the `m_*` files and `ios_manifest.c` for a 32-bit one. The first rebuild notes which CPU headers the objects were made with (`record` does only that). A full build is still needed when `runtime/arm64/x86cpu.h` or `pinned.h` changes, `runtime/pe2.h` changes for a 32-bit game, a file is added to `w64/`, a DLL outgrows its place, or a fix in the translator itself has to reach every module. `tests/ios/rebuild.sh` checks this on a small program of each kind.
+Its inputs are the guest archive, `Derived`, and `src64`, `obj64_<sdk>` and `w64_thk` for a 64-bit game or the `m_*` files and `ios_manifest.c` for a 32-bit one. The first rebuild notes which CPU headers the objects were made with (`record` does only that). The runtime-only rebuild links existing objects and refuses an incompatible header change. Use Build Again after changes to `runtime/arm64/x86cpu.h`, `pinned.h` or the 32-bit `runtime/pe2.h`, when a DLL outgrows its place, or to pick up a translator fix. `tests/ios/rebuild.sh` checks this on a small program of each kind.
 
 ### Direct3D 11 shaders
 

@@ -21,6 +21,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Area | Starting points |
 |---|---|
 | Recommended settings per game, and what was tested | `games/`, `tests/ios/test_games.py` |
+| Reusing ARM64 translations and compiled guest code, cache limits and build counts | `tools/lift_cache.py`, `tools/buildcache.py`, `tools/build_ios.py`, `tools/build.py`, `tools/daisy64.py`, `tools/port_setup.py`, `tests/ios/test_incremental.py`, `tests/ios/test_cache_processes.py` |
 | Intake, dependency discovery and Mac baseline | `tools/intake.py`, `tools/build.py`, `tools/daisy64.py` |
 | Guest translation, imports and memory layout | `pe2mac/`, `tools/sign_masks.py`, `runtime/arm64/glue.c`, `runtime/k32_core.c`, `w64/` |
 | The Mac app that sets up and builds a game | `app/transplant/` (`LibraryView.swift`, `GamePage.swift`, `PhoneApp.swift`, `Cover.swift`), `tools/port_setup.py`, `tests/ios/test_port_setup.py` |
@@ -112,7 +113,7 @@ The SDK smoke test builds both PE formats for both SDKs, checks the device archi
 - Compile with the correct SDK for each target. PE32 `--sdk both` emits separate projects. PE32+ emits one dual-SDK project. `--device-family universal` controls phone and tablet support.
 - Build a game that has a `work/app` folder with `tools/port_setup.py build private/games/<title>/work/app --for mac` or `--for iphone`. The person can then follow the build in the Transplant app. The tools below do not show there.
 - Keep build improvements in sync between Mac and iPhone or iPad. When you make one faster, safer or clearer, do the same for the other in the same change, for 32-bit and 64-bit games. This covers caching, progress, error messages and shader handling. Prefer one shared function over two copies, such as `compile_guest` in `tools/buildcache.py`, which compiles translated code for both. If it cannot apply to one of them, say why in the commit.
-- After a change in `ios/`, `runtime/` or `w64/`, use `tools/rebuild_ios.py <project folder> build` on the existing project, 32-bit or 64-bit. It keeps the translated game. When switching DLL variants, verify that cached translations match the selected files. Retranslate affected modules when guest code, the translator, or a CPU header changes.
+- After a change in `ios/`, `runtime/` or `w64/`, use `tools/rebuild_ios.py <project folder> build` on the existing project, 32-bit or 64-bit. It keeps the translated game. When switching DLL variants, verify that cached translations match the selected files. Retranslate affected modules when guest code, translation options, module addresses or the translator change. After a CPU header change use Build Again to recompile affected guest code from cached translations. Keep the header check in `rebuild_ios.py` because that tool links existing objects.
 - Use `--external-data` for repeated device installs of a large game. Keep the bundle ID, signing team and `--name` so the imported files survive.
 - Use `--shader-recipes` for captured PE32 D3D9 workloads. Keep on-demand compilation for unseen variants. Preserve the encoder and earlier transient allocations when a draw fills a buffer.
 - Preserve XInput player one when the overlay fades. Route touches between controls to the game. Confirm the guest reads input and changes state. Test a physical controller separately.

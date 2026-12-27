@@ -1,5 +1,4 @@
 """Moving a game's files to another folder or drive and back (tools/game_place.py), with made-up games. The drives are disk images."""
-import contextlib
 import hashlib
 import json
 import os
@@ -301,7 +300,6 @@ class MoveTest(Case):
 
     def test_translated_code_stays(self):
         """A 32-bit module knows its file by the contents, also in a build from before that."""
-        import build_ios
         out = self.dest / "iphone"
         out.mkdir()
         dll = self.game / "bin/engine.dll"
@@ -311,12 +309,12 @@ class MoveTest(Case):
         note.write_text(f"0x1000000:15.0:{sdk}:{dll}")
         d = self.drive(fs="ExFAT")
         self.assertEqual(self.move(d.at)[0], 0)
-        job = (str(self.folder / "bin/engine.dll"), "m_engine", 0x1000000, str(out / "m_engine"), sdk, "15.0", "")
-        os.utime(out / "m_engine.ios.o")
-        self.assertIn("up to date", build_ios._lift32(job)[2])
-        (self.folder / "bin/engine.dll").write_bytes(b"MZ another")
-        with contextlib.suppress(Exception):
-            self.assertNotIn("up to date", build_ios._lift32(job)[2])
+        # Moving still upgrades old path stamps. They lack compiler and translator
+        # fingerprints, so only the content hash is trusted until the next normal build.
+        moved = self.folder / "bin/engine.dll"
+        self.assertEqual(note.read_text(), f"0x1000000:15.0:{sdk}:{game_data.sha256(moved)}")
+        moved.write_bytes(b"MZ another")
+        self.assertFalse(note.read_text().endswith(game_data.sha256(moved)))
 
 
 if __name__ == "__main__":

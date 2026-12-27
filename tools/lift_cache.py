@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 import buildcache
@@ -21,6 +22,31 @@ def translation_key(bits, path, prefix, base):
                           sorted((k, v) for k, v in os.environ.items() if k.startswith("DAISY_A64_")))
 
 
+def _restore(kind, key, folder, prefix, extra):
+    index = os.path.join(folder, "parts.json")
+    if not buildcache.get(kind, key, {"parts.json": index}):
+        return None
+    try:
+        names = json.loads(Path(index).read_text())
+    except (ValueError, OSError):
+        return None
+    if not (isinstance(names, list) and prefix + ".h" in names and prefix + "_map.c" in names
+            and all(isinstance(n, str) and re.fullmatch(re.escape(prefix) + r"(?:\.h|_(?:map|[0-9]+)\.c)", n)
+                    for n in names) and len(names) == len(set(names))):
+        return None
+    parts = {n: os.path.join(folder, n) for n in names}
+    if buildcache.get(kind, key, {**parts, **extra}):
+        return sorted(f for f in parts.values() if f.endswith(".c"))
+
+
+def _store(kind, key, folder, prefix, cs, extra):
+    parts = {os.path.basename(c): c for c in cs}
+    parts[prefix + ".h"] = os.path.join(folder, prefix + ".h")
+    index = Path(folder) / "parts.json"
+    index.write_text(json.dumps(sorted(parts)))
+    buildcache.put(kind, key, {**parts, "parts.json": str(index), **extra})
+
+
 def lift64(path, pfx, b, src_dir, note=""):
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
@@ -33,19 +59,10 @@ def lift64(path, pfx, b, src_dir, note=""):
         old.unlink()
     if buildcache.root():
         cache = translation_key(64, path, pfx, b)
-        index = os.path.join(a64_dir, "parts.json")
-        if buildcache.get("lift64", cache, {"parts.json": index}):
-            try:
-                names = json.loads(Path(index).read_text())
-            except (ValueError, OSError):
-                names = None
-            if (isinstance(names, list) and f"{pfx}a.h" in names and f"{pfx}a_map.c" in names
-                    and all(isinstance(n, str) and re.fullmatch(re.escape(pfx) + r"a[\w]*\.[ch]", n) for n in names)):
-                parts = {n: os.path.join(a64_dir, n) for n in names}
-                asm = os.path.join(src_dir, pfx + ".s")
-                if buildcache.get("lift64", cache, {**parts, "asm": asm, "image": os.path.join(src_dir, pfx + ".img")}):
-                    cs = sorted(f for f in parts.values() if f.endswith(".c"))
-                    return pfx, note + os.path.basename(path) + ": reused translation", cs, asm
+        extra = {"asm": os.path.join(src_dir, pfx + ".s"), "image": os.path.join(src_dir, pfx + ".img")}
+        cs = _restore("lift64", cache, a64_dir, pfx + "a", extra)
+        if cs:
+            return pfx, note + os.path.basename(path) + ": reused translation", cs, extra["asm"]
     pe_obj, _, lf, _ = lift_a64.lift(path, pfx + "a", a64_dir, b)
     bad = sum(len(v) for v in lf.unimpl.values())
     msg = note + (f"{os.path.basename(path)}: base {pe_obj.base:#x}, lifted {lf.stats['instructions']} insns "
@@ -64,7 +81,56 @@ def lift64(path, pfx, b, src_dir, note=""):
         sf.write(".byte " + ", ".join(str(c) for c in nm) + "\n")
     cs = sorted(os.path.join(a64_dir, x) for x in os.listdir(a64_dir) if x.endswith(".c"))
     if cache:
-        parts = {p.name: str(p) for p in Path(a64_dir).iterdir() if p.suffix in (".c", ".h")}
-        Path(index).write_text(json.dumps(sorted(parts)))
-        buildcache.put("lift64", cache, {**parts, "parts.json": index, "asm": asm_path, "image": os.path.join(src_dir, pfx + ".img")})
+        _store("lift64", cache, a64_dir, pfx + "a", cs, extra)
     return pfx, msg, cs, asm_path
+
+
+def _object32(key, folder, prefix, cc, env):
+    # The map includes the generated header, CPU headers and pe2.h. Probe the
+    # compiler too, so changing SDK, target, options or compiler defeats the shortcut.
+    import sign_masks
+    return buildcache.compiler_input(cc, os.path.join(folder, prefix + "_map.c"),
+                                     key, ("file", sign_masks.__file__), env=env)
+
+
+def lift32(path, prefix, base, folder, obj, stamp, cc, env):
+    """Shared by the standalone Mac and iOS builders. Keep their existing stamp formats."""
+    key = translation_key(32, path, prefix, base) if buildcache.root() else None
+    name = os.path.basename(path)
+    proof = Path(folder) / "combined.json"
+    if key and proof.is_file() and os.path.isfile(stamp) and os.path.isfile(obj):
+        try:
+            saved = json.loads(proof.read_text())
+            if (isinstance(saved, dict) and saved.get("key") == key and saved.get("compiler")
+                    and saved["compiler"] == _object32(key, folder, prefix, cc, env)
+                    and saved.get("object") == buildcache.content_hash(obj)
+                    and isinstance(saved.get("parts"), int) and saved["parts"] > 0):
+                os.utime(obj)  # record32 checks that the verified object follows its headers
+                return None, f"{name}: up to date", saved["parts"]
+        except (OSError, ValueError, KeyError):
+            pass
+    for stale in (Path(obj), Path(stamp), proof):
+        stale.unlink(missing_ok=True)
+    for old in Path(folder).glob(prefix + "_*.c"):
+        old.unlink()
+    if key:
+        cs = _restore("lift32", key, folder, prefix, {})
+        if cs:
+            return cs, f"{name}: reused translation", len(cs)
+    result = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "pe2mac/lift_a64.py"),
+                             path, prefix, folder, "--base", hex(base)], capture_output=True, text=True)
+    if result.returncode:
+        return None, f"LIFT FAILED {path}\n{result.stderr[-3000:]}", 0
+    cs = sorted(str(c) for c in Path(folder).glob(prefix + "_*.c"))
+    if key and cs:
+        _store("lift32", key, folder, prefix, cs, {})
+    return cs, result.stdout.strip(), len(cs)
+
+
+def combined32(path, prefix, base, folder, obj, cc, env, count):
+    if not buildcache.root(): return
+    key = translation_key(32, path, prefix, base)
+    compiler = _object32(key, folder, prefix, cc, env)
+    if compiler:
+        proof = dict(key=key, compiler=compiler, object=buildcache.content_hash(obj), parts=count)
+        (Path(folder) / "combined.json").write_text(json.dumps(proof))

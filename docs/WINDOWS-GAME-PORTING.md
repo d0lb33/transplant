@@ -333,6 +333,12 @@ For a **single SDK** the project lives directly in `$out`. For **both SDKs**, PE
 
 Store data, profiles, generated files and DerivedData separately for each title. After the first build, use [`tools/rebuild_ios.py`](IOS.md#building-a-game-again) on it for runtime changes. A new output directory avoids stale objects, helper credentials and resources. The generator rejects an output directory inside the game and a `data` link pointing at another game. Use `--shader-library /path/to/shaders.metallib` only with its matching single SDK. To rebuild a standalone library for Simulator, pass `--sdk iphonesimulator` to `tools/ios_shaderlib.py`.
 
+### Incremental builds
+
+Build Again checks each 32-bit or 64-bit module before translating it. Unchanged modules can reuse generated source across targets when their addresses and translation options match. Each target checks the compiler, SDK, flags and preprocessed C separately. With a full cache, a runtime-only edit should give zero modules translated and zero translated C files compiled. Linking, packaging and signing still depend on the selected target.
+
+Look for `@CACHE` in the log or read `build-stats.json` in the output folder. Transplant also records these counts and times under `cache` in `built-<target>.json`. The C counts exclude runtime sources, assembly and link steps. A first build, an evicted entry or a failed checksum can require new translations. The app shares a private cache per game between Mac and device builds. `DAISY_BUILD_CACHE=off` disables reuse. `DAISY_BUILD_CACHE_GB` defaults to 12. Entries used by active builds stay available even if that temporarily exceeds the limit.
+
 ### Use the Transplant app instead
 
 `app/transplant/build.sh` builds `build/Transplant.app`, a window for the steps above. It runs `tools/port_setup.py` from this checkout with the Python in the installed DAISY app. Add the folder of an installed game, check what it found, and press Build.

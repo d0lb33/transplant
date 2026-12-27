@@ -239,48 +239,27 @@ def stamp_by_contents(note, folder=None):
         Path(note).write_text(head + colon + game_data.sha256(path))
 
 
+def _guest_cc32(folder, sdk, min_ios):
+    return _ios_cc(sdk, min_ios) + [
+        *GUEST_CPU, "-O2", "-w", "-fno-strict-aliasing",
+        "-I", os.path.join(HERE, "runtime", "arm64"),
+        "-I", os.path.join(HERE, "runtime"), "-I", folder,
+    ]
+
+
 def _lift32(job):
-    """Lift one 32-bit module to C shards. Returns (job, shards to compile or None if up to date, message)."""
     path, pfx, base, out, sdk, min_ios, dev_dir = job
-    o, d = out + ".ios.o", out + ".a64"
-    lf = os.path.join(HERE, "pe2mac", "lift_a64.py")
-    newest = max(
-        os.path.getmtime(lf),
-        os.path.getmtime(os.path.join(HERE, "pe2mac", "rewrite.py")),
-        *(os.path.getmtime(os.path.join(HERE, "runtime", "arm64", h)) for h in ("x86cpu.h", "pinned.h")),
-    )
-    # by its contents: a game that was moved to a drive, or unzipped for a build, is the same game
-    stamp, same = d + ".ios.base", f"{hex(base)}:{min_ios}:{sdk}:{game_data.sha256(path)}"
-    stamp_by_contents(stamp)
-    if os.path.exists(o) and os.path.exists(stamp) and open(stamp).read() == same and os.path.getmtime(o) > newest:
-        return job, None, f"{os.path.basename(path)}: up to date ({sdk[0]}-arm64)"
-    for stale in (o, stamp):
-        if os.path.exists(stale):
-            os.remove(stale)
-    for old in Path(d).glob(f"{pfx}_*.c"):   # it can come out in fewer parts than the last time
-        old.unlink()
-    r = subprocess.run(
-        [sys.executable, "-I", "-B", lf, path, pfx, d, "--base", hex(base)],
-        capture_output=True, text=True,
-    )
-    if r.returncode:
-        return job, None, f"LIFT FAILED {path}\n{r.stderr[-3000:]}"
-    cs = sorted(os.path.join(d, f) for f in os.listdir(d) if f.startswith(pfx + "_") and f.endswith(".c"))
-    return job, cs, r.stdout.strip()
+    folder = out + ".a64"
+    cs, msg, count = lift_cache.lift32(path, pfx, base, folder, out + ".ios.o", folder + ".ios.base",
+                                       _guest_cc32(folder, sdk, min_ios), _ios_env(dev_dir))
+    return job, cs, msg, count
 
 
 def _compile_shard32(job):
     c, sdk, min_ios, dev_dir = job
-    d = os.path.dirname(c)
     obj = c[:-2] + ".ios.o"
-    k = buildcache.compile_guest(
-        _ios_cc(sdk, min_ios) + [
-            *GUEST_CPU, "-O2", "-w", "-fno-strict-aliasing",
-            "-I", os.path.join(HERE, "runtime", "arm64"),
-            "-I", os.path.join(HERE, "runtime"),
-            "-I", d,
-        ], c, obj, env=_ios_env(dev_dir))
-    return c, obj, k.returncode, k.stderr[:3000]
+    k = buildcache.compile_guest(_guest_cc32(os.path.dirname(c), sdk, min_ios), c, obj, env=_ios_env(dev_dir))
+    return c, obj, k.returncode, k.stderr[:3000], getattr(k, "reused", False)
 
 
 def lift_and_compile_all_32(jobs):
@@ -288,23 +267,31 @@ def lift_and_compile_all_32(jobs):
     compiling per module left all but one core idle), then combine each module's shards into <out>.ios.o."""
     workers = build_jobs(len(jobs))
     to_compile = {}
+    started = time.monotonic()
     with ProcessPoolExecutor(max_workers=workers) as ex:
-        for job, shards, msg in ex.map(_lift32, jobs):
+        for job, shards, msg, count in ex.map(_lift32, jobs):
+            buildcache.stats.module(msg)
+            if shards is None:
+                buildcache.stats.counts["c_reused"] += count
             print(msg, flush=True)
             if shards is not None:
                 to_compile[job] = shards
+    buildcache.stats.elapsed("translate", started)
+    started = time.monotonic()
     shard_jobs = [(c, job[4], job[5], job[6]) for job, cs in to_compile.items() for c in cs]
     failed = set()
     if shard_jobs:
         print(f"Compiling {len(shard_jobs)} lifted C files on {build_jobs(len(shard_jobs))} workers…", flush=True)
         owner = {c: job for job, cs in to_compile.items() for c in cs}
         with ProcessPoolExecutor(max_workers=build_jobs(len(shard_jobs))) as ex:
-            for c, obj, rc, err in ex.map(_compile_shard32, shard_jobs):
+            for c, obj, rc, err, reused in ex.map(_compile_shard32, shard_jobs):
+                buildcache.stats.part(reused)
                 if rc:
                     job = owner[c]
                     if job not in failed:
                         print(f"COMPILE FAILED {c}\n{err}", flush=True)
                     failed.add(job)
+    buildcache.stats.elapsed("compile", started)
     for job, cs in to_compile.items():
         if job in failed:
             continue
@@ -317,6 +304,8 @@ def lift_and_compile_all_32(jobs):
             continue
         with open(out + ".a64.ios.base", "w") as f:
             f.write(f"{hex(base)}:{min_ios}:{sdk}:{game_data.sha256(path)}")
+        lift_cache.combined32(path, pfx, base, out + ".a64", out + ".ios.o",
+                              _guest_cc32(out + ".a64", sdk, min_ios), _ios_env(dev_dir), len(cs))
 
 
 def detect_steam_appid(gamedir):
@@ -1080,13 +1069,16 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         warn(f"not translated, so the program cannot load them: {', '.join(left)}")
 
     src_dir = os.path.join(outdir, "src64")
+    # A normal build can change the module list, objects and CPU headers.
+    # Let rebuild_ios record the new layout on the next runtime-only build.
+    (Path(outdir) / "guest64.json").unlink(missing_ok=True)
     if plan:
         for m in plan["modules"]:
             print(f"Guest ({m['reason']}): {m['path']}", flush=True)
         print("Host:", ", ".join(plan["host"]), flush=True)
         print("Absent:", ", ".join(plan["absent"]), flush=True)
         # Custom builds have their own project. Clear stale module/part counts when the set shrinks.
-        for pattern in ("src64/m[0-9]*.s", "obj64_*/lift_[0-9]*.o", "guest64.json"):
+        for pattern in ("src64/m[0-9]*.s", "obj64_*/lift_[0-9]*.o"):
             for old in Path(outdir).glob(pattern):
                 old.unlink()
     thk_dir = os.path.join(outdir, "w64_thk")
@@ -1839,6 +1831,7 @@ def build_ios_32(args, gamedir, outdir, app_name, bundle_id, env, sdk, exe_path)
             subprocess.run([sys.executable, "-u", os.path.join(HERE, "tools", "steam_ios_helper.py"),
                             "--app-id", str(steam_appid), "--out-dir", helper_dir, "--prepare-wifi"], check=True)
 
+    (Path(outdir) / "guest32.json").unlink(missing_ok=True)
     lift_and_compile_all_32(jobs + ljobs)
 
     jobs, regs, guest_lib = archive_guest(outdir, app_name, jobs, regs, optional, target, env)

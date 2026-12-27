@@ -10,7 +10,7 @@ CC = ['clang', '-target', 'x86_64-apple-macos13']
 CC_A64 = ['clang', '-target', 'arm64-apple-macos13']
 sys.path.insert(0, os.path.join(HERE, 'tools'))
 
-import buildcache, functools, struct
+import buildcache, functools, struct, lift_cache, time
 
 
 @functools.lru_cache(maxsize=8)
@@ -45,37 +45,52 @@ def objpath(job):
     """the object a module job produces: <out>.o for x86-64, <out>.a64.o for arm64"""
     return job[3] + ('.a64.o' if len(job) > 4 and job[4] == 'arm64' else '.o')
 
-# the memory-order policy the lifted code was made with (DAISY_A64_ORDER): part of the cache key, so changing it relifts
-ORDER = os.environ.get('DAISY_A64_ORDER', '')
-
-def one_a64(job):
-    """arm64: lift the module to C (pe2mac/lift_a64.py), compile the shards, and combine them into one object"""
+def one_a64(job, stats=None):
+    """The same translation and object validation as the iOS builder."""
     path, pfx, base, out, _ = job
     o, d = out + '.a64.o', out + '.a64'
-    lf = os.path.join(HERE, 'pe2mac', 'lift_a64.py')
-    newest = max(os.path.getmtime(lf), os.path.getmtime(os.path.join(HERE, 'pe2mac', 'rewrite.py')),
-                 *(os.path.getmtime(os.path.join(HERE, 'runtime', 'arm64', h)) for h in ('x86cpu.h', 'pinned.h')), os.path.getmtime(path))
-    if os.path.exists(o) and os.path.exists(d + '.base') and open(d + '.base').read() == hex(base) + ORDER and os.path.getmtime(o) > newest:
-        return f'{os.path.basename(path)}: up to date (arm64)'
-    if os.path.exists(o): os.remove(o)          # a stale object from an older lift must not be linked
-    if os.path.isdir(d):                        # nor a part of one: the module can come out in fewer parts than the last time
-        for f in os.listdir(d):
-            if f.startswith(pfx + '_') and f.endswith('.c'): os.remove(os.path.join(d, f))
-    r = subprocess.run([sys.executable, '-I', '-B', lf, path, pfx, d, '--base', hex(base)], capture_output=True, text=True)
-    if r.returncode:
-        return f'LIFT FAILED {path}\n{r.stderr[-3000:]}'
-    cs = sorted(os.path.join(d, f) for f in os.listdir(d) if f.startswith(pfx + '_') and f.endswith('.c'))
+    cc = CC_A64 + ['-O2', '-w', '-fno-strict-aliasing', '-I', os.path.join(HERE, 'runtime', 'arm64'),
+                   '-I', os.path.join(HERE, 'runtime'), '-I', d]
+    started = time.monotonic()
+    cs, msg, count = lift_cache.lift32(path, pfx, base, d, o, d + '.base', cc, None)
+    if stats:
+        stats.module(msg)
+        stats.elapsed('translate', started)
+    if cs is None:
+        if stats: stats.counts['c_reused'] += count
+        return msg
+    started = time.monotonic()
     def shard(c):
-        return buildcache.compile_guest(CC_A64 + ['-O2', '-w', '-fno-strict-aliasing', '-I', os.path.join(HERE, 'runtime', 'arm64'), '-I', os.path.join(HERE, 'runtime'), '-I', d], c, c[:-2] + '.o')
-    with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as ex:     # a big program has hundreds of files
+        return buildcache.compile_guest(cc, c, c[:-2] + '.o')
+    with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as ex:
         for c, k in zip(cs, ex.map(shard, cs)):
-            if k.returncode: return f'COMPILE FAILED {c}\n{k.stderr[:3000]}'
+            if stats: stats.part(getattr(k, 'reused', False))
+            if k.returncode: return f'COMPILE FAILED {c}\n{k.stderr[-3000:]}'
+    if stats: stats.elapsed('compile', started)
     objs = [c[:-2] + '.o' for c in cs]
     k = subprocess.run(CC_A64 + ['-r', '-nostdlib', '-o', o] + objs, capture_output=True, text=True)
     if k.returncode:
-        return f'COMBINE FAILED {path}\n{k.stderr[:3000]}'
-    open(d + '.base', 'w').write(hex(base) + ORDER)
-    return r.stdout.strip()
+        return f'COMBINE FAILED {path}\n{k.stderr[-3000:]}'
+    with open(d + '.base', 'w') as f:
+        f.write(hex(base) + os.environ.get('DAISY_A64_ORDER', ''))
+    lift_cache.combined32(path, pfx, base, d, o, cc, None, len(cs))
+    return msg
+
+
+def measured(job):
+    if job[4] != 'arm64':
+        return one(job), None
+    stats = buildcache.BuildStats()
+    return one_a64(job, stats), stats
+
+
+def report(result):
+    msg, stats = result
+    print(msg, flush=True)
+    if stats:
+        for k, n in stats.counts.items(): buildcache.stats.counts[k] += n
+        for k, n in stats.seconds.items(): buildcache.stats.seconds[k] += n
+
 
 def one(job):
     if len(job) > 4 and job[4] == 'arm64':
@@ -350,6 +365,7 @@ def main():
     if arch not in ('x86_64', 'arm64', 'universal'): raise SystemExit(f'--arch {arch}: want x86_64, arm64 or universal')
     archs = ['x86_64', 'arm64'] if arch == 'universal' else [arch]
     gamedir, outdir, exe, dlls = argv[1], argv[2], argv[3], [a for a in argv[4:] if a != '--plugin']
+    buildcache.stats.output = os.path.abspath(outdir)
     os.makedirs(outdir, exist_ok=True); optional = set()
     if bridge is not None and dlls[:1] != ['--auto']:
         raise SystemExit('--d3d8to9 requires --auto immediately after the executable')
@@ -393,12 +409,12 @@ def main():
     with ProcessPoolExecutor(max_workers=workers) as ex:
         done = 0; tot = sum(os.path.getsize(j[0]) for j in jobs)
         ajobs = [j + (a,) for a in archs for j in jobs]
-        for j, r in zip(ajobs, ex.map(one, ajobs)):
-            print(r); done += os.path.getsize(j[0]) / len(archs); print('@P rewrite %.4f' % (done / tot), flush=True)
+        for j, r in zip(ajobs, ex.map(measured, ajobs)):
+            report(r); done += os.path.getsize(j[0]) / len(archs); print('@P rewrite %.4f' % (done / tot), flush=True)
     # a rewrite the system killed among the parallel ones (Reactive Drop's 12 MB client.dll died with no message
     # beside nine others, and rewrote alone in 69 s) gets one more try by itself before it counts as failed
     for j in [j for j in ajobs if not os.path.exists(objpath(j))]:
-        print('retrying alone:', os.path.basename(j[0]), flush=True); print(one(j), flush=True)
+        print('retrying alone:', os.path.basename(j[0]), flush=True); report(measured(j))
     bad = [j for j in jobs if not all(os.path.exists(objpath(j + (a,))) for a in archs)]
     if any(j[1] not in optional for j in bad): raise SystemExit('a needed module was not rewritten: ' + ' '.join(os.path.basename(j[0]) for j in bad if j[1] not in optional))
     for j in bad: print('left out (did not rewrite):', os.path.basename(j[0]))
@@ -439,6 +455,7 @@ def main():
             and (f not in guifiles if not gui else f != 'user32.m')
             and (f != 'steam32.c' or steam_ok(jobs))]   # the Steam bridge: only for a Steam game
     exe_out = os.path.join(outdir, os.path.splitext(os.path.basename(exe))[0].lower())
+    started = time.monotonic()
     outs = []
     for a in archs:
         out_a = exe_out if len(archs) == 1 else f'{exe_out}.{a}'
@@ -450,6 +467,7 @@ def main():
         r = subprocess.run(['lipo', '-create', '-output', exe_out] + outs, capture_output=True, text=True)
         if r.returncode: print(r.stderr); sys.exit(r.returncode)
         for o in outs: os.remove(o)
+    buildcache.stats.elapsed('app', started)
     print('@P compile 1.0', flush=True); print('linked ' + exe_out + (f' ({" + ".join(archs)})' if arch != 'x86_64' else ''))
 
 def link(arch, gui, plugin, rt, outdir, exe_out, srcs, objs):
@@ -481,3 +499,4 @@ def link(arch, gui, plugin, rt, outdir, exe_out, srcs, objs):
 if __name__ == '__main__':
     with buildcache.session():
         main()
+    buildcache.stats.report()
