@@ -8,6 +8,7 @@
 #import <pthread.h>
 
 static const TransplantApp *app;
+void kit_hid_pad(TransplantPad p);                  // Hid.m
 
 // ---- standing still ------------------------------------------------------------------------------------------------
 
@@ -75,15 +76,21 @@ static void connect(void) {
     [NSNotificationCenter.defaultCenter postNotificationName:GCControllerDidConnectNotification object:shown];
 }
 static void asked(void) { if (!handled && app) { handled = YES; app->wantsPad(); } }
+void kit_want_pad(void) { asked(); }
+BOOL kit_own_pad(id controller) { return controller && controller == shown; }
+static BOOL yes(id me, SEL s, void *device) { return YES; }
 void kit_pads(void) {
+    class_addMethod(object_getClass(GCController.class), sel_registerName("supportsHIDDevice:"), (IMP)yes, "B@:^v");       // not on iOS: a game that knows both ways takes this one
     kit_swap(object_getClass(GCController.class), @selector(controllers), ^IMP(IMP old) { return imp_implementationWithBlock(^NSArray *(id me) {
         NSArray *all = ((NSArray *(*)(id, SEL))old)(me, @selector(controllers));
         if (!kit_from_game(__builtin_return_address(0))) return all;
         asked();
+        kit_hid_other();
         return there && ![all containsObject:shown] ? [all arrayByAddingObject:shown] : all;
     }); });
 }
 static void pad(TransplantPad p) {
+    kit_hid_pad(p);
     if (!shown) shown = [GCController controllerWithExtendedGamepad];
     GCExtendedGamepad *g = shown.extendedGamepad;
     struct { GCControllerButtonInput *b; float to; } all[] = {{g.buttonA, p.b >> 12 & 1}, {g.buttonB, p.b >> 13 & 1}, {g.buttonX, p.b >> 14 & 1}, {g.buttonY, p.b >> 15 & 1},

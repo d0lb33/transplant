@@ -24,6 +24,9 @@ void kit_move(double dx, double dy); void kit_wheel(int notches); int kit_presse
 void kit_capture(BOOL on); void kit_show_pointer(BOOL on);
 void kit_forward(void);
 void kit_prefs(void); void kit_keep_prefs(void);     /* Prefs.m */
+void kit_want_pad(void);                            /* the game looked for a controller */
+BOOL kit_own_pad(id controller);                    /* the one on the screen, of Apple's kind */
+void kit_hid_other(void);                           /* the game uses Apple's controllers: Hid.m has none for it */
 void kit_leave(int code) __attribute__((noreturn)); /* the game is over: what exit does on a Mac, then back to the library */
 void kit_rest(void); void kit_silence(void); void kit_stop_links(void);        /* what the game leaves running stands still */
 void kit_wake(void);                                /* any thread: the main one looks for events again */

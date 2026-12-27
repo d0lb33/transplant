@@ -3,6 +3,8 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import <GameController/GameController.h>
+#import <IOKit/hid/IOHIDLib.h>
+#import <dlfcn.h>
 #import <MetalKit/MetalKit.h>
 #include <AudioToolbox/AudioToolbox.h>
 #include <mach-o/dyld.h>
@@ -11,6 +13,56 @@
 #include <sys/mman.h>
 static void say(const char *what, BOOL is) { fprintf(stderr, "check %s: %s\n", what, is ? "ok" : "FAILED"); }
 static NSString *folder(void) { return [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"Checks"]; }
+/* A game that looks for controllers through IOKit finds the gamepad on the screen, from its first press on. The table is the
+ * one that the app has (macios/kit/Controls.h); its second entry after the size is the gamepad. */
+typedef struct { uint16_t b; uint8_t lt, rt; int16_t lx, ly, rx, ry; } __attribute__((packed)) Pad;
+typedef struct { uint32_t size; void (*hold)(int); void (*pad)(Pad); } Table;
+static int found, gone, values; static long buttonA = -1, stickY; static IOHIDDeviceRef device;
+static void came(void *c, IOReturn r, void *from, IOHIDDeviceRef d) { found++; device = d; }
+static void went(void *c, IOReturn r, void *from, IOHIDDeviceRef d) { gone++; }
+static void changed(void *c, IOReturn r, void *from, IOHIDValueRef v) {
+    IOHIDElementRef e = IOHIDValueGetElement(v); uint32_t page = IOHIDElementGetUsagePage(e), usage = IOHIDElementGetUsage(e);
+    values++;
+    if (page == kHIDPage_Button && usage == 1) buttonA = IOHIDValueGetIntegerValue(v);
+    if (page == kHIDPage_GenericDesktop && usage == kHIDUsage_GD_Y) stickY = IOHIDValueGetIntegerValue(v);
+}
+/* Some games listen on a thread of their own that runs its loop for nothing else (gilrs does) */
+static _Atomic int heard; static _Atomic BOOL listens;
+static void other(void *c, IOReturn r, void *from, IOHIDValueRef v) { heard++; }
+static void *listener(void *x) {
+    IOHIDManagerRef m = IOHIDManagerCreate(NULL, 0);
+    IOHIDManagerSetDeviceMatching(m, (__bridge CFDictionaryRef)@{@"DeviceUsagePage": @1, @"DeviceUsage": @5});
+    IOHIDManagerOpen(m, 0);
+    IOHIDManagerRegisterInputValueCallback(m, other, NULL);
+    IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
+    listens = YES;
+    CFRunLoopRun();
+    listens = NO;
+    return NULL;
+}
+static void gamepad(void) {
+    static pthread_t own; pthread_create(&own, NULL, listener, NULL); usleep(50000);
+    const Table *(*table)(void *) = dlsym(RTLD_DEFAULT, "transplant_mac_controls"); const Table *t = table ? table(NULL) : NULL;
+    static IOHIDManagerRef m; m = IOHIDManagerCreate(NULL, 0);
+    IOHIDManagerSetDeviceMatchingMultiple(m, (__bridge CFArrayRef)@[@{@"DeviceUsagePage": @1, @"DeviceUsage": @4}, @{@"DeviceUsagePage": @1, @"DeviceUsage": @5}]);
+    IOHIDManagerRegisterDeviceMatchingCallback(m, came, NULL); IOHIDManagerRegisterDeviceRemovalCallback(m, went, NULL); IOHIDManagerRegisterInputValueCallback(m, changed, NULL);
+    IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetCurrent(), CFSTR("pads"));
+    BOOL open = !IOHIDManagerOpen(m, 0);
+    CFRunLoopRunInMode(CFSTR("pads"), .05, false);
+    say("no IOKit controller before it is used", open && !found);
+    if (t) t->pad((Pad){.b = 1 << 12, .ly = 32767});
+    CFRunLoopRunInMode(CFSTR("pads"), .05, false);
+    say("IOKit controller", found == 1 && device && [(__bridge id)IOHIDDeviceGetProperty(device, CFSTR("VendorID")) intValue] == 0x45e);
+    IOHIDValueRef now = NULL; long y = 0;
+    for (id e in CFBridgingRelease(device ? IOHIDDeviceCopyMatchingElements(device, NULL, 0) : NULL))
+        if (IOHIDElementGetUsage((__bridge IOHIDElementRef)e) == kHIDUsage_GD_Y && !IOHIDDeviceGetValue(device, (__bridge IOHIDElementRef)e, &now)) y = IOHIDValueGetIntegerValue(now);
+    say("IOKit values", buttonA == 1 && stickY == -32768 && y == -32768);
+    if (t) t->pad((Pad){0});
+    CFRunLoopRunInMode(CFSTR("pads"), .05, false);
+    say("IOKit values let go", buttonA == 0 && stickY == 0 && values == 4);
+    say("IOKit values on a thread of the game", listens && heard == 4);
+}
+
 @interface Game : NSObject <NSApplicationDelegate, MTKViewDelegate> @end
 @interface CheckView : NSView @end
 static int keys, frames, clicks, views, ticks; static long run; static CAMetalLayer *layer; static id<MTLCommandQueue> queue; static BOOL away;
@@ -72,7 +124,10 @@ static void *worker(void *u) { @autoreleasepool { for (int i = 0; i < 30; i++) d
     void *made = mmap(NULL, page, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON, -1, 0), *plain = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     say("no memory for new code", made == MAP_FAILED && plain != MAP_FAILED && mprotect(plain, page, PROT_READ | PROT_EXEC));
     say("other memory", !mprotect(plain, page, PROT_READ) && !munmap(plain, page));
+    gamepad();
     say("controllers", [GCController controllers] != nil);
+    CFRunLoopRunInMode(CFSTR("pads"), .05, false);
+    say("one kind of controller", gone == 1);
 
     NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 640, 360) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
     CheckView *v = [[CheckView alloc] initWithFrame:NSMakeRect(0, 0, 640, 360)];

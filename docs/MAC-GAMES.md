@@ -48,7 +48,7 @@ A game that can be built can still fail to run. The log of the Transplant app na
 
 Mac games have the controls of Windows games: the settings button, the keyboard, the [trackpad and keys](IOS.md#trackpad-and-keys), control profiles, Frame Rate and the performance display. The resolution is set in the game. Touch moves the pointer and presses the left button. Two fingers scroll or press the right one. A hardware keyboard, a mouse and controllers reach the game as on a Mac.
 
-The touch controller shows once a game asks iOS for controllers. **Back to Library** stops the game's frames and sound until you resume it.
+The touch controller shows once a game looks for controllers, through GameController or IOKit. The game sees it from its first press on. **Back to Library** stops the game's frames and sound until you resume it.
 
 Each game keeps its preferences in its own home folder, so backups and the sync between devices have them. `Library/Caches` is left out.
 
@@ -56,7 +56,7 @@ Some games save beside their program. After such a game ran, what it wrote there
 
 What to expect:
 
-- A game that reads controllers through IOKit HID does not see any, because iOS has no such thing. Its keyboard and mouse work.
+- A game that looks for controllers through IOKit HID sees one, an Xbox 360 controller: the gamepad on the screen and a connected controller together (`macios/kit/Hid.m`). A game that lists all HID devices to talk to them itself (hidapi) sees none, and nothing vibrates this way.
 - Code that a game writes while it runs can not start. A LuaJIT game goes on in LuaJIT's interpreter. Mono, Java and Electron have no such way out.
 - Memory is what iOS allows one app. Lower the texture quality of a game that closes while it loads.
 
