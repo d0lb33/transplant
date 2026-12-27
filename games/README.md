@@ -22,7 +22,7 @@ Unmodified Mac games for Apple silicon, converted for iPhone and iPad ([how it w
 |---|---|---|---|
 | Factorio, demo 2.1.23 (Metal) | [factorio-demo.json](mac/factorio-demo.json) | Reaches its menu, 56 to 59 fps at 1280x880 | Uses about 3 GB while it loads. The full game is untested |
 | The Powder Toy 100.1 (SDL2, LuaJIT) | [powder-toy.json](mac/powder-toy.json) | Reaches its drawing screen at about 60 fps | Scripts run without LuaJIT's compiler |
-| Veloren (Rust, wgpu on Metal) | [veloren.json](mac/veloren.json) | Plays, 57 fps in its menu at 1280x880 | A world was played on the iPhone with the touch controller, and it uses over 2 GB of memory there |
+| Veloren (Rust, wgpu on Metal) | [veloren.json](mac/veloren.json) | Plays, 57 fps in its menu at 1280x880 | A world was played on the iPhone with the touch controller, at 53 to 58 fps until graphics reached their limit and Frame Rate Auto held an even 30. Uses 2.3 GB of memory |
 | Warzone 2100 4.7.0 (SDL3, Vulkan through MoltenVK) | [warzone-2100.json](mac/warzone-2100.json) | Reaches its menu, 60 fps at 1024x768 | A mission is untested |
 
 ## Build one

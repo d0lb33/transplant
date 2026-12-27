@@ -2,7 +2,7 @@
   "title": "Veloren",
   "program": "veloren-voxygen",
   "notes": [
-    "Runs on iPhone (A20 Pro) at 57 fps in its menu. A world was played there with the touch controller, and used over 2 GB of memory.",
+    "Runs on iPhone (A20 Pro) at 57 fps in its menu. A world was played there with the touch controller at 53 to 58 fps, and at an even 30 where graphics are the limit. It used 2.3 GB of memory. Lower graphics settings in the game help.",
     "Touch, the touch controller, and the trackpad and keys on the screen work."
   ]
 }
