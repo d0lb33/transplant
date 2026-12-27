@@ -243,9 +243,9 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
         ras = meta['ras']
         rules = m.unwind_rules(ras)
         for ra in sorted(rules):
-            reg, off, sv, st, ls = rules[ra]
+            reg, off, sv, st, ls, pr = rules[ra]
             so = ', '.join(str(sv.get(r, 0x7fff)) for r in m.REGS)
-            urows.append((ra + slide, f'    {{{ra + slide:#x}ull, {st + slide:#x}ull, {ls + slide if ls else 0:#x}ull, {off}, {int(reg == "rbp")}, {{{so}}}}},'))
+            urows.append((ra + slide, f'    {{{ra + slide:#x}ull, {st + slide:#x}ull, {ls + slide if ls else 0:#x}ull, {pr + slide if pr else 0:#x}ull, {off}, {int(reg == "rbp")}, {{{so}}}}},'))
         if m.unwind_missing: log(f'build_m64: {os.path.basename(p)}: {m.unwind_missing} of {len(ras)} call sites have no unwind information')
         img = m.slid_image(slide); binds = []; say(0.5 * (k + 1) / len(imgs))
         own = [resolve(lp, p, exe, m.rpaths + imgs[0][1].rpaths) for lp, _ in m.dylibs]
@@ -348,7 +348,7 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
     g += ['const char *const m64_preload[] = {' + ''.join(q(x) + ', ' for x in pre) + '0};',
           # environment the program starts with (NODE_OPTIONS=--jitless for a packaged Node): put before any value it has
           'const char *const m64_env[] = {' + ''.join(q(x) + ', ' for x in env) + '0};']
-    g += ['static const m64_urule urules[] = {'] + [r for _, r in urows] + ['    {0, 0, 0, 0, 0, {0}}};',
+    g += ['static const m64_urule urules[] = {'] + [r for _, r in urows] + ['    {0, 0, 0, 0, 0, 0, {0}}};',
           'static const m64_image *const images[] = {' + ', '.join(f'&img{k}' for k in range(len(units))) + '};',
           f'const m64_program m64_prog = {{images, {len(units)}u, m64_sigs, {len(ix)}u, urules, {len(urows)}u}};']
     open(os.path.join(out, 'm64_image.c'), 'w').write('\n'.join(g) + '\n')

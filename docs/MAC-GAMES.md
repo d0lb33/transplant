@@ -46,7 +46,7 @@ A game that can be built can still fail to run. The log of the Transplant app na
 
 ## Intel games
 
-This is new. Factorio's Intel version starts its tutorial in the simulator on a Mac. No Intel game has run on an iPhone or iPad yet.
+This is new. In the simulator on a Mac, Factorio's Intel version starts its tutorial, and The Powder Toy's can be played, scripts included. No Intel game has run on an iPhone or iPad yet.
 
 iOS has no Rosetta, so `tools/build_m64.py` translates such a game before it goes to the device, together with its libraries and plug-ins. It is the translator that DAISY has for [Intel programs on a Mac](MAC64.md). Steps 1 and 4 differ:
 
@@ -69,7 +69,7 @@ Some games save beside their program. After such a game ran, what it wrote there
 What to expect:
 
 - A game that looks for controllers through IOKit HID sees one, an Xbox 360 controller: the gamepad on the screen and a connected controller together (`macios/kit/Hid.m`). A game that lists all HID devices to talk to them itself (hidapi) sees none, and nothing vibrates this way.
-- Code that a game writes while it runs can not start. A LuaJIT game goes on in LuaJIT's interpreter. Mono, Java and Electron have no such way out.
+- Code that a game writes while it runs can not start. A LuaJIT game goes on in LuaJIT's interpreter. An older LuaJIT (2.1.1710088188, for one) tries again at every busy loop, so its scripts are slower. A newer one that is given a `sizemcode` of its own before its first busy loop ends the game. Mono, Java and Electron have no such way out.
 - Memory is what iOS allows one app. Lower the texture quality of a game that closes while it loads.
 
 ## Look into a problem

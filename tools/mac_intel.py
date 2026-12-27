@@ -106,9 +106,9 @@ def metadata(m, hosts, out):
         mask = ' | '.join(flags) or '0'
         lines.append(f'  {{{a+slide:#x}, {json.dumps(name.removeprefix("_"))}, {add}, {mask}, -1}},')
     lines += ['};', 'static const m64_urule rules[] = {']
-    for ra, (reg, off, saved, start, lsda) in sorted(m.unwind_rules(json.loads((out / 'calls.json').read_text())).items()):
+    for ra, (reg, off, saved, start, lsda, _) in sorted(m.unwind_rules(json.loads((out / 'calls.json').read_text())).items()):
         sv = ', '.join(str(saved.get(r, 0x7fff)) for r in m.REGS)
-        lines.append(f'  {{{ra+slide:#x}, {start+slide:#x}, {lsda+slide if lsda else 0:#x}, {off}, {int(reg=="rbp")}, {{{sv}}}}},')
+        lines.append(f'  {{{ra+slide:#x}, {start+slide:#x}, {lsda+slide if lsda else 0:#x}, 0, {off}, {int(reg=="rbp")}, {{{sv}}}}},')
     tlv, ntlv, init, size, total = m.tlv()
     # A native C++ stream can call through an Intel subclass's vtable.
     # Give those slots precompiled callbacks before running constructors.

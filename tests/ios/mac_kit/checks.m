@@ -136,6 +136,8 @@ static void *worker(void *u) { @autoreleasepool { for (int i = 0; i < 30; i++) d
     size_t page = 1 << 14;
     void *made = mmap(NULL, page, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON, -1, 0), *plain = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     say("no memory for new code", made == MAP_FAILED && plain != MAP_FAILED && mprotect(plain, page, PROT_READ | PROT_EXEC));
+    static const char *volatile text = "runtime code generation failed, restricted kernel?";      // what LuaJIT is known by
+    say("LuaJIT goes on without code", *text && mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0) == MAP_FAILED && mmap(NULL, 131072, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0) != MAP_FAILED);
     say("other memory", !mprotect(plain, page, PROT_READ) && !munmap(plain, page));
     gamepad();
     say("controllers", [GCController controllers] != nil);

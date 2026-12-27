@@ -38,8 +38,8 @@ typedef struct { const char *name; const char *const *enc; uint16_t n, variadic;
                                                                 result first, 0-ended), or 0 */
 /* how to step over one of the program's frames from a call site (pe2mac/macho64.py unwind_rules): the CFA is
    rsp-after-the-call (or rbp, cfa_rbp) + cfa_off; rbx rbp r12 r13 r14 r15 were saved at CFA + saved[k] (0x7fff: not
-   saved); the function's start and its LSDA (0: none) */
-typedef struct { uint64_t ra, start, lsda; int32_t cfa_off; uint8_t cfa_rbp; int16_t saved[6]; } m64_urule;
+   saved); the function's start, its LSDA (0: none) and the address of the pointer to its personality routine (0: none) */
+typedef struct { uint64_t ra, start, lsda, pers; int32_t cfa_off; uint8_t cfa_rbp; int16_t saved[6]; } m64_urule;
 typedef struct { const char *name; uint64_t addr; } m64_export;
 /* one x86-64 image: the program, or a library or plug-in of its own (tools/build_m64.py) */
 typedef struct {

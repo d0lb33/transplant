@@ -23,6 +23,7 @@
 #          virtuals, typeid, dynamic_cast, threads)
 #   cx2    batch 5: the library calling the program's override that returns through memory, long double both ways,
 #          typeid names, the program's own operator new and delete taking the library's allocations
+#   eh1    exceptions of the program's own language, with its own personality routine (as LuaJIT and Rust have them)
 #   mt1    batch 5: Metal compute (a library from source, buffers, MTLSize by value, a completion block)
 #   gl1    batch 5: OpenGL without a window (CGL, a framebuffer object, a triangle, glReadPixels)
 #   jt1    batch 5: a JIT with a fallback: executable memory refused, the fallback gives the same answer
@@ -109,6 +110,7 @@ elif [ "$(/usr/bin/stat -f %Su /dev/console 2>/dev/null)" = "$(id -un)" ]; then 
 else echo "SKIP app1: no window server here and $(id -un) is not the user logged in at the console (log in there, or run from its Terminal)"; fi
 one o2 o2.m 11.0 "-framework Foundation"
 one cx1 cx1.cpp 11.0 "-lc++"
+one eh1 eh1.cpp 11.0 "-lc++"
 one cx2 cx2.cpp 11.0 "-lc++"
 one mt1 mt1.m 11.0 "-framework Foundation -framework Metal"
 one gl1 gl1.m 11.0 "-framework Foundation -framework OpenGL -Wno-deprecated-declarations"
