@@ -46,6 +46,8 @@ A game that can be built can still fail to run. The log of the Transplant app na
 
 ## Intel games
 
+This is new. Factorio's Intel version starts its tutorial in the simulator on a Mac. No Intel game has run on an iPhone or iPad yet.
+
 iOS has no Rosetta, so `tools/build_m64.py` translates such a game before it goes to the device, together with its libraries and plug-ins. It is the translator that DAISY has for [Intel programs on a Mac](MAC64.md). Steps 1 and 4 differ:
 
 - All the game's Intel code becomes one library for iOS. It stands where the program was. The files of the game's own libraries are there but empty.

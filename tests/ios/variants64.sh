@@ -20,13 +20,13 @@ for game in own off; do
 done
 for title in VariantOwn VariantFixture VariantOwn; do
     log="$docs/DAISY Logs/Current.log"
-    SIMCTL_CHILD_PE2_PLAY=1 SIMCTL_CHILD_PE2_ADD=1 SIMCTL_CHILD_PE2_GAME="local.daisy.$title" sim launch "$id"
+    SIMCTL_CHILD_PE2_PLAY=1 SIMCTL_CHILD_PE2_ADD=1 SIMCTL_CHILD_PE2_GAME="local.daisy.${title}probe64" sim launch "$id"
     for _ in {1..50}; do
         sleep .3
-        if grep -q "local.daisy.$title loaded" "$log" 2>/dev/null && grep -q 'variants64: 0' "$log"; then break; fi
+        if grep -q "local.daisy.${title}probe64 loaded" "$log" 2>/dev/null && grep -q 'variants64: 0' "$log"; then break; fi
     done
     sim terminate "$id" || true
-    grep -q "local.daisy.$title loaded" "$log" && grep -q 'variants64: 0' "$log" || { tail -30 "$log"; exit 1; }
+    grep -q "local.daisy.${title}probe64 loaded" "$log" && grep -q 'variants64: 0' "$log" || { tail -30 "$log"; exit 1; }
     test "$(grep -c 'provider broken.dll failed' "$log")" = 1
     echo "Passed $title"
 done
