@@ -34,6 +34,7 @@ import sys
 HERE = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(HERE / "tools"), str(HERE)]
 import build_ios  # noqa: E402
+import fault_rows  # noqa: E402
 
 build_ios.ensure_capstone()
 from pe2mac import pe64  # noqa: E402
@@ -147,8 +148,9 @@ def archive(out, state):
     obj = out / f"obj64_{state['sdk']}"
     combined, lib = obj / "lifted_all.o", out / state["archive"]
     run = ["xcrun", "--sdk", build_ios.xcrun_sdk(state["sdk"])]
+    inputs = fault_rows.link_inputs(obj, ((c, obj / o) for c, o in state["objects"]))
     subprocess.run(run + ["clang", "-target", triple(state), "-isysroot", sdk, "-r", "-nostdlib", "-o", combined]
-                   + [obj / o for _, o in state["objects"]], check=True, env=env)
+                   + inputs, check=True, env=env)
     fresh = lib.with_suffix(".new.a")
     subprocess.run(run + ["libtool", "-static", "-o", fresh, combined] + [obj / f"{m}.s.o" for m in state["modules"]] + [obj / "mods.o"],
                    check=True, env=env)
@@ -557,6 +559,12 @@ def main():
     if a.ipa and any(os.path.lexists(str(a.ipa) + e) for e in ("", ".sha256", ".symbols")):
         raise SystemExit("Archive or sidecar already exists. Choose a new --ipa name")
     state = load(out, wide)
+    if wide and a.what == "build" and len(state["modules"]) > 1:
+        # A project that failed at the final link still has all its objects.
+        # Upgrade its old per-module sections once, after the usual ABI checks.
+        sections = subprocess.check_output(["xcrun", "otool", "-l", out / state["archive"]], text=True)
+        if "sectname __a64rows" not in sections:
+            archive(out, state)
     if a.what == "module":
         where = (a.name, a.file.resolve(), a.gamedir.resolve())
         module(out, state, *where) if wide else module32(out, *where)

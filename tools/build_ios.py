@@ -40,6 +40,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tools"))
 
 import build as daisy_build  # noqa: E402
+import fault_rows  # noqa: E402
 import game_data  # noqa: E402
 import lift_cache  # noqa: E402
 import buildcache  # noqa: E402
@@ -1175,7 +1176,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         for idx, c in enumerate([mark_a] + lifted_cs + [mark_z]):
             obj = os.path.join(obj_dir, f"lift_{idx:05d}.o")
             compile_jobs.append((c, obj, sdk_name, s_path, target_triple, dev_dir, ["-O2", "-fno-strict-aliasing"] + c_inc))
-            lifted_objs.append(obj)
+            lifted_objs.append((c, obj))
         extra_objs = []
         for s in asm_files:
             obj = os.path.join(obj_dir, os.path.basename(s) + ".o")
@@ -1200,7 +1201,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         lifted_combined = os.path.join(obj_dir, "lifted_all.o")
         subprocess.run(
             [*tool, "clang", "-target", target_triple, "-isysroot", s_path,
-             "-r", "-nostdlib", "-o", lifted_combined] + lifted_objs,
+             "-r", "-nostdlib", "-o", lifted_combined] + fault_rows.link_inputs(obj_dir, lifted_objs),
             check=True, env=s_env,
         )
         lib_name = f"lib{file_stem(app_name)}Guest64-{sdk_name}.a" if len(sdk_modes) > 1 else f"lib{file_stem(app_name)}Guest64.a"

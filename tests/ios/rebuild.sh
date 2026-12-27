@@ -79,6 +79,30 @@ nm "$t/4.ipa.symbols"/*.dSYM/Contents/Resources/DWARF/* | grep -cE "$mods" | gre
 [[ "$(code "$t/4.ipa")" = "Plugins/one.dll Plugins/two.dll $name" ]]
 say "added DLLs: in the app, other objects untouched"
 
+if [[ $bits = 64 ]]; then
+    # Recreate the previous guest archive, as left by a final link that failed
+    # with "custom section index overflow". Only the archive needs replacing.
+    "$py" -B - "$out" <<'P'
+import json, pathlib, subprocess, sys
+out = pathlib.Path(sys.argv[1])
+state = json.loads((out / "guest64.json").read_text())
+obj = out / "obj64_iphoneos"
+run = ["xcrun", "--sdk", "iphoneos"]
+combined = obj / "old.o"
+subprocess.run(run + ["clang", "-target", "arm64-apple-ios" + state["min_ios"], "-r", "-nostdlib", "-o", combined]
+               + [obj / o for _, o in state["objects"]], check=True)
+subprocess.run(run + ["libtool", "-static", "-o", out / state["archive"], combined]
+               + [obj / (m + ".s.o") for m in state["modules"]] + [obj / "mods.o"], check=True)
+P
+    rebuild build
+    grep -q "Archived the guest code" "$t/log"
+    otool -l "$out"/*Guest64.a | grep -c 'sectname __a64rows' | grep -qx 1
+    rebuild build
+    if grep -q "Archived the guest code" "$t/log"; then echo "FAILED: upgraded the same archive twice"; exit 1; fi
+    [[ "$(objects)" = "$before" ]]
+    say "old fault tables relinked once, translated objects untouched"
+fi
+
 echo "/* changed */" >> runtime/arm64/x86cpu.h
 if "$py" -I -B tools/rebuild_ios.py "$out" build > "$t/log" 2>&1; then echo "FAILED: a changed CPU header was accepted"; exit 1; fi
 grep -q "header of translated code changed" "$t/log"

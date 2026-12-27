@@ -424,6 +424,9 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
         import rebuild_mac64
         rebuild_mac64.capture(cache, name, regs, srcs)
     objs = ['obj/' + f.replace('/', '_') + '.o' for f in srcs]
+    if ARCH == 'arm64':
+        import fault_rows
+        objs = fault_rows.link_inputs('obj', zip(srcs, objs))
     lk = ['-Wl,-no_pie', '-Wl,-no_fixup_chains', '-Wl,-w', '-Wl,-no_compact_unwind', '-Wl,-pagezero_size,0x10000', '-Wl,-image_base,0x100000000'] if ARCH == 'x86_64' else ['-Wl,-w']
     r = subprocess.run(['clang', '-arch', ARCH, '-g', f'-Wl,-oso_prefix,{L}/'] + lk + [
                         '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'IOSurface', '-framework', 'OpenGL', '-framework', 'AudioToolbox', '-framework', 'CoreAudio', '-framework', 'GameController', '-framework', 'Security', '-o', 'bin'] + objs + open('src/flags').read().split(), capture_output=True, text=True)

@@ -18,6 +18,9 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / 'tools'))
+import fault_rows  # noqa: E402
+
 ABI = ('pinned.h', 'x86cpu.h')
 FRAMEWORKS = 'Cocoa Metal QuartzCore IOSurface OpenGL AudioToolbox CoreAudio GameController Security'.split()
 
@@ -165,7 +168,8 @@ def build(root, guest, images, jobs):
         runtime = list(pool.map(thunk, sources)) + images + [glue, src / 'mark/a.c', src / 'mark/z.c']
         compiled = list(pool.map(compile_one, runtime))
     # The dispatcher uses the two markers to identify faults in translated code.
-    link = compiled[:-1] + [root / 'Objects' / obj(f) for f in guest] + compiled[-1:]
+    inputs = fault_rows.link_inputs('obj', ((f, root / 'Objects' / obj(f)) for f in guest))
+    link = compiled[:-1] + inputs + compiled[-1:]
     run('clang', '-arch', 'arm64', '-g', '-Wl,-w', f'-Wl,-oso_prefix,{wd}/',
         *[s for fw in FRAMEWORKS for s in ('-framework', fw)], '-o', 'bin', *link,
         *(root / 'Cache/src/flags').read_text().split())
