@@ -403,6 +403,7 @@ double daisy_steady_fps(const double *took, uint32_t n) {
 }
 // The next rate for a program held to `rate`. Ten seconds below it bring it down to one that was reached; a quarter of a
 // minute with room for a higher one takes it up. A rise that had to be taken back soon is tried again later and later.
+// Before the first rise a low rate is most likely the program loading, so that does not count as one taken back.
 int daisy_next_rate(int rate, int forty, double fps, double work, daisy_pace *s) {
     static const int step[] = {60, 40, 30};
     s->since++;
@@ -411,7 +412,7 @@ int daisy_next_rate(int rate, int forty, double fps, double work, daisy_pace *s)
     if (fps < .88 * rate && rate > 30) {
         if (++s->low < 2) return rate;
         s->low = 0; s->hold = 1;
-        s->wait = s->since > 6 ? 0 : MAX(6, MIN(s->wait * 2, 60));
+        s->wait = !s->rose || s->since > 6 ? 0 : MAX(6, MIN(s->wait * 2, 60));
         s->calm = -s->wait;
         for (int i = 0; i < 3; i++) if (step[i] < rate && (step[i] != 40 || forty) && fps > .88 * step[i]) return step[i];
         return 30;
@@ -419,7 +420,7 @@ int daisy_next_rate(int rate, int forty, double fps, double work, daisy_pace *s)
     s->low = 0;
     for (int i = 0; i < 3 && step[i] > rate; i++) if ((step[i] != 40 || forty) && work < 800. / step[i]) {
         if (++s->calm < 3) return rate;
-        s->calm = 0; s->hold = 1; s->since = 0;
+        s->calm = 0; s->hold = 1; s->since = 0; s->rose = 1;
         return step[i];
     }
     s->calm = MIN(s->calm, 0);

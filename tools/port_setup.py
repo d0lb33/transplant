@@ -280,7 +280,7 @@ def steamstub_status(folder, exe):
 
 
 def scan(folder, exe=None, launcher="", dest=None):
-    if mac := mac_port.scan(folder, games_folder()):
+    if mac := mac_port.scan(folder, games_folder(), exe):
         return mac
     folder = game_folder(folder)
     rows = programs(folder)
@@ -629,13 +629,23 @@ def games_folder():
     return Path(os.environ.get("TRANSPLANT_GAMES") or HERE / "private" / "games").resolve()   # another place, for tests
 
 
-def port_folder(folder, name):
-    """Where a new port of this game goes: in its folder under private/games if it has one, else a new one there."""
+def port_folder(folder, name, mac=""):
+    """Where a new port of this game goes: in its folder under private/games if it has one, else a new one there. mac: what
+    tells a Mac game from others (mac_game in its scan). A newer copy of it has the same place, and another game with its name,
+    or its Windows version, another one."""
     games = games_folder()
     folder = Path(folder).resolve()
     top = folder.relative_to(games).parts[0] if folder.is_relative_to(games) and folder != games else "."
     home = games / (slug(name) if top.startswith(".") else top)        # .unpacked: where tools/mac_port.py puts archives
-    return home / "work" / "app"
+    for n in range(1, 100):
+        dest = home.with_name(home.name + ("" if n == 1 else "-mac" if n == 2 and mac else f"-{n}")) / "work" / "app"
+        try:
+            there = json.loads((dest / "scan.json").read_text())
+        except (OSError, ValueError):
+            return dest
+        if there.get("folder") == str(folder) or (there.get("mac_game", "") == mac if "mac_profile" in there else not mac):
+            return dest
+    return dest
 
 
 # ---- building ------------------------------------------------------------------------------------------------------
@@ -2049,7 +2059,7 @@ def main():
         print(json.dumps(configuration(args.port, args.restore, args.legacy)))
     elif args.cmd == "scan":
         found = scan_port(args.folder, args.exe, args.launcher, args.port) if args.port else scan(args.folder, args.exe, args.launcher)
-        found["port"] = args.port or str(port_folder(found["folder"], found["title"]))
+        found["port"] = args.port or str(port_folder(found["folder"], found["title"], found.get("mac_game", "")))
         print(json.dumps(found, ensure_ascii=False))
     elif args.cmd == "variant":
         print(json.dumps(variant(args.port, json.load(sys.stdin))))

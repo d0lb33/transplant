@@ -613,7 +613,9 @@ NSArray<DaisyBackup *> *daisy_backups(NSString *ident) {
 }
 static DaisySaves *savesOf(DaisyGame *g, NSError **error) {
     if ([running isEqual:g.ident] && !ended) { *error = fail(@"Close %@ first. It can write its saves while it is open.", g.name); return nil; }
-    return [[DaisySaves alloc] initWithRoot:g.root manifest:g.external ? [g.folder URLByAppendingPathComponent:@"GameFiles.plist"] : nil game:g.ident title:g.name];
+    DaisySaves *s = [[DaisySaves alloc] initWithRoot:g.root manifest:g.external ? [g.folder URLByAppendingPathComponent:@"GameFiles.plist"] : nil game:g.ident title:g.name];
+    s.macGame = g.macGame;
+    return s;
 }
 static NSURL *keep(DaisySaves *saves, NSString *why, DaisyProgress progress, NSError **error) {
     NSURL *folder = daisy_backups_folder();
@@ -682,6 +684,7 @@ NSArray<DaisySyncGame *> *daisy_sync_games(void) {
         s.busy = [running isEqual:g.ident] && !ended;
         if (!g.external || [fm() fileExistsAtPath:[g.root URLByAppendingPathComponent:@".daisy-import.plist"].path]) {
             s.root = g.root;
+            s.macGame = g.macGame;
             s.manifest = g.external ? [g.folder URLByAppendingPathComponent:@"GameFiles.plist"] : nil;
         }
         [all addObject:s];

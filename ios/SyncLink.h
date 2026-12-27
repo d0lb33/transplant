@@ -16,6 +16,7 @@ extern NSNotificationName const DaisySyncChanged;           /* on the main queue
 
 @interface DaisySyncGame : NSObject
 @property(nonatomic) NSString *ident, *title;
+@property(nonatomic) BOOL macGame;
 @property(nonatomic) NSURL *root, *manifest;                /* root: nil where the game is not installed and its saves are only kept to pass on */
 @property(nonatomic) BOOL busy;                             /* open, or changing: its files are left alone */
 @property(nonatomic, copy) BOOL (^open)(void);              /* asked right before its files are touched, on any queue, where it opens outside this app */

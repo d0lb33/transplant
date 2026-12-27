@@ -988,7 +988,11 @@ struct Progress: Decodable {
             let found = try JSONDecoder().decode(Scan.self, from: try await Tool.run(["scan", url.path]))
             if let known = ports.first(where: { $0.place.path == found.port }) {
                 selected = known
-                if known.settings.folder != found.folder && (known.scan.macProfile == nil || known.scan.macProfile != found.macProfile) { problem = "\(known.title) is already here, from \(known.settings.folder)" }
+                if known.settings.folder != found.folder, known.isMacGame, found.macProfile != nil {
+                    if known.building { problem = "\(known.title) is being built. Add the new copy after that."; return }
+                    known.settings.folder = found.folder; known.settings.exe = found.exe        // a newer copy: the settings stay
+                    await known.look()
+                } else if known.settings.folder != found.folder { problem = "\(known.title) is already here, from \(known.settings.folder)" }
                 return
             }
             let port = Port(scan: found)

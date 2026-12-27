@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from functools import lru_cache
 import hashlib
+from itertools import accumulate
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,7 @@ KIT = ROOT / "macios/kit"
 PRESETS = ROOT / "games/mac"
 ABI = "-mac2"                       # what the app and game.dylib have to agree on. ios/Library.m has it too
 GENERIC = "generic"
-SKIP = {".DS_Store", "_CodeSignature", "__MACOSX"}
+SKIP = {".DS_Store", "Icon\r", "_CodeSignature", "__MACOSX"}
 ARCHIVES = (".zip", ".dmg")
 
 
@@ -80,21 +81,37 @@ def windows(folder):
     return any(p.suffix.lower() == ".exe" for p in folder.iterdir())
 
 
+def shared(folder):
+    """A folder with more than one game's files in it, such as Downloads. None of it but the game may go along."""
+    home = Path.home()
+    return folder in (Path("/"), Path("/Applications"), Path("/Users"), Path("/tmp"), Path("/private/tmp"), Path("/Volumes"), home,
+                      *(home / n for n in ("Applications", "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public")))
+
+
+def alone(folder, main):
+    if shared(folder):
+        raise Problem(f"{main.name} is not in a folder of its own, and everything beside it would go along. Put the game and its files in a new folder, then drop that folder.")
+    return folder, main
+
+
 def locate(path):
     """(folder that holds the whole game, the program in it) or None if this is no Mac game."""
     if path.is_file():
         for up in path.parents:             # the program inside an app
             if up.suffix.lower() == ".app" and (up / "Contents").is_dir():
                 return up, path
-        return (path.parent, path) if program(path) else None
+        return alone(path.parent, path) if program(path) else None
     if path.suffix.lower() == ".app" or (path / "Contents/Info.plist").is_file():
         name = plist(path / "Contents/Info.plist").get("CFBundleExecutable")
         folder = path / "Contents/MacOS"
-        if isinstance(name, str) and Path(name).name == name and (folder / name).is_file():
-            return path, folder / name
-        there = [p for p in sorted(folder.iterdir()) if program(p)] if folder.is_dir() else []
-        if len(there) == 1:
-            return path, there[0]
+        named = folder / name if isinstance(name, str) and Path(name).name == name else None
+        if named and named.is_file() and is_macho(named):
+            return path, named
+        there = [p for p in folder.iterdir() if program(p)] if folder.is_dir() else []
+        if there:                           # the app starts with a script. The biggest program beside it is the game
+            return path, max(there, key=lambda p: (p.stat().st_size, p.name))
+        if named and named.is_file():
+            raise Problem(f"{path.name} starts with a script, and no program for the Mac is beside it.")
         if (path / "Info.plist").is_file():
             raise Problem(f"{path.name} is an app for iPhone or iPad, not for the Mac.")
         raise Problem(f"{path.name} has no program that can be read. Its download may be incomplete.")
@@ -117,7 +134,7 @@ def locate(path):
     if loose:
         # The biggest one: servers and tools beside a game are smaller
         best = max(loose, key=lambda p: p.stat().st_size)
-        return best.parent if best.parent != path else path, best
+        return alone(path, best)
     return None
 
 
@@ -136,10 +153,12 @@ def unpack(path, games):
             try:
                 with zipfile.ZipFile(path) as z:
                     names = z.namelist()
+                    links = {i.filename.rstrip("/") for i in z.infolist() if stat.S_ISLNK(i.external_attr >> 16)}
                     need = sum(i.file_size for i in z.infolist())
             except zipfile.BadZipFile as e:
                 raise Problem(f"{path.name} is not a ZIP that can be read.") from e
-            if not any(".app/" in n or n.count("/") < 3 for n in names) or any(n.startswith("/") or ".." in n.split("/") for n in names):
+            if any(n.startswith("/") or ".." in n.split("/") for n in names) or \
+                    (links and any(up in links for n in names for up in accumulate(n.rstrip("/").split("/")[:-1], "{}/{}".format))):
                 raise Problem(f"{path.name} has files that would land outside its folder.")
             space(kept.parent, need)
             r = subprocess.run(["/usr/bin/ditto", "-x", "-k", path, out], capture_output=True, text=True)
@@ -165,10 +184,17 @@ def unpack(path, games):
             if r.returncode:
                 raise Problem(f"The game could not be copied from {path.name}.")
         for link in out.rglob("*"):
-            if link.is_symlink() and not link.resolve().is_relative_to(out.resolve()):
+            if link.is_symlink() and not inside(link, out.resolve()):
                 link.unlink()               # such as the one to Applications
         os.rename(out, kept)
     return kept
+
+
+def inside(link, root):
+    try:
+        return link.resolve().is_relative_to(root)
+    except (OSError, RuntimeError):         # it leads to itself
+        return False
 
 
 def space(folder, need):
@@ -234,12 +260,14 @@ def obstacle(root, names):
         return "This game runs in a web browser of its own, which needs several programs at once. iOS does not allow that."
     if any(n == "libjvm.dylib" for n in names):
         return "This is a Java game. Java writes its code while the game runs, which iOS does not allow."
+    if any(n in ("libcoreclr.dylib", "libclrjit.dylib") for n in names):
+        return "This is a .NET game. Its code is made while it runs, which iOS does not allow."
     if any(re.match(r"(wine|libwine|ntdll\.so)", n) for n in names):
         return "This is a Windows game in a wrapper for the Mac. Drop the folder with its .exe instead."
     return ""
 
 
-def scan(path, games=None):
+def scan(path, games=None, exe=None):
     path = Path(path).expanduser().resolve()
     if not path.exists():
         return None
@@ -254,6 +282,8 @@ def scan(path, games=None):
     if not found:
         return None
     root, main = found
+    if exe and (root / exe).resolve().is_relative_to(root) and program(root / exe):
+        main = root / exe                   # what was chosen when the game was added
     archs = program(main)
     if not archs:
         raise Problem(f"{main.name} is not a program for macOS that can be read.")
@@ -272,15 +302,20 @@ def scan(path, games=None):
     code = list(binaries(root))
     names = [p.name for p in code]
     if arch == "arm64":
-        lacking = [p.name for p in code if arch not in mac_image.slices(p)]
+        images, lacking = [], []
+        for p in code:
+            try:
+                (images if arch in mac_image.slices(p) else lacking).append(mac_image.Image(p, arch) if arch in mac_image.slices(p) else p.name)
+            except (mac_image.Unreadable, struct.error, IndexError):
+                notes.append(f"{p.name} is not a program or library that can be read. It goes along as it is.")
         if lacking:
             notes.append("Left out, because it has no Apple silicon code: " + ", ".join(sorted(lacking)[:6]))
-        image = mac_image.Image(main)
+        image = mac_image.Image(main, arch)
         if image.encrypted:
             stop = f"{main.name} is encrypted by its store, so it cannot be converted."
         elif image.entry is None:
             stop = "This program is too old in the way it starts. It needs macOS 10.8 or newer."
-        direct = {l for p in code if arch in mac_image.slices(p) for l, _ in mac_image.Image(p).links}
+        direct = {l for i in images for l, _ in i.links}
         if any("OpenGL.framework" in l for l in direct):
             metal = any("Metal.framework" in l or "MoltenVK" in l for l in direct)
             notes.append("This game can draw with OpenGL, which iOS does not have. " +
@@ -288,13 +323,18 @@ def scan(path, games=None):
     stop = stop or obstacle(root, names)
     if any(n.startswith("libsteam_api") for n in names):
         notes.append("This is a Steam version. Steam does not run on iOS, so a game that insists on it will close when it starts.")
+    if root.suffix != ".app":
+        notes.append(f"Everything in the folder {root.name} goes along with the game.")
+    named = plist(root / "Contents/Info.plist").get("CFBundleExecutable")
+    if isinstance(named, str) and named != main.name:
+        notes.append(f"This app starts with something else than its program. Transplant starts {main.name} itself.")
     size = count = 0
     for folder, _, files in os.walk(root):
         for n in files:
             size += os.lstat(os.path.join(folder, n)).st_size
             count += 1
     return dict(folder=str(root), title=spec.get("title") or title.strip(), exe=exe, bits=64, engine=spec.get("engine") or engine_of(root, names),
-                mac_profile=key, mac_arch=arch or "arm64", count=count, bytes=size, groups=[], stop=stop, preset="" if key == GENERIC else key,
+                mac_profile=key, mac_arch=arch or "arm64", mac_game=bundle or main.name, count=count, bytes=size, groups=[], stop=stop, preset="" if key == GENERIC else key,
                 programs=[dict(exe=exe, why=" ".join(str(info.get("CFBundleShortVersionString", "")).split())[:40])], notes=notes,
                 steam=dict(files=[], app_id=0, choices={}),
                 suggested=dict(steam="none", launch=shlex.join(spec.get("arguments", [])), touch="keyboard", menu_escape=False))
@@ -322,11 +362,11 @@ def make_kit(sdk, out, log):
     return [out / (s.stem + ".o") for s in sources]
 
 
-def link_kit(sdk, objects, lib, log):
+def link_kit(sdk, objects, lib, log, more=((), ())):
     run([*compiler(sdk), "-dynamiclib", *objects, "-install_name", "@rpath/" + mac_image.HOST, "-Wl,-no_adhoc_codesign", "-Wl,-headerpad,0x1000",
-         *(f for n in mac_image.FRAMEWORKS for f in ("-Xlinker", "-reexport_framework", "-Xlinker", n)),
-         *(f"-Wl,-reexport-l{n}" for n in mac_image.LIBRARIES),
-         *(f"-Wl,-alias,_OBJC_{k}_$_KitColor,_OBJC_{k}_$_NSColor" for k in ("CLASS", "METACLASS")), "-o", lib], log, "The Mac library did not link")
+         *(f for n in (*mac_image.FRAMEWORKS, *more[0]) for f in ("-Xlinker", "-reexport_framework", "-Xlinker", n)),
+         *(f"-Wl,-reexport-l{n}" for n in (*mac_image.LIBRARIES, *more[1])),
+         *(f"-Wl,-alias,_OBJC_{k}_$_{ours},_OBJC_{k}_$_{name}" for ours, name in (("KitColor", "NSColor"), ("KitMetalView", "MTKView")) for k in ("CLASS", "METACLASS")), "-o", lib], log, "The Mac library did not link")
 
 
 class Meaning:
@@ -433,6 +473,10 @@ class Game:
                 base = rpath.replace("@loader_path", str(at)).replace("@executable_path", str(home))
                 if found := within(self.root, Path(base) / rest):
                     return found
+        if name.startswith("@rpath/"):      # by a search path of what loads this one
+            for p in sorted(self.images):
+                if p.as_posix().endswith("/" + name[7:]):
+                    return p
         # A library that was made for one place on its maker's Mac, and is with the game
         for at in (home, home.parent / "Frameworks", here):
             if found := within(self.root, at / Path(name).name):
@@ -453,12 +497,17 @@ class Game:
         return replace
 
     def check(self):
-        """Libraries that a game cannot start without, and nobody has."""
+        """Libraries that a game lacks, and nobody has: (whether it cannot start without, what needs it, its name)."""
+        first, todo = set(), [self.main]
+        while todo:
+            if (p := todo.pop()) not in first:
+                first.add(p)
+                todo += [f for name, weak in self.images[p].links if not weak and (f := self.file(self.images[p], name)) in self.images]
         for image in self.images.values():
             replace = self.link(image, "")
             for name, weak in image.links:
                 if not weak and not name.startswith(mac_image.SYSTEM) and self.file(image, name) not in self.images and not replace(name).startswith("/usr/lib/swift/"):
-                    yield image.path.name, name
+                    yield image.path in first, image.path.name, name
 
 
 def missing_names(game, offered):
@@ -514,15 +563,18 @@ def build(dest, port, package, cover, say):
         print(f"{port['title']}: {len(game.images)} programs and libraries, preset {key}", file=log)
         for p in game.left:
             print(f"left out: {p.relative_to(game.root)}", file=log)
-        for user, name in game.check():
-            raise Problem(f"{user} needs {name}, which is not with the game. Install the game completely and add it again.")
+        for needed, user, name in sorted(game.check(), reverse=True):
+            print(f"lacks: {user} needs {name}", file=log)
+            if needed:
+                raise Problem(f"{user} needs {name}, which is not with the game. Install the game completely and add it again.")
         say("host", 0.08, "Building the Mac library for " + ("the simulator" if sdk == "iphonesimulator" else "iPhone and iPad"))
         objects = make_kit(sdk, out, log)
+        more = mac_image.also(sdk, {name for i in game.images.values() for name, _ in i.links})
         plain = out / "plain.dylib"
         link_kit(sdk, objects, plain, log)
         say("link", 0.18, "Looking up what the game uses of macOS")
         mine = mac_image.exports(plain)
-        missing, called = missing_names(game, mine | mac_image.ios_exports(sdk))
+        missing, called = missing_names(game, mine | mac_image.ios_exports(sdk, *more))
         for name, library in sorted(missing.items()):
             print(f"missing: {name} from {library}", file=log)
         asm, objc = stand_ins(missing, called, Meaning())
@@ -532,7 +584,7 @@ def build(dest, port, package, cover, say):
         for n in ("missing.s", "missing.m"):
             run([*cc, out / n, "-o", out / (n.replace(".", "_") + ".o")], log, "The stand-ins for missing Mac functions did not compile")
         host = out / mac_image.HOST
-        link_kit(sdk, [*objects, out / "missing_s.o", out / "missing_m.o"], host, log)
+        link_kit(sdk, [*objects, out / "missing_s.o", out / "missing_m.o"], host, log, more)
         say("link", 0.3, "Converting the game's programs for iOS")
         top = root.name if root.suffix == ".app" else "Game"
         converted = {}
@@ -557,8 +609,8 @@ def build(dest, port, package, cover, say):
             if stat.S_ISREG(p.lstat().st_mode) and p not in game.left:
                 entries.append((converted.get(p, p), f"Mac/{top}/{name}"))
         identifier = info.get("CFBundleIdentifier")
-        if not isinstance(identifier, str) or not re.fullmatch(r"[A-Za-z0-9.-]+", identifier):
-            identifier = "local.transplant.mac." + (re.sub(r"[^a-z0-9]+", "-", port["title"].lower()).strip("-") or "game")
+        if not isinstance(identifier, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,99}", identifier):
+            identifier = "local.transplant.mac." + (re.sub(r"[^a-z0-9]+", "-", port["title"].lower()).strip("-")[:60] or "game-" + hashlib.sha256(port["title"].encode()).hexdigest()[:8])
         version = info.get("CFBundleShortVersionString")
         about = dict(CFBundleIdentifier=identifier, CFBundlePackageType="BNDL", CFBundleName=port["title"], CFBundleDisplayName=port["title"],
                      CFBundleShortVersionString=version if isinstance(version, str) else "1.0", CFBundleVersion="1",
@@ -577,7 +629,7 @@ def build(dest, port, package, cover, say):
         part = out / "part.zip"
         total, done = sum(f.stat().st_size for f, _ in entries) or 1, 0
         space(package.parent, total)
-        with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as z:
+        with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED, compresslevel=3, strict_timestamps=False) as z:
             z.writestr("Info.plist", plistlib.dumps(about))
             z.write(host, mac_image.HOST)
             for file, name in entries:

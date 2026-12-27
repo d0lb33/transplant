@@ -1,0 +1,8 @@
+{
+  "title": "The Powder Toy",
+  "bundle": "uk.co.powdertoy.tpt",
+  "notes": [
+    "Version 100.1 reaches its drawing screen on iPhone (A20 Pro) at about 60 fps. Longer play is untested.",
+    "Its Lua scripts run in LuaJIT's interpreter, which is slower than on a Mac."
+  ]
+}

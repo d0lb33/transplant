@@ -1,0 +1,7 @@
+{
+  "title": "Warzone 2100",
+  "bundle": "net.wz2100.Warzone2100",
+  "notes": [
+    "Version 4.7.0 runs on iPhone (A20 Pro) up to its menu, at 60 fps with Vulkan. A mission is untested."
+  ]
+}

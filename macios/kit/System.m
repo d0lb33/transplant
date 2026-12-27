@@ -5,6 +5,7 @@
 #import <mach-o/loader.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <pthread.h>
 #import <pwd.h>
 #import <setjmp.h>
 #import <spawn.h>
@@ -17,7 +18,7 @@ static NSString *program;                           // the game's executable, no
 static struct { uintptr_t from, to; } code[256];
 static atomic_int parts;
 static jmp_buf out;
-static atomic_int over;
+static atomic_int over, back;
 static int code_out;
 
 // ---- the log -------------------------------------------------------------------------------------------------------
@@ -132,7 +133,14 @@ NSArray *kit_places(NSUInteger which, NSUInteger domain, BOOL whole) { NSString 
 int kit_ref(uint32_t t, uint16_t dom, uint8_t c, void *ref) __asm("_FSFindFolder");
 int kit_ref(uint32_t t, uint16_t dom, uint8_t c, void *ref) { return -43; }
 
+static IMP tilde_was;
+static NSString *tilde(NSString *me, SEL s) {
+    if (CALLER && [me hasPrefix:@"~"] && (me.length == 1 || [me characterAtIndex:1] == '/')) return [home() stringByAppendingString:[me substringFromIndex:1]];
+    return ((NSString *(*)(id, SEL))tilde_was)(me, s);
+}
 static void places(void) {
+    tilde_was = method_getImplementation(class_getInstanceMethod(NSString.class, @selector(stringByExpandingTildeInPath)));
+    method_setImplementation(class_getInstanceMethod(NSString.class, @selector(stringByExpandingTildeInPath)), (IMP)tilde);
     Method m = class_getClassMethod(NSBundle.class, @selector(mainBundle));
     NSBundle *(*old)(id, SEL) = (void *)method_getImplementation(m);
     // The block's own frame is between the game and this code, so the caller is read by a function that has none
@@ -163,18 +171,24 @@ NSURL *kit_home_url(id me, SEL s) { return CALLER || !kit_home_was ? kit_data : 
 // ---- libraries and programs ----------------------------------------------------------------------------------------
 
 /* The game's own libraries are where they were in its folder. The Mac's are iOS's, or this one. */
-static NSString *library(const char *name) {
-    NSString *n = @(name), *dir = program.stringByDeletingLastPathComponent;
-    for (NSString *p in @[@"@executable_path/", @"@loader_path/"]) if ([n hasPrefix:p]) return [dir stringByAppendingPathComponent:[n substringFromIndex:p.length]].stringByStandardizingPath;
+static NSArray<NSString *> *libraries;             // all of the game's code, by its place in the package
+static NSString *package;
+static NSString *library(const char *name, const void *caller) {
+    NSString *n = @(name), *dir = program.stringByDeletingLastPathComponent, *near = dir;
+    Dl_info who;
+    if (kit_from_game(caller) && dladdr(caller, &who) && who.dli_fname) near = @(who.dli_fname).stringByDeletingLastPathComponent;
+    if ([n hasPrefix:@"@executable_path/"]) return [dir stringByAppendingPathComponent:[n substringFromIndex:17]].stringByStandardizingPath;
+    if ([n hasPrefix:@"@loader_path/"]) return [near stringByAppendingPathComponent:[n substringFromIndex:13]].stringByStandardizingPath;
     if ([n hasPrefix:@"@rpath/"]) {
         for (NSString *at in @[@"../Frameworks", @".", @"../Libraries", @"../PlugIns", @"../Resources", @"../lib"]) {
             NSString *f = [[dir stringByAppendingPathComponent:at] stringByAppendingPathComponent:[n substringFromIndex:7]].stringByStandardizingPath;
             if ([NSFileManager.defaultManager fileExistsAtPath:f]) return f;
         }
+        for (NSString *at in libraries) if ([at hasSuffix:[n substringFromIndex:6]]) return [package stringByAppendingPathComponent:at];      // by a search path of its own
         return n;
     }
-    if (![n hasPrefix:@"/"] && ![n containsString:@"/"]) for (NSString *at in @[@".", @"../Frameworks"]) {
-        NSString *f = [[dir stringByAppendingPathComponent:at] stringByAppendingPathComponent:n].stringByStandardizingPath;
+    if (![n hasPrefix:@"/"] && ![n containsString:@"/"]) for (NSString *at in @[dir, near, [dir stringByAppendingPathComponent:@"../Frameworks"]]) {
+        NSString *f = [at stringByAppendingPathComponent:n].stringByStandardizingPath;
         if ([NSFileManager.defaultManager fileExistsAtPath:f]) return f;
     }
     return n;
@@ -188,12 +202,12 @@ void *kit_dlopen(const char *name, int mode) {
         // SDL opens OpenGL's before it chooses Metal. That it can not be used shows when a game asks for a context
         return self_handle();
     }
-    void *h = real(library(name).fileSystemRepresentation, mode);
+    void *h = real(library(name, __builtin_return_address(0)).fileSystemRepresentation, mode);
     if (!h) kit_once([NSString stringWithFormat:@"could not load %s", name]);
     return h;
 }
 bool kit_preflight(const char *name) __asm("_dlopen_preflight");
-bool kit_preflight(const char *name) { return !strncmp(name, "/System/", 8) || [NSFileManager.defaultManager fileExistsAtPath:library(name)]; }
+bool kit_preflight(const char *name) { return !strncmp(name, "/System/", 8) || [NSFileManager.defaultManager fileExistsAtPath:library(name, __builtin_return_address(0))]; }
 /* A game finds by name what it would find by linking: this library first, then iOS. */
 void *kit_dlsym(void *h, const char *name) __asm("_dlsym");
 void *kit_dlsym(void *h, const char *name) {
@@ -264,25 +278,40 @@ void kit_cache(char *a, char *b) { sys_icache_invalidate(a, b - a); }
 
 // ---- the end -------------------------------------------------------------------------------------------------------
 
-void kit_check_leave(void) { if (atomic_exchange(&over, 0)) { fflush(NULL); longjmp(out, 1); } }
-void kit_leave(int status) {
+/* What the game asked to have done at its end, such as saving, and the destructors of its C++ objects. Not those of iOS. */
+static void finish(void) {
+    static atomic_int once;
+    struct range { const void *at; size_t size; } all[256];
+    void (*run)(const struct range *, unsigned) = kit_real("__cxa_finalize_ranges");
+    if (atomic_exchange(&once, 1) || !run) return;
+    int n = parts;
+    for (int i = 0; i < n; i++) all[i] = (struct range){(void *)code[i].from, code[i].to - code[i].from};
+    run(all, (unsigned)n);
+}
+/* The game's other threads can not be ended. They wait where they ask for the next picture, and nothing sounds. */
+static void rest(void) { kit_keep_prefs(); fflush(NULL); kit_stop_links(); kit_silence(); kit_rest(); atomic_store(&back, 1); }
+void kit_check_leave(void) { if (atomic_exchange(&over, 0)) { rest(); longjmp(out, 1); } }
+static void leave(int status) __attribute__((noreturn));
+static void leave(int status) {
     kit_keep_prefs();
     if (!over) code_out = status;
     over = 1;
     if (NSThread.isMainThread) kit_check_leave();
-    CFRunLoopWakeUp(CFRunLoopGetMain());
+    kit_wake();
     // If the game's main thread never looks again, there is no way back into the library
-    [NSThread sleepForTimeInterval:3];
+    for (int i = 0; i < 60 && !back; i++) [NSThread sleepForTimeInterval:0.05];
+    while (back) [NSThread sleepForTimeInterval:3600];
     kit_say(@"the game ended while its main thread was busy");
     ((void (*)(int))kit_real("_exit"))(status);
     __builtin_unreachable();
 }
+void kit_leave(int status) { finish(); leave(status); }
 void kit_exit(int status) __asm("_exit") __attribute__((noreturn));
 void kit_exit(int status) { SAY(@"the game ended with code %d", status); kit_leave(status); }
 void kit_exit_now(int status) __asm("__exit") __attribute__((noreturn));
-void kit_exit_now(int status) { kit_exit(status); }
+void kit_exit_now(int status) { SAY(@"the game ended at once with code %d", status); leave(status); }
 void kit_exit_c(int status) __asm("__Exit") __attribute__((noreturn));
-void kit_exit_c(int status) { kit_exit(status); }
+void kit_exit_c(int status) { kit_exit_now(status); }
 
 // ---- the start -----------------------------------------------------------------------------------------------------
 
@@ -323,19 +352,21 @@ static int (*entry(const char *image))(int, const char **, const char **, const 
 
 /* Runs the game until it ends and returns its exit code. The main thread is the game's meanwhile, and lets UIKit work
  * whenever the game asks for events. */
-__attribute__((visibility("default"))) int transplant_mac_start(UIView *view, NSBundle *package, NSURL *data, NSArray<NSString *> *options, void *(*lookup)(void *, const char *)) {
+__attribute__((visibility("default"))) int transplant_mac_start(UIView *view, NSBundle *from, NSURL *data, NSArray<NSString *> *options, void *(*lookup)(void *, const char *)) {
     find = lookup;
-    NSString *exe = [package objectForInfoDictionaryKey:@"TransplantProgram"], *app = [package objectForInfoDictionaryKey:@"TransplantApp"];
-    kit_app = [package.bundleURL URLByAppendingPathComponent:app];
+    package = from.bundlePath;
+    libraries = [from objectForInfoDictionaryKey:@"TransplantCode"];
+    NSString *exe = [from objectForInfoDictionaryKey:@"TransplantProgram"], *app = [from objectForInfoDictionaryKey:@"TransplantApp"];
+    kit_app = [from.bundleURL URLByAppendingPathComponent:app];
     kit_data = data;
-    program = [package.bundlePath stringByAppendingPathComponent:exe];
+    program = [from.bundlePath stringByAppendingPathComponent:exe];
     for (NSString *f in @[@"Library/Application Support", @"Library/Preferences", @"Library/Caches", @"Documents"])
         [NSFileManager.defaultManager createDirectoryAtURL:[data URLByAppendingPathComponent:f] withIntermediateDirectories:YES attributes:nil error:nil];
-    NSDictionary *more = [package objectForInfoDictionaryKey:@"TransplantEnvironment"];
+    NSDictionary *more = [from objectForInfoDictionaryKey:@"TransplantEnvironment"];
     for (NSString *k in more) setenv(k.UTF8String, [more[k] UTF8String], 1);
-    NSDictionary *links = [package objectForInfoDictionaryKey:@"TransplantLinks"];      // a package holds files only
+    NSDictionary *links = [from objectForInfoDictionaryKey:@"TransplantLinks"];      // a package holds files only
     for (NSString *name in links) {
-        NSString *at = [package.bundlePath stringByAppendingPathComponent:name];
+        NSString *at = [from.bundlePath stringByAppendingPathComponent:name];
         struct stat st;
         if (lstat(at.fileSystemRepresentation, &st) && symlink([links[name] fileSystemRepresentation], at.fileSystemRepresentation)) SAY(@"no link at %@: %s", name, strerror(errno));
     }
@@ -347,7 +378,8 @@ __attribute__((visibility("default"))) int transplant_mac_start(UIView *view, NS
     kit_forward();
     kit_open(view);
     _dyld_register_func_for_add_image(loaded);
-    // Loading runs the game's constructors, so what they may ask for is ready by now
+    if (setjmp(out)) return code_out;               // from here on the game can end: loading runs its constructors
+    // What those may ask for is ready by now
     SAY(@"loading %@", exe.lastPathComponent);
     if (!((void *(*)(const char *, int))kit_real("dlopen"))(program.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL)) { SAY(@"%s", dlerror()); return -1; }
     int (*start)(int, const char **, const char **, const char **) = entry(program.fileSystemRepresentation);
@@ -355,7 +387,7 @@ __attribute__((visibility("default"))) int transplant_mac_start(UIView *view, NS
     BOOL inside = [app.pathExtension isEqual:@"app"];
     // An app that is opened from the Finder starts in the root folder. A plain program is started from its own
     [NSFileManager.defaultManager changeCurrentDirectoryPath:inside ? data.path : program.stringByDeletingLastPathComponent];
-    NSArray<NSString *> *extra = options ?: [package objectForInfoDictionaryKey:@"DAISYArguments"];
+    NSArray<NSString *> *extra = options ?: [from objectForInfoDictionaryKey:@"DAISYArguments"];
     const char **argv = calloc(extra.count + 2, sizeof *argv);
     argv[0] = strdup(program.fileSystemRepresentation);
     for (NSUInteger i = 0; i < extra.count; i++) argv[i + 1] = strdup(extra[i].UTF8String);
@@ -367,7 +399,9 @@ __attribute__((visibility("default"))) int transplant_mac_start(UIView *view, NS
     for (int i = 0; i < count; i++) if (strncmp(environ[i], "HOME=", 5)) env[n++] = environ[i];
     env[n] = mine;
     const char *apple[] = {argv[0], NULL};
-    if (setjmp(out)) return code_out;
-    SAY(@"starting");
-    return start((int)extra.count + 1, argv, env, apple);
+    SAY(@"starting, with a stack of %zu KB", pthread_get_stacksize_np(pthread_self()) >> 10);
+    int code = start((int)extra.count + 1, argv, env, apple);
+    finish();
+    rest();
+    return code;
 }

@@ -66,6 +66,14 @@ static BOOL readAt(int fd, void *buf, size_t n, uint64_t off) {
 
 /* Never sanitize unsafe names into usable ones. Only central-directory names
    validated here are used for extraction, never names in local headers. */
+/* A package goes to one folder of an iPhone's own disk, so a name only has to stay in it. A Mac game has names that Windows
+   does not know, such as "Level: 2" or "con". */
+static BOOL safePackageName(NSString *name) {
+    if (!name.length || [name lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 900) return NO;
+    for (NSString *part in [name componentsSeparatedByString:@"/"])
+        if (!part.length || [part isEqual:@"."] || [part isEqual:@".."] || [part lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 255) return NO;
+    return YES;
+}
 static BOOL safeModName(NSString *name) {
     if (!name.length || [name lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 512 ||
         [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound ||
@@ -142,7 +150,7 @@ static NSDictionary<NSString *, NSData *> *readDirectory(int fd, int whose, NSEr
             BOOL dir = [name hasSuffix:@"/"];
             NSString *path = dir ? [name substringToIndex:name.length-1] : name;
             mode_t kind = u16(p+40) & S_IFMT;
-            if (!safeModName(path) || memchr(p+46, 0, nl) || [seen containsObject:path] ||
+            if (!(package ? safePackageName(path) : safeModName(path)) || memchr(p+46, 0, nl) || [seen containsObject:path] ||
                 (kind && kind != (dir ? S_IFDIR : S_IFREG)) || (dir && z.size) ||
                 (z.flags & ~0x80e) || (z.method != 0 && z.method != 8) ||
                 z.offset >= off || z.packed > off-z.offset || z.packed > packedBudget ||
@@ -280,7 +288,7 @@ static BOOL unpack(int fd, int whose, NSURL *folder, NSError **error) {
     return ok;
 }
 BOOL daisy_unpack_mod(int fd, NSURL *folder, NSError **error) { return unpack(fd, ModZip, folder, error); }
-BOOL daisy_zip_name(NSString *path) { return safeModName(keyFor(path)); }
+BOOL daisy_zip_name(NSString *path) { return safePackageName(keyFor(path)); }
 BOOL daisy_unpack_game(int fd, NSURL *folder, NSError **error) { return unpack(fd, PackageZip, folder, error); }
 
 static NSString *readPlain(int fd, Sink sink) {

@@ -38,7 +38,7 @@ int daisy_next_lines(int lines, int most, double busy, double fps, uint32_t free
 // The most frames a second a program gets to draw. 0 chooses the highest of 30, 40 and 60 that the device holds: an even
 // rate looks smoother than a higher one that keeps changing, and leaves the device cooler.
 void daisy_set_rate(int rate);
-typedef struct { int calm, hold, wait, low, since; } daisy_pace;
+typedef struct { int calm, hold, wait, low, since, rose; } daisy_pace;
 int daisy_next_rate(int rate, int forty, double fps, double work, daisy_pace *s);   // work: ms a frame of whatever is busiest; forty: the screen can show 40
 double daisy_steady_fps(const double *took, uint32_t n);          // seconds a frame, shortest first; the rate without the slowest tenth
 uint64_t daisy_frames(void);

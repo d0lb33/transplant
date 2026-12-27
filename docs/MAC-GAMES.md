@@ -12,15 +12,17 @@ Transplant says at once what stands in a game's way:
 |---|---|
 | Apple silicon or universal | It can be built |
 | Intel only | Refused. Look for a newer version |
-| Unity with Mono, Java, Electron | Refused. They write code while they run, which iOS does not allow. Unity with IL2CPP has no such code |
+| Unity with Mono, .NET, Java, Electron | Refused. They write code while they run, which iOS does not allow. Unity with IL2CPP has no such code |
 | Draws with OpenGL only | Can be built, with a warning. iOS has no OpenGL for Mac programs, so expect a black screen |
 | Steam version | Can be built, with a note. A game that insists on Steam closes when it starts |
 
+Drop a newer copy of a game to update it: it keeps its settings, and its saves on your devices. A game without an app has to be in a folder of its own, because everything in that folder goes along. A plug-in that lacks a library is left as it is, and only the game's program has to be complete.
+
 A game that can be built can still fail to run. The log of the Transplant app names each macOS function the game missed.
 
-## Presets
+## Profiles
 
-`games/mac/<name>.json` holds settings that a game was tested with. Every game works without one. A preset is chosen by the game's bundle ID or program name, not by its version.
+`games/mac/<name>.json` holds settings that a game was tested with, and what was seen. No game needs one to be tried. A profile is chosen by the game's bundle ID or program name, not by its version.
 
 ```json
 {
@@ -32,7 +34,7 @@ A game that can be built can still fail to run. The log of the Transplant app na
 }
 ```
 
-`title` and either `bundle` or `program` are needed. A preset can not hold paths, commands or code, and can not set `HOME` or anything that starts with `DYLD_`.
+`title` and either `bundle` or `program` are needed. A profile can not hold paths, commands or code, and can not set `HOME` or anything that starts with `DYLD_`.
 
 ## How it works
 
@@ -42,7 +44,19 @@ A game that can be built can still fail to run. The log of the Transplant app na
 4. **Package** (`tools/mac_port.py`). One `.transplant` file with the game and its data. Its ABI ends in `-mac2`, which `ios/Library.m` checks.
 5. **Play.** The Transplant app signs each file of code with your certificate. The game sees a home folder of its own, so its saves are kept, backed up and synced like those of a Windows game.
 
-Touch moves the pointer and presses the left button. Two fingers scroll or press the right one. A hardware keyboard, a mouse and controllers reach the game as on a Mac.
+## Play
+
+Mac games have the controls of Windows games: the settings button, the keyboard, the [trackpad and keys](IOS.md#trackpad-and-keys), control profiles, Frame Rate and the performance display. The resolution is set in the game. Touch moves the pointer and presses the left button. Two fingers scroll or press the right one. A hardware keyboard, a mouse and controllers reach the game as on a Mac.
+
+The touch controller shows once a game asks iOS for controllers. **Back to Library** stops the game's frames and sound until you resume it.
+
+Each game keeps its preferences in its own home folder, so backups and the sync between devices have them. `Library/Caches` is left out.
+
+What to expect:
+
+- A game that reads controllers through IOKit HID does not see any, because iOS has no such thing. Its keyboard and mouse work.
+- Code that a game writes while it runs can not start. A LuaJIT game goes on in LuaJIT's interpreter. Mono, Java and Electron have no such way out.
+- Memory is what iOS allows one app. Lower the texture quality of a game that closes while it loads.
 
 ## Look into a problem
 
@@ -50,8 +64,9 @@ Touch moves the pointer and presses the left button. Two fingers scroll or press
 - On the device the log has lines that start with `Transplant Mac:`. `unanswered` is a message to an AppKit class that nobody answers yet.
 - `symbols/<ID>` in the port folder reads crash reports. The ID is on the last line of `library.log`.
 
-Run the tests of this part with:
+Run the tests of this part with these. The second one plays a small game of our own, `tests/ios/mac_kit/checks.m`, in a booted simulator, twice, and finds what it saved.
 
 ```sh
 python3 -B -m unittest discover -s tests/ios -p 'test_mac_games.py' -v
+tests/ios/mac_game.sh <simulator UDID>
 ```

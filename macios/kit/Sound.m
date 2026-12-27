@@ -9,9 +9,13 @@ typedef struct { uint32_t selector, scope, element; } Address;
 enum { SYSTEM = 1, DEVICE = 2 };
 static double rate(void) { double r = AVAudioSession.sharedInstance.sampleRate; return r > 0 ? r : 48000; }
 static uint32_t frames(void) { return 512; }
+static void all(BOOL on, int tries);
 static void ready(void) {
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryPlayback error:nil]; [AVAudioSession.sharedInstance setActive:YES error:nil]; });
+    dispatch_once(&once, ^{
+        [NSNotificationCenter.defaultCenter addObserverForName:AVAudioSessionInterruptionNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+            if ([n.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] == AVAudioSessionInterruptionTypeEnded) all(YES, 6); }];
+        [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryPlayback error:nil]; [AVAudioSession.sharedInstance setActive:YES error:nil]; });
 }
 /* The answer's bytes, or nil where the device has no such property. Strings are handed over with a reference. */
 static NSData *answer(uint32_t object, const Address *a, BOOL give) {
@@ -117,7 +121,7 @@ AudioComponent kit_find(AudioComponent after, const AudioComponentDescription *d
 }
 /* What plays, or would if the app were in front. iOS and the library stop it, and it goes on after them. */
 static NSMutableDictionary<NSNumber *, NSNumber *> *outputs;       // the unit or queue, and whether it is a queue
-static BOOL quiet;
+static BOOL quiet, over;
 static dispatch_queue_t changes(void) { static dispatch_queue_t q; static dispatch_once_t once; dispatch_once(&once, ^{ q = dispatch_queue_create("transplant.sound", DISPATCH_QUEUE_SERIAL); outputs = [NSMutableDictionary new]; }); return q; }
 static OSStatus run(void *it, BOOL queue, BOOL on) {
     if (queue) return on ? ((OSStatus (*)(AudioQueueRef, const AudioTimeStamp *))kit_real("AudioQueueStart"))(it, NULL) : ((OSStatus (*)(AudioQueueRef))kit_real("AudioQueuePause"))(it);
@@ -137,16 +141,23 @@ static void all(BOOL on, int tries) {
         if (on) [AVAudioSession.sharedInstance setActive:YES error:&no];
         __block OSStatus bad = 0;
         [outputs enumerateKeysAndObjectsUsingBlock:^(NSNumber *it, NSNumber *queue, BOOL *stop) { OSStatus r = run((void *)it.unsignedLongValue, queue.boolValue, on); if (r) bad = r; }];
+        if (!no && !bad) SAY(@"sound %@, %lu outputs", on ? @"plays again" : @"paused", (unsigned long)outputs.count);
         if (on && (no || bad) && tries) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), changes(), ^{ all(YES, tries - 1); });
         else if (on && (no || bad)) SAY(@"sound did not start again: %ld, %d", (long)no.code, (int)bad);
     });
 }
 void kit_sound(BOOL on) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ [NSNotificationCenter.defaultCenter addObserverForName:AVAudioSessionInterruptionNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
-        if ([n.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] == AVAudioSessionInterruptionTypeEnded) all(YES, 6); }]; });
-    dispatch_async(changes(), ^{ quiet = !on; });
+    dispatch_async(changes(), ^{ quiet = over || !on; });
     all(on, 6);
+}
+/* The game is over. The app may still say that it is in front, so what played is forgotten as well. */
+void kit_silence(void) {
+    dispatch_sync(changes(), ^{
+        quiet = YES;
+        [outputs enumerateKeysAndObjectsUsingBlock:^(NSNumber *it, NSNumber *queue, BOOL *stop) { run((void *)it.unsignedLongValue, queue.boolValue, NO); }];
+        [outputs removeAllObjects];
+        over = YES;
+    });
 }
 OSStatus kit_ustart(AudioUnit u) __asm("_AudioOutputUnitStart");
 OSStatus kit_ustart(AudioUnit u) { return begin(u, NO); }

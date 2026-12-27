@@ -64,7 +64,7 @@ class MacGames(unittest.TestCase):
         scan = port_setup.scan(self.app)
         port = {k: scan[k] for k in ("folder", "exe", "title", "bits", "mac_profile")}
         port.update(scan["suggested"], files=[], steam_app_id=0, game_files="inside", **more)
-        dest = port_setup.port_folder(scan["folder"], scan["title"])
+        dest = port_setup.port_folder(scan["folder"], scan["title"], scan["mac_game"])
         port_setup.save(dest, port, scan)
         return dest, port
 
@@ -78,7 +78,7 @@ class MacGames(unittest.TestCase):
             with self.subTest(path=path.name):
                 found = port_setup.scan(path)
                 self.assertEqual((found["title"], found["exe"], found["mac_profile"], found["stop"], found["bits"]), ("Probe", "Contents/MacOS/probe", "generic", "", 64))
-                self.assertEqual(port_setup.port_folder(found["folder"], found["title"]), self.games / "probe/work/app")
+                self.assertEqual(port_setup.port_folder(found["folder"], found["title"], found["mac_game"]), self.games / "probe/work/app")
                 self.assertTrue((Path(found["folder"]) / "Contents/Frameworks/libhelper.dylib").is_symlink())
         self.assertNotIn(str(self.root), subprocess.check_output(["mount"], text=True))
         self.assertFalse([p for p in self.games.rglob("*") if p.is_symlink() and not p.resolve().is_relative_to(self.games)])
@@ -110,6 +110,78 @@ class MacGames(unittest.TestCase):
         self.assertEqual(found["mac_arch"], "x86_64")
         self.assertIn("Intel", found["stop"])
 
+    def test_a_loose_game(self):
+        game = self.root / "Loose Game"
+        (game / "bin").mkdir(parents=True)
+        (game / "data").mkdir()
+        (game / "data/Level: 2?").write_text("x")
+        shutil.copy(self.app / "Contents/MacOS/probe", game / "bin/probe")
+        found = port_setup.scan(game)
+        self.assertEqual((found["folder"], found["exe"]), (str(game), "bin/probe"))        # with its data
+        with patch.object(mac_port.Path, "home", return_value=game.parent / "home"):
+            downloads = game.parent / "home/Downloads"
+            downloads.mkdir(parents=True)
+            shutil.copy(game / "bin/probe", downloads / "probe")
+            for dropped in (downloads, downloads / "probe"):
+                with self.subTest(dropped=dropped.name), self.assertRaisesRegex(SystemExit, "folder of its own"):
+                    port_setup.scan(dropped)
+
+    def test_odd_files_do_not_stop_it(self):
+        libraries = self.app / "Contents/Frameworks"
+        clang("-arch", "arm64", "-arch", "x86_64", "-c", HERE / "helper.c", "-o", self.root / "helper.o")
+        subprocess.run(["xcrun", "libtool", "-static", self.root / "helper.o", "-o", libraries / "libstatic.a"], check=True)
+        (libraries / "broken.dylib").write_bytes((libraries / "libhelper.1.dylib").read_bytes()[:40])
+        found = port_setup.scan(self.app)
+        self.assertEqual(found["stop"], "")
+        self.assertTrue(any("broken.dylib" in n for n in found["notes"]))
+        (libraries / "libcoreclr.dylib").write_bytes((libraries / "libhelper.1.dylib").read_bytes())
+        self.assertIn(".NET", port_setup.scan(self.app)["stop"])
+
+    def test_an_app_that_starts_with_a_script(self):
+        (self.app / "Contents/MacOS/start").write_text("#!/bin/sh\nexec ./probe\n")
+        info = self.app / "Contents/Info.plist"
+        info.write_bytes(plistlib.dumps(dict(plistlib.loads(info.read_bytes()), CFBundleExecutable="start")))
+        found = port_setup.scan(self.app)
+        self.assertEqual(found["exe"], "Contents/MacOS/probe")
+        self.assertTrue(any("starts probe itself" in n for n in found["notes"]))
+
+    def test_each_game_has_its_place(self):
+        dest, _ = self.save()
+        def place(**other):
+            found = {**port_setup.scan(self.app), **other}
+            return port_setup.port_folder(found["folder"], found["title"], found.get("mac_game", ""))
+        self.assertEqual(place(folder="/elsewhere/Probe.app"), dest)                        # a newer copy
+        self.assertEqual(place(folder="/x", mac_game="another.game").parts[-3], "probe-mac")
+        self.assertEqual(place(folder="/x", mac_game="").parts[-3], "probe-2")              # the Windows version
+
+    def test_a_link_cannot_lead_a_zip_outside(self):
+        aim = self.root / "aim"
+        aim.mkdir()
+        bad = self.root / "bad.zip"
+        with zipfile.ZipFile(bad, "w") as z:
+            link = zipfile.ZipInfo("Game/a")
+            link.create_system, link.external_attr = 3, 0o120777 << 16
+            z.writestr(link, str(aim))
+            z.writestr("Game/a/file", "x")
+        with self.assertRaisesRegex(SystemExit, "outside its folder"):
+            port_setup.scan(bad)
+        self.assertEqual(list(aim.iterdir()), [])
+
+    def test_a_library_that_only_a_plugin_needs(self):
+        plug = self.app / "Contents/PlugIns/extra.so"
+        clang("-arch", "arm64", "-dynamiclib", HERE / "helper.c", "-install_name", "@rpath/libgone.dylib", "-o", self.root / "libgone.dylib")
+        clang("-arch", "arm64", "-bundle", HERE / "game.m", "-fobjc-arc", "-framework", "Cocoa", "-framework", "Carbon", self.root / "libgone.dylib", "-o", plug)
+        lacks = list(mac_port.Game(self.app, "Contents/MacOS/probe").check())
+        self.assertEqual(lacks, [(False, "extra.so", "@rpath/libgone.dylib")])
+        (self.app / "Contents/Frameworks/libhelper.1.dylib").unlink()
+        self.assertIn(True, [needed for needed, _, _ in mac_port.Game(self.app, "Contents/MacOS/probe").check()])
+
+    def test_frameworks_that_ios_has(self):
+        more = mac_image.also("iphoneos", {"/System/Library/Frameworks/SceneKit.framework/Versions/A/SceneKit", "/usr/lib/libicucore.A.dylib", "/usr/lib/libz.1.dylib",
+                                           "/System/Library/Frameworks/Cocoa.framework/Versions/A/Cocoa"})
+        self.assertEqual(more, (("SceneKit",), ("icucore",)))
+        self.assertIn("_OBJC_CLASS_$_SCNView", mac_image.ios_exports("iphoneos", *more))
+
     def test_settings(self):
         dest, port = self.save()
         config, sets = port_setup.config.load(dest)
@@ -126,6 +198,8 @@ class MacGames(unittest.TestCase):
         for name, spec in mac_port.presets().items():
             with self.subTest(preset=name):
                 self.assertEqual(mac_port.preset_for(spec.get("bundle", ""), spec.get("program", "x"))[0], name)
+                self.assertIn(f"mac/{name}.json", (mac_port.ROOT / "games/README.md").read_text())
+                self.assertNotRegex(json.dumps(spec), r"/Users/|(?<!\w)~/")
         folder = self.root / "presets"
         folder.mkdir()
         (folder / "probe.json").write_text(json.dumps(dict(title="The Probe", bundle="local.transplant.test.probe", arguments=["-fast"], environment={"PROBE_LEVEL": "2"})))

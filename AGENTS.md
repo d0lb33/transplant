@@ -24,7 +24,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Intake, dependency discovery and Mac baseline | `tools/intake.py`, `tools/build.py`, `tools/daisy64.py` |
 | Guest translation, imports and memory layout | `pe2mac/`, `tools/sign_masks.py`, `runtime/arm64/glue.c`, `runtime/k32_core.c`, `w64/` |
 | The Mac app that sets up and builds a game | `app/transplant/` (`LibraryView.swift`, `GamePage.swift`, `PhoneApp.swift`, `Cover.swift`), `tools/port_setup.py`, `tests/ios/test_port_setup.py` |
-| Mac games: finding, converting and packaging them, their presets, and the Mac library they run on | `docs/MAC-GAMES.md`, `tools/mac_port.py`, `tools/mac_image.py`, `macios/kit/`, `games/mac/`, `ios/Library.m` (`macPackage`), `tests/ios/test_mac_games.py` |
+| Mac games: finding, converting and packaging them, their profiles, and the Mac library they run on | `docs/MAC-GAMES.md`, `tools/mac_port.py`, `tools/mac_image.py`, `macios/kit/`, `games/mac/`, `ios/Library.m` (`macPackage`), `tests/ios/test_mac_games.py`, `tests/ios/mac_game.sh` |
 | Steam choices, added files, file sets and DLL providers | `app/transplant/FileSets.swift`, `tools/variants64.py`, `tools/port_setup.py` (`variant`), `w64/providers.h`, `w64/loader.c`, `tests/ios/test_variants64.py`, `tests/ios/variants64.sh` |
 | Libraries of a 64-bit game, and the games of a collection to include | `tools/libraries64.py`, `tools/port_setup.py` (`libraries_of`, `with_libraries`), `app/transplant/Libraries.swift`, `tests/ios/test_libraries64.py`, `docs/IOS.md` |
 | Microsoft libraries a game lacks, and why a game closed | `tools/ms_runtime.py`, `tools/port_setup.py` (`why`), `docs/IOS.md` |

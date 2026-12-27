@@ -18,6 +18,8 @@ No emulator. No virtual machine. No Wine. No JIT.
 
 Transplant takes a Windows game you own, translates its machine code to ARM64 on your Mac, and builds an app that runs directly on an iPhone, iPad or Mac. Direct3D becomes Metal, DirectSound and XAudio2 become Core Audio, and XInput becomes a touch controller or the gamepad you pair.
 
+It also takes Mac games for Apple silicon to iPhone and iPad, without changing the game's code. [Drop one in](docs/MAC-GAMES.md) and build it like any other.
+
 Two apps do the work. The **Mac app** sets up, builds and sends your games. The **iPhone and iPad app** keeps them all in one library and plays them.
 
 ## Games
@@ -58,6 +60,8 @@ Two apps do the work. The **Mac app** sets up, builds and sends your games. The 
 </table>
 
 Frame rates are from an iPhone with an A20 Pro, some of them from short sessions. The [games page](games/README.md) says what was tested, with which settings, and what doesn't work yet. Got another game running? [Add it](games/README.md#add-or-update-a-game).
+
+**Mac games:** Factorio (demo), The Powder Toy, Veloren and Warzone 2100 have [started on an iPhone](games/README.md#mac-games) at 56 to 60 fps in short sessions.
 
 <div align="center">
 <img src="docs/images/in-game.jpg" width="820" alt="The main menu of Farming Simulator 22 on an iPhone at 60 fps, with Transplant's touch controller over it">
@@ -107,7 +111,7 @@ One app holds all your games, each with its own cover, settings and saves. Every
 
 - An Apple silicon Mac with Xcode and the [DAISY app](https://github.com/nullmoth/daisy/releases/latest), whose Python the tools use
 - An iPhone or iPad with iOS 18 and an A14 or M1 chip or newer
-- A Windows copy of a game you own, installed to a folder
+- A Windows copy of a game you own, installed to a folder, or a [Mac game](docs/MAC-GAMES.md) for Apple silicon
 - A way to sign apps, such as SideStore or Xcode with your Apple Account
 
 **1. Make the Mac app**

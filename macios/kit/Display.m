@@ -141,33 +141,42 @@ void *CGEventTapCreate(int a, int b, int c, uint64_t m, void *f, void *u) { retu
 typedef int32_t (*LinkCall)(void *link, const CVTimeStamp *now, const CVTimeStamp *out, uint64_t in, uint64_t *flags, void *user);
 @interface KitLink : NSObject { @public LinkCall call; void *user; int32_t (^block)(void *, const CVTimeStamp *, const CVTimeStamp *, uint64_t, uint64_t *); }
 @property(atomic) BOOL on;
+@property(atomic) int refs;
 @end
-@implementation KitLink { NSThread *_thread; }
+static NSHashTable<KitLink *> *links;
+@implementation KitLink { NSRecursiveLock *_busy; int _turn; }
+- (instancetype)init { if ((self = [super init])) { _busy = [NSRecursiveLock new]; _refs = 1; @synchronized (KitLink.class) { if (!links) links = [NSHashTable weakObjectsHashTable]; [links addObject:self]; } } return self; }
 static uint64_t ticks(double s) { static mach_timebase_info_data_t t; if (!t.denom) mach_timebase_info(&t); return (uint64_t)(s * 1e9 * t.denom / t.numer); }
 static CVTimeStamp stamp(double at, double each) {
     CVTimeStamp t = {.version = 0, .videoTimeScale = 1000000, .videoTime = (int64_t)(at * 1e6), .hostTime = ticks(at), .rateScalar = 1, .videoRefreshPeriod = (int64_t)(each * 1e6), .flags = kCVTimeStampVideoHostTimeValid | kCVTimeStampRateScalarValid};
     return t;
 }
 - (void)start {
-    @synchronized (self) { if (self.on) return; self.on = YES; }
-    _thread = [[NSThread alloc] initWithTarget:self selector:@selector(work) object:nil];
-    _thread.qualityOfService = NSQualityOfServiceUserInteractive;
-    _thread.name = @"CVDisplayLink";
-    [_thread start];
+    int turn;
+    @synchronized (self) { if (self.on) return; self.on = YES; turn = ++_turn; }
+    NSThread *t = [[NSThread alloc] initWithBlock:^{ [self work:turn]; }];
+    t.qualityOfService = NSQualityOfServiceUserInteractive;
+    t.name = @"CVDisplayLink";
+    [t start];
 }
-- (void)work { @autoreleasepool {
+/* The game may free what its routine uses right after this, so a call that runs is waited for, as on a Mac. */
+- (void)stop { @synchronized (self) { if (!self.on) return; self.on = NO; _turn++; } [_busy lock]; [_busy unlock]; }
+- (BOOL)now:(int)turn { @synchronized (self) { return self.on && _turn == turn; } }
+- (void)work:(int)turn { @autoreleasepool {
     CADisplayLink *l = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
     l.preferredFrameRateRange = CAFrameRateRangeMake(MIN(30, kit_rate), kit_rate, kit_rate);
     [l addToRunLoop:NSRunLoop.currentRunLoop forMode:NSRunLoopCommonModes];
-    while (self.on) @autoreleasepool { [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.25]]; }
+    while ([self now:turn]) @autoreleasepool { [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.25]]; if (![self now:turn]) [l invalidate]; }
     [l invalidate];
 } }
 - (void)tick:(CADisplayLink *)l {
-    if (!self.on) return;
+    [_busy lock];
+    if (!self.on) { [_busy unlock]; return; }
     CVTimeStamp now = stamp(l.timestamp, l.duration), out = stamp(l.targetTimestamp, l.duration);
     uint64_t f = 0;
     if (block) block((__bridge void *)self, &now, &out, 0, &f);
     else if (call) call((__bridge void *)self, &now, &out, 0, &f, user);
+    [_busy unlock];
 }
 @end
 #define LINK(l) ((__bridge KitLink *)(l))
@@ -181,13 +190,20 @@ int32_t CVDisplayLinkSetCurrentCGDisplayFromOpenGLContext(void *l, void *c, void
 int32_t CVDisplayLinkSetOutputCallback(void *l, LinkCall f, void *u) { if (!l) return -6661; LINK(l)->call = f; LINK(l)->user = u; return 0; }
 int32_t CVDisplayLinkSetOutputHandler(void *l, id b) { if (!l) return -6661; LINK(l)->block = [b copy]; return 0; }
 int32_t CVDisplayLinkStart(void *l) { if (!l) return -6661; [LINK(l) start]; return 0; }
-int32_t CVDisplayLinkStop(void *l) { if (!l) return -6661; LINK(l).on = NO; return 0; }
+int32_t CVDisplayLinkStop(void *l) { if (!l) return -6661; [LINK(l) stop]; return 0; }
+void kit_stop_links(void) { NSArray *all; @synchronized (KitLink.class) { all = links.allObjects; } for (KitLink *l in all) l.on = NO; }
 bool CVDisplayLinkIsRunning(void *l) { return l && LINK(l).on; }
 CVTime CVDisplayLinkGetNominalOutputVideoRefreshPeriod(void *l) { return (CVTime){(int64_t)(1e6 / kit_rate), 1000000, 0}; }
 double CVDisplayLinkGetActualOutputVideoRefreshPeriod(void *l) { return 1 / kit_rate; }
 int32_t CVDisplayLinkGetCurrentTime(void *l, CVTimeStamp *t) { if (t) *t = stamp(CACurrentMediaTime(), 1 / kit_rate); return 0; }
-void *CVDisplayLinkRetain(void *l) { return l ? (void *)CFRetain(l) : NULL; }
-void CVDisplayLinkRelease(void *l) { if (l) CFRelease(l); }
+void *CVDisplayLinkRetain(void *l) { if (!l) return NULL; @synchronized (LINK(l)) { LINK(l).refs++; } return (void *)CFRetain(l); }
+void CVDisplayLinkRelease(void *l) {
+    if (!l) return;
+    BOOL last;
+    @synchronized (LINK(l)) { last = --LINK(l).refs == 0; }
+    if (last) [LINK(l) stop];           // its thread holds it
+    CFRelease(l);
+}
 CFTypeID CVDisplayLinkGetTypeID(void) { return 0; }
 
 // ---- keyboard layouts: a US one ------------------------------------------------------------------------------------

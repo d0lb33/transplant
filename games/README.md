@@ -1,6 +1,6 @@
 # Games
 
-Build presets and test results for [Transplant](../README.md). All nine games below have started and run on an iPhone (A20 Pro). Each entry identifies where it ran. Bring your own installed game files and build on a Mac with Xcode.
+Build presets and test results for [Transplant](../README.md). The nine Windows games below have started and run on an iPhone (A20 Pro). Each entry identifies where it ran. Bring your own installed game files and build on a Mac with Xcode.
 
 | Game | Settings | On a device | Known limits |
 |---|---|---|---|
@@ -13,6 +13,17 @@ Build presets and test results for [Transplant](../README.md). All nine games be
 | Left 4 Dead 2 (32-bit, Source, Direct3D 9) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Plays on iPhone (A20 Pro), from the library of the Transplant app. The Mac Catalyst build plays a level. See [Left 4 Dead 2](#left-4-dead-2) | Frame rate not measured. Later levels, saves and online play are untested |
 | Farming Simulator 19 (64-bit, GIANTS Engine, Direct3D 11) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Plays on iPhone (A20 Pro) and in the Mac Catalyst build. See [Farming Simulator 19](#farming-simulator-19) | Frame rate not measured. An early iPhone build drew water in blocks; newer builds have a fix that has not been confirmed on a phone. Shadows can jump back and forth when time runs fast in the game |
 | Farming Simulator 22 (64-bit, GIANTS Engine, Direct3D 12) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Starts on iPhone (A20 Pro) and shows its main menu at 60 fps, with a modified copy. The first Direct3D 12 game to run on a device. See [Farming Simulator 22](#farming-simulator-22) | An unmodified Steam copy is untested. No frame rate from a farm yet |
+
+## Mac games
+
+Unmodified Mac games for Apple silicon, converted for iPhone and iPad ([how it works](../docs/MAC-GAMES.md)). Any Mac game can be tried. A profile in [mac](mac) only says what was tested and what to set, and the Transplant app shows it when you drop the game. These four have started on an iPhone (A20 Pro) in short sessions.
+
+| Game | Profile | On a device | Known limits |
+|---|---|---|---|
+| Factorio, demo 2.1.23 (Metal) | [factorio-demo.json](mac/factorio-demo.json) | Reaches its menu, 56 to 59 fps at 1280x880 | Uses about 3 GB while it loads. The full game is untested |
+| The Powder Toy 100.1 (SDL2, LuaJIT) | [powder-toy.json](mac/powder-toy.json) | Reaches its drawing screen at about 60 fps | Scripts run without LuaJIT's compiler |
+| Veloren (Rust, wgpu on Metal) | [veloren.json](mac/veloren.json) | Reaches its menu, 57 fps at 1280x720 | Does not see controllers. Play in a world is untested |
+| Warzone 2100 4.7.0 (SDL3, Vulkan through MoltenVK) | [warzone-2100.json](mac/warzone-2100.json) | Reaches its menu, 60 fps at 1024x768 | A mission is untested |
 
 ## Build one
 

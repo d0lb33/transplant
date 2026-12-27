@@ -49,6 +49,10 @@ int main(void) {
     daisy_set_lines(1080, 1080);
     daisy_keep_lines(540);
     want("kept", daisy_lines(), 720);
+    // slow while it loads, then with room to spare: back at the top within half a minute
+    daisy_pace load = {0};
+    want("slow while loading", hold(60, 1, 33, 20, 2, &load), 30);
+    want("loaded", hold(30, 1, 99, 5, 5, &load), 60);
     // looks as if there were room, but there is not: tried less and less often
     daisy_pace p = {0};
     int rate = 60, turns = 0;

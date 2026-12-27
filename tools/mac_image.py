@@ -222,12 +222,29 @@ def library(cmd, path, current, compatibility=0x10000):
 
 # ---- what iOS has --------------------------------------------------------------------------------------------------
 
+def sdk_root(sdk):
+    return Path(subprocess.check_output(["xcrun", "--sdk", sdk, "--show-sdk-path"], text=True).strip())
+
+
+def also(sdk, links):
+    """(frameworks, libraries) that a game links to and iOS has, beyond those that every game gets."""
+    root, frameworks, libraries = sdk_root(sdk), set(), set()
+    for name in links:
+        if m := re.fullmatch(r"/System/Library/Frameworks/(\w+)\.framework/.*", name):
+            if m[1] not in FRAMEWORKS and (root / f"System/Library/Frameworks/{m[1]}.framework/{m[1]}.tbd").is_file():
+                frameworks.add(m[1])
+        elif m := re.fullmatch(r"/usr/lib/lib([\w+-]+)[\w.+-]*\.dylib", name):
+            if m[1] not in LIBRARIES and (root / f"usr/lib/lib{m[1]}.tbd").is_file():
+                libraries.add(m[1])
+    return tuple(sorted(frameworks)), tuple(sorted(libraries))
+
+
 @lru_cache
-def ios_exports(sdk):
+def ios_exports(sdk, frameworks=(), libraries=()):
     """The names that the re-exported libraries of an iOS SDK offer."""
-    root = Path(subprocess.check_output(["xcrun", "--sdk", sdk, "--show-sdk-path"], text=True).strip())
-    files = [root / f"System/Library/Frameworks/{f}.framework/{f}.tbd" for f in FRAMEWORKS]
-    files += [root / f"usr/lib/lib{n}.tbd" for n in LIBRARIES]
+    root = sdk_root(sdk)
+    files = [root / f"System/Library/Frameworks/{f}.framework/{f}.tbd" for f in (*FRAMEWORKS, *frameworks)]
+    files += [root / f"usr/lib/lib{n}.tbd" for n in (*LIBRARIES, *libraries)]
     names, seen = set(), set()
     kinds = {"symbols": "", "weak-symbols": "", "thread-local-symbols": "", "objc-classes": "_OBJC_CLASS_$_",
              "objc-eh-types": "_OBJC_EHTYPE_$_", "objc-ivars": "_OBJC_IVAR_$_"}
@@ -252,7 +269,7 @@ def ios_exports(sdk):
 @lru_cache
 def swift_libraries(sdk):
     """The libraries of Swift that iOS has. A game keeps its links to them."""
-    root = Path(subprocess.check_output(["xcrun", "--sdk", sdk, "--show-sdk-path"], text=True).strip())
+    root = sdk_root(sdk)
     return frozenset("/usr/lib/swift/" + f.stem + ".dylib" for f in (root / "usr/lib/swift").glob("*.tbd"))
 
 

@@ -13,8 +13,8 @@ static const TransplantApp *app;
 
 /* Why the game waits. Its main thread waits where it asks for events and lets UIKit work meanwhile, any other thread where it
  * asks for the next picture: iOS allows no work of the graphics chip behind the app, and the library covers the game. */
-enum { Away = 1, Library = 2 };
-static int why;
+enum { Away = 1, Library = 2, Over = 4 };
+static int why, parked;                             // parked: the main thread stands still already
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t moved = PTHREAD_COND_INITIALIZER;
 static int waits(void) { pthread_mutex_lock(&gate); int w = why; pthread_mutex_unlock(&gate); return w; }
@@ -32,11 +32,19 @@ static void set(int bit, BOOL on) {
 }
 BOOL kit_waits(void) { return waits() != 0; }
 void kit_wait(void) {
-    if (NSThread.isMainThread) { while (waits()) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, true); return; }
+    if (NSThread.isMainThread) {
+        if (!waits()) return;
+        pthread_mutex_lock(&gate); parked++; pthread_mutex_unlock(&gate);
+        while (waits()) { kit_check_leave(); CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, true); }
+        pthread_mutex_lock(&gate); parked--; pthread_mutex_unlock(&gate);
+        return;
+    }
+    // Not before the main thread does: it may be waiting for this one's picture
     pthread_mutex_lock(&gate);
-    while (why) pthread_cond_wait(&moved, &gate);
+    while (why && parked) pthread_cond_wait(&moved, &gate);
     pthread_mutex_unlock(&gate);
 }
+void kit_rest(void) { pthread_mutex_lock(&gate); why |= Over; parked++; pthread_mutex_unlock(&gate); }
 static void hold(int on) { set(Library, on != 0); }
 
 // ---- frames --------------------------------------------------------------------------------------------------------

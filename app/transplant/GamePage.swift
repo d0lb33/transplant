@@ -48,7 +48,7 @@ struct GamePage: View {
             }
         }
         .task {        // added before this was looked for. A game that is only in its zip would be unzipped for it, so that waits
-            let old = port.scan.bits == 32 ? port.scan.runtime == nil : port.scan.libraries == nil && port.away == nil && !port.zipOnly && !Demo.on
+            let old = port.isMacGame ? false : port.scan.bits == 32 ? port.scan.runtime == nil : port.scan.libraries == nil && port.away == nil && !port.zipOnly && !Demo.on
             if old, !port.building { await port.look() }
         }
 #if SNAPSHOT

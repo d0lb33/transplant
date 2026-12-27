@@ -113,7 +113,15 @@ BOOL kit_key_down(unsigned short key) { @synchronized (held) { return [held cont
 + (void)removeMonitor:(id)m { monitors = [monitors mutableCopy]; [monitors removeObjectIdenticalTo:m]; }
 @end
 
-static void enqueue(NSEvent *e) { @synchronized (queue) { [queue addObject:e]; } }
+static void nothing(void *u) { }
+/* Waking a run loop does not make it return, a source with work does. */
+void kit_wake(void) {
+    static CFRunLoopSourceRef news; static dispatch_once_t once;
+    dispatch_once(&once, ^{ CFRunLoopSourceContext c = {.perform = nothing}; news = CFRunLoopSourceCreate(NULL, 0, &c); CFRunLoopAddSource(CFRunLoopGetMain(), news, kCFRunLoopDefaultMode); });
+    CFRunLoopSourceSignal(news);
+    CFRunLoopWakeUp(CFRunLoopGetMain());
+}
+static void enqueue(NSEvent *e) { @synchronized (queue) { [queue addObject:e]; } kit_wake(); }
 static NSEvent *event(NSEventType type) {
     NSPoint o = keyWindow ? keyWindow.frame.origin : NSZeroPoint;
     NSEvent *e = [NSEvent of:type at:NSMakePoint(kit_pointer.x - o.x, kit_pointer.y - o.y) flags:flags time:NSProcessInfo.processInfo.systemUptime window:keyWindow.windowNumber];
@@ -246,9 +254,9 @@ void kit_pump(double seconds) {
     NOTE(self, ApplicationDidBecomeActive, applicationDidBecomeActive:);
 }
 - (void)run {
-    [self finishLaunching];
     BOOL outer = _running;
     _running = YES; _stop = NO;
+    [self finishLaunching];                         // a game may stop it from there already
     while (!_stop) @autoreleasepool {
         NSEvent *e = [self nextEventMatchingMask:NSUIntegerMax untilDate:NSDate.distantFuture inMode:NSDefaultRunLoopMode dequeue:YES];
         if (e) [self sendEvent:e];
@@ -263,7 +271,8 @@ void kit_pump(double seconds) {
 - (void)stopModalWithCode:(NSInteger)code { _modal = code; _stop = YES; enqueue(event(NSEventTypeApplicationDefined)); }
 - (NSInteger)runModalForWindow:(NSWindow *)w { [(id)w makeKeyAndOrderFront:nil]; _modal = -1000; [self run]; return _modal; }
 - (void)terminate:(id)sender {
-    if ([_delegate respondsToSelector:@selector(applicationShouldTerminate:)] && ![_delegate applicationShouldTerminate:self]) return;
+    // 0: no, 1: yes, 2: once the game says so (replyToApplicationShouldTerminate:)
+    if ([_delegate respondsToSelector:@selector(applicationShouldTerminate:)] && ((NSUInteger (*)(id, SEL, id))objc_msgSend)(_delegate, @selector(applicationShouldTerminate:), self) != 1) return;
     NOTE(self, ApplicationWillTerminate, applicationWillTerminate:);
     kit_leave(0);
 }
@@ -272,7 +281,7 @@ void kit_pump(double seconds) {
 - (void)postEvent:(NSEvent *)e atStart:(BOOL)first {
     if (!e) return;
     @synchronized (queue) { if (first) [queue insertObject:e atIndex:0]; else [queue addObject:e]; }
-    CFRunLoopWakeUp(CFRunLoopGetMain());
+    kit_wake();
 }
 - (void)discardEventsMatchingMask:(NSUInteger)mask beforeEvent:(NSEvent *)last {
     @synchronized (queue) {
@@ -801,7 +810,7 @@ void kit_set_desktop(NSSize size) {
     [host place];
 }
 
-@implementation KitHost { CALayer *_desk; NSRect _shows; CGFloat _scale; UITouch *_main; CGPoint _start, _last; NSTimeInterval _began; BOOL _moved, _two; }
+@implementation KitHost { CALayer *_desk; NSRect _shows; CGFloat _scale; UITouch *_main; CGPoint _start, _last; NSTimeInterval _began; BOOL _moved, _two, _waits; }
 - (instancetype)initWithFrame:(CGRect)f {
     if ((self = [super initWithFrame:f])) {
         self.multipleTouchEnabled = YES;
@@ -880,19 +889,23 @@ void kit_set_desktop(NSSize size) {
     }
     if (_main || touches.count > 1) {               // a second finger is a gesture, so the first one lets go
         _two = YES;
-        if (!kit_captured) button(0, NO);
+        if (!kit_captured && !_waits) button(0, NO);
+        _waits = NO;
         return;
     }
     _main = t; _moved = _two = NO; _began = t.timestamp;
     _start = _last = [t locationInView:self];
     if (kit_captured) return;
     [self move:_start drag:NO];
-    button(0, YES);
+    // Two fingers seldom land at once. A press that comes a moment later is not one if it was the first of two
+    _waits = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (self->_main == t) [self press]; });
 }
+- (void)press { if (_waits) { _waits = NO; button(0, YES); } }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)e {
     if (!_main || ![touches containsObject:_main] || _two) return;
     CGPoint p = [_main locationInView:self];
-    if (hypot(p.x - _start.x, p.y - _start.y) > 8) _moved = YES;
+    if (hypot(p.x - _start.x, p.y - _start.y) > 8) { _moved = YES; [self press]; }
     [self move:p drag:buttons != 0];
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)e {
@@ -900,11 +913,16 @@ void kit_set_desktop(NSSize size) {
     if (_main.type == UITouchTypeIndirectPointer) { for (int b = 0; b < 3; b++) button(b, NO); }
     else if (!_two) {
         if (kit_captured && !_moved && _main.timestamp - _began < 0.3) button(0, YES);      // looking around: a tap is a click
-        button(0, NO);
+        BOOL quick = _waits;
+        [self press];
+        // A game that asks once a frame whether the button is down has to find it so
+        if (quick) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 34 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (!self->_main || self->_waits) button(0, NO); });
+        else button(0, NO);
     }
+    _waits = NO;
     _main = nil;
 }
-- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)e { if ([touches containsObject:_main]) { for (int b = 0; b < 3; b++) button(b, NO); _main = nil; } }
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)e { if ([touches containsObject:_main]) { for (int b = 0; b < 3; b++) button(b, NO); _main = nil; _waits = NO; } }
 - (void)presses:(NSSet<UIPress *> *)presses down:(BOOL)down event:(UIPressesEvent *)e {
     BOOL mine = NO;
     for (UIPress *p in presses) {

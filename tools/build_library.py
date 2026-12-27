@@ -135,7 +135,9 @@ def build_app(args):
         str(out), name, args.bundle_id, args.min_ios, "universal", "", sources, apple_issuers(out / "AppleIssuers.der") + build_ios.extra_resources(None, catalog), None,
         str(HERE / "runtime"), str(ios), supported_platforms=args.sdk, sdkroot=args.sdk, build_number=args.build_number, app_version=args.app_version,
         preproc_defs=["PE2_IOS_GDI=1", "DAISY_EXTERNAL_GUEST_WINDOW=1"] + defines,
-        other_ldflags=["-Wl,-U,_pe2_layer_trace", "-Wl,-U,_pe2_present_surface"] + wide,
+        other_ldflags=["-Wl,-U,_pe2_layer_trace", "-Wl,-U,_pe2_present_surface"] + wide +
+                      # A Mac game runs on the main thread, which has 8 MB there and 1 MB here
+                      ([] if args.sdk == "maccatalyst" else ["-Wl,-stack_size,0x800000"]),
         extra_frameworks=["PhotosUI", "Network"],
         build_settings={"GCC_PREFIX_HEADER": "$(SRCROOT)/" + os.path.relpath(HERE / "runtime/game_library.h", out), "GCC_PRECOMPILE_PREFIX_HEADER": "NO"})
     if args.sdk == "maccatalyst":       # for tests: signed for this Mac only, so without a team, and so are its games

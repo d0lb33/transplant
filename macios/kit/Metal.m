@@ -34,6 +34,7 @@ typedef id (*View1)(id, SEL, NSUInteger) __attribute__((ns_returns_retained));
 typedef id (*View2)(id, SEL, NSUInteger, NSUInteger, NSRange, NSRange) __attribute__((ns_returns_retained));
 typedef id (*View3)(id, SEL, NSUInteger, NSUInteger, NSRange, NSRange, MTLTextureSwizzleChannels) __attribute__((ns_returns_retained));
 typedef id (*MadeTexture)(id, SEL, id) __attribute__((ns_returns_retained));
+typedef id (*MadeTextureAt)(id, SEL, id, NSUInteger) __attribute__((ns_returns_retained));
 typedef id (*MadeHeap)(id, SEL, id) __attribute__((ns_returns_retained));
 typedef id (*MadeLibrary)(id, SEL, dispatch_data_t, NSError **) __attribute__((ns_returns_retained));
 
@@ -279,6 +280,7 @@ static id library(id me, NSData *d, NSError **e) {
 static NSData *read_shaders(NSURL *u, NSError **e) { return u ? [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:e] : nil; }
 
 SEE(heap, {
+    if ([c instancesRespondToSelector:@selector(newTextureWithDescriptor:offset:)]) kit_swap(c, @selector(newTextureWithDescriptor:offset:), ^IMP(IMP old) { return imp_implementationWithBlock(^id(id me, MTLTextureDescriptor *d, NSUInteger at) __attribute__((ns_returns_retained)) { return texture(((MadeTextureAt)old)(me, @selector(newTextureWithDescriptor:offset:), fitting(d), at), d.pixelFormat); }); });
     kit_swap(c, @selector(newTextureWithDescriptor:), ^IMP(IMP old) { return imp_implementationWithBlock(^id(id me, MTLTextureDescriptor *d) __attribute__((ns_returns_retained)) { return texture(((MadeTexture)old)(me, @selector(newTextureWithDescriptor:), fitting(d)), d.pixelFormat); }); });
 })
 /* A Mac answers for every format, also for those without a size. iOS need not. */
