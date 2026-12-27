@@ -43,7 +43,7 @@ class MacGames(unittest.TestCase):
         clang("-arch", "arm64", "-arch", "x86_64", "-fobjc-arc", HERE / "game.m", libraries / "libhelper.1.dylib", "-framework", "Cocoa", "-framework", "Carbon",
               "-Wl,-rpath,@executable_path/../Frameworks", "-o", run / "probe")
         (cls.made / "Contents/PlugIns").mkdir()
-        clang("-arch", "arm64", "-bundle", HERE / "helper.c", "-o", cls.made / "Contents/PlugIns/extra.so")
+        clang("-arch", "arm64", "-arch", "x86_64", "-bundle", HERE / "helper.c", "-o", cls.made / "Contents/PlugIns/extra.so")
         (cls.made / "Contents/Resources").mkdir()
         (cls.made / "Contents/Resources/level.txt").write_text("level")
         (cls.made / "Contents/Info.plist").write_bytes(plistlib.dumps(dict(
@@ -105,10 +105,6 @@ class MacGames(unittest.TestCase):
             shutil.copy(self.app / "Contents/Frameworks/libhelper.1.dylib", self.app / "Contents/Frameworks" / name)
             self.assertIn(words, port_setup.scan(self.app)["stop"])
             (self.app / "Contents/Frameworks" / name).unlink()
-        clang("-arch", "x86_64", HERE / "helper.c", "-Dhelper=main", "-o", self.app / "Contents/MacOS/probe")
-        found = port_setup.scan(self.app)
-        self.assertEqual(found["mac_arch"], "x86_64")
-        self.assertIn("Intel", found["stop"])
 
     def test_a_loose_game(self):
         game = self.root / "Loose Game"
@@ -258,6 +254,32 @@ class MacGames(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "libhelper"):
             port_setup.build(dest, "library")
         self.assertEqual(Path(result["package"]).read_bytes(), kept)
+
+    def test_an_intel_game(self):
+        program = self.app / "Contents/MacOS/probe"
+        subprocess.run(["lipo", program, "-thin", "x86_64", "-output", program], check=True)
+        found = port_setup.scan(self.app)
+        self.assertEqual((found["mac_arch"], found["stop"]), ("x86_64", ""))
+        self.assertIn("Intel", found["notes"][-1])
+        dest, _ = self.save(mac_arch="x86_64")
+        port_setup.build(dest, "library")
+        with zipfile.ZipFile(json.loads((dest / "done-library.json").read_bytes())["package"]) as z:
+            info = plistlib.loads(z.read("Info.plist"))
+            z.extractall(self.root / "out")
+        game, out = "Mac/Probe.app/Contents/", self.root / "out"
+        self.assertEqual(set(info["TransplantCode"]), {"game.dylib", game + "MacOS/probe"})      # all in one library
+        for name in info["TransplantCode"]:
+            image = mac_image.Image(out / name)
+            self.assertEqual((image.kind, image.platform), (mac_image.DYLIB, 2))
+            for library, _ in image.links:
+                self.assertRegex(library, r"^(@|/usr/lib/|/System/Library/)")
+                self.assertNotRegex(library, r"Cocoa|AppKit|Carbon")
+        for name in ("Frameworks/libhelper.1.dylib", "PlugIns/extra.so"):
+            self.assertEqual((out / game / name).read_bytes(), b"")
+        images = info["TransplantImages"]
+        base, room = mac_port.INTEL["iphoneos"]
+        self.assertEqual((images["Base"], sorted(p.name for p in (out / images["Folder"]).iterdir())), (base, ["0.img", "1.img", "2.img"]))
+        self.assertLess(images["Size"], room)
 
     def test_compressed_textures(self):
         """Blocks.c against this Mac's GPU, on random blocks. BC7 has one right answer. For the others GPUs may round."""

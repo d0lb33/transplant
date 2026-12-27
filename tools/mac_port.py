@@ -591,6 +591,7 @@ def intel(game, sdk, host, out, log, say):
 
 def build(dest, port, package, cover, say):
     import build_library
+    import cxx_kit
 
     sdk = os.environ.get("TRANSPLANT_LIBRARY_SDK", "iphoneos")
     if sdk not in ("iphoneos", "iphonesimulator"):
@@ -644,11 +645,14 @@ def build(dest, port, package, cover, say):
                 raise Problem(f"The game cannot be converted: {e}.") from e
             run(["xcrun", "dyld_info", "-validate_only", to], log, f"{p.name} is not a valid library after the conversion")
             converted[p] = to
-        entries, images = [], None
+        entries, images, own = [], None, []         # own: libraries of ours that the game needs besides
         if arch != "arm64":
             to, images = intel(game, sdk, host, out, log, say)
             converted[game.main] = to
             entries += sorted((p, f"Intel/{p.name}") for p in (to.parent / "images").iterdir())
+            cxx = to.parent / cxx_kit.LIB
+            if cxx.is_file():
+                own.append((cxx, f"Intel/{cxx_kit.LIB}"))
             empty = out / "empty"
             empty.touch()
         links = {}
@@ -667,11 +671,12 @@ def build(dest, port, package, cover, say):
                      CFBundleShortVersionString=version if isinstance(version, str) else "1.0", CFBundleVersion="1",
                      TransplantABI=build_library.abi() + ABI, TransplantSDK=sdk, DaisyProgram=Path(exe).name,
                      TransplantApp=f"Mac/{top}", TransplantProgram=f"Mac/{top}/{exe}", TransplantLinks=links,
-                     TransplantCode=[mac_image.HOST] + [f"Mac/{top}/{p.relative_to(game.root).as_posix()}" for p in converted],
+                     TransplantCode=[mac_image.HOST] + [f"Mac/{top}/{p.relative_to(game.root).as_posix()}" for p in converted] + [n for _, n in own],
                      TransplantEnvironment=spec.get("environment", {}), DAISYArguments=shlex.split(port.get("launch", "")))
         if images:
             about["TransplantImages"] = images
-        for lib in (host, *converted.values()):
+        entries += own
+        for lib in (host, *converted.values(), *(p for p, _ in own)):
             build_library.unsigned(lib)
         # A build replaces the package. What names its functions stays, under the ID of its Mac library
         uuid = run(["xcrun", "dwarfdump", "--uuid", host], log, "The Mac library has no ID").split()[1]

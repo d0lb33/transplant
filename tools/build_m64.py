@@ -283,7 +283,7 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
     sret, ldsigs, vslots, literal = set(), {}, {}, {}
     import cxx_kit
     if any(cx for *_, binds in units for *_, cx in binds):
-        kd = cxx_kit.build()
+        kd = cxx_kit.build(ios=(ios['sdk'], ios['target']) if ios else None)
         shutil.copy2(os.path.join(kd, cxx_kit.LIB), os.path.join(out, cxx_kit.LIB))
         sret = {'_' + l.strip() for l in open(os.path.join(kd, 'libdaisycxx.sret')) if l.strip()}
         # functions with a long double: typed calls (their encodings, written by the kit from its DWARF)

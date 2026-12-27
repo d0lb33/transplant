@@ -89,7 +89,7 @@ const m64_image *m64_image_of(uint64_t a) {
     return 0;
 }
 #ifdef M64_GAME
-static const char *g_images;   /* the folder with 0.img, 1.img, ... (tools/mac_port.py) */
+static const char *g_images;   /* the folder with 0.img, 1.img, ... and libdaisycxx.dylib (tools/mac_port.py) */
 #endif
 static int open_img(const char *exe, uint32_t k) {
     char p[2400], sfx[16] = "", d[2048];
@@ -124,8 +124,16 @@ static void map_image(const m64_image *I) {
 
 /* libdaisycxx.dylib (tools/cxx_kit.py): beside the program, or in the app's Frameworks */
 static void *g_cxx;
+#ifdef M64_GAME
+static const char *g_images;
+#endif
 static void *cxx_lib(void) {
     if (g_cxx) return g_cxx;
+#ifdef M64_GAME
+    char q[2200]; snprintf(q, sizeof q, "%s/libdaisycxx.dylib", g_images);
+    if (!(g_cxx = dlopen(q, RTLD_NOW | RTLD_LOCAL))) m64_die("the program's C++ library cannot be loaded: %s", dlerror());
+    return g_cxx;
+#endif
     char exe[2048], p[2200]; uint32_t n = sizeof exe;
     if (self_path(exe, n)) m64_die("the executable's path is too long");
     char *s = strrchr(exe, '/'); if (s) *s = 0;

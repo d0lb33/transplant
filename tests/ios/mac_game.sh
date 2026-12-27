@@ -1,13 +1,15 @@
 #!/bin/bash
 # mac_game.sh <booted simulator UDID>: a Mac game of our own (mac_kit/checks.m), packaged as any other and played twice in the
 # library app. It says itself what works: preferences, saves, home, memory, window, key, click, Metal, sound and its end.
-# KEEP=folder keeps the build there, and uses its app again.
+# KEEP=folder keeps the build there, and uses its app again. ARCH=x86_64 makes it an Intel game, which is translated.
 set -eu
 cd "$(dirname "$0")"
-where="${1:?simulator UDID}"; top="$(cd ../.. && pwd)"; id=local.transplant.macgametest
+where="${1:?simulator UDID}"; top="$(cd ../.. && pwd)"; id=local.transplant.macgametest; arch="${ARCH:-arm64}"
 if [ -n "${KEEP:-}" ]; then d="$KEEP"; mkdir -p "$d"; else d=$(mktemp -d); trap 'rm -r "$d"' EXIT; fi
-game="$d/Checks.app/Contents"; mkdir -p "$game/MacOS" "$game/Resources"; printf level > "$game/Resources/level.txt"
-xcrun clang -w -arch arm64 -mmacosx-version-min=11.0 -fobjc-arc mac_kit/checks.m -framework Cocoa -framework Metal -framework MetalKit -framework CoreVideo -framework QuartzCore -framework GameController -framework IOKit -framework AudioToolbox -o "$game/MacOS/checks"
+game="$d/Checks.app/Contents"; mkdir -p "$game/MacOS" "$game/Resources/PlugIns" "$game/Frameworks"; printf level > "$game/Resources/level.txt"
+cc=(xcrun clang -w -arch "$arch" -mmacosx-version-min=11.0); lib="$game/Frameworks/libhelper.dylib"
+"${cc[@]}" -dynamiclib mac_kit/helper.c -install_name @rpath/libhelper.dylib -o "$lib"; "${cc[@]}" -bundle -Dhelper=plugged mac_kit/helper.c -o "$game/Resources/PlugIns/extra.so"
+"${cc[@]}" -fobjc-arc mac_kit/checks.m "$lib" -Wl,-rpath,@executable_path/../Frameworks -framework Cocoa -framework Metal -framework MetalKit -framework CoreVideo -framework QuartzCore -framework GameController -framework IOKit -framework AudioToolbox -o "$game/MacOS/checks"
 for v in CFBundleExecutable=checks CFBundleName=Checks CFBundleIdentifier=local.transplant.test.checks CFBundleShortVersionString=1; do plutil -replace "${v%%=*}" -string "${v#*=}" "$game/Info.plist" 2>/dev/null ||
     { echo '{}' | plutil -convert xml1 -o "$game/Info.plist" -; plutil -replace "${v%%=*}" -string "${v#*=}" "$game/Info.plist"; }; done
 app="$d/app/Derived/Build/Products/Release-iphonesimulator/Transplant.app"
@@ -30,8 +32,8 @@ for run in 1 2; do
     SIMCTL_CHILD_PE2_ADD=1 SIMCTL_CHILD_PE2_PLAY=1 SIMCTL_CHILD_PE2_GAME=local.transplant.test.checks xcrun simctl launch --terminate-running-process "$where" "$id" >/dev/null
     for _ in $(seq 40); do grep -q "^check run $run\$" "$log" 2>/dev/null && grep -q "^check end" "$log" && break; sleep .5; done
     sleep 1; [ "$run" = 1 ] || sleep 4; cp "$log" "$d/run$run.log"; grep "^check" "$d/run$run.log" || true
-    grep -q "^check run $run\$" "$d/run$run.log" && grep -q "^check end" "$d/run$run.log" && [ "$(grep -c '^check .*: ok$' "$d/run$run.log")" = $((33 - run)) ] && ! grep -q "^check .*FAILED" "$d/run$run.log" || bad=1
+    grep -q "^check run $run\$" "$d/run$run.log" && grep -q "^check end" "$d/run$run.log" && [ "$(grep -c '^check .*: ok$' "$d/run$run.log")" = $((35 - run)) ] && ! grep -q "^check .*FAILED" "$d/run$run.log" || bad=1
     jobs=$(xcrun simctl spawn "$where" launchctl list); [[ "$jobs" = *"$id"* ]] || { echo "The app closed with the game"; bad=1; }
 done
 sim terminate "$id" 2>/dev/null || true; sim uninstall "$id"
-[ "$bad" = 0 ] && echo "A Mac game works" || { echo "A check failed"; exit 1; }
+[ "$bad" = 0 ] && echo "A Mac game works ($arch)" || { echo "A check failed"; exit 1; }
