@@ -13,14 +13,20 @@ struct GamePage: View {
                     Hero(port: port, library: library, room: g.size, top: g.safeAreaInsets.top)
                     VStack(spacing: 10) {
                         Notices(port: port, library: library)
-                        Picker("Settings", selection: $advanced) {
-                            Text("Settings").tag(false)
-                            Text("Advanced").tag(true)
+                        if !port.isMacGame {
+                            Picker("Settings", selection: $advanced) {
+                                Text("Settings").tag(false)
+                                Text("Advanced").tag(true)
+                            }
+                            .pickerStyle(.segmented).labelsHidden().fixedSize().padding(.top, 8)
                         }
-                        .pickerStyle(.segmented).labelsHidden().fixedSize().padding(.top, 8)
                     }
                     .frame(maxWidth: 706).padding(.horizontal, 20).padding(.top, 4)
-                    Group { if advanced { AdvancedSettings(port: port) } else { EverydaySettings(port: port) } }
+                    Group {
+                        if port.isMacGame { MacGameSettings(port: port) }
+                        else if advanced { AdvancedSettings(port: port) }
+                        else { EverydaySettings(port: port) }
+                    }
                         .formStyle(.grouped).scrollDisabled(true).fixedSize(horizontal: false, vertical: true)
                         .disabled(port.configurationLocked || port.building || port.looking || port.moving || port.editingSet)
                 }
@@ -67,6 +73,28 @@ struct PageSpacer: ToolbarContent {
     }
 }
 
+struct MacGameSettings: View {
+    var port: Port
+    var body: some View {
+        Form {
+            Section("Apple silicon · Experimental") {
+                LabeledContent("Mac release", value: port.scan.programs.first?.why ?? port.settings.exe)
+                LabeledContent("Source") {
+                    Button(port.settings.exe) { port.showFiles() }
+                        .buttonStyle(.link).help(port.settings.folder)
+                }
+                ForEach(port.scan.notes, id: \.self) { Text($0).foregroundStyle(.secondary) }
+            }
+            Section("iPhone and iPad") {
+                Text("Build one .transplant file with the game and its data. Send it to the updated Transplant app, which signs it using your certificate.")
+                if let file = port.finished("library") {
+                    Button("Show Package in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: file.file)]) }
+                }
+            }
+        }
+    }
+}
+
 struct Hero: View {
     @Bindable var port: Port
     var library: Library, room: CGSize, top: CGFloat
@@ -107,7 +135,7 @@ struct Hero: View {
     }
 
     private var kind: String {
-        [port.scan.engine, "\(port.scan.bits)-bit", port.scan.bytes.formatted(.byteCount(style: .file))].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+        [port.scan.engine, port.isMacGame ? "Mac ARM64" : "\(port.scan.bits)-bit", port.scan.bytes.formatted(.byteCount(style: .file))].filter { !$0.isEmpty }.joined(separator: "  ·  ")
     }
 
     private func progress(_ field: Field) -> some View {
@@ -138,9 +166,13 @@ struct Hero: View {
 
     private func actions(_ field: Field) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            let targets = Picker("Build for", selection: $port.target) { ForEach(port.targets, id: \.self) { Text(Port.name($0)).tag($0) } }.labelsHidden()
-            ViewThatFits(in: .horizontal) { targets.pickerStyle(.segmented).fixedSize(); targets.pickerStyle(.menu).fixedSize() }
-            .help("iPhone and iPad: a game for the library of the Transplant app. Separate App: an app of its own that you sign")
+            if port.isMacGame {
+                Label("iPhone and iPad", systemImage: "iphone.and.ipad")
+            } else {
+                let targets = Picker("Build for", selection: $port.target) { ForEach(port.targets, id: \.self) { Text(Port.name($0)).tag($0) } }.labelsHidden()
+                ViewThatFits(in: .horizontal) { targets.pickerStyle(.segmented).fixedSize(); targets.pickerStyle(.menu).fixedSize() }
+                    .help("iPhone and iPad: a game for the library of the Transplant app. Separate App: an app of its own that you sign")
+            }
             GlassRow {
                 if !port.hasResult {
                     HeroButton(title: "Build", symbol: "hammer.fill", main: true, field: field) { Task { await port.build() } }.disabled(!port.canBuild)

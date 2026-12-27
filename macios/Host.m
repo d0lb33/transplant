@@ -6,6 +6,7 @@
 #import <UIKit/UIKit.h>
 
 static __weak UIWindowScene *gameScene;
+static NSString *reportFolder;
 static NSUInteger frames, touches;
 static uint32_t changed, checksum;
 static int textureWidth, textureHeight;
@@ -13,8 +14,8 @@ static int textureWidth, textureHeight;
 // Keep a small on-device checkpoint. No pixels or touch coordinates leave the game.
 static void checkpoint(NSString *status) {
     @autoreleasepool {
-        NSString *file = [NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES)
-                           .firstObject stringByAppendingPathComponent:@"MacGame.plist"];
+        NSString *file = [(reportFolder ?: NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES).firstObject)
+                          stringByAppendingPathComponent:@"MacGame.plist"];
         NSDictionary *report = @{@"status": status, @"build": NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"],
                                  @"frames": @(frames), @"changed": @(changed), @"touches": @(touches),
                                  @"width": @(textureWidth), @"height": @(textureHeight)};
@@ -88,6 +89,15 @@ SDL_Window *tp_window(const char *title, int x, int y, int w, int h, Uint32 flag
     return window;
 }
 
+#ifdef TRANSPLANT_PACKAGE
+int transplant_mac_start(UIView *view, NSBundle *bundle, NSURL *root, int (*entry)(int, char **)) {
+    gameScene = view.window.windowScene;
+    reportFolder = root.path;
+    if (![NSFileManager.defaultManager changeCurrentDirectoryPath:root.path]) return 1;
+    SDL_SetMainReady();
+    SDL_iPhoneSetEventPump(SDL_TRUE);
+    const char *program = [bundle.infoDictionary[@"DaisyProgram"] UTF8String];
+#else
 static int run(int argc, char **argv) {
     NSString *path = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"MacGame.dylib"];
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -104,21 +114,30 @@ static int run(int argc, char **argv) {
         fprintf(stderr, "DAISY Mac: %s\n", dlerror());
         return 1;
     }
-    NSArray<NSString *> *options = [NSBundle.mainBundle objectForInfoDictionaryKey:@"DAISYArguments"];
+    NSBundle *bundle = NSBundle.mainBundle;
+    const char *program = argv[0];
+#endif
+    NSArray<NSString *> *options = [bundle objectForInfoDictionaryKey:@"DAISYArguments"];
     int count = 1 + (int)options.count;
     char **args = calloc(count + 1, sizeof(*args));
     if (!args) return 1;
-    args[0] = strdup(argv[0]);
+    args[0] = strdup(program ?: "Game");
     for (int i = 1; i < count; i++) args[i] = strdup(options[i-1].UTF8String);
     SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "1");
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
     checkpoint(@"starting");
     fprintf(stderr, "DAISY Mac: starting game\n");
-    return entry(count, args);
+    int result = entry(count, args);
+#ifdef TRANSPLANT_PACKAGE
+    SDL_iPhoneSetEventPump(SDL_FALSE);
+#endif
+    return result;
 }
 
+#ifndef TRANSPLANT_PACKAGE
 int main(int argc, char **argv) {
     @autoreleasepool {
         return SDL_UIKitRunApp(argc, argv, run);
     }
 }
+#endif

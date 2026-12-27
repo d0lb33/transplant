@@ -378,6 +378,19 @@ static void *guestThreadMain(void *arg) {
     __weak typeof(self) weakSelf = self;
     daisy_launch_home = nil;
     daisy_library(self.window, ^{
+        if (daisy_mac_game()) {
+            weakSelf.running = YES;
+            daisy_library_started();
+            UIView *view = [[UIView alloc] initWithFrame:weakSelf.rootVC.view.bounds];
+            view.backgroundColor = UIColor.blackColor;
+            view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [weakSelf.rootVC.view addSubview:view];
+            weakSelf.rootVC.wideHost = view;
+            [weakSelf.rootVC setNeedsUpdateOfSupportedInterfaceOrientations];
+            // Start outside the main dispatch queue. The game pumps UIKit events itself.
+            [weakSelf performSelector:@selector(runMacGame:) withObject:@30 afterDelay:0.15];
+            return;
+        }
         daisy_touch_install(weakSelf.window);       // its keys are the game's
         [weakSelf startGame];
     });
@@ -385,6 +398,23 @@ static void *guestThreadMain(void *arg) {
 #endif
 
 #ifdef DAISY_LIBRARY_HOST
+- (void)runMacGame:(NSNumber *)tries {
+    CGSize s = self.rootVC.wideHost.bounds.size;
+    if (s.width < s.height && tries.intValue > 0) {
+        [self performSelector:_cmd withObject:@(tries.intValue - 1) afterDelay:0.05];
+        return;
+    }
+    NSString *cwd = NSFileManager.defaultManager.currentDirectoryPath;
+    int result = daisy_mac_start(self.rootVC.wideHost);
+    [NSFileManager.defaultManager changeCurrentDirectoryPath:cwd];
+    [self.rootVC.wideHost removeFromSuperview];
+    self.rootVC.wideHost = nil;
+    self.running = NO;
+    daisy_library_spent();
+    daisy_library_ended([NSString stringWithFormat:@"Game exited with code %d.", result]);
+    [self chooseGame];
+}
+
 /* A 64-bit game asks for the size of the screen as it starts. A device held upright is still turning then, so the game waits
  * for the wide view. In a window that is narrow for good it starts after a second and a half, with that shape. */
 - (void)runWide:(void (^)(NSString *))completion tries:(int)tries {

@@ -48,6 +48,7 @@ import game_data  # noqa: E402
 import dx12_shaders  # noqa: E402
 import game_kept  # noqa: E402
 import game_place  # noqa: E402
+import mac_port  # noqa: E402
 import movies  # noqa: E402
 import ms_runtime  # noqa: E402
 import port_config as config  # noqa: E402
@@ -278,6 +279,10 @@ def steamstub_status(folder, exe):
 
 
 def scan(folder, exe=None, launcher="", dest=None):
+    if mac := mac_port.scan(folder):
+        if launcher or (exe and exe != mac["exe"]):
+            raise Problem("The Mac profile selects the game executable.")
+        return mac
     folder = game_folder(folder)
     rows = programs(folder)
     if exe is None:
@@ -478,6 +483,11 @@ def checked(port):
         raise Problem("Enter the game's Steam App ID to use your Steam account")
     if not all(isinstance(f, str) and re.fullmatch(r"[^/\\\n\-@][^/\\\n]*", f) for f in port["files"]):
         raise Problem("A file to translate has an unusable name")
+    if "mac_profile" in port:
+        if (not isinstance(port["mac_profile"], str) or not port["mac_profile"] or port["bits"] != 64 or
+                port["game_files"] != "inside" or port["steam"] != "none" or port["files"] or
+                port["launch"] or port.get("launcher") or port.get("launcher_files")):
+            raise Problem("Mac games use their profile and include all game data in the package.")
     launch_args(port["launch"])
     # Left out by games without a launcher, and by those from before there was a choice
     for key, kind in (("launcher", str), ("skip_launcher", bool), ("launcher_files", list)):
@@ -512,10 +522,14 @@ def rendered(dest, p, sets, source=None, scan=None):
         before = old.read_text().splitlines()[1:] if old.is_file() else []
     if not isinstance(before, list) or not all(isinstance(n, str) for n in before):
         raise Problem("Invalid module order")
-    lines = module_list(port, list(dict.fromkeys(before))) if port["bits"] == 32 else [port["exe"], "--auto"]
+    if port.get("mac_profile"):
+        lines, flags = [], []
+    else:
+        lines = module_list(port, list(dict.fromkeys(before))) if port["bits"] == 32 else [port["exe"], "--auto"]
+        flags = options(port)
     p["moduleOrder"] = lines[1:] if port["bits"] == 32 else []
-    files = {PORT: config.encode(p), "modules.args": ("\n".join(lines) + "\n").encode(),
-             "options.args": ("\n".join(options(port)) + "\n").encode()}
+    files = {PORT: config.encode(p), "modules.args": "".join(line + "\n" for line in lines).encode(),
+             "options.args": "".join(flag + "\n" for flag in flags).encode()}
     if (dest / config.SETS).exists() or sets["variants"]:
         files[config.SETS] = config.encode(sets)
     if scan is not None:
@@ -999,6 +1013,20 @@ def build(dest, target):
             p, sets = config.load(dest)
             config.commit(dest, rendered(dest, p, sets))
             settings = checked(config.flat(p))
+            if settings.get("mac_profile"):
+                if target != "library":
+                    raise Problem("Build this Mac game for the Transplant library.")
+                Status.now = Status(dest / "progress.json", target)
+                package = package_of(dest, settings)
+                with stoppable():
+                    try:
+                        mac_port.build(dest, settings, package, cover_of(dest), say)
+                    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+                        raise Problem(f"Mac package build failed. Check library.log. {exc}") from exc
+                    done = {"for": target, "app": "", "ipa": "", "package": str(package),
+                            "package_bytes": package.stat().st_size, "zip": "", "zip_bytes": 0,
+                            "game_files": "inside", "steam": "", "added": [], **package_info(package)}
+                    return finished(dest, target, done)
             folder = settings.get("folder", "")
             name, choice = variants64.active(dest)
             wide = settings["bits"] == 64
@@ -1446,6 +1474,10 @@ def build_port(dest, target, folder=None, plan=None):
         game_place.write(out / "variant-build.json", {"name": plan["name"], "target": target, "sdk": sdk})
     if package:
         done |= package_info(package)
+    finished(dest, target, done)
+
+
+def finished(dest, target, done):
     (dest / f"done-{target}.json").write_text(json.dumps(done, ensure_ascii=False))      # progress.json has the last build only
     say("done", 1.0, "Done")
     Status.now.set(done=done)

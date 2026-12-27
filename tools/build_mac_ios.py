@@ -26,6 +26,7 @@ def build(args):
     target = "arm64-apple-ios18.0" + ("-simulator" if simulator else "")
     image = mac_game.Image(args.app)
     providers = mac_game.providers(args.host)
+    imports = mac_game.redirects(args.redirect)
     if not (sdl / "libSDL2.a").is_file():
         raise SystemExit(f"Build SDL2 for {args.sdk} first")
     out.mkdir(parents=True)
@@ -35,7 +36,7 @@ def build(args):
     dylib.parent.mkdir(parents=True)
     with (out / "conversion.log").open("w") as report, redirect_stdout(report):
         image.summary()
-        dylib.write_bytes(mac_game.link(image, providers, simulator, mac_game.unbound(args.unbound)))
+        dylib.write_bytes(mac_game.link(image, providers, simulator, mac_game.unbound(args.unbound), imports))
     print(f"Check host providers and unbound Mac imports in {out / 'conversion.log'}")
     dylib.chmod(0o755)
     run("xcrun", "dyld_info", "-validate_only", dylib)
@@ -68,7 +69,7 @@ def build(args):
         "-Wl,-export_dynamic", "-Wl,-no_adhoc_codesign", "-lc++", "-liconv",
         *(part for framework in FRAMEWORKS for part in ("-framework", framework)), "-o", exe)
     exports = {line.split()[-1] for line in mac_game.lines("dyld_info", "-exports", exe) if line.split()}
-    missing = set(providers.values()) - exports
+    missing = (set(providers.values()) | set(imports.values())) - exports
     if missing:
         raise SystemExit("Missing iOS host exports: " + ", ".join(sorted(missing)))
     run("xcrun", "dyld_info", "-platform", exe, dylib)
@@ -91,6 +92,7 @@ if __name__ == "__main__":
     p.add_argument("app", type=Path)
     p.add_argument("out", type=Path, help="fresh output directory")
     p.add_argument("--host", type=Path, required=True, help="Mac symbol and optional host replacement per line")
+    p.add_argument("--redirect", type=Path, help="Mac library, imported symbol and host export per line")
     p.add_argument("--sdk", choices=["iphoneos", "iphonesimulator"], required=True)
     p.add_argument("--sdl", type=Path, required=True, help="SDL2 CMake build for the selected SDK")
     p.add_argument("--unbound", type=Path, help="reviewed, unreachable Mac imports, one library and symbol per line")

@@ -1,9 +1,59 @@
 # Apple silicon Mac code on iOS
 
-Transplant has an experimental command-line path for trusted, self-contained
-SDL2 games. It builds a landscape iPhone and iPad app for iOS 18 or later.
-The Mac game runs as native arm64 code inside a UIKit host. Conversion happens
-on the Mac. The device needs neither a CPU JIT nor a debugger.
+Transplant can package selected Apple silicon Mac games for the iOS library.
+The Mac game runs as native arm64 code inside a UIKit host on iOS 18 or later.
+Conversion happens on the Mac. The device needs neither a CPU JIT nor a debugger.
+
+## Add a game to the library
+
+Build the desktop app with `app/transplant/build.sh` and keep this checkout
+in place. Use **Get Transplant for iPhone and iPad** to build the matching
+library app, then sign and install it with the usual provisioning tool.
+Add the signing certificate in Transplant on the device.
+
+1. Drop a supported Mac app, extracted game folder or game executable into
+   the desktop library. A matching ZIP or DMG also works with Homebrew 7zz.
+2. Check the release and limitations on the game page. Select **Build**.
+3. Select **Send** and choose the paired device. The single `.transplant`
+   package includes the game's assets. The iOS app signs the code on import
+   or before play, using the same certificate path as a Windows game.
+
+The equivalent build command for a saved entry is
+`tools/port_setup.py build private/games/<title>/work/app --for library`.
+The device package is in the title's `packages/` directory. The build log and
+symbols by guest UUID stay under `work/app/`. For simulator tests set
+`TRANSPLANT_LIBRARY_SDK=iphonesimulator` and use a separate port directory.
+A build replaces the previous package with that name. Test with a separate
+simulator and only one installed library app handling the reopen URL.
+
+Mac support is experimental and requires a reviewed profile for each release.
+Only trusted local profiles listed by name in `private/mac-ios.json` are used.
+Keep the JSON array and each `private/games/<name>/work/mac-ios/` directory
+private. A clean checkout alone has no game profiles. The builder checks
+the executable SHA-256 on intake and at build time, and checks the archive
+SHA-256 before extracting into `work/imports/`. It never loads a profile
+from the dropped game. The independent fixture in `tests/ios/test_mac_port.py`
+shows the format, both SDKs, and failure checks without any game files.
+
+A profile supplies `profile.json`, `host.names`, `unbound.names` and optionally
+`redirect.names`. The SDL adapter uses the SDK-specific builds below. A
+window adapter supplies trusted `entry.m` and `desktop.m`. Its entry point
+`transplant_mac_start` receives a UIView, the resource bundle, the game's
+writable root URL and the converted main function. UIKit is already running.
+The adapter owns input and rendering. Windows launch options, mods and
+display and control settings do not apply.
+
+The package contains unsigned `game.dylib` (adapter) and
+`Frameworks/MacGame.dylib` (converted guest). The guest binds host symbols
+to its sibling adapter via `@loader_path/../game.dylib`. Mac packages append
+`-mac1` to the library ABI so old receivers refuse them before transfer.
+Windows package versions stay unchanged. The library signs both files and
+keeps writable data separate during package updates.
+
+## Standalone development probes
+
+The following sections cover the lower-level converter and an isolated
+SDL test app. They are optional when using the desktop library.
 
 ## Check the input
 
@@ -19,11 +69,13 @@ xcrun nm -n "$executable"
 ```
 
 The current whole-game converter expects a thin, unencrypted macOS arm64
-executable with a named C main, function starts and named SDL entry points.
+executable with a named C main and function starts. The SDL2 host also
+requires names for the SDL entry points it replaces.
 It needs classic dyld rebases and binds, matching file and virtual offsets,
 the segment order `__TEXT`, `__DATA_CONST`, `__DATA`, `__LINKEDIT` after
 `__PAGEZERO`, and space for branch stubs and their pointers. Chained fixups,
-arm64e, external assets, Mac plug-ins and general AppKit code are unsupported.
+arm64e, Mac plug-ins and general AppKit code are unsupported. The package
+builder includes assets explicitly listed in a profile.
 
 `tools/mac_game.py` keeps the relative layout of executable code, data,
 callbacks and compact unwind. It rebuilds the Mach-O load commands for the
@@ -65,6 +117,15 @@ Verify calling conventions and all crossings between SDL implementations,
 including allocation and release. The builder checks that the host exports
 each destination. The optional wrappers `_tp_update`, `_tp_poll` and
 `_tp_present` count texture changes, finger presses and presented frames.
+
+For functions and data imported from a dynamic library, use `--redirect` with
+a file containing three fields per line. Supply the library name as reported
+by `llvm-objdump --macho --bind` or `--lazy-bind`, the imported name and
+the host export. For example, the standalone test maps
+`libSystem _strlen _host_length`. Regular weak imports retain the dyld weak
+flag. Each redirect must match an import and cannot also be left unbound.
+The lower-level `tools/mac_game.py` command also accepts these files when
+building a dylib for a separate host. That host must export the replacements.
 
 Use `--unbound` only for reviewed, unreachable imports. Its file lists one
 exact library and symbol pair per line, separated by whitespace. An omitted

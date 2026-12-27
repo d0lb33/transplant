@@ -210,7 +210,7 @@ struct CoverDrop: ViewModifier {
                     _ = item.loadObject(ofClass: URL.self) { url, _ in
                         guard let url else { return }
                         Task { @MainActor in
-                            if url.hasDirectoryPath { await Delegate.library.add(url) } else { port.setCover(try? Data(contentsOf: url)) }
+                            if url.hasDirectoryPath || ["zip", "dmg", "app"].contains(url.pathExtension.lowercased()) { await Delegate.library.add(url) } else { port.setCover(try? Data(contentsOf: url)) }
                         }
                     }
                 } else {

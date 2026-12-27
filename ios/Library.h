@@ -16,6 +16,9 @@
 
 /* Shows the library over the window. chosen: on the main queue, once a game is loaded and the runtime knows it. */
 void daisy_library(UIWindow *over, dispatch_block_t chosen);
+BOOL daisy_mac_game(void);
+int daisy_mac_start(UIView *view);
+BOOL daisy_library_accepts(NSString *abi);
 void daisy_library_started(void);                   /* the chosen game runs from now on */
 void daisy_library_pause(UIWindow *over);           /* holds it and shows the library */
 void daisy_library_ended(NSString *how);            /* it is over by itself; daisy_library is called next */
@@ -34,6 +37,7 @@ typedef NS_ENUM(int, DaisyGameState) { GameReady, GameNeedsFiles, GameDriveAway,
 @property(nonatomic) UIImage *cover, *backdrop;     /* two by three with the name on it, and what fills the screen behind it */
 @property(nonatomic) BOOL ownCover;                 /* the player chose it */
 @property(nonatomic) BOOL ready;                    /* signed with the certificate that is kept now */
+@property(nonatomic) BOOL macGame;                /* native arm64, with its own display and input */
 @property(nonatomic) BOOL external;                 /* its files come separately */
 @property(nonatomic) DaisyGameState state;
 @property(nonatomic) NSString *zip, *place;         /* the file it is played from, and the drive that is on, if any */

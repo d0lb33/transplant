@@ -156,7 +156,7 @@ extension Port {
         guard let d = try? Data(contentsOf: place.appending(path: "zip.json")), let all = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [] }
         return (all["zip"] != nil ? [all] : all.values.compactMap { $0 as? [String: Any] }).compactMap { $0["zip"] as? String }
     }
-    var canMove: Bool { !configurationLocked && !editingSet && !building && !looking && !moving && away == nil && !sending }
+    var canMove: Bool { !isMacGame && !configurationLocked && !editingSet && !building && !looking && !moving && away == nil && !sending }
     var sending: Bool { Nearby.shared.job.map { !$0.over && $0.title == title } ?? false }
 
     func chooseMove() {

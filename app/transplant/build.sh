@@ -31,6 +31,6 @@ put NSHighResolutionCapable bool YES
 put TransplantCheckout string "$root"
 put NSLocalNetworkUsageDescription string "Transplant finds your iPhone or iPad, sends games to it, keeps saves the same, and shows its log."
 put NSBonjourServices json '["_transplant._tcp","_transplant-pair._tcp"]'
-put CFBundleDocumentTypes json '[{"CFBundleTypeName":"Game folder","CFBundleTypeRole":"Viewer","LSHandlerRank":"None","LSItemContentTypes":["public.folder"]}]'
+put CFBundleDocumentTypes json '[{"CFBundleTypeName":"Game folder","CFBundleTypeRole":"Viewer","LSHandlerRank":"None","LSItemContentTypes":["public.folder","com.apple.application-bundle","public.zip-archive","com.apple.disk-image"]}]'
 codesign --force --sign - "$app" 2>/dev/null
 echo "Built $app"

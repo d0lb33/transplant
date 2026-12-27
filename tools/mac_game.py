@@ -47,7 +47,11 @@ def symtab(image, mode):
 def fixups(image):
     rebases = {addr for addr, _ in symtab(image, "rebase")}
     binds = {}
+    weak = set()
     for addr, fields in symtab(image, "bind"):
+        if fields[-1:] == ["(weak_import)"]:
+            weak.add(addr)
+            fields = fields[:-1]
         kind, delta, lib, name = fields
         if kind != "pointer" or not 0 <= int(delta) < 64:
             raise ValueError(f"unsupported bind at {addr:#x}")
@@ -57,7 +61,7 @@ def fixups(image):
         binds[addr] = lib, name, 0
     if not rebases:
         raise ValueError("need classic dyld rebases")
-    return rebases - binds.keys(), binds
+    return rebases - binds.keys(), binds, weak
 
 
 def segments(image):
@@ -150,7 +154,26 @@ def unbound(path):
     return result
 
 
-def link(image, targets, simulator, offline=frozenset()):
+def redirects(path):
+    """Map an exact imported library/symbol pair to an executable export."""
+    result = {}
+    if path:
+        for row in path.read_text().splitlines():
+            fields = row.partition("#")[0].split()
+            if not fields:
+                continue
+            key = tuple(fields[:2])
+            if len(fields) != 3 or key in result or fields[0] == "host":
+                raise ValueError(f"invalid import mapping: {row}")
+            result[key] = fields[2]
+    return result
+
+
+def link(image, targets, simulator, offline=frozenset(), imports=None, *, package=False):
+    imports = imports or {}
+    if imports.keys() & offline:
+        raise ValueError("cannot both redirect and omit an import")
+    used = set()
     segs = segments(image)
     text, const, data, linkedit = segs.values()
     base = struct.unpack_from("<Q", text, 24)[0]
@@ -173,7 +196,7 @@ def link(image, targets, simulator, offline=frozenset()):
         struct.pack_into("<I", const, 4, len(const))
         struct.pack_into("<I", const, 64, (len(const) - 72) // 80)
     body[:header_end] = bytes(header_end)
-    rebases, binds = fixups(image)
+    rebases, binds, weak = fixups(image)
     bridge_start = header_end - 12 * len(targets)
     if bridge_start < 32 + 24:
         raise ValueError("not enough space for host entry points")
@@ -187,6 +210,11 @@ def link(image, targets, simulator, offline=frozenset()):
                  "libobjc": "/usr/lib/libobjc.A.dylib"}
     for name in ("CoreFoundation", "Foundation", "Security", "SystemConfiguration", "CoreGraphics", "CoreVideo", "Metal"):
         libraries[name] = f"/System/Library/Frameworks/{name}.framework/{name}"
+    for framework in ("AudioToolbox", "CoreAudio", "QuartzCore"):
+        if any(lib == framework for lib, _, _ in binds.values()):
+            libraries[framework] = f"/System/Library/Frameworks/{framework}.framework/{framework}"
+    if package:
+        libraries["host"] = "@loader_path/../game.dylib"
     starts = [struct.unpack_from("<QQ", seg, 24) for seg in (text, const, data)]
 
     def location(addr, op):
@@ -208,15 +236,28 @@ def link(image, targets, simulator, offline=frozenset()):
             omitted.add((lib, name))
             struct.pack_into("<Q", body, addr-base, 0)
             continue
-        if lib == "host":
+        if (lib, name) in imports:
+            used.add((lib, name))
+            lib, name = "host", imports[(lib, name)]
+        # macOS also re-exports this SystemConfiguration API via IOKit.
+        if (lib, name) == ("IOKit", "_SCDynamicStoreCopyValue"):
+            print("iOS provider:", name, "IOKit -> SystemConfiguration")
+            lib = "SystemConfiguration"
+        if lib == "host" and not package:
             ordinal = 0x3f  # BIND_SPECIAL_DYLIB_MAIN_EXECUTABLE
         elif lib in libraries:
             ordinal = 0x11 + list(libraries).index(lib)
         else:
             raise ValueError(f"unsupported import {lib} {name}")
-        bind += bytes([ordinal, 0x40]) + name.encode() + b"\0\x60" + bytes([delta])
+        # BIND_SYMBOL_FLAGS_WEAK_IMPORT lets the system leave an optional
+        # entry null when this version of the OS lacks the symbol.
+        bind += bytes([ordinal, 0x41 if addr in weak else 0x40]) + name.encode() + b"\0\x60" + bytes([delta])
         bind += location(addr, 0x70) + b"\x90"
     bind += b"\0"
+    if imports.keys() - used:
+        raise ValueError(f"unused import mappings: {sorted(imports.keys() - used)}")
+    for key in sorted(used):
+        print("iOS host import:", *key, "->", imports[key])
     if offline - omitted:
         raise ValueError(f"unused unbound imports: {sorted(offline - omitted)}")
     for lib, name in sorted(omitted):
@@ -274,7 +315,9 @@ if __name__ == "__main__":
     p.add_argument("--host", type=Path, required=True)
     p.add_argument("--sdk", choices=["iphoneos", "iphonesimulator"], required=True)
     p.add_argument("--unbound", type=Path, help="reviewed, unreachable Mac imports, one library and symbol per line")
+    p.add_argument("--redirect", type=Path, help="Mac library, imported symbol and host export per line")
     args = p.parse_args()
-    binary = link(Image(args.app), providers(args.host), args.sdk == "iphonesimulator", unbound(args.unbound))
+    binary = link(Image(args.app), providers(args.host), args.sdk == "iphonesimulator",
+                  unbound(args.unbound), redirects(args.redirect))
     with args.out.open("xb") as f:
         f.write(binary)

@@ -1,4 +1,4 @@
-// Transplant for the Mac: a library of Windows games. Add a game's folder, give it a cover, choose its settings, and build it.
+// Transplant for the Mac: a library of Windows and Apple silicon games. Add a game's folder, give it a cover, choose its settings, and build it.
 //   TRANSPLANT_DEMO=1: made-up games (Demo.swift). Nothing is read, built or saved
 import SwiftUI
 

@@ -415,8 +415,7 @@ static DaisyNearby *nearby(void) {
         NSString *ident = what[@"game"];
         DaisyGame *g = gameNamed(ident);
         if ([ident isEqual:daisy_running()] && !daisy_running_ended()) return [NSString stringWithFormat:@"%@ is being played. Close it on this device first.", g.name ?: @"The game"];
-        NSString *mine = [NSString stringWithFormat:@"%016llx", (unsigned long long)DAISY_ABI];
-        if (what[@"abi"] && [what[@"kind"] isEqual:@"game"] && ![what[@"abi"] isEqual:mine])
+        if (what[@"abi"] && [what[@"kind"] isEqual:@"game"] && !daisy_library_accepts(what[@"abi"]))
             return @"This game was built for another version of Transplant. Install the same version of Transplant on both, or build the game again.";
         if ([what[@"kind"] isEqual:@"files"] && !g) return @"Send the game before its files.";
         if ([what[@"kind"] isEqual:@"files"] && daisy_files_busy()) return [NSString stringWithFormat:@"%@ is waiting there and reads its files from a zip. Close it on this device first.", gameNamed(daisy_running()).name ?: @"A game"];
@@ -1802,34 +1801,39 @@ static void reopen(DaisyGame *next) {
     if (live) [groups addObject:@[@"Playing now", @[
         [DaisyRow named:@"Close Game" detail:nil symbol:@"xmark.circle" does:^{ [weak closeGame]; }]],
         [NSString stringWithFormat:@"%@ is open and waits for you. What has a lock can be changed after you close it.", g.name]]];
-    NSString *own = [g.settings stringForKey:daisyOptionsKey], *built = [g.settings stringForKey:daisyBuiltKey];
-    if (!own && built) own = daisy_options_line(daisy_split_built(built));
-    DaisyMods *mods = g.sample ? nil : [[DaisyMods alloc] initWithRoot:g.root];
-    NSUInteger on = mods.order.count, waiting = mods ? [mods pendingArchivesInDocuments:documents() error:nil].count : 0;
     NSString *where = !g.external ? @"Inside the game" : g.state == GameNeedsFiles ? @"Not added yet" : g.zip ? [NSString stringWithFormat:@"%@%@", g.zip, g.place ? [@" on " stringByAppendingString:g.place] : @""] : [@"On this " stringByAppendingString:device()];
-    NSMutableArray *start = [NSMutableArray arrayWithArray:@[
-        set(@"Launch Options", own ? own.length ? own : @"None" : @"The game’s own", @"terminal", ^{ [weak options]; }),
-        set(@"Mods", on ? [NSString stringWithFormat:@"%lu on", (unsigned long)on] : waiting ? [NSString stringWithFormat:@"%lu new", (unsigned long)waiting] : @"None", @"shippingbox", ^{ [weak mods]; })]];
-    if (g.external && !g.problem) [start addObject:set(@"Game Files", where, @"doc.zipper", ^{ [weak files]; })];
-    if (on && !daisy_running() && g.state == GameReady) [start addObject:[DaisyRow named:@"Play Once Without Mods" detail:nil symbol:@"play" does:^{ daisy_mod_skip_once(); [weak play]; }]];
-    [groups addObject:@[live ? @"Locked while playing" : @"Before you play", start, g.problem ?: live ? @"The game read these when it started." : @"The game reads these when it starts."]];
-
-    DaisyRow *rate = [DaisyRow named:@"Frame Rate" detail:nil symbol:@"speedometer" does:nil], *lines = [DaisyRow named:@"Resolution" detail:nil symbol:@"aspectratio" does:nil];
-    if (live) for (DaisyRow *r in @[rate, lines]) {
-        NSInteger n = [g.settings integerForKey:r == rate ? @"DaisyFrameRate" : @"DaisyResolution"];
-        r.detail = n ? [NSString stringWithFormat:r == rate ? @"%ld fps" : @"%ldp", (long)n] : @"Auto";
+    if (g.macGame) {
+        DaisyRow *source = [DaisyRow named:@"Apple silicon" detail:@"Experimental" symbol:@"desktopcomputer" does:nil];
+        [groups addObject:@[@"Mac game", @[source], g.problem ?: @"This game handles its own graphics and touch input."]];
     } else {
-        rate.control = [self choice:@[@"Auto", @"30 fps", @"40 fps", @"60 fps"] values:@[@0, @30, @40, @60] key:@"DaisyFrameRate"];
-        lines.control = [self choice:@[@"Auto", @"540p", @"720p", @"900p", @"1080p"] values:@[@0, @540, @720, @900, @1080] key:@"DaisyResolution"];
-    }
-    [groups addObject:@[@"Picture", live && !daisy_lines_used() ? @[rate] : @[rate, lines], live ? @"While you play, change this from inside the game: resume it and tap the gear, or hold View and Menu on a controller." :
-        @"Auto keeps the picture smooth and the device cool. Some games have a resolution of their own."]];
+        NSString *own = [g.settings stringForKey:daisyOptionsKey], *built = [g.settings stringForKey:daisyBuiltKey];
+        if (!own && built) own = daisy_options_line(daisy_split_built(built));
+        DaisyMods *mods = g.sample ? nil : [[DaisyMods alloc] initWithRoot:g.root];
+        NSUInteger on = mods.order.count, waiting = mods ? [mods pendingArchivesInDocuments:documents() error:nil].count : 0;
+        NSMutableArray *start = [NSMutableArray arrayWithArray:@[
+            set(@"Launch Options", own ? own.length ? own : @"None" : @"The game’s own", @"terminal", ^{ [weak options]; }),
+            set(@"Mods", on ? [NSString stringWithFormat:@"%lu on", (unsigned long)on] : waiting ? [NSString stringWithFormat:@"%lu new", (unsigned long)waiting] : @"None", @"shippingbox", ^{ [weak mods]; })]];
+        if (g.external && !g.problem) [start addObject:set(@"Game Files", where, @"doc.zipper", ^{ [weak files]; })];
+        if (on && !daisy_running() && g.state == GameReady) [start addObject:[DaisyRow named:@"Play Once Without Mods" detail:nil symbol:@"play" does:^{ daisy_mod_skip_once(); [weak play]; }]];
+        [groups addObject:@[live ? @"Locked while playing" : @"Before you play", start, g.problem ?: live ? @"The game read these when it started." : @"The game reads these when it starts."]];
 
-    DaisyControlGame *pad = daisy_game_controls(g);
-    DaisyRow *controls = [DaisyRow named:@"Controls" detail:g.sample ? @"Global" : daisy_controls_of(pad) symbol:@"hand.tap" does:g.sample ? ^{ daisy_tell(weak, @"This is a sample", @"Add a game of your own to change this."); } :
-        ^{ if (weak) sheetThen(weak, daisy_controls_picker(pad), ^{ [weak look]; }); }];
-    controls.more = YES;
-    [groups addObject:@[@"On the screen", @[controls], pad.start && [pad.used.ident isEqual:pad.start] && pad.why ? pad.why : @"Global is the same for all games. A game can have another profile, or one of its own."]];
+        DaisyRow *rate = [DaisyRow named:@"Frame Rate" detail:nil symbol:@"speedometer" does:nil], *lines = [DaisyRow named:@"Resolution" detail:nil symbol:@"aspectratio" does:nil];
+        if (live) for (DaisyRow *r in @[rate, lines]) {
+            NSInteger n = [g.settings integerForKey:r == rate ? @"DaisyFrameRate" : @"DaisyResolution"];
+            r.detail = n ? [NSString stringWithFormat:r == rate ? @"%ld fps" : @"%ldp", (long)n] : @"Auto";
+        } else {
+            rate.control = [self choice:@[@"Auto", @"30 fps", @"40 fps", @"60 fps"] values:@[@0, @30, @40, @60] key:@"DaisyFrameRate"];
+            lines.control = [self choice:@[@"Auto", @"540p", @"720p", @"900p", @"1080p"] values:@[@0, @540, @720, @900, @1080] key:@"DaisyResolution"];
+        }
+        [groups addObject:@[@"Picture", live && !daisy_lines_used() ? @[rate] : @[rate, lines], live ? @"While you play, change this from inside the game: resume it and tap the gear, or hold View and Menu on a controller." :
+            @"Auto keeps the picture smooth and the device cool. Some games have a resolution of their own."]];
+
+        DaisyControlGame *pad = daisy_game_controls(g);
+        DaisyRow *controls = [DaisyRow named:@"Controls" detail:g.sample ? @"Global" : daisy_controls_of(pad) symbol:@"hand.tap" does:g.sample ? ^{ daisy_tell(weak, @"This is a sample", @"Add a game of your own to change this."); } :
+            ^{ if (weak) sheetThen(weak, daisy_controls_picker(pad), ^{ [weak look]; }); }];
+        controls.more = YES;
+        [groups addObject:@[@"On the screen", @[controls], pad.start && [pad.used.ident isEqual:pad.start] && pad.why ? pad.why : @"Global is the same for all games. A game can have another profile, or one of its own."]];
+    }
 
     NSMutableArray *kept = [NSMutableArray array];
     if (!g.external && !g.problem) [kept addObject:[DaisyRow named:@"Game Files" detail:where symbol:@"internaldrive" does:nil]];

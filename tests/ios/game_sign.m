@@ -62,7 +62,9 @@ int main(int argc, char **argv) {
         MUST(daisy_unpack_game(zip, folder, &e), "%s", e.localizedDescription.UTF8String);
         close(zip);
         NSURL *launcher = [folder URLByAppendingPathComponent:@"Frameworks/GuestLauncher.dylib"];
-        NSArray *code = [launcher checkResourceIsReachableAndReturnError:nil] ? @[lib, launcher] : @[lib];
+        NSURL *guest = [folder URLByAppendingPathComponent:@"Frameworks/MacGame.dylib"];
+        NSMutableArray *code = [NSMutableArray arrayWithObject:lib];
+        for (NSURL *other in @[launcher, guest]) if ([other checkResourceIsReachableAndReturnError:nil]) [code addObject:other];
         for (NSURL *u in code) MUST(!signatureIn(u.fileSystemRepresentation), "the package was signed already");
         if (!strcmp(argv[1], "-")) {
             for (NSURL *u in code) MUST(daisy_sign(u, @"local.test.game", &e), "%s", e.localizedDescription.UTF8String);
