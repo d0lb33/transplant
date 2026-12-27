@@ -853,6 +853,11 @@ def bases64(sizes, sdk, base=None):
     """One base address for each module, in order."""
     room = [(n + 0x2ffffff) & ~0xffffff for n in sizes]
     if base is None:
+        # The usual 32 MiB of padding per image alone can exhaust the device
+        # range for modular games. Keep existing layouts if they fit. For an
+        # otherwise impossible build, keep 16 MiB alignment and a 64 KiB gap.
+        if sdk == "iphoneos" and sum(room) > DEVICE_TOP64 - DEVICE_FLOOR64:
+            room = [(n + 0x10000 + 0xffffff) & ~0xffffff for n in sizes]
         base = MAC_BASE64 if sdk != "iphoneos" else (DEVICE_TOP64 - sum(room)) & ~0xffffff
         if sdk == "iphoneos" and base < DEVICE_FLOOR64:
             raise SystemExit(f"The modules need {sum(room):#x} bytes of addresses, more than an iOS app has free")
