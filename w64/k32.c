@@ -16,7 +16,7 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/time.h>
-#include <sys/sysctl.h>
+#include "processors.h"
 #include <mach/mach_time.h>
 #include "../runtime/ZipFS.h"
 #include <malloc/malloc.h>
@@ -208,7 +208,7 @@ static int module_path(const w64_mod *m, const char *name, char s[512]) {
 }
 K(GetModuleFileNameA, uint32_t, void *h, char *b, uint32_t n) { const char *nm = w64_main ? w64_main->name : "app.exe"; const w64_mod *w64_mod_at(uint64_t), *q = h ? w64_mod_at((uint64_t)h) : 0; if (q) nm = q->name; else if (h && (uint64_t)h > 0x10000) nm = W64_NATNAME(h); char s[512]; int k = module_path(h ? q : w64_main, nm, s); for (int i = 0; i <= k && i < (int)n; i++) b[i] = s[i]; if (k >= (int)n) { if (n) b[n - 1] = 0; err(122); return n; } return k; }
 K(GetModuleFileNameW, uint32_t, void *h, uint16_t *b, uint32_t n) { const char *nm = w64_main ? w64_main->name : "app.exe"; const w64_mod *w64_mod_at(uint64_t), *q = h ? w64_mod_at((uint64_t)h) : 0; if (q) nm = q->name; else if (h && (uint64_t)h > 0x10000) nm = W64_NATNAME(h); char s[512]; module_path(h ? q : w64_main, nm, s); uint16_t t[512]; int k = mod_u16(s, t, 512); for (int i = 0; i <= k && i < (int)n; i++) b[i] = t[i]; if (k >= (int)n) { if (n) b[n - 1] = 0; err(122); return n; } return k; }
-K(GetSystemInfo, void, uint32_t *s) { memset(s, 0, 48); s[0] = 9; s[1] = 4096; ((uint64_t *)s)[1] = 0x10000; ((uint64_t *)s)[2] = 0x7ffffffeffffull; int n = 1; size_t z = 4; sysctlbyname("hw.logicalcpu", &n, &z, 0, 0); ((uint64_t *)s)[3] = n >= 64 ? ~0ull : (1ull << n) - 1; s[8] = n; s[9] = 8664; s[10] = 0x10000; ((uint16_t *)s)[22] = 6; }
+K(GetSystemInfo, void, uint32_t *s) { memset(s, 0, 48); s[0] = 9; s[1] = 4096; ((uint64_t *)s)[1] = 0x10000; ((uint64_t *)s)[2] = 0x7ffffffeffffull; int n = ncpu(); ((uint64_t *)s)[3] = processor_mask(n); s[8] = n; s[9] = 8664; s[10] = 0x10000; ((uint16_t *)s)[22] = 6; }
 /* what the system lets this app use before it stops it, or 0 where only the machine is the limit. A program that asks how
    much memory there is chooses what to load by the answer. */
 #if TARGET_OS_IOS
@@ -981,7 +981,7 @@ K(GetSystemTimePreciseAsFileTime, void, uint64_t *t) { w_KERNEL32_GetSystemTimeA
 K(CompareFileTime, int, const uint64_t *a, const uint64_t *b) { return *a < *b ? -1 : *a > *b; }
 K(FileTimeToDosDateTime, int, const uint64_t *f, uint16_t *d, uint16_t *t) { uint16_t s[8]; fts(*f, s); *d = (s[0] - 1980) << 9 | s[1] << 5 | s[3]; *t = s[4] << 11 | s[5] << 5 | s[6] / 2; return 1; }
 K(GetProcessTimes, int, void *p, uint64_t *c, uint64_t *e, uint64_t *k, uint64_t *u) { *c = *e = 0; *k = 0; *u = clock() * 10ull; return 1; }
-K(GetProcessAffinityMask, int, void *p, uint64_t *a, uint64_t *b) { int n = 1; size_t z = 4; sysctlbyname("hw.logicalcpu", &n, &z, 0, 0); *a = *b = n >= 64 ? ~0ull : (1ull << n) - 1; return 1; }
+K(GetProcessAffinityMask, int, void *p, uint64_t *a, uint64_t *b) { int n = ncpu(); *a = *b = processor_mask(n); return 1; }
 K(SetProcessAffinityMask, int, void *p, uint64_t m) { return 1; }
 K(SetThreadAffinityMask, uint64_t, void *t, uint64_t m) { return 1; }
 K(GetThreadPriority, int, void *t) { obj *o = tobj(t); return o ? o->prio : 0; }
@@ -1088,24 +1088,105 @@ K(CreateWaitableTimerExW, uint64_t, void *s, const void *n, uint32_t f, uint32_t
 K(SignalObjectAndWait, uint32_t, sobj *a, void *b, uint32_t ms, int al) { w_KERNEL32_SetEvent(a); return alerted(al) ? 0xc0 : waitn(1, &b, 0, ms); }
 K(GetThreadId, uint32_t, obj *o) { uint64_t t = 0; if (o->kind == 1) pthread_threadid_np(o->t, &t); return (uint32_t)t; }
 K(GetCurrentProcessorNumber, uint32_t, void) { return 0; }
-/* the machine's real topology from sysctl: one entry per physical core (mask = its logical CPUs), caches, one package,
-   one NUMA node. Returning no entries made the Final Fantasy XIV benchmark count 0 cores and divide by it. 32 bytes each. */
+/* Both Windows queries describe the same cores and caches. The older one has
+   fixed 32-byte entries. The extended one has a header and group-relative masks. */
+enum { CpuCore, CpuNode, CpuCache, CpuPackage, CpuGroup, CpuNodeEx = 6, CpuAll = 0xffff };
+typedef struct { uint8_t level, ways; uint16_t line; uint32_t size, type; } cpu_cache;
+typedef struct { uint64_t mask; uint16_t group, reserved[3]; } cpu_affinity;
+typedef struct { uint32_t relation, size; } cpu_header;
+typedef struct {
+    cpu_header header;
+    uint8_t flags, reserved[21];   /* also covers node number 0 for RelationNumaNode */
+    uint16_t groups;
+    cpu_affinity affinity;
+} cpu_relation;
+typedef struct {
+    cpu_header header;
+    cpu_cache cache;
+    uint8_t reserved[18];
+    uint16_t groups;
+    cpu_affinity affinity;
+} cpu_cache_relation;
+typedef struct {
+    cpu_header header;
+    uint16_t maximum, active;
+    uint8_t reserved[20];
+    uint8_t capacity, count, padding[38];
+    uint64_t mask;
+} cpu_group_relation;
+
 static uint64_t sysv(const char *k, uint64_t d) { uint64_t v = 0; size_t z = sizeof v; return sysctlbyname(k, &v, &z, 0, 0) || !v ? d : v; }
-K(GetLogicalProcessorInformation, int, void *b, uint32_t *n) {
-    int lg = (int)sysv("hw.logicalcpu", 1), ph = (int)sysv("hw.physicalcpu", 1); if (lg > 64) lg = 64; if (ph > lg) ph = lg; if (ph < 1) ph = 1; int per = lg / ph;
-    uint64_t all = lg == 64 ? ~0ull : (1ull << lg) - 1, line = sysv("hw.cachelinesize", 64);
-    uint32_t cnt = ph * 4 + 3, need = cnt * 32; if (!n) { err(87); return 0; } if (!b || *n < need) { *n = need; err(122); return 0; }
-    uint8_t *e = b; memset(e, 0, need);
-#define ENT(mask, rel) (*(uint64_t *)e = (mask), *(uint32_t *)(e + 8) = (rel), e += 32, e - 32)
-#define CACHE(mask, lvl, assoc, size, type) do { uint8_t *c = ENT(mask, 2); c[16] = (lvl); c[17] = (assoc); *(uint16_t *)(c + 18) = (uint16_t)line; *(uint32_t *)(c + 20) = (uint32_t)(size); *(uint32_t *)(c + 24) = (type); } while (0)
-    for (int c = 0; c < ph; c++) {
-        uint64_t m = (per >= 64 ? ~0ull : ((1ull << per) - 1)) << (c * per); uint8_t *k = ENT(m, 0); k[16] = per > 1;   /* RelationProcessorCore, flags = SMT */
-        CACHE(m, 1, 8, sysv("hw.l1dcachesize", 32768), 2); CACHE(m, 1, 8, sysv("hw.l1icachesize", 32768), 1); CACHE(m, 2, 8, sysv("hw.l2cachesize", 262144), 0);
+
+static uint8_t *cpu_entry(uint8_t *out, int extended, uint32_t relation, uint64_t mask, const cpu_cache *cache) {
+    int smt = relation == CpuCore && (mask & (mask - 1));
+    if (!extended) {
+        uint8_t entry[32] = {0};
+        memcpy(entry, &mask, 8);
+        memcpy(entry + 8, &relation, 4);
+        if (cache) memcpy(entry + 16, cache, sizeof *cache);
+        else entry[16] = smt;
+        memcpy(out, entry, sizeof entry);
+        return out + sizeof entry;
     }
-    CACHE(all, 3, 16, sysv("hw.l3cachesize", 8 << 20), 0); ENT(all, 3); ENT(all, 1);   /* L3, package, NUMA node 0 */
-#undef ENT
-#undef CACHE
-    *n = need; return 1; }
+    if (cache) {
+        cpu_cache_relation entry = {.header = {relation, sizeof entry}, .cache = *cache,
+                                    .groups = 1, .affinity.mask = mask};
+        memcpy(out, &entry, sizeof entry);
+        return out + sizeof entry;
+    }
+    cpu_relation entry = {.header = {relation, sizeof entry}, .flags = smt,
+                          .groups = 1, .affinity.mask = mask};
+    memcpy(out, &entry, sizeof entry);
+    return out + sizeof entry;
+}
+
+static int processor_information(int extended, uint32_t filter, void *buffer, uint32_t *length) {
+    if (filter == CpuNodeEx) filter = CpuNode;   /* the sole node spans just group zero */
+    if (!length || (filter > CpuGroup && filter != CpuAll)) { err(87); return 0; }
+    int logical = ncpu(), physical = (int)sysv("hw.physicalcpu", 1);
+    if (physical < 1) physical = 1;
+    if (physical > logical) physical = logical;
+    int cores = filter == CpuAll || filter == CpuCore;
+    int caches = filter == CpuAll || filter == CpuCache;
+    int package = filter == CpuAll || filter == CpuPackage;
+    int node = filter == CpuAll || filter == CpuNode;
+    int group = extended && (filter == CpuAll || filter == CpuGroup);
+    uint32_t need = (physical * cores + package + node) * (extended ? sizeof(cpu_relation) : 32)
+                  + (physical * 3 + 1) * caches * (extended ? sizeof(cpu_cache_relation) : 32)
+                  + group * sizeof(cpu_group_relation);
+    if (!buffer || *length < need) { *length = need; err(122); return 0; }
+
+    uint8_t *out = buffer;
+    uint64_t all = processor_mask(logical);
+    cpu_cache cache[4];
+    if (caches) {
+        uint16_t line = sysv("hw.cachelinesize", 64);
+        cache[0] = (cpu_cache){1, 8, line, sysv("hw.l1dcachesize", 32768), 2};
+        cache[1] = (cpu_cache){1, 8, line, sysv("hw.l1icachesize", 32768), 1};
+        cache[2] = (cpu_cache){2, 8, line, sysv("hw.l2cachesize", 262144), 0};
+        cache[3] = (cpu_cache){3, 16, line, sysv("hw.l3cachesize", 8 << 20), 0};
+    }
+    /* Partition even an uneven thread count without losing any processor bits. */
+    uint64_t previous = 0;
+    for (int i = 1; (cores || caches) && i <= physical; i++) {
+        uint64_t through = processor_mask(i * logical / physical), mask = through ^ previous;
+        previous = through;
+        if (cores) out = cpu_entry(out, extended, CpuCore, mask, NULL);
+        if (caches) for (int j = 0; j < 3; j++) out = cpu_entry(out, extended, CpuCache, mask, &cache[j]);
+    }
+    if (caches) out = cpu_entry(out, extended, CpuCache, all, &cache[3]);
+    if (package) out = cpu_entry(out, extended, CpuPackage, all, NULL);
+    if (node) out = cpu_entry(out, extended, CpuNode, all, NULL);
+    if (group) {
+        cpu_group_relation entry = {.header = {CpuGroup, sizeof entry}, .maximum = 1, .active = 1,
+                                    .capacity = logical, .count = logical, .mask = all};
+        memcpy(out, &entry, sizeof entry);
+    }
+    *length = need;
+    return 1;
+}
+K(GetLogicalProcessorInformation, int, void *b, uint32_t *n) { return processor_information(0, CpuAll, b, n); }
+K(GetLogicalProcessorInformationEx, int, uint32_t relation, void *b, uint32_t *n) { return processor_information(1, relation, b, n); }
 K(SetThreadStackGuarantee, int, uint32_t *n) { return 1; }
 K(SetHandleInformation, int, void *h, uint32_t m, uint32_t f) { return 1; }
 K(SetDllDirectoryW, int, const void *p) { return 1; }

@@ -12,7 +12,7 @@
 #include <errno.h>
 #include <unistd.h>
 #include <pthread.h>
-#include <sys/sysctl.h>
+#include "processors.h"
 #include <mach/mach.h>
 void *w64_native_fn(const char *, const char *); int w64_wide(const uint16_t *, char *, int); int w64_hpath(const char *, char *, int);
 static void err(uint32_t e) { *(uint32_t *)(w64_teb() + 0x68) = e; }
@@ -23,7 +23,6 @@ static int n2w(const char *s, uint16_t *o, int n) { int i = 0; for (; s[i] && i 
 /* ---- vcomp140: one team per parallel region, on Mac threads */
 typedef struct team { int n; pthread_mutex_t m; pthread_cond_t c; int in; uint32_t gen; uint32_t dynseq, single; int64_t first, last, step, chunk, pos; uint64_t left; int dynin; } team;
 static __thread team *t_team; static __thread int t_num; static __thread uint32_t t_dyn, t_single; static __thread int t_want; static int g_maxth;
-static int ncpu(void) { int n = 1; size_t l = 4; sysctlbyname("hw.logicalcpu", &n, &l, 0, 0); return n < 1 ? 1 : n > 64 ? 64 : n; }
 static int tn(void) { return t_team ? t_team->n : 1; }
 typedef struct { team *t; int num, argc; void *fn; uint64_t a[32]; } fjob;
 static void call(fjob *j) { team *o = t_team; int on = t_num; uint32_t od = t_dyn, os = t_single; t_team = j->t; t_num = j->num; t_dyn = t_single = 0; uint64_t *a = j->a;
@@ -82,7 +81,7 @@ K(ResolveLocaleName, int, const uint16_t *a, uint16_t *o, int n) { if (!n) retur
 K(GetSystemDefaultLocaleName, int, uint16_t *o, int n) { n2w("en-US", o, n); return 6; }
 K(GetUserPreferredUILanguages, int, uint32_t f, uint32_t *c, uint16_t *o, uint32_t *n) { *c = 1; if (o && *n >= 7) { memset(o, 0, 14); n2w("en-US", o, 7); } *n = 7; return 1; }
 K(CreatePipe, int, uint64_t *r, uint64_t *w, void *sa, uint32_t n) { int p[2]; if (pipe(p)) { err(8); return 0; } *r = p[0] + 0x100; *w = p[1] + 0x100; return 1; }
-K(GetActiveProcessorCount, uint32_t, uint16_t g) { return ncpu(); }
+K(GetActiveProcessorCount, uint32_t, uint16_t g) { if (g && g != 0xffff) { err(87); return 0; } return ncpu(); }
 K(SetThreadDescription, uint32_t, void *t, void *n) { return 0; }
 K(AddDllDirectory, void *, void *p) { return (void *)1; }
 K(RemoveDllDirectory, int, void *p) { return 1; }
@@ -130,7 +129,7 @@ K(QueueUserWorkItem, int, void *f, void *a, uint32_t fl) { qwi *q = calloc(1, si
 K(HeapQueryInformation, int, void *h, int c, uint32_t *o, uint64_t n, uint64_t *r) { if (o && n >= 4) *o = 2; if (r) *r = 4; return 1; }
 K(RtlCaptureStackBackTrace, uint16_t, uint32_t s, uint32_t n, void **o, uint32_t *h) { return 0; }
 K(GetComputerNameA, int, char *o, uint32_t *n) { if (*n < 4) { *n = 4; err(111); return 0; } strcpy(o, "MAC"); *n = 3; return 1; }
-NO(KERNEL32, GetLogicalProcessorInformationEx, 50, 0) NO(KERNEL32, PeekConsoleInputW, 6, 0) NO(KERNEL32, PeekConsoleInputA, 6, 0) NO(KERNEL32, ReadConsoleInputW, 6, 0) NO(KERNEL32, ReadConsoleInputA, 6, 0) NO(KERNEL32, GetConsoleTitleW, 6, 0)  NO(KERNEL32, CancelSynchronousIo, 1168, 0)   NO(KERNEL32, OpenFileMappingA, 2, 0) NO(KERNEL32, GetNamedPipeHandleStateW, 6, 0) NO(KERNEL32, Module32FirstW, 18, 0) NO(KERNEL32, Module32NextW, 18, 0) NO(KERNEL32, FindFirstVolumeW, 18, ~0ull) NO(KERNEL32, Wow64DisableWow64FsRedirection, 1, 0) NO(KERNEL32, Wow64RevertWow64FsRedirection, 1, 0)
+NO(KERNEL32, PeekConsoleInputW, 6, 0) NO(KERNEL32, PeekConsoleInputA, 6, 0) NO(KERNEL32, ReadConsoleInputW, 6, 0) NO(KERNEL32, ReadConsoleInputA, 6, 0) NO(KERNEL32, GetConsoleTitleW, 6, 0)  NO(KERNEL32, CancelSynchronousIo, 1168, 0)   NO(KERNEL32, OpenFileMappingA, 2, 0) NO(KERNEL32, GetNamedPipeHandleStateW, 6, 0) NO(KERNEL32, Module32FirstW, 18, 0) NO(KERNEL32, Module32NextW, 18, 0) NO(KERNEL32, FindFirstVolumeW, 18, ~0ull) NO(KERNEL32, Wow64DisableWow64FsRedirection, 1, 0) NO(KERNEL32, Wow64RevertWow64FsRedirection, 1, 0)
 /* registry: empty. Keys cannot be made or found. */
 NO(advapi32, RegConnectRegistryW, 0, 53)
 NO(advapi32, EventRegister, 0, 0) NO(advapi32, EventUnregister, 0, 0) NO(advapi32, EventWriteTransfer, 0, 0) NO(advapi32, EventSetInformation, 0, 0) NO(advapi32, RegisterEventSourceW, 5, 0) NO(advapi32, RegisterEventSourceA, 5, 0) 

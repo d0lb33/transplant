@@ -8,7 +8,7 @@
 #include <unistd.h>
 #include <strings.h>
 #include <mach/mach.h>
-#include <sys/sysctl.h>
+#include "processors.h"
 #define K(n, r, ...) W64(KERNEL32, n, r, __VA_ARGS__)
 #define H WINAPI64
 #ifdef DAISY_W32
@@ -56,7 +56,6 @@ K(DeleteFiber, void, fib *f) { if (f == CURF) { w64_tend(0); pthread_exit(0); } 
 K(SwitchToFiber, void, fib *f) { fib *c = CURF; if (c == f) return; CURF = f; uint8_t *t = w64_teb(); memcpy(t + 8, &f->hi, 8); memcpy(t + 16, &f->lo, 8); w64_fib_switch(&c->sp, f->sp); }
 K(IsThreadAFiber, int, void) { return CURF != 0; }
 /* ---- processors and memory */
-static int ncpu(void) { int n = 1; size_t z = sizeof n; sysctlbyname("hw.logicalcpu", &n, &z, 0, 0); return n > 64 ? 64 : n; }
 K(GetNumaHighestNodeNumber, int, uint32_t *n) { *n = 0; return 1; }
 #ifndef DAISY_W32   /* the 32-bit runtime has its own (runtime/sys_more.c) */
 /* activation contexts (side-by-side manifests): there is one context, the program's own, and it is always active */
@@ -75,12 +74,12 @@ K(QueryActCtxW, int, uint32_t fl, uint64_t h, void *sub, uint32_t cls, void *buf
     memset(buf, 0, 16); return 1;
 }
 #endif
-K(GetNumaNodeProcessorMask, int, uint8_t n, uint64_t *m) { if (n) { err(87); return 0; } int c = ncpu(); *m = c == 64 ? ~0ull : (1ull << c) - 1; return 1; }
+K(GetNumaNodeProcessorMask, int, uint8_t n, uint64_t *m) { if (n) { err(87); return 0; } *m = processor_mask(ncpu()); return 1; }
 K(GetNumaNodeProcessorMaskEx, int, uint16_t n, uint64_t *m) { m[0] = m[1] = 0; return w_KERNEL32_GetNumaNodeProcessorMask((uint8_t)n, m); }
 K(GetNumaProcessorNode, int, uint8_t p, uint8_t *o) { *o = p < ncpu() ? 0 : 0xff; return p < ncpu(); }
 K(GetNumaProcessorNodeEx, int, void *p, uint16_t *o) { *o = 0; return 1; }
 K(GetCurrentProcessorNumberEx, void, uint16_t *o) { size_t c = 0; pthread_cpu_number_np(&c); o[0] = 0; ((uint8_t *)o)[2] = (uint8_t)c; ((uint8_t *)o)[3] = 0; }
-K(SetThreadGroupAffinity, int, void *t, const uint64_t *a, uint64_t *o) { if (o) { int c = ncpu(); o[0] = (1ull << c) - 1; o[1] = 0; } return 1; }
+K(SetThreadGroupAffinity, int, void *t, const uint64_t *a, uint64_t *o) { if (o) { o[0] = processor_mask(ncpu()); o[1] = 0; } return 1; }
 K(GetThreadIdealProcessorEx, int, void *t, uint32_t *o) { *o = 0; return 1; }
 K(GetProcessHandleCount, int, void *p, uint32_t *n) { *n = 64; return 1; }
 K(GetProcessWorkingSetSize, int, void *p, uint64_t *a, uint64_t *b) { *a = 204800; *b = 1413120; return 1; }
