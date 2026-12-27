@@ -515,7 +515,9 @@ void a64_cpuid(cpu_t *c) {
     else if (leaf == 1) { a = 0x000306a9; b = 0x00010800; cx = 1u << 0 | 1u << 9 | 1u << 13 | 1u << 19 | 1u << 20 | 1u << 23; d = 0x00008111 | 1u << 24 | 1u << 25 | 1u << 26;
         if (avx) cx |= 1u << 12 | 1u << 26 | 1u << 27 | 1u << 28; }   /* fma xsave osxsave avx (xgetbv answers 7) */
     else if (leaf == 7 && avx && (uint32_t)c->r[1] == 0) b = 1u << 3 | 1u << 5 | 1u << 8;   /* bmi1 avx2 bmi2 */
-    else if (leaf == 0x80000000) a = 0x80000001;
+    else if (leaf == 0x80000000) a = 0x80000006;
+    else if (leaf >= 0x80000002 && leaf <= 0x80000004) { static const char name[48] = "DAISY on Apple silicon"; uint32_t v[4]; memcpy(v, name + (leaf - 0x80000002) * 16, 16); a = v[0]; b = v[1]; cx = v[2]; d = v[3]; }
+    else if (leaf == 0x80000006) cx = 256u << 16 | 6u << 12 | 64;   /* 256 KB of second-level cache in lines of 64 bytes: Unreal Engine divides by the line size */
     else if (leaf == 0x80000001) { cx = 1u << 5; d = 1u << 20 | 1u << 29; }
     c->r[0] = a; c->r[3] = b; c->r[1] = cx; c->r[2] = d;
 }

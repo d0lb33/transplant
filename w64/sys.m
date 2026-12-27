@@ -39,6 +39,9 @@ WM(waveOutUnprepareHeader, uint32_t, void *o, uint8_t *h, uint32_t n) { if (h[24
 static uint64_t g_sound; static int g_loud;
 WM(waveOutWrite, uint32_t, wout *o, uint8_t *h, uint32_t n) { void *p = *(void **)h; uint32_t len; memcpy(&len, h + 8, 4); AudioQueueBufferRef b; if (AudioQueueAllocateBuffer(o->q, len, &b)) return 7; memcpy(b->mAudioData, p, len); b->mAudioDataByteSize = len; b->mUserData = h; h[24] = (h[24] | 0x10) & ~1; g_sound += len; if (!g_loud) for (uint32_t i = 0; i < len; i++) if (((uint8_t *)p)[i]) { g_loud = 1; fprintf(stderr, "winmm: first audible sample after %llu bytes\n", g_sound); break; } return AudioQueueEnqueueBuffer(o->q, b, 0, NULL) ? 1 : 0; }
 WM(waveOutReset, uint32_t, wout *o) { AudioQueueReset(o->q); return 0; }
+WM(waveOutPause, uint32_t, wout *o) { return AudioQueuePause(o->q) ? 5 : 0; }
+WM(waveOutRestart, uint32_t, wout *o) { return AudioQueueStart(o->q, NULL) ? 5 : 0; }
+WM(waveOutSetVolume, uint32_t, wout *o, uint32_t v) { uint32_t l = v & 0xffff, r = v >> 16; if (!o || (uint64_t)o == 0xffffffffu) return 0; AudioQueueSetParameter(o->q, kAudioQueueParam_Volume, (l > r ? l : r) / 65535.0f); return 0; }   /* one level: the louder side */
 WM(waveOutClose, uint32_t, wout *o) { AudioQueueDispose(o->q, true); wout_note(o, 0x3bc, NULL); free(o); return 0; }
 WM(waveOutGetNumDevs, uint32_t, void) { return 1; }
 WM(waveOutGetDevCapsW, uint32_t, uint64_t d, uint8_t *o, uint32_t n) { uint8_t c[132] = {0}; n2w("Mac sound", (uint16_t *)(c + 8), 32); uint32_t f = 0xfffff; memcpy(c + 72, &f, 4); c[76] = 2; memcpy(o, c, n < 132 ? n : 132); return 0; }

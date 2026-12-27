@@ -99,7 +99,6 @@ K(QueryThreadCycleTime, int, void *h, uint64_t *o) { *o = __builtin_ia32_rdtsc()
 #endif
 K(K32GetProcessMemoryInfo, int, void *h, uint8_t *o, uint32_t n) { struct mach_task_basic_info i; mach_msg_type_number_t c = MACH_TASK_BASIC_INFO_COUNT; task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (void *)&i, &c); memset(o, 0, n); if (n < 72) return 0; *(uint32_t *)o = n; ((uint64_t *)o)[1] = i.resident_size_max; ((uint64_t *)o)[2] = i.resident_size; ((uint64_t *)o)[7] = i.resident_size; ((uint64_t *)o)[8] = i.resident_size_max; return 1; }
 K(QueryFullProcessImageNameW, int, void *h, uint32_t f, uint16_t *o, uint32_t *n) { uint32_t k = ((WINAPI64 uint32_t (*)(void *, uint16_t *, uint32_t))w64_native_fn("KERNEL32.dll", "GetModuleFileNameW"))(0, o, *n); if (!k || k >= *n) { err(122); return 0; } *n = k; return 1; }
-K(GetWindowsDirectoryA, uint32_t, char *o, uint32_t n) { if (n > 10) strcpy(o, "C:\\Windows"); return 10; }
 K(GetLongPathNameW, uint32_t, const uint16_t *a, uint16_t *o, uint32_t n) { uint32_t k = 0; while (a[k]) k++; if (o && n > k) { memmove(o, a, k * 2 + 2); return k; } return k + 1; }
 K(GetShortPathNameW, uint32_t, const uint16_t *a, uint16_t *o, uint32_t n) { return w_KERNEL32_GetLongPathNameW(a, o, n); }
 K(GetLongPathNameA, uint32_t, const char *a, char *o, uint32_t n) { uint32_t k = (uint32_t)strlen(a); if (o && n > k) { memmove(o, a, k + 1); return k; } return k + 1; }
@@ -112,7 +111,6 @@ K(GetConsoleWindow, void *, void) { return 0; }
 K(GetConsoleCursorInfo, int, void *h, uint32_t *o) { o[0] = 25; o[1] = 1; return 1; }
 K(SetConsoleCursorInfo, int, void *h, void *o) { return 1; }
 K(GetNumberOfConsoleInputEvents, int, void *h, uint32_t *n) { *n = 0; return 1; }
-K(WaitForMultipleObjectsEx, uint32_t, uint32_t n, void *h, int all, uint32_t ms, int al) { return ((WINAPI64 uint32_t (*)(uint32_t, void *, int, uint32_t))w64_native_fn("KERNEL32.dll", "WaitForMultipleObjects"))(n, h, all, ms); }
 /* the work-item pool: a queue and up to 2 x the processors (WT_EXECUTELONGFUNCTION, 0x10, may add one more each)
    worker threads that stay for the next item, as Windows' pool does. A thread per item made a program queueing
    thousands of small items start thousands of threads. */
@@ -180,22 +178,29 @@ K(PathCchCombineEx, uint32_t, uint16_t *o, uint64_t n, const uint16_t *a, const 
 typedef struct { int tag, alg, hmac, len; CCHmacContext h; union { CC_MD5_CTX m; CC_SHA1_CTX s1; CC_SHA256_CTX s2; CC_SHA512_CTX s5; } u; } bch;
 static const struct { const char *n; int len; CCHmacAlgorithm a; } g_alg[] = {{"RNG", 0, 0}, {"MD5", 16, kCCHmacAlgMD5}, {"SHA1", 20, kCCHmacAlgSHA1}, {"SHA256", 32, kCCHmacAlgSHA256}, {"SHA384", 48, kCCHmacAlgSHA384}, {"SHA512", 64, kCCHmacAlgSHA512}};
 #define B(n, ...) W64(bcrypt, n, uint32_t, __VA_ARGS__)
+#ifndef DAISY_W32   /* what is not a hash: keys.c */
+void *w64_key_alg(const char *); uint32_t w64_key_get(void *, const char *, void *, uint32_t, uint32_t *), w64_key_set(void *, const char *, const void *);
+#else
+#define w64_key_alg(n) ((void *)0)
+#define w64_key_get(...) 0xc00000bbu
+#define w64_key_set(...) 0xc00000bbu
+#endif
 /* proxy settings: a direct connection, filled in as Windows does. Qt frees the strings of WINHTTP_PROXY_INFO even
    when the call fails, so a refusal left it freeing stack garbage (Flameshot aborted in GlobalFree). */
 W64(winhttp, WinHttpGetDefaultProxyConfiguration, int, uint8_t *p) { if (!p) { err(87); return 0; } memset(p, 0, 24); *(uint32_t *)p = 1; return 1; }   /* NO_PROXY */
 W64(winhttp, WinHttpGetIEProxyConfigForCurrentUser, int, uint8_t *p) { if (!p) { err(87); return 0; } memset(p, 0, 32); return 1; }
-B(BCryptOpenAlgorithmProvider, bch **h, const uint16_t *id, void *im, uint32_t fl) { char b[32]; *h = 0; if (!w64_wide(id, b, 32)) return 0xc000000du; for (int i = 0; i < 6; i++) if (!strcmp(b, g_alg[i].n)) { bch *x = calloc(1, sizeof *x); x->tag = 1; x->alg = i; x->hmac = (fl & 8) != 0; x->len = g_alg[i].len; *h = x; return 0; } return 0xc0000225u; }
+B(BCryptOpenAlgorithmProvider, bch **h, const uint16_t *id, void *im, uint32_t fl) { char b[32]; *h = 0; if (!w64_wide(id, b, 32)) return 0xc000000du; for (int i = 0; i < 6; i++) if (!strcmp(b, g_alg[i].n)) { bch *x = calloc(1, sizeof *x); x->tag = 1; x->alg = i; x->hmac = (fl & 8) != 0; x->len = g_alg[i].len; *h = x; return 0; } return (*h = w64_key_alg(b)) ? 0 : 0xc0000225u; }
 B(BCryptCloseAlgorithmProvider, bch *h, uint32_t f) { free(h); return 0; }
 /* no Schannel cipher-suite list: Qt's TLS backend asks for one at start-up and used the unfilled pointer when the
    generic missing-function answer said success */
 B(BCryptEnumContextFunctions, uint32_t t, const uint16_t *c, uint32_t i, uint32_t *n, void **b) { if (n) *n = 0; if (b) *b = 0; return 0xc0000225u; }   /* STATUS_NOT_FOUND */
 W64(bcrypt, BCryptFreeBuffer, void, void *p) { free(p); }
-B(BCryptGetProperty, bch *h, const uint16_t *p, uint32_t *o, uint32_t n, uint32_t *r, uint32_t f) { char b[32]; if (!w64_wide(p, b, 32) || n < 4) return 0xc0000023u; if (!strcmp(b, "HashDigestLength")) *o = h->len; else if (!strcmp(b, "ObjectLength")) *o = sizeof(bch); else return 0xc00000bbu; *r = 4; return 0; }
+B(BCryptGetProperty, bch *h, const uint16_t *p, uint32_t *o, uint32_t n, uint32_t *r, uint32_t f) { char b[32]; if (!h) return 0xc0000008u; if (!w64_wide(p, b, 32)) return 0xc000000du; if (h->tag > 1) return w64_key_get(h, b, o, n, r); if (n < 4) return 0xc0000023u; if (!strcmp(b, "HashDigestLength")) *o = h->len; else if (!strcmp(b, "ObjectLength")) *o = sizeof(bch); else return 0xc00000bbu; *r = 4; return 0; }
 B(BCryptCreateHash, bch *a, bch **h, void *ob, uint32_t on, void *k, uint32_t kn, uint32_t f) { bch *x = calloc(1, sizeof *x); x->alg = a->alg; x->len = a->len; x->hmac = a->hmac; if (!x->len) { free(x); return 0xc00000bbu; } if (x->hmac) CCHmacInit(&x->h, g_alg[x->alg].a, k, kn); else switch (x->alg) { case 1: CC_MD5_Init(&x->u.m); break; case 2: CC_SHA1_Init(&x->u.s1); break; case 3: CC_SHA256_Init(&x->u.s2); break; case 4: CC_SHA384_Init(&x->u.s5); break; case 5: CC_SHA512_Init(&x->u.s5); } *h = x; return 0; }
 B(BCryptHashData, bch *x, void *p, uint32_t n, uint32_t f) { if (x->hmac) CCHmacUpdate(&x->h, p, n); else switch (x->alg) { case 1: CC_MD5_Update(&x->u.m, p, n); break; case 2: CC_SHA1_Update(&x->u.s1, p, n); break; case 3: CC_SHA256_Update(&x->u.s2, p, n); break; case 4: CC_SHA384_Update(&x->u.s5, p, n); break; case 5: CC_SHA512_Update(&x->u.s5, p, n); } return 0; }
 B(BCryptFinishHash, bch *x, uint8_t *o, uint32_t n, uint32_t f) { if (n < (uint32_t)x->len) return 0xc0000023u; if (x->hmac) CCHmacFinal(&x->h, o); else switch (x->alg) { case 1: CC_MD5_Final(o, &x->u.m); break; case 2: CC_SHA1_Final(o, &x->u.s1); break; case 3: CC_SHA256_Final(o, &x->u.s2); break; case 4: CC_SHA384_Final(o, &x->u.s5); break; case 5: CC_SHA512_Final(o, &x->u.s5); } return 0; }
 B(BCryptDestroyHash, bch *x) { free(x); return 0; }
-B(BCryptSetProperty, void *h, void *p, void *v, uint32_t n, uint32_t f) { return 0xc00000bbu; }
+B(BCryptSetProperty, bch *h, const uint16_t *p, void *v, uint32_t n, uint32_t f) { char b[32]; if (!h || !w64_wide(p, b, 32) || h->tag < 2) return 0xc00000bbu; return w64_key_set(h, b, v); }
 /* ---- desktop pieces: no theme engine, no printers, no sessions */
 NO(uxtheme, OpenThemeData, 0, 0) NO(uxtheme, SetWindowTheme, 0, 0) NO(uxtheme, SetWindowThemeAttribute, 0, 0) NO(uxtheme, GetThemeSysFont, 0, 0x80004005) NO(uxtheme, GetThemeColor, 0, 0x80004005) NO(uxtheme, IsAppThemed, 0, 0)
 NO(dwmapi, DwmDefWindowProc, 0, 0) NO(dwmapi, DwmEnableBlurBehindWindow, 0, 0x80004005) NO(dwmapi, DwmExtendFrameIntoClientArea, 0, 0x80004005) NO(dwmapi, DwmGetWindowAttribute, 0, 0x80004005) NO(dwmapi, DwmSetWindowAttribute, 0, 0x80004005)
@@ -208,7 +213,7 @@ NO(ole32, OleSetClipboard, 0, 0) NO(ole32, OleGetClipboard, 0, 0x80004005) NO(ol
 W64(ole32, CoCreateGuid, uint32_t, uint8_t *u) { arc4random_buf(u, 16); u[7] = (u[7] & 15) | 0x40; u[8] = (u[8] & 63) | 0x80; return 0; }
 W64(ole32, StringFromGUID2, int, const uint8_t *g, uint16_t *o, int n) { char b[48]; uint32_t a; uint16_t c, d; memcpy(&a, g, 4); memcpy(&c, g + 4, 2); memcpy(&d, g + 6, 2); int k = snprintf(b, 48, "{%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}", a, c, d, g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]); if (n < k + 1) return 0; n2w(b, o, n); return k + 1; }
 NO(shell32, SHGetFileInfoW, 0, 0) NO(shell32, SHGetStockIconInfo, 0, 0x80004005) NO(shell32, SHGetPathFromIDListW, 0, 0) NO(shell32, SHGetKnownFolderIDList, 0, 0x80070002)
-NO(wtsapi32, WTSQuerySessionInformationW, 0, 0) NO(wtsapi32, WTSRegisterSessionNotification, 0, 1) NO(wtsapi32, WTSUnRegisterSessionNotification, 0, 1) NO(KERNEL32, GetGeoInfoW, 0, 0) NO(KERNEL32, GetUserGeoID, 0, 244) NO(KERNEL32, FindFirstChangeNotificationW, 50, ~0ull) NO(KERNEL32, GetVolumePathNamesForVolumeNameW, 18, 0) NO(KERNEL32, GetVolumeNameForVolumeMountPointW, 18, 0) NO(KERNEL32, CheckRemoteDebuggerPresent, 0, 0) NO(KERNEL32, WTSGetActiveConsoleSessionId, 0, 1) NO(KERNEL32, GetProductInfo, 0, 0) NO(KERNEL32, SetSearchPathMode, 0, 1) NO(KERNEL32, RegisterWaitForSingleObject, 50, 0) NO(KERNEL32, UnregisterWaitEx, 0, 1) 
+NO(wtsapi32, WTSQuerySessionInformationW, 0, 0) NO(wtsapi32, WTSRegisterSessionNotification, 0, 1) NO(wtsapi32, WTSUnRegisterSessionNotification, 0, 1) NO(KERNEL32, GetUserGeoID, 0, 244) NO(KERNEL32, FindFirstChangeNotificationW, 50, ~0ull) NO(KERNEL32, GetVolumePathNamesForVolumeNameW, 18, 0) NO(KERNEL32, GetVolumeNameForVolumeMountPointW, 18, 0) NO(KERNEL32, CheckRemoteDebuggerPresent, 0, 0) NO(KERNEL32, WTSGetActiveConsoleSessionId, 0, 1) NO(KERNEL32, GetProductInfo, 0, 0) NO(KERNEL32, SetSearchPathMode, 0, 1) NO(KERNEL32, RegisterWaitForSingleObject, 50, 0) NO(KERNEL32, UnregisterWaitEx, 0, 1) 
 W64(KERNEL32, NtQueryTimerResolution, uint32_t, uint32_t *a, uint32_t *b, uint32_t *c) { *a = 156250; *b = 5000; *c = 10000; return 0; }
 NO(gdi32, SetGraphicsMode, 0, 1) NO(gdi32, SetWorldTransform, 0, 1) NO(gdi32, SetLayout, 0, 0) NO(gdi32, AddFontMemResourceEx, 0, 0) NO(gdi32, RemoveFontMemResourceEx, 0, 0) NO(gdi32, RemoveFontResourceExW, 0, 0)
 C(_get_initial_narrow_environment, char **, void) { return w64_penv(); }

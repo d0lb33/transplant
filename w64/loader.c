@@ -182,11 +182,16 @@ static void *find_native(const char *dll, const char *fn) {
     if (fn[0] == '#' && !strcasecmp(want, "shell32.dll") && atoi(fn + 1) == 165) fn = "SHCreateDirectory";   /* exported by ordinal only */
     if (fn[0] == '#' && !strcasecmp(want, "shlwapi.dll") && atoi(fn + 1) == 12) fn = "SHCreateMemStream";   /* imported by ordinal (WinMerge) */
     if (fn[0] == '#' && !strcasecmp(want, "comctl32.dll")) { int o = atoi(fn + 1); if (o == 380) fn = "LoadIconMetric"; else if (o == 381) fn = "LoadIconWithScaleDown"; }
+    if (fn[0] == '#' && !strcasecmp(want, "dsound.dll")) { static const char *n[] = {0, "DirectSoundCreate", "DirectSoundEnumerateA", "DirectSoundEnumerateW", 0, 0, "DirectSoundCaptureCreate", "DirectSoundCaptureEnumerateA",
+        "DirectSoundCaptureEnumerateW", "GetDeviceID", "DirectSoundFullDuplexCreate", "DirectSoundCreate8", "DirectSoundCaptureCreate8"}; int o = atoi(fn + 1); if (o > 0 && o < 13 && n[o]) fn = n[o]; }   /* imported by ordinal */
     if (!strcasecmp(want, "ncrypt.dll") && !strncmp(fn, "BCrypt", 6)) want = "bcrypt.dll";   /* MPC-HC takes BCrypt from ncrypt, which forwards it */
     if (!strcasecmp(want, "shfolder.dll")) want = "shell32.dll"; if (!strcasecmp(want, "security.dll")) want = "secur32.dll";
     char dash[96]; snprintf(dash, 96, "%s", want); for (char *q = dash; *q; q++) if (*q == '-') *q = '_'; want = dash;
     for (unsigned long i = 0; i < n / sizeof *r; i++) if (!strcasecmp(r[i].dll, want) && !strcmp(r[i].name, fn)) return r[i].fn;
     if (!strcasecmp(want, "ws2_32.dll")) return find_native("wsock32.dll", fn);
+    /* kernel32 has psapi's functions with K32 before the name. Unreal takes them out of PSAPI.DLL by name, and its crash
+       report called EnumProcessModules through the null pointer it got */
+    if (!strcasecmp(want, "psapi.dll") && strncmp(fn, "K32", 3)) { char k[96]; snprintf(k, sizeof k, "K32%s", fn); return find_native("KERNEL32.dll", k); }
     /* an api-ms-win-* set can be any DLL's door (Audacity: api-ms-win-shcore-obsolete -> shell32 CommandLineToArgvW):
        the name alone is unique enough across our table */
     if (!crt && !strncasecmp(dll, "api-ms-win-", 11)) for (unsigned long i = 0; i < n / sizeof *r; i++) if (!strcmp(r[i].name, fn) && plan_index(r[i].dll) == -1) return r[i].fn;
@@ -239,6 +244,13 @@ static const char *g_miss[4096]; static int g_nmiss; extern uint8_t w64_missing_
 static uint64_t miss_answer(const char *nm) {
     uint64_t ans = 0;
     if (nm && !strncasecmp(nm, "gdiplus.dll!Gdip", 16)) ans = 6;                                   /* NotImplemented */
+    /* Chromium, where it is not in the build: its version is text that the program compares with its own before it starts
+       the browser. No version is a wrong one, so the browser fails to start; a null pointer ended Halo there */
+    else if (nm && !strcasecmp(nm, "libcef.dll!cef_api_hash")) ans = (uint64_t)"";
+    /* 0 is success for these too: a program went on with a key, a media session or a login that was never made */
+    else if (nm && (!strncasecmp(nm, "bcrypt.dll!", 11) || !strncasecmp(nm, "ncrypt.dll!BCrypt", 17))) ans = 0xc00000bbu;   /* STATUS_NOT_SUPPORTED */
+    else if (nm && !strncasecmp(nm, "secur32.dll!", 12) && (strstr(nm, "Context") || strstr(nm, "Credentials") || strstr(nm, "AuthToken") || strstr(nm, "Security")) && !strstr(nm, "InitSecurityInterface")) ans = 0x80090302u;                          /* SEC_E_UNSUPPORTED_FUNCTION */
+    else if (nm && (!strncasecmp(nm, "mf.dll!MF", 9) || !strncasecmp(nm, "mfplat.dll!MF", 13) || !strncasecmp(nm, "mfreadwrite.dll!MF", 18))) ans = 0x80004001u;   /* E_NOTIMPL */
     /* calls that return a Win32 error code: 0 is ERROR_SUCCESS. A package query answers "not a Store app", as on
        any desktop install; the registry and the rest answer ERROR_CALL_NOT_IMPLEMENTED */
     else if (nm && !strncasecmp(nm, "kernel32.dll!", 13) && (strcasestr(nm, "Package") || strcasestr(nm, "ApplicationUserModelId"))) ans = 15700;
@@ -577,6 +589,8 @@ static void *w64_module_(const char *name) {
     return 0;
 }
 void *w64_proc(void *h, const char *fn) {
+    /* no address in the first 64 KB is a library's: Epic's online services ask 0xe08 for a function and expect none */
+    if (h && (uint64_t)h < 65536) { *(uint32_t *)(w64_teb() + 0x68) = 126; return 0; }
     if (plan && h && (uintptr_t)fn < 65536) {
         char ordinal[16];
         snprintf(ordinal, sizeof ordinal, "#%u", (unsigned)(uintptr_t)fn);
@@ -599,6 +613,7 @@ void *w64_proc(void *h, const char *fn) {
     { extern int w64_plugin_mode; if (!w64_plugin_mode && !strcmp(fn, "wine_get_version")) return 0; }   /* natives.c */
     return find_native(h, fn);
 }
+const w64_mod *w64_mod_nth(int i) { return i >= 0 && i < g_nmods ? g_mods[i] : 0; }
 const w64_mod *w64_mod_at(uint64_t a) { for (int i = 0; i < g_nmods; i++) if (a - g_mods[i]->base < g_mods[i]->size) return g_mods[i]; return 0; }
 /* the same lookup for a fault report: every pointer is checked readable first (a pipe write fails instead of faulting) */
 static int mod_readable(const void *p, size_t n) { int f[2]; if (pipe(f)) return 0; int ok = write(f[1], p, n) == (ssize_t)n; close(f[0]); close(f[1]); return ok; }

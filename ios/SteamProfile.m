@@ -25,7 +25,8 @@ static NSDictionary *checked(NSData *data) {
 }
 
 OSStatus daisy_steam_keep(NSDictionary *doc) {
-    NSDictionary *profile = @{@"app_id": @(pe2_ios_steam_appid), @"owned": @YES, @"low": doc[@"low"], @"high": doc[@"high"]};
+    NSMutableDictionary *profile = [@{@"app_id": @(pe2_ios_steam_appid), @"owned": @YES, @"low": doc[@"low"], @"high": doc[@"high"]} mutableCopy];
+    for (NSString *k in @[@"dlc", @"depots", @"build"]) if (doc[k]) profile[k] = doc[k];
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:profile format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
     if (!data) return errSecDecode;
     NSMutableDictionary *add = [item() mutableCopy];
@@ -42,14 +43,52 @@ NSDictionary *daisy_steam_profile(BOOL *stored) {
     NSMutableDictionary *query = [item() mutableCopy];
     query[(__bridge id)kSecReturnData] = @YES;
     CFTypeRef found = NULL;
+    NSDictionary *kept = nil;
     if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &found) == errSecSuccess) {
-        NSDictionary *kept = checked(CFBridgingRelease(found));
-        if (kept) return kept;
+        kept = checked(CFBridgingRelease(found));
     }
     NSURL *url = [NSBundle.mainBundle URLForResource:@"SteamProfile" withExtension:@"plist"];
     NSDictionary *built = url ? checked([NSData dataWithContentsOfURL:url]) : nil;
-    if (built && daisy_steam_keep(built) == errSecSuccess && stored) *stored = YES;
+    if (!built || [built isEqual:kept]) return kept ?: built;       /* else a later build: another account, or other add-ons */
+    if (daisy_steam_keep(built) == errSecSuccess && stored) *stored = YES;
     return built;
+}
+
+static NSArray<NSDictionary *> *addons(void) {
+    static NSArray *all;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray *good = [NSMutableArray array];
+        id list = daisy_steam_profile(NULL)[@"dlc"];
+        if ([list isKindOfClass:NSArray.class]) for (id d in list)
+            if ([d isKindOfClass:NSDictionary.class] && [d[@"app_id"] isKindOfClass:NSNumber.class] && [d[@"name"] isKindOfClass:NSString.class]) [good addObject:d];
+        all = [good copy];
+    });
+    return all;
+}
+int pe2_ios_steam_dlc(uint32_t app) {
+    for (NSDictionary *d in addons()) if ([d[@"app_id"] unsignedIntValue] == app)
+        return ![d[@"owned"] isEqual:@YES] ? 0 : [d[@"installed"] isEqual:@YES] ? 2 : 1;
+    return 0;
+}
+int pe2_ios_steam_dlc_at(int i, uint32_t *app, const char **name) {
+    NSArray *all = addons();
+    if (i < 0 || (NSUInteger)i >= all.count) return 0;
+    *app = [all[(NSUInteger)i][@"app_id"] unsignedIntValue];
+    *name = [all[(NSUInteger)i][@"name"] UTF8String] ?: "";
+    return 1;
+}
+
+uint32_t pe2_ios_steam_depot(int i) {
+    static NSArray *all;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ all = daisy_steam_profile(NULL)[@"depots"]; });
+    if (![all isKindOfClass:NSArray.class] || i < 0 || (NSUInteger)i >= all.count) return 0;
+    return [all[(NSUInteger)i] isKindOfClass:NSNumber.class] ? [all[(NSUInteger)i] unsignedIntValue] : 0;
+}
+uint32_t pe2_ios_steam_build(void) {
+    id n = daisy_steam_profile(NULL)[@"build"];
+    return [n isKindOfClass:NSNumber.class] ? [n unsignedIntValue] : 0;
 }
 
 uint64_t pe2_ios_steam_id(void) {

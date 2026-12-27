@@ -159,7 +159,7 @@ A vertex, pixel or compute shader does not have to be in the app. The app rewrit
 Three things are not made on the device:
 
 - Hull and domain shaders, and geometry shaders that do more than choose a layer. They have to be built in (the third step below). One that is missing draws nothing and is named in the log.
-- Shaders that the game compiles from HLSL text while it runs (`D3DCompile`). That needs a compiler the iOS app does not have.
+- Shaders that the game compiles from HLSL text while it runs (`D3DCompile`), unless `d3dcompiler_47.dll` is in the build. The app has no such compiler of its own. Halo: Reach crashes without it. A copy that came with the game is translated when a module imports it. A game that only opens it by name needs it in the list of DLLs.
 - Direct3D 12 shaders.
 
 Shaders built into the app avoid the waits of the first run. `tools/port_setup.py`, and so the Transplant app, does this in every 64-bit build: `tools/find_d3d11_shaders.py` searches the game's files, and what it finds goes in as `shaders11` in the port folder. It searches again when the game folder changes. It finds bytecode that is stored as it is, in a ZIP file, in a zlib or LZMA stream or in Unity's files. It does not find it in encrypted files or in ones packed another way (Oodle, LZX), and it leaves a game with more than 25,000 shaders to the device. Name a `--d3d11-shaders` folder in the port's `options.args` to use your own instead. Each compiled shader stays in `shaders11-compiled` in the port folder (`shaders11-mac-compiled` for a Mac), by its Metal source, compiler and options. A build that was stopped goes on from there, and a change in the converter compiles only the shaders it changes.
@@ -210,7 +210,7 @@ The log says how long the program waited (`d3d12: the program waited 140 ms for 
 
 There is no Steam client on iOS. In the original automatic mode, `w64/steam_none.c` answers for `steam_api64.dll` by default and the game's own copy is left out of translation.
 
-- `--steam account --steam-appid <ID>`: Steam on the Mac, open and signed in, confirms during the build that the account owns the game. The app then keeps that profile in the Keychain (`ios/SteamProfile.m`), and `w64/steam_account.c` answers as Steam does offline. The player is known and owns this game. There are no friends, achievements, cloud saves, DLC or online servers, and no ticket is made up.
+- `--steam account --steam-appid <ID>`: Steam on the Mac, open and signed in, confirms during the build that the account owns the game. The app then keeps that profile in the Keychain (`ios/SteamProfile.m`), and `w64/steam_account.c` answers as Steam does offline. The player is known and owns this game. There are no friends, achievements, cloud saves, DLC or online servers, and no ticket is made up. The same check asks Steam which of the game's add-ons the account owns. One that is owned counts as installed when its files came with the game, which Steam's `appmanifest_<ID>.acf` shows. Without that file, owning it is enough. An add-on bought or downloaded later needs a new build.
 - Without it, starting Steam fails, nobody is signed in and nothing is owned. A game that continues without Steam runs; one that requires it stops.
 
 A 64-bit program protected with SteamStub v3 needs `--steam account`. Transplant verifies ownership first, then unpacks working copies of the executable and any protected DLLs under the build output for translation; the game folder is not changed. Supported versions are x64 3.0.0, 3.1.0 and 3.1.2.
@@ -224,6 +224,20 @@ For a 64-bit game, `{"op":"steam","value":"game"}` selects the game's own Steam 
 Transplant supplies `normaliz.dll!IdnToAscii` through `w64/normaliz.c` on Mac, iPhone and iPad. The game can ask for a buffer size first. Counts include the final UTF-16 zero only when the input includes it. The implementation uses the system ICU for Unicode domain names and supports the default mode, `IDN_USE_STD3_ASCII_RULES` and `IDN_ALLOW_UNASSIGNED`. Email-address fallback and raw Punycode flags return `ERROR_INVALID_FLAGS`.
 
 For a game package, update the Transplant library app as well. The host supplies the function. Run `python3 -B tests/ios/test_normaliz64.py` for conversion and error cases and `bash tests/ios/variants64.sh <booted simulator UDID>` for a translated Windows import.
+
+### Large game engines in 64-bit programs
+
+Unreal, Halo's own engine and the libraries around them ask for more of Windows than a small game does. These parts answer on Mac Catalyst, iPhone and iPad alike.
+
+- **Web requests** (`w64/winhttp.m`): `winhttp.dll` on the system's own HTTPS. Certificates are always checked, and a program cannot turn that off. Plain `http` is refused by the system except on the local network. A build with `--offline` reaches nothing. `W64_NTRACE=1` logs the method, host, path and answer of each request, never its query, headers or body.
+- **Keys** (`w64/keys.c`): `bcrypt.dll` signs and checks with ECDSA (P-256, P-384, P-521) and RSA, and encrypts with AES in CBC and ECB. GCM is not there.
+- **Sign-in pages** (`w64/cef.m`): a program that shows a web page through `libcef.dll` (version 3.3071.1611, the C interface) gets the system's web view, in a sheet over the game with the site's name on top. What is typed goes to the site only: the program sees the addresses, as it would on Windows, and an empty picture of the page. **Close** puts the sheet away and leaves the program's own window, whose own button cancels; a click in that window brings the page back. Links that open a window go to the device's browser. JavaScript calls into the program, requests that the program answers itself, developer tools and printing are not there. `W64_TRACE_BROWSER=1` logs the calls between the two.
+- **Saved sign-ins** (`w64/cred.m`): what a program keeps with `CredWrite`, such as the tokens of a sign-in, is in the device's Keychain, for that device only. It is in no backup, shared save or log. An app signed without a Keychain group, as a test build on a Mac, has none: the sign-ins are then in a file that only the user can read, in the app's own `Application Support` folder.
+- **Sound conversion** (`w64/acm.c`): `msacm32.dll` converts PCM between rates, 8 and 16 bits, mono and stereo. Compressed formats are answered "not possible".
+- **Deferred contexts** (`w64/d3d11_deferred.h`): Direct3D 11 command lists recorded on other threads are kept and played back in the order the program gives them.
+- **The rest** (`w64/engines.c`, `w64/gap.c`): thread pool work and timers, process and module lists, text and address helpers. `ReadFileEx` and `WriteFileEx` do their work at once and call the program back in its next alertable wait.
+
+A program can load a library by its path while it runs, and the build cannot see that in the import tables. Name such a library yourself, such as the Bink plug-in of an Unreal game. The log says `missing <library>!<function>` for each function that a library wants and Transplant lacks. The program stops only when it calls one.
 
 ## Scope & License
 

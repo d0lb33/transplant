@@ -94,7 +94,10 @@ K(CreateWaitableTimerW, void *, void *s, int man, const void *n) { H void *(*f)(
         
 FAIL(KERNEL32, InitializeProcThreadAttributeList, 50) FAIL(KERNEL32, UpdateProcThreadAttribute, 50) RET(KERNEL32, DeleteProcThreadAttributeList, 0) FAIL(KERNEL32, ReOpenFile, 5) FAIL(KERNEL32, ReadConsoleA, 6) FAIL(KERNEL32, SetConsoleScreenBufferSize, 6) FAIL(KERNEL32, SetConsoleWindowInfo, 6) FAIL(KERNEL32, GetDllDirectoryW, 0)
  RET(KERNEL32, RegisterApplicationRestart, 0) RET(KERNEL32, UnregisterApplicationRestart, 0) RET(KERNEL32, GetApplicationRestartSettings, 0x80070490) FAIL(KERNEL32, ReadDirectoryChangesW, 50)
-K(K32EnumProcessModules, int, void *p, uint64_t *o, uint32_t n, uint32_t *need) { extern const w64_mod *w64_main; *need = 8; if (n >= 8) *o = w64_main->base; return 1; }
+/* the program first, then its libraries. psapi.dll has these functions without the K32 (loader.c) */
+K(K32EnumProcessModules, int, void *p, uint64_t *o, uint32_t n, uint32_t *need) { extern const w64_mod *w64_main; const w64_mod *w64_mod_nth(int); uint32_t k = 0; if (!need || (n && !o)) { err(87); return 0; }
+    if (n >= 8) o[0] = w64_main->base; k = 1; const w64_mod *m; for (int i = 0; (m = w64_mod_nth(i)); i++) if (m != w64_main) { if ((uint64_t)(k + 1) * 8 <= n) o[k] = m->base; k++; }
+    *need = k * 8; return 1; }
 K(K32EnumProcessModulesEx, int, void *p, uint64_t *o, uint32_t n, uint32_t *need, uint32_t f) { return w_KERNEL32_K32EnumProcessModules(p, o, n, need); }
 K(K32GetModuleFileNameExW, uint32_t, void *p, void *m, uint16_t *o, uint32_t n) { H uint32_t (*f)(void *, uint16_t *, uint32_t) = w64_native_fn("KERNEL32.dll", "GetModuleFileNameW"); return f(m, o, n); }
 K(K32GetModuleBaseNameW, uint32_t, void *p, void *m, uint16_t *o, uint32_t n) { uint16_t b[1024]; int k = w_KERNEL32_K32GetModuleFileNameExW(p, m, b, 1024), s = 0; for (int i = 0; i < k; i++) if (b[i] == '\\') s = i + 1; int i = 0; for (; s + i < k && i < (int)n - 1; i++) o[i] = b[s + i]; o[i] = 0; return i; }
@@ -146,10 +149,17 @@ K(DeleteTimerQueueTimer, int, void *q, tmr *t, void *e) {
     if (busy && !e) { err(997); return 0; }   /* ERROR_IO_PENDING: the callback is still running, as Windows reports */
     return 1; }
 K(DeleteTimerQueueEx, int, void *q, void *e) { return 1; }
-typedef struct { H void (*f)(void *, void *, void *); void *a; } tpw;
-static H uint32_t tpr(void *p) { tpw *w = p; w->f(0, w->a, w); return 0; }
+/* thread-pool work. pending counts the callbacks given and not ended; a callback may say that it no longer counts
+   (DisassociateCurrentThreadFromCallback), and a wait then does not wait for it. The instance is the running callback. */
+typedef struct { void *f, *a; int pending; } tpw;
+typedef struct { tpw *w; int apart; } tprun;
+static pthread_mutex_t tpm = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t tpc = PTHREAD_COND_INITIALIZER;
+static void tpend(tprun *r) { pthread_mutex_lock(&tpm); if (!r->apart) { r->apart = 1; r->w->pending--; pthread_cond_broadcast(&tpc); } pthread_mutex_unlock(&tpm); }
+static H uint32_t tpr(void *p) { tprun r = {p, 0}; GCALL(void, r.w->f, 3, (void *)&r, r.w->a, (void *)r.w); tpend(&r); return 0; }
 K(CreateThreadpoolWork, void *, void *f, void *a, void *e) { tpw *w = calloc(1, sizeof *w); w->f = f; w->a = a; return w; }
-K(SubmitThreadpoolWork, void, tpw *w) { w64_thread((void *)tpr, w, 0, 0); }
+K(SubmitThreadpoolWork, void, tpw *w) { pthread_mutex_lock(&tpm); w->pending++; pthread_mutex_unlock(&tpm); if (!w64_thread((void *)tpr, w, 0, 0)) { tprun r = {w, 0}; tpend(&r); } }
+K(WaitForThreadpoolWorkCallbacks, void, tpw *w, int cancel) { if (!w) return; pthread_mutex_lock(&tpm); while (w->pending > 0) pthread_cond_wait(&tpc, &tpm); pthread_mutex_unlock(&tpm); }   /* each callback has its thread at once: none waits to be cancelled */
+K(DisassociateCurrentThreadFromCallback, void, tprun *r) { if (r) tpend(r); }
 K(CloseThreadpoolWork, void, tpw *w) { }
 /* ---- security, certificates: not present */
 #define ADV(n, e) FAIL(advapi32, n, e)

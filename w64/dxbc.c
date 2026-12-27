@@ -70,7 +70,7 @@ typedef struct opnd opnd;
 typedef struct { uint32_t imm; opnd *rel; } idx;
 struct opnd { int nc, sel, type, dim, mod, mask, swz[4]; uint32_t val[4]; idx idx[3]; };
 typedef struct { uint32_t tok; int op; const char *name; const uint32_t *data; uint32_t ndata; opnd **ops; int nops, off[3], sat; uint32_t raw, rest, end; } ins;
-typedef struct { const char *name; uint32_t idx, sv, type, reg, mask; } sig;
+typedef struct { const char *name; uint32_t idx, sv, type, reg, mask, used; } sig;
 typedef struct { sig *at; uint32_t n; } sigs;
 /* a resource: which of these a declaration gives says what it is (0: not given) */
 typedef struct { const char *n; int used, dim, has_stride, has_slot, typed, depth; char T; uint32_t stride, slot, words, reg; } res;
@@ -134,7 +134,7 @@ static sigs signature(gen *g, size_t d, uint32_t size, uint32_t stride) {
     for (uint32_t k = 0; k < s.n; k++) {
         size_t q = d + 8 + (size_t)stride * k + (stride == 28 ? 4 : 0); size_t name = d + rd(g, q);
         if (name >= end || !memchr(g->b + name, 0, end - name)) bad(g, "signature name");
-        s.at[k] = (sig){F(g, "%s", (const char *)g->b + name), rd(g, q + 4), rd(g, q + 8), rd(g, q + 12), rd(g, q + 16), rd(g, q + 20) & 15};
+        s.at[k] = (sig){F(g, "%s", (const char *)g->b + name), rd(g, q + 4), rd(g, q + 8), rd(g, q + 12), rd(g, q + 16), rd(g, q + 20) & 15, rd(g, q + 20) >> 8 & 15};
     }
     return s;
 }
@@ -605,7 +605,7 @@ static void inputs(gen *g) {
             else if (is(n, "SV_PRIMITIVEID")) { ARG("uint pid [[primitive_id]]"); PRE("v[%u].%s = pid;", r, sw); }
             else if (is(n, "SV_SAMPLEINDEX")) { ARG("uint sid [[sample_id]]"); PRE("v[%u].%s = sid;", r, sw); }
             else if (in(n, "SV_RENDERTARGETARRAYINDEX SV_VIEWPORTARRAYINDEX")) { ARG("uint rta%u [[%s]]", r, strstr(n, "TARGET") ? "render_target_array_index" : "viewport_array_index"); PRE("v[%u].%s = rta%u;", r, sw, r); }
-            else if (starts(n, "SV_CLIPDISTANCE") || starts(n, "SV_CULLDISTANCE")) bad(g, "clip distance read in a pixel shader");
+            else if (starts(n, "SV_CLIPDISTANCE") || starts(n, "SV_CULLDISTANCE")) { if (e->used) bad(g, "clip distance read in a pixel shader"); }   /* most only name what the vertex shader hands on */
             else {
                 static const char *const how[8] = {"", "flat", "", "centroid_perspective", "center_no_perspective", "centroid_no_perspective", "sample_perspective", "sample_no_perspective"};
                 if (r >= 64) bad(g, "input register %u", r);

@@ -46,13 +46,13 @@ class Add(unittest.TestCase):
 
 @unittest.skipUnless(r, "needs Capstone")
 class Refresh(unittest.TestCase):
-    def make(self, t, host, defines):
-        """A project whose ios/ files are `host`."""
+    def make(self, t, host, defines, thunks=()):
+        """A project whose ios/ files are `host`, and whose w64_thk/ files are `thunks`."""
         b, out, ios = r.build_ios, Path(t), HERE / "ios"
         (out / "GameFiles.plist").write_text("")
         with mock.patch.object(b, "HOST_DEFINES", defines):
             b.write_xcodeproj(str(out), "Game", "local.game", "18.0", "universal", None,
-                              [(str(out / "cfg.c"), "")] + [(str(ios / n), f) for n, f in host], [(str(out / "GameFiles.plist"), False)],
+                              [(str(out / "cfg.c"), "")] + [(str(ios / n), f) for n, f in host] + [(str(out / "w64_thk" / n), f) for n, f in thunks], [(str(out / "GameFiles.plist"), False)],
                               None, str(HERE / "runtime"), str(ios), supported_platforms="iphoneos", sdkroot="iphoneos")
         return out / "Game.xcodeproj/project.pbxproj"
 
@@ -84,6 +84,21 @@ class Refresh(unittest.TestCase):
                 art.write_bytes(b"image")
                 r.refresh(Path(t).resolve(), art)
                 self.assertEqual(self.lists(pbx)[1], ["GameFiles.plist", f"LauncherArt.{kind}"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs plutil")
+    def test_new_runtime_file(self):
+        """A 64-bit project gets the runtime files that w64/ has now, and loses the ones it no longer has."""
+        b = r.build_ios
+        now = [(f"{Path(f).stem}.a64{Path(f).suffix}", "-fno-objc-arc -w" if f.endswith(".m") else "-w") for f in r.runtime64()]
+        old = [x for x in now if x[0] not in ("engines.a64.c", "more.a64.m")] + [("removed.a64.c", "-w")]
+        with tempfile.TemporaryDirectory() as t, tempfile.TemporaryDirectory() as u:
+            pbx, fresh = self.make(t, b.HOST64, b.HOST_DEFINES, old), self.make(u, b.HOST64, b.HOST_DEFINES, now)
+            self.assertNotEqual(self.lists(pbx), self.lists(fresh))
+            r.refresh(Path(t).resolve())
+            self.assertEqual(self.lists(pbx), self.lists(fresh))
+            same = pbx.read_text()
+            r.refresh(Path(t).resolve())
+            self.assertEqual(pbx.read_text(), same)
 
 
 if __name__ == "__main__":

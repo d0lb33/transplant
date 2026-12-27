@@ -205,15 +205,8 @@ W64(msvcrt, _y0, double, double x) { return y0(x); }
 W64(msvcrt, _y1, double, double x) { return y1(x); }
 W64(msvcrt, _yn, double, int n, double x) { return yn(n, x); }
 #endif
-#ifndef DAISY_W32   /* 64-bit C++ names */
-static WINAPI64 void ti_dtor(void *t) {} static WINAPI64 void cxx_term(void) { fprintf(stderr, "w64: terminate\n"); abort(); }
-__attribute__((used, section("__DATA,w64nat"))) static const w64_native r_ti = {"msvcrt.dll", "??1type_info@@UEAA@XZ", (void *)ti_dtor}, r_tm = {"msvcrt.dll", "?terminate@@YAXXZ", (void *)cxx_term};
-#endif
-W64(userenv, GetUserProfileDirectoryW, int, void *t, uint16_t *o, uint32_t *n) { static const char p[] = "C:\\daisy"; if (!o || *n < sizeof p) { *n = sizeof p; err(122); return 0; } for (unsigned i = 0; i < sizeof p; i++) o[i] = p[i]; *n = sizeof p; return 1; }
+#ifdef DAISY_W32   /* 64-bit programs have them in winhttp.m */
 NO(winhttp, WinHttpOpen, 12029, 0)
-static uint32_t ntio(const char *fn, void *h, uint64_t *iosb, void *b, uint32_t n) { uint32_t k = 0; int r = ((WINAPI64 int (*)(void *, void *, uint32_t, uint32_t *, void *))w64_native_fn("KERNEL32.dll", fn))(h, b, n, &k, 0); uint32_t st = r ? (*fn == 'R' && n && !k ? 0xc0000011u : 0) : 0xc0000008u; if (iosb) { iosb[0] = st; iosb[1] = k; } return st; }
-K(NtReadFile, uint32_t, void *h, void *e, void *a, void *c, uint64_t *io, void *b, uint32_t n, void *off, void *key) { return ntio("ReadFile", h, io, b, n); }
-K(NtWriteFile, uint32_t, void *h, void *e, void *a, void *c, uint64_t *io, void *b, uint32_t n, void *off, void *key) { return ntio("WriteFile", h, io, b, n); }
 NO(winhttp, WinHttpCloseHandle, 12029, 0)
 NO(winhttp, WinHttpConnect, 12029, 0)
 NO(winhttp, WinHttpCrackUrl, 12029, 0)
@@ -228,6 +221,15 @@ NO(winhttp, WinHttpWriteData, 12029, 0)
 NO(winhttp, WinHttpSetOption, 12029, 0)
 NO(winhttp, WinHttpAddRequestHeaders, 12029, 0)
 NO(winhttp, WinHttpSetTimeouts, 12029, 0)
+#endif
+#ifndef DAISY_W32   /* 64-bit C++ names */
+static WINAPI64 void ti_dtor(void *t) {} static WINAPI64 void cxx_term(void) { fprintf(stderr, "w64: terminate\n"); abort(); }
+__attribute__((used, section("__DATA,w64nat"))) static const w64_native r_ti = {"msvcrt.dll", "??1type_info@@UEAA@XZ", (void *)ti_dtor}, r_tm = {"msvcrt.dll", "?terminate@@YAXXZ", (void *)cxx_term};
+#endif
+W64(userenv, GetUserProfileDirectoryW, int, void *t, uint16_t *o, uint32_t *n) { static const char p[] = "C:\\daisy"; if (!o || *n < sizeof p) { *n = sizeof p; err(122); return 0; } for (unsigned i = 0; i < sizeof p; i++) o[i] = p[i]; *n = sizeof p; return 1; }
+static uint32_t ntio(const char *fn, void *h, uint64_t *iosb, void *b, uint32_t n) { uint32_t k = 0; int r = ((WINAPI64 int (*)(void *, void *, uint32_t, uint32_t *, void *))w64_native_fn("KERNEL32.dll", fn))(h, b, n, &k, 0); uint32_t st = r ? (*fn == 'R' && n && !k ? 0xc0000011u : 0) : 0xc0000008u; if (iosb) { iosb[0] = st; iosb[1] = k; } return st; }
+K(NtReadFile, uint32_t, void *h, void *e, void *a, void *c, uint64_t *io, void *b, uint32_t n, void *off, void *key) { return ntio("ReadFile", h, io, b, n); }
+K(NtWriteFile, uint32_t, void *h, void *e, void *a, void *c, uint64_t *io, void *b, uint32_t n, void *off, void *key) { return ntio("WriteFile", h, io, b, n); }
 NO(KERNEL32, TerminateThread, 5, 0)
 K(lstrcpyA, char *, char *d, const char *s) { return strcpy(d, s); }
 K(lstrcatA, char *, char *d, const char *s) { return strcat(d, s); }

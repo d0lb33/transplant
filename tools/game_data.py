@@ -27,6 +27,7 @@ import unicodedata
 import zipfile
 import zlib
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # not there with python -I
 import game_place
 
 MANIFEST = "GameFiles.plist"

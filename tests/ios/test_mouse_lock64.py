@@ -29,10 +29,11 @@ class MouseLock(unittest.TestCase):
 static PointerSeen g_seen;
 static pthread_mutex_t g_seen_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int g_mode, g_mouse_lock, g_raw;
-static int g_hide, g_nocurs, covered, applies;
+static int g_hide, g_nocurs, covered, sheet, applies;
 static void *g_curs = (void *)32512;
 static void u32err(int e) { assert(e == 87); }
 static int daisy_covered(void) { return covered; }
+static int sheet_up(void) { return sheet; }
 static void pointer_apply(void) { applies++; }
 """ + update + wants + "\n" + register + cursor + """
 int main(void) {
@@ -43,6 +44,7 @@ int main(void) {
     RegisterRawInputDevices((void *)dev, 3, 16);
     assert(w64_ios_wants_lock() && applies == 2 && g_mode == PointerFree);
     covered = 1; assert(!w64_ios_wants_lock()); covered = 0;
+    sheet = 1; assert(!w64_ios_wants_lock()); sheet = 0;
     dev[2][1] = 1;
     RegisterRawInputDevices((void *)dev[2], 1, 16);
     assert(!w64_ios_wants_lock() && applies == 3 && g_raw == 2);

@@ -625,6 +625,7 @@ void a64_cpuid(cpu_t *c) {
         c->r[EAX] = 0x000306a9; c->r[EBX] = 0x00010800; c->r[ECX] = 0; c->r[EDX] = 0x07808111; return;
     }
     c->r[EAX] = c->r[EBX] = c->r[ECX] = c->r[EDX] = 0;
+    if (leaf == 0x80000006) c->r[ECX] = 256u << 16 | 6u << 12 | 64;   /* as w64/a64glue.c: the size of a cache line, which Unreal Engine divides by */
 }
 uint64_t a64_rdtsc(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }   /* a 1 GHz counter */
 void a64_fx(cpu_t *c, int op) { (void)op; a64_unimpl(c, 0, "x87 operation"); }

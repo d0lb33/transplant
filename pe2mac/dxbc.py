@@ -403,7 +403,8 @@ class Gen:
                 elif n == 'SV_PRIMITIVEID': args.append('uint pid [[primitive_id]]'); pre.append(f'v[{r}].{sw} = pid;')
                 elif n == 'SV_SAMPLEINDEX': args.append('uint sid [[sample_id]]'); pre.append(f'v[{r}].{sw} = sid;')
                 elif n in ('SV_RENDERTARGETARRAYINDEX', 'SV_VIEWPORTARRAYINDEX'): args.append(f'uint rta{r} [[{"render_target_array_index" if "TARGET" in n else "viewport_array_index"}]]'); pre.append(f'v[{r}].{sw} = rta{r};')
-                elif n.startswith('SV_CLIPDISTANCE') or n.startswith('SV_CULLDISTANCE'): raise Bad('clip distance read in a pixel shader')
+                elif n.startswith('SV_CLIPDISTANCE') or n.startswith('SV_CULLDISTANCE'):
+                    if e['used']: raise Bad('clip distance read in a pixel shader')      # most only name what the vertex shader hands on
                 elif r not in done:
                     done.add(r); isint = e['type'] in (1, 2); q = {1: 'flat', 3: 'centroid_perspective', 4: 'center_no_perspective', 5: 'centroid_no_perspective', 6: 'sample_perspective', 7: 'sample_no_perspective'}.get(interp.get(r), '')
                     if isint: q = 'flat'

@@ -1,6 +1,7 @@
 /* D3DReflect: what a Direct3D 10/11 shader says about itself (ID3D11ShaderReflection). A program asks for the constant
    buffers with their variables, for what is bound where, and for its inputs and outputs, and lays out its own data by the
    answers. They come from the shader's containers: RDEF (names), ISGN, OSGN and PCSG (signatures), STAT (counts). */
+#include <CommonCrypto/CommonDigest.h>
 #include "w64.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -190,3 +191,16 @@ static WINAPI64 uint32_t d3dreflect(const void *code, uint64_t n, const uint8_t 
     *out = r; return 0;
 }
 W64ADDR(d3dcompiler_47, D3DReflect, d3dreflect) W64ADDR(d3dcompiler_46, D3DReflect, d3dreflect) W64ADDR(d3dcompiler_43, D3DReflect, d3dreflect)
+
+/* ---- D3DGetInputSignatureBlob: a container with the shader's input signature alone, for CreateInputLayout. Its checksum
+   is MD5's own steps with the length put in another place. */
+static void sum(const uint8_t *p, size_t n, uint32_t o[4]) {
+    CC_MD5_CTX c; CC_MD5_Init(&c); size_t rest = n % 64; CC_MD5_Update(&c, p, (CC_LONG)(n - rest)); uint8_t b[128] = {0}; uint32_t bits = (uint32_t)n * 8, odd = bits >> 2 | 1; size_t z = rest < 56 ? 64 : 128;
+    if (z == 64) { memcpy(b, &bits, 4); memcpy(b + 4, p + n - rest, rest); b[4 + rest] = 0x80; } else { memcpy(b, p + n - rest, rest); b[rest] = 0x80; memcpy(b + 64, &bits, 4); }
+    memcpy(b + z - 4, &odd, 4); CC_MD5_Update(&c, b, (CC_LONG)z); o[0] = c.A; o[1] = c.B; o[2] = c.C; o[3] = c.D; }
+uint8_t *w64_input_signature(const uint8_t *b, uint64_t n, uint32_t *size) {
+    uint32_t h[8]; if (!b || n < 32) return 0; memcpy(h, b, 32); uint32_t total = h[6], parts = h[7]; if (h[0] != 0x43425844 || total > n || parts > (total - 32) / 4) return 0;
+    for (uint32_t i = 0; i < parts; i++) { uint32_t o, z; memcpy(&o, b + 32 + 4 * i, 4); if (o > total - 8 || total < 8) return 0; memcpy(&z, b + o + 4, 4); if (z > total - 8 - o) return 0;
+        if (memcmp(b + o, "ISGN", 4) && memcmp(b + o, "ISG1", 4)) continue;
+        uint32_t t = 36 + 8 + z, k[9] = {0x43425844, 0, 0, 0, 0, 1, t, 1, 36}; uint8_t *r = malloc(t); if (!r) return 0; memcpy(r, k, 36); memcpy(r + 36, b + o, 8 + z); uint32_t c[4]; sum(r + 20, t - 20, c); memcpy(r + 4, c, 16); *size = t; return r; }
+    return 0; }

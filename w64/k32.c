@@ -395,6 +395,16 @@ K(CreateFileW, uint64_t, const uint16_t *n, uint32_t acc, uint32_t sh, void *sa,
 int w64_io_done(uint64_t h, uint64_t *ov, uint32_t n, uint32_t status);
 K(ReadFile, int, uint64_t h, void *b, uint32_t n, uint32_t *got, uint64_t *ov) { if (ov && h >= 0x100 && h < 0x10000 && pipe_is(FD(h))) return pipe_rw(FD(h), b, n, got, ov, 0); ssize_t r = ov ? pread(FD(h), b, n, ov[2]) : read(FD(h), b, n); if (got) *got = r < 0 ? 0 : (uint32_t)r; if (r < 0) { herr(); return 0; } if (ov) { if (!r && n) { ov[0] = 38; ov[1] = 0; err(38); return 0; } return w64_io_done(h, ov, (uint32_t)r, 0); } return 1; }
 K(WriteFile, int, uint64_t h, const void *b, uint32_t n, uint32_t *got, uint64_t *ov) { if (ov && h >= 0x100 && h < 0x10000 && pipe_is(FD(h))) return pipe_rw(FD(h), (void *)b, n, got, ov, 1); ssize_t r = ov ? pwrite(FD(h), b, n, ov[2]) : write(FD(h), b, n); if (r > 0) keeplog_write(FD(h), b, (size_t)r); if (got) *got = r < 0 ? 0 : (uint32_t)r; if (r < 0) { herr(); return 0; } if (ov) return w64_io_done(h, ov, (uint32_t)r, 0); return 1; }
+/* a read or write that ends in a call to the program: Windows makes that call on the same thread, when it next waits in a
+   way that allows it ("alertable"). The file is read or written at once here, so only the call is left for later. */
+typedef struct due { struct due *next; WINAPI64 void (*f)(uint32_t, uint32_t, void *); uint32_t err, n; void *ov; } due;
+static __thread due *t_due;
+static int alerted(int allowed) { int any = 0; while (allowed && t_due) { due *d = t_due; t_due = d->next; any = 1; d->f(d->err, d->n, d->ov); free(d); } return any; }
+static int file_ex(uint64_t h, void *b, uint32_t n, uint64_t *ov, void *f, int out) {
+    if (!ov || !f) { err(87); return 0; } if (pipe_is(FD(h))) { err(50); return 0; } ssize_t r = out ? pwrite(FD(h), b, n, (off_t)ov[2]) : pread(FD(h), b, n, (off_t)ov[2]); if (r < 0) { herr(); return 0; } if (!out && !r && n) { ov[0] = 38; ov[1] = 0; err(38); return 0; } if (out && r > 0) keeplog_write(FD(h), b, (size_t)r);
+    due *d = malloc(sizeof *d), **p = &t_due; if (!d) { err(8); return 0; } *d = (due){0, A64_FN((WINAPI64 void (*)(uint32_t, uint32_t, void *))f), 0, (uint32_t)r, ov}; while (*p) p = &(*p)->next; *p = d; ov[0] = 0; ov[1] = (uint64_t)r; err(0); return 1; }   /* its event is the program's own to use: not signalled */
+K(ReadFileEx, int, uint64_t h, void *b, uint32_t n, uint64_t *ov, void *f) { return file_ex(h, b, n, ov, f, 0); }
+K(WriteFileEx, int, uint64_t h, void *b, uint32_t n, uint64_t *ov, void *f) { return file_ex(h, b, n, ov, f, 1); }
 K(GetFileSizeEx, int, uint64_t h, int64_t *o) { struct stat s; if (fstat(FD(h), &s)) { herr(); return 0; } *o = s.st_size; return 1; }
 K(GetFileSize, uint32_t, uint64_t h, uint32_t *hi) { struct stat s; if (fstat(FD(h), &s)) { herr(); return ~0u; } if (hi) *hi = (uint32_t)(s.st_size >> 32); err(0); return (uint32_t)s.st_size; }
 K(SetFilePointer, uint32_t, uint64_t h, int32_t lo, int32_t *hi, uint32_t m) { int64_t o = hi ? (int64_t)*hi << 32 | (uint32_t)lo : lo; off_t r = lseek(FD(h), o, m); if (r < 0) { err(131); return ~0u; } if (hi) *hi = (int32_t)(r >> 32); err(0); return (uint32_t)r; }
@@ -459,7 +469,8 @@ static uint32_t waitn(uint32_t n, void **h, int all, uint32_t ms) {
 void w64_wake(void) { pthread_mutex_lock(&g_sm); pthread_cond_broadcast(&g_sc); pthread_mutex_unlock(&g_sm); }
 uint32_t w64_wait1(void *h, uint32_t ms) { prio_self(); return waitn(1, &h, 0, ms); }
 K(WaitForMultipleObjects, uint32_t, uint32_t n, void **h, int all, uint32_t ms) { return waitn(n, h, all, ms); }
-K(WaitForSingleObjectEx, uint32_t, void *h, uint32_t ms, int al) { return waitn(1, &h, 0, ms); }
+K(WaitForSingleObjectEx, uint32_t, void *h, uint32_t ms, int al) { return alerted(al) ? 0xc0 : waitn(1, &h, 0, ms); }   /* 0xc0: WAIT_IO_COMPLETION */
+K(WaitForMultipleObjectsEx, uint32_t, uint32_t n, void **h, int all, uint32_t ms, int al) { return alerted(al) ? 0xc0 : waitn(n, h, all, ms); }
 K(CreateEventA, uint64_t, void *s, int m, int i, const void *n) { return named(1, n, 0, ^{ return mkev(m, i); }); }
 K(CreateEventW, uint64_t, void *s, int m, int i, const void *n) { return named(1, n, 1, ^{ return mkev(m, i); }); }
 K(SetEvent, int, sobj *o) { pthread_mutex_lock(&g_sm); o->sig = 1; signal_object(o, o->manual ? -1 : 1); pthread_mutex_unlock(&g_sm); return 1; }
@@ -712,7 +723,7 @@ K(FindNextFileW, int, fobj *f, uint8_t *o) { return nofind(f) ? 0 : fnext(f, o, 
 K(FindClose, int, fobj *f) { if (nofind(f)) return 0; for (int i = 0; i < f->n; i++) free(f->names[i]); free(f->names); daisy_mod_close(f->d); free(f); return 1; }
 K(GetFullPathNameW, uint32_t, const uint16_t *n, uint32_t c, uint16_t *o, uint16_t **fp) { char b[1024], t[1100]; if (!wide(n, b, 1024)) return 0; int k = w64_fullpath(b, t, 1100); if (!o || c <= (uint32_t)k) return k + 1; w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)t, -1, o, c); if (fp) { uint16_t *r = o; for (uint16_t *q = o; *q; q++) if (*q == '\\') r = q + 1; *fp = r; } return k; }
 K(GetTempPathW, uint32_t, uint32_t n, uint16_t *o) { char t[200]; int k = tmpw(t, sizeof t); if (!o || (uint32_t)k + 1 > n) return k + 1; return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)t, -1, o, n) - 1; }
-K(GetCurrentDirectoryW, uint32_t, uint32_t n, uint16_t *o) { return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)w64_cwdwin(), -1, o, n) - 1; }
+K(GetCurrentDirectoryW, uint32_t, uint32_t n, uint16_t *o) { int k = w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)w64_cwdwin(), -1, 0, 0); if (!o || n < (uint32_t)k) return k; return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)w64_cwdwin(), -1, o, n) - 1; }   /* too little room: the size with the 0 */
 extern int w64_argc; extern char **w64_argv; static uint16_t g_cmdw[4096]; static char g_cmda[4096];
 const char *w64_cmdline(void) { if (!g_cmda[0]) { int k = snprintf(g_cmda, 4096, "\"%s\\%s\"", w64_exedir(), w64_main ? w64_main->name : "app.exe"); for (int i = 1; i < w64_argc && k < 4000; i++) k += snprintf(g_cmda + k, 4096 - k, strchr(w64_argv[i], ' ') ? " \"%s\"" : " %s", w64_argv[i]); for (int i = 0; i <= k; i++) g_cmdw[i] = (uint8_t)g_cmda[i]; } return g_cmda; }
 K(GetCommandLineA, const char *, void) { return w64_cmdline(); }
@@ -738,7 +749,7 @@ K(GlobalLock, void *, void *p) { return p; }
 K(GlobalUnlock, int, void *p) { return 1; }
 K(GlobalFree, void *, void *p) { free(p); return 0; }
 K(GetExitCodeThread, int, obj *o, uint32_t *c) { *c = o->done ? o->code : 259; return 1; }
-void w64_sleep_ms(uint32_t); K(SleepEx, uint32_t, uint32_t ms, int a) { w64_sleep_ms(ms); return 0; }
+void w64_sleep_ms(uint32_t); K(SleepEx, uint32_t, uint32_t ms, int a) { if (alerted(a)) return 0xc0; w64_sleep_ms(ms); return 0; }
 K(EnumResourceNamesW, int, void *m, void *t, void *f, int64_t l) { err(1813); return 0; }
 K(SetEnvironmentVariableA, int, const char *n, const char *v) { int r = v ? !setenv(n, v, 1) : !unsetenv(n); w64_penv_changed(); return r; }
 K(GetLocaleInfoA, int, uint32_t l, uint32_t t, char *o, int n) { const char *v = (t & 0xffff) == 0x59 ? "en" : (t & 0xffff) == 0x5a ? "US" : "en"; if (n) snprintf(o, n, "%s", v); return (int)strlen(v) + 1; }
@@ -937,9 +948,12 @@ K(DuplicateHandle, int, void *a, uint64_t h, void *b, uint64_t *o, uint32_t x, i
     if (o) *o = h; if (!(f & 1) && h > 0x10000) nmref(h); return 1; }
 K(GetVersionExA, int, uint32_t *o) { o[1] = 10; o[2] = 0; o[3] = 19045; o[4] = 2; return 1; }
 K(GetVersionExW, int, uint32_t *o) { o[1] = 10; o[2] = 0; o[3] = 19045; o[4] = 2; return 1; }
-K(GetWindowsDirectoryW, uint32_t, uint16_t *o, uint32_t n) { const char *s = "C:\\Windows"; for (int i = 0; i < 11; i++) o[i] = s[i]; return 10; }
-K(GetSystemDirectoryW, uint32_t, uint16_t *o, uint32_t n) { const char *s = "C:\\Windows\\System32"; int i = 0; for (; s[i]; i++) o[i] = s[i]; o[i] = 0; return i; }
-K(GetSystemDirectoryA, uint32_t, char *o, uint32_t n) { return snprintf(o, n, "C:\\Windows\\System32"); }
+/* a folder of Windows: with too little room, or none, the size with the 0, and nothing is written (Halo asks with no buffer first) */
+static uint32_t windir(const char *s, void *o, uint32_t n, int w) { uint32_t k = (uint32_t)strlen(s); if (!o || n <= k) return k + 1; for (uint32_t i = 0; i <= k; i++) if (w) ((uint16_t *)o)[i] = (uint8_t)s[i]; else ((char *)o)[i] = s[i]; return k; }
+K(GetWindowsDirectoryW, uint32_t, uint16_t *o, uint32_t n) { return windir("C:\\Windows", o, n, 1); }
+K(GetWindowsDirectoryA, uint32_t, char *o, uint32_t n) { return windir("C:\\Windows", o, n, 0); }
+K(GetSystemDirectoryW, uint32_t, uint16_t *o, uint32_t n) { return windir("C:\\Windows\\System32", o, n, 1); }
+K(GetSystemDirectoryA, uint32_t, char *o, uint32_t n) { return windir("C:\\Windows\\System32", o, n, 0); }
 K(GetDriveTypeW, uint32_t, const void *p) { return 3; }
 K(GetLogicalDrives, uint32_t, void) { return 4; }
 K(AreFileApisANSI, int, void) { return 1; }
@@ -997,7 +1011,7 @@ K(OpenMutexA, uint64_t, uint32_t a, int i, const void *n) { return named(3, n, 0
 K(OpenMutexW, uint64_t, uint32_t a, int i, const void *n) { return named(3, n, 1, 0); }
 K(CreateSemaphoreExW, uint64_t, void *s, int i, int m, const void *n, uint32_t f, uint32_t a) { return named(2, n, 1, ^{ return mksem(i, m); }); }
 K(CreateWaitableTimerExW, uint64_t, void *s, const void *n, uint32_t f, uint32_t a) { return mkev(f & 1, 0); }
-K(SignalObjectAndWait, uint32_t, sobj *a, void *b, uint32_t ms, int al) { w_KERNEL32_SetEvent(a); return waitn(1, &b, 0, ms); }
+K(SignalObjectAndWait, uint32_t, sobj *a, void *b, uint32_t ms, int al) { w_KERNEL32_SetEvent(a); return alerted(al) ? 0xc0 : waitn(1, &b, 0, ms); }
 K(GetThreadId, uint32_t, obj *o) { uint64_t t = 0; if (o->kind == 1) pthread_threadid_np(o->t, &t); return (uint32_t)t; }
 K(GetCurrentProcessorNumber, uint32_t, void) { return 0; }
 /* the machine's real topology from sysctl: one entry per physical core (mask = its logical CPUs), caches, one package,

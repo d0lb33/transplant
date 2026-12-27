@@ -114,22 +114,28 @@ def load(out, wide):
     return state
 
 
+def runtime64():
+    """The w64/ files that get a thunk file, by name."""
+    return [f for f in sorted(os.listdir(HERE / "w64")) if f.endswith((".c", ".m")) and f not in build_ios.W64_SKIP and f != "a64glue.c"]
+
+
 def thunks(out, state):
     """Regenerate every thunk file, and touch only those that differ so Xcode compiles only those."""
     env, sdk = build_ios.xcode_env("iphoneos")
     thk, new = out / "w64_thk", out / "w64_thk.new"
     shutil.rmtree(new, ignore_errors=True)
     new.mkdir()
-    names = [f for f in sorted(os.listdir(HERE / "w64")) if f.endswith((".c", ".m")) and f not in build_ios.W64_SKIP and f != "a64glue.c"]
+    names = runtime64()
     jobs = [(str(HERE / "w64" / f), str(new / f"{Path(f).stem}.a64{Path(f).suffix}"), sdk, state["min_ios"], env.get("DEVELOPER_DIR")) for f in names]
     with ProcessPoolExecutor(max_workers=min(len(jobs), 8)) as ex:
         for src, _, rc, so, se in ex.map(build_ios._gen_thunk64, jobs):
             if rc:
                 raise SystemExit(f"a64thunks failed on {src}:\n{so}\n{se}")
-    added = {p.name for p in new.iterdir()} ^ {p.name for p in thk.iterdir()}
-    if added:
-        raise SystemExit(f"w64 files were added or removed ({', '.join(sorted(added))}): the project does not list them")
-    changed = [p.name for p in new.iterdir() if p.read_bytes() != (thk / p.name).read_bytes()]
+    made = {p.name for p in new.iterdir()}
+    for p in thk.iterdir():      # of a file that w64 no longer has: refresh took it off the project
+        if p.name not in made:
+            p.unlink()
+    changed = [n for n in sorted(made) if not (thk / n).exists() or (new / n).read_bytes() != (thk / n).read_bytes()]
     for n in changed:
         shutil.copyfile(new / n, thk / n)
     shutil.rmtree(new)
@@ -430,6 +436,12 @@ def refresh(out, art=None, host=None):
         listed |= {(folder, n): i for i, n in re.findall(
             r'\t([0-9A-F]{24}) /\* [^*]* \*/ = \{isa = PBXFileReference;[^\n]* path = "?' + re.escape(path[1]) + r'(\w+\.[mc])"?;', text)}
     wanted = {(Path(p).parent.name, Path(p).name): flags for p, flags in host if Path(p).parent.name in like}
+    # a 64-bit app: the thunk files that thunks() makes of w64/
+    thunk = {n: i for i, n in re.findall(r'\t([0-9A-F]{24}) /\* [^*]* \*/ = \{isa = PBXFileReference;[^\n]* path = "?w64_thk/(\w+\.a64\.[mc])"?;', text)}
+    if thunk:
+        like["w64_thk"] = "natives.a64.c"
+        listed |= {("w64_thk", n): i for n, i in thunk.items()}
+        wanted |= {("w64_thk", f"{Path(f).stem}.a64{Path(f).suffix}"): "-fno-objc-arc -w" if f.endswith(".m") else "-w" for f in runtime64()}
 
     def drop(ref):
         nonlocal text
