@@ -37,7 +37,7 @@ C_HEADERS = ['stdio.h', 'stdlib.h', 'string.h', 'strings.h', 'math.h', 'pthread.
 UMBRELLA = {'IOKit': 'IOKit/IOKitLib.h', 'Kernel': None, 'System': None, 'vecLib': 'Accelerate/Accelerate.h'}
 
 
-def header_lines(frameworks):
+def all_header_lines(frameworks):
     """the SDK headers for the C library and each framework the program links: its umbrella header, when the SDK has
     one (IOKit's is IOKitLib.h; a framework with none, or one the SDK no longer carries, is left out: its functions are
     called untyped, which the generic adapter does for integer and pointer arguments)"""
@@ -92,6 +92,28 @@ def fmt_of(name, ps, var):
         # code read as a pointer to its slots), with every conversion a pointer
         if re.search(r'\bchar\s*\*', f): return len(ps) - 2, 6 if 'scanf' in name else 4
     return -1, 0
+
+
+_usable = {}
+
+
+def header_lines(frameworks):
+    """the headers that compile together: a framework's may name a class that another one says the Mac lacks (CoreHaptics and
+    AVFoundation do). Its functions are then called without a prototype"""
+    key = tuple(sorted(frameworks))
+    if key not in _usable:
+        left = all_header_lines(frameworks)
+        for _ in range(12):
+            r = subprocess.run(['clang', '-arch', 'arm64', '-isysroot', sdk(), '-x', 'objective-c', '-fsyntax-only', '-ferror-limit=0', '-w', '-'],
+                               input='\n'.join(left) + '\n', capture_output=True, text=True)
+            if r.returncode == 0: break
+            bad = {int(n) - 1 for n in re.findall(r'<stdin>:(\d+):', r.stderr)}
+            bad = {n for n in bad if n < len(left) and left[n].startswith('#import')}
+            if not bad: raise SystemExit('m64sigs: the SDK headers did not compile:\n' + r.stderr[-1500:])
+            print('m64sigs: left out: ' + ', '.join(left[n] for n in sorted(bad)), file=sys.stderr)
+            left = [x for n, x in enumerate(left) if n not in bad]
+        _usable[key] = left
+    return list(_usable[key])
 
 
 def types_of(names, frameworks, clang='clang'):

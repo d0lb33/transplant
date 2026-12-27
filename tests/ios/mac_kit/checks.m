@@ -85,7 +85,7 @@ static void draw(void) {
 static void quiet(void *u, AudioQueueRef q, AudioQueueBufferRef b) { memset(b->mAudioData, 0, b->mAudioDataBytesCapacity); b->mAudioDataByteSize = b->mAudioDataBytesCapacity; AudioQueueEnqueueBuffer(q, b, 0, NULL); }
 static int deep(int n) { volatile char room[1 << 16]; room[0] = room[sizeof room - 1] = (char)n; return n ? deep(n - 1) + room[0] : 0; }
 static int tick(CVDisplayLinkRef l, const CVTimeStamp *a, const CVTimeStamp *b, CVOptionFlags c, CVOptionFlags *d, void *u) { static atomic_int in; if (atomic_fetch_add(&in, 1)) say("one call of the display link at a time", NO); ticks++; usleep(2000); atomic_fetch_sub(&in, 1); return 0; }
-extern int helper(int);
+extern int helper(int), words(const char *);
 static void last(void) { fprintf(stderr, "check end\n"); }
 static void *leave(void *u) { exit(0); }
 static void *worker(void *u) { @autoreleasepool { for (int i = 0; i < 30; i++) draw(); dispatch_sync(dispatch_get_main_queue(), ^{ away = YES; }); } return NULL; }
@@ -123,6 +123,9 @@ static void *worker(void *u) { @autoreleasepool { for (int i = 0; i < 30; i++) d
     say("place of the program", !_NSGetExecutablePath(exe, &size) && strstr(exe, "Checks.app/Contents/MacOS/checks"));
     say("bundle", [NSBundle.mainBundle.bundleIdentifier hasPrefix:@"local.transplant.test.checks"] && [NSString stringWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"level" ofType:@"txt"] encoding:NSUTF8StringEncoding error:nil].length == 5);
     say("library of its own", helper(1) == 7);
+    int wrong = words(folder().fileSystemRepresentation);
+    if (wrong) fprintf(stderr, "C++ part %d\n", wrong);
+    say("C++", !wrong);
     void *plug = dlopen([NSBundle.mainBundle pathForResource:@"extra" ofType:@"so" inDirectory:@"PlugIns"].fileSystemRepresentation, RTLD_NOW);
     int (*in)(int) = plug ? dlsym(plug, "plugged") : NULL;
     say("plug-in of its own", in && in(2) == 8 && !dlsym(plug, "nothing") && !dlopen("@executable_path/none.dylib", RTLD_NOW));
