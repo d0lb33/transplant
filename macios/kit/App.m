@@ -588,7 +588,7 @@ SAME(NSPoint, convertPointToLayer) SAME(NSPoint, convertPointFromLayer) SAME(NSS
 
 // ---- windows -------------------------------------------------------------------------------------------------------
 
-@implementation NSWindow { BOOL _sized, _closing; NSRect _before; __unsafe_unretained NSView *_pressed; }
+@implementation NSWindow { BOOL _sized, _closing, _turning; NSRect _before; __unsafe_unretained NSView *_pressed; }
 static NSInteger numbers;
 + (NSRect)frameRectForContentRect:(NSRect)r styleMask:(NSUInteger)m { return r; }
 + (NSRect)contentRectForFrameRect:(NSRect)r styleMask:(NSUInteger)m { return r; }
@@ -716,20 +716,28 @@ static NSInteger numbers;
     if ([_delegate respondsToSelector:@selector(windowShouldClose:)] && !((BOOL (*)(id, SEL, id))objc_msgSend)(_delegate, @selector(windowShouldClose:), self)) return;
     [self close];
 }
+/* On a Mac this takes a moment, and the new size comes from the run loop. Games count on that: one that asks while it starts
+   can not take the size yet, and would draw at its old one from then on. */
 - (void)toggleFullScreen:(id)sender {
+    if (_turning) return;
+    _turning = YES;
     BOOL full = _styleMask & (1 << 14);
-    if (full) {
-        NOTE(self, WindowWillExitFullScreen, windowWillExitFullScreen:);
-        _styleMask &= ~(NSUInteger)(1 << 14);
-        [self take:_before];
-        NOTE(self, WindowDidExitFullScreen, windowDidExitFullScreen:);
-    } else {
-        _before = _frame;
-        NOTE(self, WindowWillEnterFullScreen, windowWillEnterFullScreen:);
-        _styleMask |= 1 << 14;
-        [self take:NSScreen.mainScreen.frame];
-        NOTE(self, WindowDidEnterFullScreen, windowDidEnterFullScreen:);
-    }
+    if (full) NOTE(self, WindowWillExitFullScreen, windowWillExitFullScreen:);
+    else NOTE(self, WindowWillEnterFullScreen, windowWillEnterFullScreen:);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self->_turning = NO;
+        if (self->_closing) return;
+        if (full) {
+            self->_styleMask &= ~(NSUInteger)(1 << 14);
+            [self take:self->_before];
+            NOTE(self, WindowDidExitFullScreen, windowDidExitFullScreen:);
+        } else {
+            self->_before = self->_frame;
+            self->_styleMask |= 1 << 14;
+            [self take:NSScreen.mainScreen.frame];
+            NOTE(self, WindowDidEnterFullScreen, windowDidEnterFullScreen:);
+        }
+    });
 }
 - (void)zoom:(id)sender { [self take:NSScreen.mainScreen.frame]; }
 - (BOOL)makeFirstResponder:(NSResponder *)r {
@@ -912,8 +920,8 @@ void kit_set_desktop(NSSize size) {
     if (!_main || ![touches containsObject:_main]) return;
     if (_main.type == UITouchTypeIndirectPointer) { for (int b = 0; b < 3; b++) button(b, NO); }
     else if (!_two) {
-        if (kit_captured && !_moved && _main.timestamp - _began < 0.3) button(0, YES);      // looking around: a tap is a click
         BOOL quick = _waits;
+        if (kit_captured && !_moved && _main.timestamp - _began < 0.3) { quick = YES; button(0, YES); }      // looking around: a tap is a click
         [self press];
         // A game that asks once a frame whether the button is down has to find it so
         if (quick) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 34 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (!self->_main || self->_waits) button(0, NO); });

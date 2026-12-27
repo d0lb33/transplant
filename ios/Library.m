@@ -8,6 +8,7 @@
 #import "GameMove.h"
 #import "Launcher.h"
 #import "Saves.h"
+#import "MacFiles.h"
 #import "ControlsUI.h"
 #import "Engine64.h"
 #import "MacControls.h"
@@ -438,7 +439,8 @@ NSArray<NSURL *> *daisy_zips_of(unsigned long long size) {
     }
     return all;
 }
-void daisy_game_remove(DaisyGame *g) { if (g.folder) [fm() removeItemAtURL:g.folder error:nil]; }
+static void tidy(DaisyGame *g);
+void daisy_game_remove(DaisyGame *g) { tidy(g); if (g.folder) [fm() removeItemAtURL:g.folder error:nil]; }
 
 /* Unpacks a package beside the others and puts it in place once it is whole. An earlier version of the game goes; its files
  * and saves are elsewhere (daisy_library_root) and stay. */
@@ -461,12 +463,14 @@ BOOL daisy_game_add(NSURL *package, NSString **added, NSError **error) {
             NSURL *place = [packages() URLByAppendingPathComponent:[ident stringByAppendingString:@".game"] isDirectory:YES];
             NSURL *old = [packages() URLByAppendingPathComponent:[@".old-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
             if (ok) {
+                if (macPackage(info) && macPackage(infoOf(place))) daisy_mac_collect(place, rootOf(ident), fresh);      // its saves may lie in there
                 BOOL had = [fm() moveItemAtURL:place toURL:old error:nil];
                 ok = [fm() moveItemAtURL:fresh toURL:place error:error];
                 if (!ok && had) [fm() moveItemAtURL:old toURL:place error:nil];
                 [fm() removeItemAtURL:old error:nil];
                 [place setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
             }
+            if (ok && macPackage(info)) daisy_mac_came(place);
             if (ok) {                                               // this build may have others
                 [settingsOf(ident) removeObjectForKey:daisyBuiltKey];
                 [settingsOf(ident) removeObjectForKey:DaisyProgramKey];
@@ -611,8 +615,21 @@ NSArray<DaisyBackup *> *daisy_backups(NSString *ident) {
     }
     return [all sortedArrayUsingComparator:^NSComparisonResult(DaisyBackup *a, DaisyBackup *b) { return [b.made compare:a.made]; }];
 }
+/* Before anything looks at a Mac game's saves: what it wrote into its own folder joins them. Once after each run is enough. */
+static void tidy(DaisyGame *g) {
+    static NSMutableSet *done;
+    if (!g.macGame || !g.folder || getenv("PE2_PACKAGES")) return;
+    @synchronized (DaisyGame.class) {
+        if (!done) done = [NSMutableSet set];
+        if ([running isEqual:g.ident]) { if (!ended) return; [done removeObject:g.ident]; }
+        if ([done containsObject:g.ident]) return;
+        [done addObject:g.ident];
+        daisy_mac_collect(g.folder, g.root, nil);
+    }
+}
 static DaisySaves *savesOf(DaisyGame *g, NSError **error) {
     if ([running isEqual:g.ident] && !ended) { *error = fail(@"Close %@ first. It can write its saves while it is open.", g.name); return nil; }
+    tidy(g);
     DaisySaves *s = [[DaisySaves alloc] initWithRoot:g.root manifest:g.external ? [g.folder URLByAppendingPathComponent:@"GameFiles.plist"] : nil game:g.ident title:g.name];
     s.macGame = g.macGame;
     return s;
@@ -682,6 +699,7 @@ NSArray<DaisySyncGame *> *daisy_sync_games(void) {
         s.ident = g.ident;
         s.title = text(infoOf(g.folder), @"CFBundleDisplayName") ?: g.ident;
         s.busy = [running isEqual:g.ident] && !ended;
+        tidy(g);
         if (!g.external || [fm() fileExistsAtPath:[g.root URLByAppendingPathComponent:@".daisy-import.plist"].path]) {
             s.root = g.root;
             s.macGame = g.macGame;
@@ -712,6 +730,7 @@ void daisy_options_take(NSString *ident, NSString *line, long long at) {
 }
 /* What another device needs to play it: the package, and the zip with the game's files. */
 NSArray<DaisyParcel *> *daisy_game_parcels(DaisyGame *g, NSString **lacks) {
+    tidy(g);
     unsigned long long size = daisy_game_size(g.folder);
     NSURL *folder = g.folder;
     DaisyParcel *game = [DaisyParcel new];
@@ -719,7 +738,7 @@ NSArray<DaisyParcel *> *daisy_game_parcels(DaisyGame *g, NSString **lacks) {
     game.abi = text(infoOf(folder), @"TransplantABI");
     NSURL *zip = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:[[text(infoOf(folder), @"CFBundleDisplayName") ?: g.ident stringByReplacingOccurrencesOfString:@"/" withString:@"-"] stringByAppendingString:@".transplant"]];
     game.file = ^NSURL *(void (^news)(unsigned long long, unsigned long long), NSError **error) {
-        return daisy_zip_folder(folder, zip, [NSSet setWithObject:@"TransplantSent.txt"], ^BOOL(unsigned long long done) { news(done, size); return YES; }, error) ? zip : nil;
+        return daisy_zip_folder(folder, zip, [NSSet setWithObjects:@"TransplantSent.txt", DaisyMacList, nil], ^BOOL(unsigned long long done) { news(done, size); return YES; }, error) ? zip : nil;
     };
     game.over = ^{ [fm() removeItemAtURL:zip error:nil]; };
     if (!g.external) return @[game];
@@ -797,6 +816,10 @@ BOOL daisy_game_load(DaisyGame *game, NSError **error) {
         if (daisy_engine64.letGo) daisy_engine64.letGo(window);
         if (window[1] > window[0]) vm_deallocate(mach_task_self(), (vm_address_t)window[0], (vm_size_t)(window[1] - window[0]));
         if (![fm() createDirectoryAtURL:game.root withIntermediateDirectories:YES attributes:nil error:error]) return NO;
+        if (!getenv("PE2_PACKAGES")) {
+            daisy_mac_collect(game.folder, game.root, nil);         // of a run that iOS cut off
+            daisy_mac_place(game.folder, game.root);
+        }
         chosenGame = [NSBundle bundleWithURL:game.folder];
         chosenSettings = settingsOf(game.ident);
         NSArray *built = [chosenGame objectForInfoDictionaryKey:@"DAISYArguments"];

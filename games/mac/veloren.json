@@ -2,7 +2,7 @@
   "title": "Veloren",
   "program": "veloren-voxygen",
   "notes": [
-    "Runs on iPhone (A20 Pro) up to its menu, at 57 fps. Play in a world is untested.",
+    "Runs on iPhone (A20 Pro) up to its menu, at 57 fps. Playing in a world was tested in the simulator only.",
     "It does not see controllers or the touch controller. Use touch, the trackpad and the keys on the screen."
   ]
 }

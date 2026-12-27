@@ -58,6 +58,11 @@ static void *worker(void *u) { @autoreleasepool { for (int i = 0; i < 30; i++) d
     say("save of the last run", runs ? [[NSString stringWithContentsOfFile:save encoding:NSUTF8StringEncoding error:nil] intValue] == runs : ![NSFileManager.defaultManager fileExistsAtPath:save]);
     [NSFileManager.defaultManager createDirectoryAtPath:folder() withIntermediateDirectories:YES attributes:nil error:nil];
     [[NSString stringWithFormat:@"%ld", (long)runs + 1] writeToFile:save atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    // Some games save beside their program. This one is put there again before its second run (tests/ios/mac_game.sh)
+    NSString *beside = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/userdata/save.txt"];
+    say("save in its own folder", [NSString stringWithContentsOfFile:beside encoding:NSUTF8StringEncoding error:nil].integerValue == runs);
+    [NSFileManager.defaultManager createDirectoryAtPath:beside.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    say("room in its own folder", [[NSString stringWithFormat:@"%ld", (long)runs + 1] writeToFile:beside atomically:YES encoding:NSUTF8StringEncoding error:nil]);
     fprintf(stderr, "check run %ld\n", (long)runs + 1);
     say("home", [folder() hasPrefix:NSHomeDirectory()] && !strcmp(getenv("HOME"), NSHomeDirectory().fileSystemRepresentation));
     char exe[4096]; uint32_t size = sizeof exe;
@@ -78,6 +83,8 @@ static void *worker(void *u) { @autoreleasepool { for (int i = 0; i < 30; i++) d
     m.depthStencilPixelFormat = MTLPixelFormatDepth32Float; m.sampleCount = 4; m.delegate = self; m.clearColor = MTLClearColorMake(1, .5, 0, 1);
     [v addSubview:m];
     [w makeKeyAndOrderFront:nil]; [w makeFirstResponder:v];
+    [w toggleFullScreen:nil];
+    say("full screen takes a moment", w.frame.size.width == 640);
     static CVDisplayLinkRef l; CVDisplayLinkCreateWithActiveCGDisplays(&l); CVDisplayLinkSetOutputCallback(l, tick, NULL);
     for (int i = 0; i < 4; i++) { CVDisplayLinkStart(l); usleep(40000); CVDisplayLinkStop(l); }
     CVDisplayLinkStart(l);
@@ -91,6 +98,7 @@ static void *worker(void *u) { @autoreleasepool { for (int i = 0; i < 30; i++) d
     static pthread_t t; pthread_create(&t, NULL, worker, NULL);
     [NSTimer scheduledTimerWithTimeInterval:3 repeats:NO block:^(NSTimer *x) {
         say("key", keys == 1); say("click", clicks == 1); say("frames of another thread", frames == 30 && away);
+        say("full screen", CGSizeEqualToSize(w.frame.size, NSScreen.mainScreen.frame.size) && CGSizeEqualToSize(v.frame.size, w.frame.size) && w.styleMask & NSWindowStyleMaskFullScreen);
         say("MTKView", views > 20); say("display link", ticks > 20);
         if (run == 1) [NSApp terminate:nil];
         else { pthread_t x; pthread_create(&x, NULL, leave, NULL); }       // some games end from another thread

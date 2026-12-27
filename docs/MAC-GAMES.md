@@ -52,6 +52,8 @@ The touch controller shows once a game asks iOS for controllers. **Back to Libra
 
 Each game keeps its preferences in its own home folder, so backups and the sync between devices have them. `Library/Caches` is left out.
 
+Some games save beside their program. After such a game ran, what it wrote there moves to `Game Folder` in its home and has a link in its old place (`ios/MacFiles.m`). A newer version of the game then finds it again, and backups and the sync have it too. A file that came with the game and that it changed is copied there.
+
 What to expect:
 
 - A game that reads controllers through IOKit HID does not see any, because iOS has no such thing. Its keyboard and mouse work.
@@ -68,5 +70,6 @@ Run the tests of this part with these. The second one plays a small game of our 
 
 ```sh
 python3 -B -m unittest discover -s tests/ios -p 'test_mac_games.py' -v
+python3 -B -m unittest discover -s tests/ios -p 'test_mac_files.py' -v
 tests/ios/mac_game.sh <simulator UDID>
 ```
