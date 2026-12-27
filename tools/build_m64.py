@@ -14,7 +14,7 @@ translated while the program runs.
   3. tools/m64sigs.py writes the SDK's prototype of every Mac function they import, as type encodings;
   4. clang compiles it all for arm64 with runtime/m64 and links the Mac libraries they link."""
 import sys; sys.dont_write_bytecode = True
-import json, os, re, shutil, struct, subprocess, tarfile
+import gc, json, os, re, shutil, struct, subprocess, tarfile, time
 from concurrent.futures import ThreadPoolExecutor
 H = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, H); sys.path.insert(0, H + '/tools'); sys.path.insert(0, H + '/pe2mac')
 from pe2mac.macho64 import MachO64, Disc, x86_64_slice  # noqa: E402
@@ -220,7 +220,8 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
             with tarfile.open(tarp) as tf: tf.extractall(ld, filter='data') if sys.version_info >= (3, 12) else tf.extractall(ld)
             meta = json.load(open(metap)); log(f'build_m64: {os.path.basename(p)}: the lift reused (cache key {lk[:12]})')
         else:
-            d = Disc(m, base); d.discover()
+            gc.disable()             # as pe2mac/lift_a64.py lift(): millions of instructions stay until the end
+            t0 = time.time(); d = Disc(m, base); d.discover(); t1 = time.time()
             lf = lift_a64.Lifter(d, 64)
             lf.safepoints = True     # loops poll for a signal waiting for the thread (runtime/m64/m64glue.c sig_deliver)
             emitted = lf.emit(f'm64p{k}', ld)
@@ -229,7 +230,9 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
                         ras=sorted({i.address + i.size - base + m.base for i in d.insns.values() if i.mnemonic.startswith('call')}))
             with tarfile.open(tarp, 'w') as tf:
                 for n in sorted(os.listdir(ld)): tf.add(os.path.join(ld, n), arcname=n)
+            log(f'build_m64: {os.path.basename(p)}: read in {t1 - t0:.0f} s, lifted in {time.time() - t1:.0f} s')
             json.dump(meta, open(metap, 'w')); buildcache.put('lift', lk, {'lift.tar': tarp, 'meta.json': metap})
+            del d, lf; gc.enable()
         os.remove(tarp); os.remove(metap)
         files += [(os.path.join(ld, f), ['-I', ld]) for f in meta['files']]
         unl = meta['unl']

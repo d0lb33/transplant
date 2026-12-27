@@ -1,6 +1,6 @@
 # Mac games on iPhone and iPad
 
-Transplant takes a Mac game for Apple silicon as it is. Drop it in the Mac app, press **Build**, and send the package to your iPhone or iPad. Nothing is made for one title, and the game's own files are never changed.
+Transplant takes a Mac game for Apple silicon as it is, and translates one that is for Intel Macs only. Drop it in the Mac app, press **Build**, and send the package to your iPhone or iPad. Nothing is made for one title, and the game's own files are never changed.
 
 ## Add a game
 
@@ -11,7 +11,7 @@ Transplant says at once what stands in a game's way:
 | Game | What happens |
 |---|---|
 | Apple silicon or universal | It can be built |
-| Intel only | Refused. Look for a newer version |
+| Intel only | Can be built, with a note: Transplant translates it first. A version for Apple silicon is better, if there is one |
 | Unity with Mono, .NET, Java, Electron | Refused. They write code while they run, which iOS does not allow. Unity with IL2CPP has no such code |
 | Draws with OpenGL only | Can be built, with a warning. iOS has no OpenGL for Mac programs, so expect a black screen |
 | Steam version | Can be built, with a note. A game that insists on Steam closes when it starts |
@@ -44,6 +44,16 @@ A game that can be built can still fail to run. The log of the Transplant app na
 4. **Package** (`tools/mac_port.py`). One `.transplant` file with the game and its data. Its ABI ends in `-mac2`, which `ios/Library.m` checks.
 5. **Play.** The Transplant app signs each file of code with your certificate. The game sees a home folder of its own, so its saves are kept, backed up and synced like those of a Windows game.
 
+## Intel games
+
+iOS has no Rosetta, so `tools/build_m64.py` translates such a game before it goes to the device, together with its libraries and plug-ins. It is the translator that DAISY has for [Intel programs on a Mac](MAC64.md). Steps 1 and 4 differ:
+
+- All the game's Intel code becomes one library for iOS. It stands where the program was. The files of the game's own libraries are there but empty.
+- The package has the images of the program and its libraries in `Intel`. Each has a fixed address, in the part of memory that the Transplant app keeps free for a game. `macios/kit/System.m` takes these addresses first. There is room for 1.6 GB of images.
+- A game that links the Mac's C++ library gets one with the layouts of Intel code (`tools/cxx_kit.py`). The first build of such a game downloads the sources of LLVM's libc++, 5 MB, and checks them.
+
+The first build of a large game takes minutes. The next one uses what is kept of it. Its [known limits](MAC64.md#8-known-limits) are those of the translator on the Mac.
+
 ## Play
 
 Mac games have the controls of Windows games: the settings button, the keyboard, the [trackpad and keys](IOS.md#trackpad-and-keys), control profiles, Frame Rate and the performance display. The resolution is set in the game. Touch moves the pointer and presses the left button. Two fingers scroll or press the right one. A hardware keyboard, a mouse and controllers reach the game as on a Mac.
@@ -72,4 +82,5 @@ Run the tests of this part with these. The second one plays a small game of our 
 python3 -B -m unittest discover -s tests/ios -p 'test_mac_games.py' -v
 python3 -B -m unittest discover -s tests/ios -p 'test_mac_files.py' -v
 tests/ios/mac_game.sh <simulator UDID>
+ARCH=x86_64 tests/ios/mac_game.sh <simulator UDID>
 ```

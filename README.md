@@ -18,7 +18,7 @@ No emulator. No virtual machine. No Wine. No JIT.
 
 Transplant takes a Windows game you own, translates its machine code to ARM64 on your Mac, and builds an app that runs directly on an iPhone, iPad or Mac. Direct3D becomes Metal, DirectSound and XAudio2 become Core Audio, and XInput becomes a touch controller or the gamepad you pair.
 
-It also takes Mac games for Apple silicon to iPhone and iPad, without changing the game's code. [Drop one in](docs/MAC-GAMES.md) and build it like any other.
+It also takes Mac games to iPhone and iPad. The code of a game for Apple silicon stays as it is, and a game for Intel Macs only is translated. [Drop one in](docs/MAC-GAMES.md) and build it like any other.
 
 Two apps do the work. The **Mac app** sets up, builds and sends your games. The **iPhone and iPad app** keeps them all in one library and plays them.
 
@@ -111,7 +111,7 @@ One app holds all your games, each with its own cover, settings and saves. Every
 
 - An Apple silicon Mac with Xcode and the [DAISY app](https://github.com/nullmoth/daisy/releases/latest), whose Python the tools use
 - An iPhone or iPad with iOS 18 and an A14 or M1 chip or newer
-- A Windows copy of a game you own, installed to a folder, or a [Mac game](docs/MAC-GAMES.md) for Apple silicon
+- A Windows copy of a game you own, installed to a folder, or a [Mac game](docs/MAC-GAMES.md), for Apple silicon if you can choose
 - A way to sign apps, such as SideStore or Xcode with your Apple Account
 
 **1. Make the Mac app**
