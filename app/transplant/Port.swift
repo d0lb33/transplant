@@ -39,6 +39,7 @@ struct Scan: Codable {
     struct Runtime: Codable { var needs: [Lacking], missing: [Lacking], absent: [String] }    // absent: parts of Windows
 
     var macProfile: String?
+    var macArch: String?
     var runtime: Runtime?       // not in a scan.json from before it was looked for
     var folder: String, title: String, bits: Int, engine: String, bytes: Int64, count: Int, exe: String
     var programs: [Program], groups: [FileGroup], stop: String, notes: [String], preset: String
@@ -46,7 +47,7 @@ struct Scan: Codable {
     var launcher: String?, launcherFiles: [GameFile]?   // what this scan looked at as the launcher, and its libraries
     enum CodingKeys: String, CodingKey {
         case folder, title, bits, engine, bytes, count, exe, programs, groups, stop, notes, preset, steam, suggested, port, launcher
-        case launcherFiles = "launcher_files", runtime, macProfile = "mac_profile"
+        case launcherFiles = "launcher_files", runtime, macProfile = "mac_profile", macArch = "mac_arch"
     }
 }
 
@@ -58,12 +59,13 @@ struct Settings: Codable, Equatable {
     // Left out of the file for a game without a launcher
     var launcher: String?, skipLauncher: Bool?, launcherFiles: [String]?
     var macProfile: String?
+    var macArch: String?
     var preparedShaders: Bool?      // left out: yes
     enum CodingKeys: String, CodingKey {
         case folder, exe, title, bits, files, steam, steamAppID = "steam_app_id", launch, touch
         case menuEscape = "menu_escape", gameFiles = "game_files"
         case launcher, skipLauncher = "skip_launcher", launcherFiles = "launcher_files"
-        case preparedShaders = "prepared_shaders", macProfile = "mac_profile"
+        case preparedShaders = "prepared_shaders", macProfile = "mac_profile", macArch = "mac_arch"
     }
 }
 
@@ -349,7 +351,10 @@ struct Progress: Decodable {
     static func kept(_ place: URL) -> Settings? {
         guard var values = savedJSON(place, "port.json") else { return nil }
         if let mode = values["steam"] as? [String: Any] { values["steam"] = mode["mode"] }
-        if let arch = values["architecture"] as? String { values["bits"] = ["x64": 64, "x86": 32, "mac-arm64": 64][arch] }
+        if let arch = values["architecture"] as? String {
+            values["bits"] = ["x64": 64, "x86": 32, "mac-arm64": 64, "mac-x86_64": 64][arch]
+            if arch == "mac-x86_64" { values["mac_arch"] = "x86_64" }
+        }
         if values["game_files"] == nil { values["game_files"] = values["external_data"] as? Bool == false ? "inside" : "blocks" }   // saved before there was a choice
         guard let c = try? JSONSerialization.data(withJSONObject: values) else { return nil }
         return try? JSONDecoder().decode(Settings.self, from: c)
@@ -359,7 +364,8 @@ struct Progress: Decodable {
         Settings(folder: s.folder, exe: s.exe, title: s.title, bits: s.bits,
                  files: (s.groups.flatMap(\.files) + s.steam.files).filter { $0.on && $0.id != "steam_api.dll" }.map(\.name),
                  steam: s.suggested.steam, steamAppID: s.steam.appID, launch: s.suggested.launch, touch: s.suggested.touch,
-                 menuEscape: s.suggested.menuEscape, gameFiles: s.macProfile == nil ? "blocks" : "inside", macProfile: s.macProfile)
+                 menuEscape: s.suggested.menuEscape, gameFiles: s.macProfile == nil ? "blocks" : "inside", macProfile: s.macProfile,
+                 macArch: s.macArch == "x86_64" ? s.macArch : nil)
     }
 
     /// The program that runs before the game in a build, or "".
@@ -1000,7 +1006,7 @@ struct Progress: Decodable {
         guard adding == nil else { return }
         let p = NSOpenPanel()
         p.canChooseDirectories = true; p.canChooseFiles = true
-        p.message = "Choose a Windows game folder or a supported Apple silicon app, folder, ZIP or DMG"; p.prompt = "Add Game"
+        p.message = "Choose a Windows game folder or a supported Mac app, folder, ZIP or DMG"; p.prompt = "Add Game"
         if p.runModal() == .OK, let url = p.url { Task { await add(url) } }
     }
 }

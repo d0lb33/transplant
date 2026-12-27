@@ -132,6 +132,7 @@ void m64_call_host(cpu_t *c, void *fn, const char *const *enc, int n, int variad
 void m64_send_types(cpu_t *c, void *fn, const char *types, int fmt, int fmtkind, int nilterm);
 /* an untyped call: six integer, eight floating-point, two stack words in registers and eight more on the stack */
 void m64_call_generic(cpu_t *c, void *fn);
+void m64_call_protected(cpu_t *c, void *fn);  /* an integer result, native longjmp may skip callbacks */
 void m64_call_generic_sret(cpu_t *c, void *fn);   /* the same for a function returning in memory */
 /* the entry for a host call into the program of the given method encoding (libffi closure); its host address */
 void *m64_typed_entry(uint64_t guest_fn, const char *types);

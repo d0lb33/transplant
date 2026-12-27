@@ -210,6 +210,21 @@ void m64_call_generic(cpu_t *c, void *fn) {
     c->r[0] = out[0]; c->r[2] = out[1];
     c->x[0].q[0] = out[2]; c->x[0].q[1] = 0; c->x[1].q[0] = out[3]; c->x[1].q[1] = 0;
 }
+/* A protected interpreter call can recover from an error with its own longjmp,
+   bypassing a callback's m64_call cleanup. Restore the outer guest frame in
+   that case, retaining the interpreter's integer status. */
+void m64_call_protected(cpu_t *c, void *fn) {
+    level *outer = t_lv;
+    cpu_t saved = *c;
+    m64_call_generic(c, fn);
+    if (t_lv != outer) {
+        uint64_t result = c->r[0];
+        t_lv = outer;
+        *c = saved;
+        c->r[0] = result;
+    }
+}
+
 /* a function returning in memory (std::to_string's std::string): x86-64 passes the result's address as the first
    argument (rdi) and the arguments from rsi on, arm64 passes it in x8 and the arguments from x0; rax answers the
    address, as SysV requires */

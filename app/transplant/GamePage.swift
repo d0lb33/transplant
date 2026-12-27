@@ -77,7 +77,7 @@ struct MacGameSettings: View {
     var port: Port
     var body: some View {
         Form {
-            Section("Apple silicon · Experimental") {
+            Section(port.scan.macArch == "x86_64" ? "Intel Mac · Experimental" : "Apple silicon · Experimental") {
                 LabeledContent("Mac release", value: port.scan.programs.first?.why ?? port.settings.exe)
                 LabeledContent("Source") {
                     Button(port.settings.exe) { port.showFiles() }

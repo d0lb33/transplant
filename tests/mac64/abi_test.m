@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <setjmp.h>
 #include <simd/simd.h>
 #undef I   /* complex.h (through simd) defines I; main() names the image I */
 #include <sys/stat.h>
@@ -113,6 +114,14 @@ static void G25(cpu_t *c) { c->r[7] = g_dir; push_call(c, A(24), key_readdir); M
 static uint64_t key_chk, chk_rax;
 static void G26(cpu_t *c) { c->r[0] = 0x2c40; c->r[7] = 1; push_call(c, A(27), key_chk); MUSTTAIL return a64_go(c); }
 static void G27(cpu_t *c) { chk_rax = c->r[0]; ret(c); MUSTTAIL return a64_go(c); }
+/* Interpreter errors can exit a translated callback through native longjmp. */
+static jmp_buf interpreter;
+static void G28(cpu_t *c) { c->r[3] = 99; _longjmp(interpreter, 1); }
+static int protected_host(void) {
+    if (_setjmp(interpreter)) return 42;
+    m64_call(A(28), 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    return -1;
+}
 /* host functions with vectors */
 static simd_float4 vmix(simd_float4 a, simd_float4 b, float k) { return a + b * k; }
 static simd_float4x4 vmat(simd_float4 d) { return simd_diagonal_matrix(d); }
@@ -130,7 +139,7 @@ int m64_load_path(const char *p) { (void)p; return -1; }
 uint64_t m64_first_class(int k) { (void)k; return 0; }
 static const char *const vsel_enc[] = {"x16", "@", ":"};
 static const a64_entry64 map[] = {{0, G1}, {0, G2}, {0, G3}, {0, G4}, {0, G5}, {0, G6}, {0, G7}, {0, G8}, {0, G9}, {0, G10}, {0, G11}, {0, G12}, {0, G13},
-                                  {0, G14}, {0, G15}, {0, G16}, {0, G17}, {0, G18}, {0, G19}, {0, G20}, {0, G21}, {0, G22}, {0, G23}, {0, G24}, {0, G25}, {0, G26}, {0, G27}};
+                                  {0, G14}, {0, G15}, {0, G16}, {0, G17}, {0, G18}, {0, G19}, {0, G20}, {0, G21}, {0, G22}, {0, G23}, {0, G24}, {0, G25}, {0, G26}, {0, G27}, {0, G28}};
 #define NMAP (sizeof map / sizeof *map)
 static a64_entry64 mapw[NMAP];
 static a64_mod64 mod = {0, NMAP, 0, mapw, 0, 0};
@@ -298,6 +307,14 @@ int main(void) {
         int (*cmp)(const void *, const void *) = (int (*)(const void *, const void *))(uintptr_t)m64_callback(A(2));
         qsort(v, 5, sizeof *v, cmp);
         arm("qsort calls the program's comparison through a pool entry", v[0] == 1 && v[1] == 2 && v[2] == 3 && v[3] == 4 && v[4] == 5, "%d %d %d %d %d", v[0], v[1], v[2], v[3], v[4]);
+    }
+    {
+        cpu_t *c = prep(0, 0);
+        uint64_t sp = c->r[4], depth = c->depth;
+        c->r[3] = 17;
+        m64_call_protected(c, protected_host);
+        arm("protected call restores the caller after a callback error",
+            c->r[0] == 42 && c->r[3] == 17 && c->r[4] == sp && c->depth == depth, "");
     }
     /* 13. the fault path: the Mac jumps straight to the program's address (not executable) */
     {

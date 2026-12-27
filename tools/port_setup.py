@@ -484,7 +484,8 @@ def checked(port):
     if not all(isinstance(f, str) and re.fullmatch(r"[^/\\\n\-@][^/\\\n]*", f) for f in port["files"]):
         raise Problem("A file to translate has an unusable name")
     if "mac_profile" in port:
-        if (not isinstance(port["mac_profile"], str) or not port["mac_profile"] or port["bits"] != 64 or
+        if (port.get("mac_arch", "arm64") not in ("arm64", "x86_64") or
+                not isinstance(port["mac_profile"], str) or not port["mac_profile"] or port["bits"] != 64 or
                 port["game_files"] != "inside" or port["steam"] != "none" or port["files"] or
                 port["launch"] or port.get("launcher") or port.get("launcher_files")):
             raise Problem("Mac games use their profile and include all game data in the package.")

@@ -1,4 +1,4 @@
-"""An independent Apple silicon fixture through the desktop library builder."""
+"""Independent Apple silicon and Intel fixtures through the desktop library builder."""
 import importlib.util
 import json
 import os
@@ -47,6 +47,8 @@ class MacPort(unittest.TestCase):
     def save(self):
         scan = port_setup.scan(self.app)
         port = {k: scan[k] for k in ("folder", "exe", "title", "bits", "mac_profile")}
+        if scan["mac_arch"] != "arm64":
+            port["mac_arch"] = scan["mac_arch"]
         port.update(**scan["suggested"], files=[], steam_app_id=0, game_files="inside")
         port_setup.save(self.dest, port, scan)
         return port
@@ -67,6 +69,55 @@ class MacPort(unittest.TestCase):
             port_setup.config.upgrade(config, dict(sets, variants={"extra": {}}))
         with self.assertRaises(mac_port.Problem):
             port_setup.save(self.dest, dict(port, game_files="blocks"))
+
+    def test_same_executable_name(self):
+        other = mac_port.REGISTRY.parent / "games/intel/work/mac-ios"
+        other.mkdir(parents=True)
+        mac_port.REGISTRY.write_text('["probe","intel"]')
+        self.binary.write_bytes(b"intel")
+        intel = dict(self.spec, arch="x86_64", edition="v2", sha256=mac_port.digest(self.binary))
+        (other / "profile.json").write_text(json.dumps(intel))
+        for path in (self.app, self.root, self.binary):
+            self.assertEqual(port_setup.scan(path)["mac_profile"], "intel")
+        port = self.save()
+        config, _ = port_setup.config.load(self.dest)
+        self.assertEqual(config["architecture"], "mac-x86_64")
+        self.assertEqual(port_setup.config.flat(config), port)
+        with self.assertRaisesRegex(mac_port.Problem, "architecture"):
+            mac_port.resolve(dict(port, mac_arch="arm64"))
+        self.binary.write_bytes(b"fixture")
+        self.assertEqual(port_setup.scan(self.app)["mac_profile"], "probe")
+        with self.assertRaisesRegex(mac_port.Problem, "unsupported"):
+            mac_port.resolve(port)
+        self.binary.write_bytes(b"unknown")
+        with self.assertRaisesRegex(mac_port.Problem, "unsupported"):
+            port_setup.scan(self.binary)
+
+    @unittest.skipUnless(sys.platform == "darwin" and platform.machine() == "arm64", "needs Apple silicon and Xcode")
+    @unittest.skipUnless(importlib.util.find_spec("capstone"), "library tools require Capstone")
+    def test_intel_package(self):
+        subprocess.run(["xcrun", "clang", "-arch", "x86_64", "-mmacosx-version-min=11.0",
+                        Path(__file__).parent / "mac_arm64/guest.c", "-o", self.binary], check=True)
+        original = self.binary.read_bytes()
+        self.spec["arch"] = "x86_64"
+        self.register()
+        (self.profile / "host.names").write_text("_display _present")
+        (self.profile / "desktop.m").write_text("int present(int x) {return 2*x;}")
+        (self.profile / "entry.m").write_text("int transplant_mac_start(void) {return 0;}")
+        self.save()
+        for sdk in ("iphonesimulator", "iphoneos"):
+            with self.subTest(sdk=sdk), patch.dict(os.environ, TRANSPLANT_LIBRARY_SDK=sdk,
+                                                   DAISY_BUILD_CACHE=str(self.root / "cache")):
+                port_setup.build(self.dest, "library")
+                result = json.loads((self.dest / "done-library.json").read_bytes())
+                with zipfile.ZipFile(result["package"]) as z:
+                    self.assertEqual(plistlib.loads(z.read("Info.plist"))["TransplantSDK"], sdk)
+                    guest = z.extract("Frameworks/MacGame.dylib", self.root / sdk)
+                self.assertEqual(subprocess.check_output(["lipo", "-archs", guest], text=True).strip(), "arm64")
+                names = subprocess.check_output(["nm", guest], text=True)
+                for name in ("_transplant_main", "_m64p0_mod", "_present"):
+                    self.assertIn(name, names)
+                self.assertEqual(original, self.binary.read_bytes())
 
     def test_version_and_boundaries(self):
         port = self.save()

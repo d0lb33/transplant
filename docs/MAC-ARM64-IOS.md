@@ -1,6 +1,6 @@
-# Apple silicon Mac code on iOS
+# Apple silicon and Intel Mac games on iOS
 
-Transplant can package selected Apple silicon Mac games for the iOS library.
+Transplant can package selected Apple silicon and 64-bit Intel Mac games for the iOS library.
 The Mac game runs as native arm64 code inside a UIKit host on iOS 18 or later.
 Conversion happens on the Mac. The device needs neither a CPU JIT nor a debugger.
 
@@ -35,15 +35,15 @@ SHA-256 before extracting into `work/imports/`. It never loads a profile
 from the dropped game. The independent fixture in `tests/ios/test_mac_port.py`
 shows the format, both SDKs, and failure checks without any game files.
 
-A profile supplies `profile.json`, `host.names`, `unbound.names` and optionally
-`redirect.names`. The SDL adapter uses the SDK-specific builds below. A
+A profile supplies `profile.json` and `host.names`. Apple silicon profiles also
+supply `unbound.names` and optionally `redirect.names`. The SDL adapter uses the SDK-specific builds below. A
 window adapter supplies trusted `entry.m` and `desktop.m`. Its entry point
 `transplant_mac_start` receives a UIView, the resource bundle, the game's
 writable root URL and the converted main function. UIKit is already running.
 The adapter owns input and rendering. Windows launch options, mods and
 display and control settings do not apply.
 
-For a universal binary, pin the entire executable. The desktop builder uses
+For an Apple silicon profile with a universal binary, pin the entire executable. The desktop builder uses
 `lipo` on a private copy to select arm64. If function names are stripped,
 `symbols` may point to a matching DWARF file inside the game. Set
 `symbols_sha256` to the digest of that file. The builder checks the digest and
@@ -71,6 +71,48 @@ to its sibling adapter via `@loader_path/../game.dylib`. Mac packages append
 `-mac1` to the library ABI so old receivers refuse them before transfer.
 Windows package versions stay unchanged. The library signs both files and
 keeps writable data separate during package updates.
+
+## Intel Mac profiles
+
+Use `"arch": "x86_64"` for an Intel executable. Existing profiles default to
+`arm64`. Give each architecture its own registry key, title and bundle ID so
+both versions can coexist. The desktop app compares executable digests when
+the two releases have identical filenames. A saved Intel entry has the
+architecture `mac-x86_64`. The iOS library receives the usual ARM64 package.
+
+The first build uses Capstone and the Mach-O reader to discover functions
+in a position-independent Intel executable with system dependencies.
+`tools/mac_intel.py` lifts the code, compiles it with the selected SDK and
+links an ARM64 guest. `host.names` maps reviewed Intel function names to
+their native replacements, including statically linked library functions.
+The compiler caches the translated archive and unwind call sites by input,
+translator, SDK and compiler. The import table, dependencies and adapter
+are linked again on every build. Symbols in `game.nm` use the source addresses.
+To read a guest PC, subtract the runtime image base in `mac_intel.py` and
+add the original Mach-O image base.
+
+For a profile using libc++ and Lua, prepare the pinned static libraries
+under the same private work directory as the SDL builds. This requires
+Apple silicon, Xcode, make, Python 3.11+ with Capstone and network access
+on the first run to fetch LLVM and LuaJIT sources.
+
+```sh
+python3 -I -B tools/mac_intel_kit.py "private/games/$title/work" --sdk both
+```
+
+The C++ library uses Intel string layouts. Lua runs in interpreter mode with
+JIT and FFI disabled. The runtime maps the Intel image as writable data
+without execute permission. Calls use precompiled ARM64 blocks and callback
+slots. The mapping fails cleanly if another allocation occupies its address.
+
+Review every profile's dependencies and calling conventions. This adapter
+covers scalar calls and selected C++ stream, callback and format signatures.
+Desktop UI APIs, additional Mac libraries, arbitrary C++ aggregates and
+dynamically generated code need separate work. Check `library.log` for
+unsupported instructions and run with `M64_TRACE=1` for detailed import
+diagnostics. An unused desktop backend may have unresolved imports. A path
+that calls one will fail. Validate the intended interactive scene on each
+target before declaring it supported.
 
 ## Standalone development probes
 

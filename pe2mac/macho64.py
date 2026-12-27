@@ -65,7 +65,8 @@ def x86_64_slice(data, path):
 class MachO64:
     def __init__(self, path):
         self.path = path
-        b = self.b = x86_64_slice(open(path, 'rb').read(), path)
+        with open(path, 'rb') as src:
+            b = self.b = x86_64_slice(src.read(), path)
         magic, cpu, _, self.ftype, ncmds, _, self.flags, _ = struct.unpack_from('<IiiIIIII', b, 0)
         if magic != 0xfeedfacf or cpu != CPU_X86_64: raise SystemExit(f'{path}: not a 64-bit Intel (x86_64) Mach-O file')
         self.segs, self.sects, self.dylibs, self.rpaths = [], [], [], []
@@ -278,14 +279,14 @@ class MachO64:
             a += d; out.append(a)
         return out
 
-    def symbols(self):
-        """{address: name} of the defined symbols in code"""
+    def symbols(self, *, code_only=True):
+        """Defined symbols by address, restricted to code unless data labels are requested."""
         if not self.symtab: return {}
         so, n, stro, _ = self.symtab; out = {}
         for k in range(n):
             sx, typ, sect, _, val = struct.unpack_from('<IBBHQ', self.b, so + 16 * k)
             if typ & 0xe0 or (typ & 0x0e) != 0x0e or not sect: continue   # stabs, not N_SECT
-            if any(lo <= val < hi for lo, hi in self.code): out[val] = cstr(self.b, stro + sx)
+            if not code_only or any(lo <= val < hi for lo, hi in self.code): out[val] = cstr(self.b, stro + sx)
         return out
 
     def inits(self):
@@ -581,6 +582,7 @@ class Disc:
         self.dirs = [(0, 0)] * 16          # no PE directories
         self.cs = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64); self.cs.detail = True
         self.insns, self.entries, self.problems = {}, set(), defaultdict(list)
+        self.seen = {}  # cache for lift_a64.Slim64 when decoding Mach-O
         self.import_targets = ()
         self.code = [(lo - m.base, hi - m.base) for lo, hi in m.code]
         self.cases = set()

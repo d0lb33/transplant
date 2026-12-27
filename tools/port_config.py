@@ -60,21 +60,21 @@ def upgrade(port, sets):
     if pv == 2:
         p["architecture"] = {32: "x86", 64: "x64"}.get(p.pop("bits", None))
         if p.get("mac_profile") and p["architecture"] == "x64":
-            p["architecture"] = "mac-arm64"
+            p["architecture"] = "mac-" + p.pop("mac_arch", "arm64")
         p["steam"] = {"mode": p.get("steam")}
         p["activeFileSet"] = s.get("active") or "Original"
         p["schemaVersion"] = 3
     if sv == 2:
         s.pop("active", None)
         s["schemaVersion"] = 3
-    if not isinstance(p.get("steam"), dict) or p.get("architecture") not in ("x86", "x64", "mac-arm64"):
+    if not isinstance(p.get("steam"), dict) or p.get("architecture") not in ("x86", "x64", "mac-arm64", "mac-x86_64"):
         raise Problem("Invalid Steam settings or game architecture")
     name, variants = p.get("activeFileSet"), s.get("variants")
     if not isinstance(variants, dict) or not isinstance(name, str) or not name:
         raise Problem("Invalid file set selection")
-    mac = p["architecture"] == "mac-arm64"
+    mac = p["architecture"].startswith("mac-")
     if mac != ("mac_profile" in p) or (mac and (variants or name != "Original")):
-        raise Problem("Invalid Apple silicon profile or file set")
+        raise Problem("Invalid Mac profile or file set")
     if name != "Original" and name not in variants:
         raise Problem("The selected file set is missing")
     for label, value in variants.items():
@@ -96,7 +96,9 @@ def flat(p):
     out = {k: v for k, v in p.items() if k not in ("schemaVersion", "architecture", "activeFileSet", "moduleOrder")}
     if not isinstance(p.get("steam"), dict):
         raise Problem("Invalid Steam configuration")
-    out.update(bits={"x86": 32, "x64": 64, "mac-arm64": 64}.get(p.get("architecture")), steam=p["steam"].get("mode"))
+    out.update(bits={"x86": 32, "x64": 64, "mac-arm64": 64, "mac-x86_64": 64}.get(p.get("architecture")), steam=p["steam"].get("mode"))
+    if p.get("architecture") == "mac-x86_64":
+        out["mac_arch"] = "x86_64"
     return out
 
 

@@ -1,4 +1,4 @@
-"""Desktop intake and build coordination for reviewed Apple silicon ports.
+"""Desktop intake and build coordination for reviewed Mac ports.
 
 Only the checkout's private registry supplies profiles. Never look for build
 instructions in dropped games. Pin both the executable and archive versions.
@@ -33,11 +33,13 @@ def profiles():
     found = {}
     for key in json.loads(REGISTRY.read_bytes()):
         if not isinstance(key, str) or not re.fullmatch("[a-z0-9-]+", key):
-            raise Problem("Invalid Apple silicon profile name")
+            raise Problem("Invalid Mac profile name")
         directory = REGISTRY.parent / "games" / key / "work/mac-ios"
         if not (directory / "profile.json").is_file():
             continue
         spec = json.loads((directory / "profile.json").read_bytes())
+        if spec.get("arch", "arm64") not in ("arm64", "x86_64"):
+            raise Problem("Invalid Mac profile architecture")
         found[key] = (directory.resolve(), spec)
     return found
 
@@ -82,6 +84,22 @@ def inspect_game(root, exe, spec):
     return binary
 
 
+def match_release(root, exe, known):
+    # Identical bundle and executable names are common across architectures.
+    choices = [(key, spec) for key, (_, spec) in known.items() if spec["exe"] == exe]
+    if not choices:
+        return None
+    if len(choices) == 1:
+        return root, *choices[0]
+    binary = inside(root, exe)
+    checksum = digest(binary) if binary.is_file() else None
+    for key, spec in choices:
+        if checksum == spec["sha256"]:
+            return root, key, spec
+    editions = ", ".join(spec["edition"] for _, spec in choices)
+    raise Problem(f"This Mac build is unsupported. Supported releases include {editions}.")
+
+
 def identify(path):
     path = Path(path).expanduser().resolve()
     if not path.exists():
@@ -100,20 +118,19 @@ def identify(path):
                 path = unpack(path, directory, spec)
                 break
         else:
-            raise Problem("No matching Apple silicon profile for this archive. Drop the extracted game folder or Mac app.")
+            raise Problem("No matching Mac profile for this archive. Drop the extracted game folder or Mac app.")
     if path.is_dir() and path.suffix.lower() != ".app":
         for key, (_, spec) in known.items():
             name = spec["exe"]
             if "/" not in name and (path / name).is_file():
-                return path, key, spec
+                return match_release(path, name, known)
         apps = [p for p in path.glob("*.app") if (p / "Contents/Info.plist").is_file()]
         if len(apps) != 1:
             return None
         path = inside(path, apps[0].name)
     if path.is_file():
-        for key, (_, spec) in known.items():
-            if path.name == spec["exe"]:
-                return path.parent, key, spec
+        if match := match_release(path.parent, path.name, known):
+            return match
         if path.parent.name == "MacOS" and path.parent.parent.name == "Contents":
             path = path.parent.parent.parent
         else:
@@ -126,10 +143,9 @@ def identify(path):
         raise Problem("Cannot read this Mac app's executable name.") from exc
     if not isinstance(name, str) or Path(name).name != name:
         raise Problem("Invalid Mac executable name.")
-    for key, (_, spec) in known.items():
-        if spec["exe"] == "Contents/MacOS/" + name:
-            return path, key, spec
-    raise Problem("This Mac app has no experimental Apple silicon profile in this checkout.")
+    if match := match_release(path, "Contents/MacOS/" + name, known):
+        return match
+    raise Problem("This Mac app has no experimental Mac profile in this checkout.")
 
 
 def scan(path):
@@ -145,7 +161,7 @@ def scan(path):
             size += (Path(directory) / name).lstat().st_size
             count += 1
     return dict(folder=str(root), title=spec["title"], exe=exe, bits=64, engine=spec["engine"],
-                mac_profile=key, count=count, bytes=size, groups=[], stop="", preset="",
+                mac_profile=key, mac_arch=spec.get("arch", "arm64"), count=count, bytes=size, groups=[], stop="", preset="",
                 programs=[dict(exe=exe, why=spec["edition"])], notes=spec["notes"],
                 steam=dict(files=[], app_id=0, choices={}),
                 suggested=dict(steam="none", launch="", touch="keyboard", menu_escape=False))
@@ -155,8 +171,10 @@ def resolve(port):
     key = port["mac_profile"]
     profile = profiles().get(key)
     if not profile:
-        raise Problem("The private Apple silicon profile is missing. Restore it and try again.")
+        raise Problem("The private Mac profile is missing. Restore it and try again.")
     directory, spec = profile
+    if port.get("mac_arch", "arm64") != spec.get("arch", "arm64"):
+        raise Problem("The selected architecture differs from its Mac profile. Add the game again.")
     if spec["exe"] != port["exe"]:
         raise Problem("The selected executable differs from its Mac profile. Add the game again.")
     root = Path(port["folder"]).resolve()
@@ -210,7 +228,7 @@ def adapt(body, edits):
     header = 32 + struct.unpack_from("<I", body, 20)[0] + 128
     for offset, before, after in edits:
         if offset < header or offset % 4 or offset + 4 > len(body) or struct.unpack_from("<I", body, offset)[0] != before:
-            raise Problem("The converted game no longer matches its Apple silicon profile.")
+            raise Problem("The converted game no longer matches its Mac profile.")
         struct.pack_into("<I", body, offset, after)
 
 
@@ -241,7 +259,7 @@ def make_adapter(directory, spec, sdk, out, log):
     elif spec["host"] == "window":
         sources = [directory / "desktop.m", directory / "entry.m"]
     else:
-        raise Problem("Unknown Apple silicon window adapter.")
+        raise Problem("Unknown Mac window adapter.")
     lib = out / "game.dylib"
     subprocess.run([*cc, "-dynamiclib", *sources, "-install_name", "@rpath/game.dylib", "-Wl,-no_adhoc_codesign",
                     "-Wl,-headerpad,0x1000", "-lc++", "-liconv",
@@ -274,8 +292,8 @@ def build(dest, port, package, cover, say):
 
     sdk = os.environ.get("TRANSPLANT_LIBRARY_SDK", "iphoneos")
     if sdk not in ("iphoneos", "iphonesimulator"):
-        raise Problem("Choose iOS or its simulator for an Apple silicon game.")
-    say("start", 0.04, "Checking the Apple silicon game and its version")
+        raise Problem("Choose iOS or its simulator for a Mac game.")
+    say("start", 0.04, "Checking the Mac game and its version")
     directory, spec, root, binary = resolve(port)
     package.parent.mkdir(parents=True, exist_ok=True)
     info = dict(CFBundleIdentifier=spec["bundle"], CFBundlePackageType="BNDL", CFBundleName=port["title"],
@@ -285,20 +303,35 @@ def build(dest, port, package, cover, say):
     with tempfile.TemporaryDirectory(dir=package.parent) as tmp, (dest / "library.log").open("w") as log:
         out = Path(tmp)
         guest = out / "MacGame.dylib"
-        say("link", 0.12, "Relinking the Mac executable for iOS")
+        arch = spec.get("arch", "arm64")
         hosts = mac_game.providers(directory / "host.names")
-        redirects = directory / "redirect.names"
-        imports = mac_game.redirects(redirects if redirects.exists() else None)
-        with redirect_stdout(log):
-            image, symbol_file = arm_image(binary, root, spec, out)
-            body = mac_game.link(image, hosts, sdk == "iphonesimulator", mac_game.unbound(directory / "unbound.names"),
-                                 imports, package=True)
-            adapt(body, spec.get("edits", []))
-            guest.write_bytes(body)
-        say("host", 0.42, "Building the iOS window and checking imports")
+        say("host", 0.09, "Building the iOS window")
         adapter = make_adapter(directory, spec, sdk, out, log)
+        expected = {"_transplant_mac_start"}
+        if arch == "x86_64":
+            import mac_intel
+
+            symbol_file = out / "intel"
+            shutil.copyfile(binary, symbol_file)
+            if digest(symbol_file) != spec["sha256"]:
+                raise Problem("The Mac game changed during the build.")
+            say("translate", 0.12, "Translating the Intel Mac executable for ARM64")
+            # The linker checks host.names against the adapter and static libraries.
+            with redirect_stdout(log):
+                mac_intel.link(symbol_file, hosts, out, sdk, directory.parent, log, say)
+        else:
+            say("link", 0.12, "Relinking the Mac executable for iOS")
+            redirects = directory / "redirect.names"
+            imports = mac_game.redirects(redirects if redirects.exists() else None)
+            with redirect_stdout(log):
+                image, symbol_file = arm_image(binary, root, spec, out)
+                body = mac_game.link(image, hosts, sdk == "iphonesimulator", mac_game.unbound(directory / "unbound.names"),
+                                     imports, package=True)
+                adapt(body, spec.get("edits", []))
+                guest.write_bytes(body)
+            expected.update(hosts.values(), imports.values())
         exports = {line.split()[-1] for line in mac_game.lines("dyld_info", "-exports", adapter) if line.split()}
-        missing = (set(hosts.values()) | set(imports.values()) | {"_transplant_mac_start"}) - exports
+        missing = expected - exports
         if missing:
             raise Problem("Missing iOS adapter exports: " + ", ".join(sorted(missing)))
         for lib in (adapter, guest):
@@ -315,7 +348,7 @@ def build(dest, port, package, cover, say):
                 subprocess.run(["xcrun", "dsymutil", lib, "-o", debug], check=True, stdout=log, stderr=log)
             shutil.move(debug, symbols / debug.name)
         with (symbols / "game.nm").open("wb") as names:
-            subprocess.run(["xcrun", "nm", "-arch", "arm64", "-n", symbol_file], check=True, stdout=names, stderr=log)
+            subprocess.run(["xcrun", "nm", "-arch", arch, "-n", symbol_file], check=True, stdout=names, stderr=log)
         print(f"Mac guest UUID {uuid}", file=log)
         say("package", 0.58, "Packing the game and its files for Transplant")
         part = out / "part.zip"
