@@ -89,6 +89,49 @@ class MacPort(unittest.TestCase):
         with self.assertRaises(mac_port.Problem):
             mac_port.adapt(bytearray(512), [(200, 1, 2)])
 
+    def test_resource_root(self):
+        resources = self.app / "Contents/Resources"
+        resources.mkdir()
+        (resources / "sample").write_text("asset")
+        spec = dict(resource_root="Contents/Resources", resources=["sample"])
+        self.assertEqual(list(mac_port.resources(self.app, spec)), [(resources / "sample", "sample")])
+        for reserved in ("Info.plist", "Game.dylib", "Frameworks", "Contents", "LauncherArt.jpg"):
+            (resources / reserved).touch()
+            with self.subTest(reserved=reserved), self.assertRaisesRegex(mac_port.Problem, "Reserved"):
+                list(mac_port.resources(self.app, dict(spec, resources=[reserved])))
+        with self.assertRaisesRegex(mac_port.Problem, "outside"):
+            list(mac_port.resources(self.app, dict(spec, resource_root="..")))
+
+    @unittest.skipUnless(sys.platform == "darwin" and platform.machine() == "arm64", "needs Apple silicon and Xcode")
+    @unittest.skipUnless(importlib.util.find_spec("capstone"), "library tools require Capstone")
+    def test_universal_with_symbols(self):
+        import mac_game
+
+        marker = self.root / "marker"
+        marker.touch()
+        source = Path(__file__).parent / "mac_arm64/guest.c"
+        subprocess.run(["xcrun", "clang", "-g", "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=11.0",
+                        "-Wl,-no_fixup_chains", "-Wl,-headerpad,0x4000", f"-Wl,-sectcreate,__RESTRICT,__restrict,{marker}",
+                        source, "-o", self.binary], check=True)
+        dwarf = self.binary.parent / "probe.dSYM/Contents/Resources/DWARF/probe"
+        subprocess.run(["xcrun", "strip", self.binary], check=True)
+        self.spec.update(symbols=str(dwarf.relative_to(self.app)), symbols_sha256=mac_port.digest(dwarf))
+        self.register()
+        image, _ = mac_port.arm_image(self.binary, self.app, self.spec, self.root)
+        self.assertNotIn("_display", mac_game.Image(image.path).names)
+        self.assertIn(image.address("_display"), image.starts)
+        self.assertIn("__RESTRICT", mac_game.segments(image))
+        body = mac_game.link(image, {"_display": "_present"}, True, package=True)
+        self.assertIn(b"__RESTRICT", body)
+        self.assertEqual(mac_port.digest(self.binary), self.spec["sha256"])
+        with self.assertRaisesRegex(mac_port.Problem, "differ"):
+            mac_port.arm_image(self.binary, self.app, dict(self.spec, symbols_sha256="wrong"), self.root)
+        other = self.app / "other"
+        subprocess.run(["xcrun", "clang", "-arch", "arm64", source, "-o", other], check=True)
+        wrong = dict(self.spec, symbols="other", symbols_sha256=mac_port.digest(other))
+        with self.assertRaisesRegex(mac_port.Problem, "do not match"):
+            mac_port.arm_image(self.binary, self.app, wrong, self.root)
+
     @unittest.skipUnless(sys.platform == "darwin" and platform.machine() == "arm64", "needs Apple silicon and Xcode")
     @unittest.skipUnless(importlib.util.find_spec("capstone"), "library tools require Capstone")
     def test_package(self):

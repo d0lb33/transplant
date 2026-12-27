@@ -163,6 +163,48 @@ def resolve(port):
     return directory, spec, root, inspect_game(root, port["exe"], spec)
 
 
+def arm_image(binary, root, spec, out):
+    """Read a pinned thin or universal executable, plus optional matching Apple symbols."""
+    import mac_game
+
+    path = binary
+    with binary.open("rb") as src:
+        magic = src.read(4)
+    if magic in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
+        # Thin a private snapshot so the validated file is the one used.
+        snapshot = out / "universal"
+        shutil.copyfile(binary, snapshot)
+        if digest(snapshot) != spec["sha256"]:
+            raise Problem("The Mac game changed during the build.")
+        path = out / "arm64"
+        subprocess.run(["xcrun", "lipo", snapshot, "-thin", "arm64", "-output", path], check=True)
+    image = mac_game.Image(path)
+    if path == binary and hashlib.sha256(image.data).hexdigest() != spec["sha256"]:
+        raise Problem("The Mac game changed during the build.")
+    symbols = path
+    if spec.get("symbols"):
+        # Debug names determine which instructions are redirected. Treat them
+        # as executable input, even when the UUID matches the release.
+        symbols = out / "symbols"
+        shutil.copyfile(inside(root, spec["symbols"]), symbols)
+        if digest(symbols) != spec.get("symbols_sha256"):
+            raise Problem("The Mac debug symbols differ from the supported release.")
+
+        def uuid(file):
+            return [s.split()[1] for s in mac_game.lines("dwarfdump", "--uuid", file) if "(arm64)" in s]
+
+        expected = uuid(path)
+        if len(expected) != 1 or uuid(symbols) != expected:
+            raise Problem("The Mac debug symbols do not match the arm64 executable.")
+        for line in mac_game.lines("nm", ("-arch", "arm64", "-n"), symbols):
+            parts = line.split(maxsplit=2)
+            if len(parts) == 3 and parts[1] in ("t", "T") and re.fullmatch("[0-9a-fA-F]+", parts[0]):
+                addr = int(parts[0], 16)
+                if addr not in image.names[parts[2]]:
+                    image.names[parts[2]].append(addr)
+    return image, symbols
+
+
 def adapt(body, edits):
     """Only apply reviewed changes at matching instructions, leaving room for signing."""
     header = 32 + struct.unpack_from("<I", body, 20)[0] + 128
@@ -183,6 +225,19 @@ def make_adapter(directory, spec, sdk, out, log):
             raise Problem(f"Build SDL2 for {sdk} in the game's work folder first.")
         sources = ["-DTRANSPLANT_PACKAGE", "-I", sdl / "include-config-release/SDL2", "-I", sdl / "include/SDL2",
                    ROOT / "macios/Host.m", "-Xlinker", "-force_load", "-Xlinker", sdl / "libSDL2.a"]
+    elif spec["host"] == "sdl3-vulkan":
+        work = directory.parent
+        slice_name = "ios-arm64_x86_64-simulator" if sdk == "iphonesimulator" else "ios-arm64"
+        mvk = work / "MoltenVK.xcframework" / slice_name / "libMoltenVK.a"
+        sdl = work / ("sdl-" + sdk) / "libSDL3.a"
+        headers = work / "SDL3/include"
+        vulkan = work / "VulkanHeaders"
+        if not all(p.is_file() for p in (mvk, sdl, headers / "SDL3/SDL.h", vulkan / "vulkan/vulkan.h")):
+            raise Problem(f"Provide static SDL3, the MoltenVK XCFramework and headers for {sdk} first.")
+        sources = ["-I", headers, "-I", vulkan, directory / "entry.m",
+                   "-Xlinker", "-force_load", "-Xlinker", sdl, "-Xlinker", "-force_load", "-Xlinker", mvk,
+                   "-framework", "CoreMedia", "-framework", "IOSurface", "-framework", "AVFAudio",
+                   "-Wl,-dead_strip_dylibs"]
     elif spec["host"] == "window":
         sources = [directory / "desktop.m", directory / "entry.m"]
     else:
@@ -196,6 +251,9 @@ def make_adapter(directory, spec, sdk, out, log):
 
 
 def resources(root, spec):
+    # A top-level Contents directory makes NSBundle look for a Mac Info.plist.
+    root = inside(root, spec.get("resource_root", "."))
+    reserved = {"contents", "info.plist", "game.dylib", "frameworks", "gamefiles.plist", "launcherart.jpg"}
     for item in spec.get("resources", []):
         path = inside(root, item)
         if path != root / item or not path.exists():
@@ -204,7 +262,10 @@ def resources(root, spec):
             if file.is_symlink():
                 raise Problem(f"Mac resources cannot contain links: {file.name}")
             if file.is_file() and file.name != ".DS_Store" and not file.name.startswith("._"):
-                yield file, file.relative_to(root).as_posix()
+                relative = file.relative_to(root)
+                if relative.parts[0].casefold() in reserved:
+                    raise Problem(f"Reserved Mac package path: {relative}")
+                yield file, relative.as_posix()
 
 
 def build(dest, port, package, cover, say):
@@ -229,9 +290,7 @@ def build(dest, port, package, cover, say):
         redirects = directory / "redirect.names"
         imports = mac_game.redirects(redirects if redirects.exists() else None)
         with redirect_stdout(log):
-            image = mac_game.Image(binary)
-            if hashlib.sha256(image.data).hexdigest() != spec["sha256"]:
-                raise Problem("The Mac game changed during the build.")
+            image, symbol_file = arm_image(binary, root, spec, out)
             body = mac_game.link(image, hosts, sdk == "iphonesimulator", mac_game.unbound(directory / "unbound.names"),
                                  imports, package=True)
             adapt(body, spec.get("edits", []))
@@ -256,7 +315,7 @@ def build(dest, port, package, cover, say):
                 subprocess.run(["xcrun", "dsymutil", lib, "-o", debug], check=True, stdout=log, stderr=log)
             shutil.move(debug, symbols / debug.name)
         with (symbols / "game.nm").open("wb") as names:
-            subprocess.run(["xcrun", "nm", "-n", image.path], check=True, stdout=names, stderr=log)
+            subprocess.run(["xcrun", "nm", "-arch", "arm64", "-n", symbol_file], check=True, stdout=names, stderr=log)
         print(f"Mac guest UUID {uuid}", file=log)
         say("package", 0.58, "Packing the game and its files for Transplant")
         part = out / "part.zip"

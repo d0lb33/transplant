@@ -78,7 +78,15 @@ def segments(image):
         elif cmd == 0x80000034:
             raise ValueError("chained fixups not supported yet")
         pos += size
-    if list(result) != ["__TEXT", "__DATA_CONST", "__DATA", "__LINKEDIT"]:
+    layout = ["__TEXT", "__DATA_CONST", "__DATA", "__LINKEDIT"]
+    # Some linkers emit a zero-length marker before LINKEDIT. Preserve it
+    # verbatim. It occupies no addresses and adds no new fixup locations.
+    if "__RESTRICT" in result:
+        marker = result["__RESTRICT"]
+        if struct.unpack_from("<Q", marker, 32)[0] or struct.unpack_from("<Q", marker, 48)[0]:
+            raise ValueError("expected an empty __RESTRICT marker")
+        layout.insert(-1, "__RESTRICT")
+    if list(result) != layout:
         raise ValueError(f"unexpected segment layout {list(result)}")
     return result
 
@@ -175,7 +183,7 @@ def link(image, targets, simulator, offline=frozenset(), imports=None, *, packag
         raise ValueError("cannot both redirect and omit an import")
     used = set()
     segs = segments(image)
-    text, const, data, linkedit = segs.values()
+    text, const, data, linkedit = (segs[k] for k in ("__TEXT", "__DATA_CONST", "__DATA", "__LINKEDIT"))
     base = struct.unpack_from("<Q", text, 24)[0]
     linkoff = struct.unpack_from("<Q", linkedit, 40)[0]
     for segment in (text, const, data):
@@ -283,7 +291,7 @@ def link(image, targets, simulator, offline=frozenset(), imports=None, *, packag
     sdk = "iphonesimulator" if simulator else "iphoneos"
     version = subprocess.check_output(["xcrun", "--sdk", sdk, "--show-sdk-version"], text=True).strip()
     major, minor, patch = (list(map(int, version.split("."))) + [0, 0])[:3]
-    commands = [text, const, data, linkedit, info, pack(2, 24, syms, 1, *strings),
+    commands = [*segs.values(), info, pack(2, 24, syms, 1, *strings),
                 pack(0xb, 80, 0, 0, 0, 1, 1, 0, *([0]*12)),
                 dependency("@rpath/MacGame.dylib", 0xd), pack(0x1b, 24) + os.urandom(16),
                 pack(0x32, 24, 7 if simulator else 2, 18<<16, (major << 16) | (minor << 8) | patch, 0)]

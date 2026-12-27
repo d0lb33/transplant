@@ -43,6 +43,28 @@ writable root URL and the converted main function. UIKit is already running.
 The adapter owns input and rendering. Windows launch options, mods and
 display and control settings do not apply.
 
+For a universal binary, pin the entire executable. The desktop builder uses
+`lipo` on a private copy to select arm64. If function names are stripped,
+`symbols` may point to a matching DWARF file inside the game. Set
+`symbols_sha256` to the digest of that file. The builder checks the digest and
+arm64 UUID before reading function names. Include the file in `required` to
+catch an incomplete drop during intake. Keep both originals for diagnostics.
+
+Paths in `resources` are relative to the optional `resource_root` (the game
+directory by default). For bundled Mac assets, set it to `Contents/Resources`
+to put those assets directly in the package. A top-level `Contents` folder
+confuses iOS bundle lookup. The builder reserves it and the library's metadata,
+code and artwork paths.
+
+The `sdl3-vulkan` adapter compiles the profile's `entry.m` and links static
+iOS builds of SDL3 and MoltenVK. The private work folder needs
+`SDL3/include/SDL3`, `sdl-<sdk>/libSDL3.a`, `VulkanHeaders/vulkan` and
+`MoltenVK.xcframework` with static libraries in `ios-arm64` and
+`ios-arm64_x86_64-simulator`. Tested with SDL 3.4.2 and MoltenVK 1.4.2.
+Build SDL for each SDK with Metal and Vulkan enabled. Attach the SDL window
+to the host scene. Point the SDL Vulkan loader to the adapter containing
+MoltenVK. Test the window size, touch coordinates and Metal features separately.
+
 The package contains unsigned `game.dylib` (adapter) and
 `Frameworks/MacGame.dylib` (converted guest). The guest binds host symbols
 to its sibling adapter via `@loader_path/../game.dylib`. Mac packages append
@@ -68,12 +90,13 @@ xcrun otool -l "$executable"
 xcrun nm -n "$executable"
 ```
 
-The current whole-game converter expects a thin, unencrypted macOS arm64
+The lower-level converter expects a thin, unencrypted macOS arm64
 executable with a named C main and function starts. The SDL2 host also
 requires names for the SDL entry points it replaces.
 It needs classic dyld rebases and binds, matching file and virtual offsets,
 the segment order `__TEXT`, `__DATA_CONST`, `__DATA`, `__LINKEDIT` after
-`__PAGEZERO`, and space for branch stubs and their pointers. Chained fixups,
+`__PAGEZERO`, and space for branch stubs and their pointers. An empty
+`__RESTRICT` marker before `__LINKEDIT` is preserved. Chained fixups,
 arm64e, Mac plug-ins and general AppKit code are unsupported. The package
 builder includes assets explicitly listed in a profile.
 
