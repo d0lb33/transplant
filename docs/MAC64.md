@@ -26,11 +26,11 @@ python3 pe2mac/macho64.py <program>           what the front end reads from a pr
   are bound with `dlsym` (x86-64-only variants such as `stat$INODE64` fall back to the plain name).
   - **The program calling the Mac**: by the callee's type. C functions use the SDK prototype, written at build time
     as type encodings (`tools/m64sigs.py`, clang's AST of `__auto_type v = &name`). Messages use the method's own
-    encoding, asked of the runtime per class and selector. These go through libffi to Apple's arm64 rules.
+    encoding, asked of the runtime per class and selector. These follow Apple's arm64 rules (`m64abi.c`).
   - **Variadic calls**: printf's, NSString's `%@` and scanf's arguments come from their format. A program-built
     `va_list` is rebuilt as Apple's. Nil-terminated object lists are read up to the nil.
   - **The Mac calling the program**:
-    - methods of the program's classes go through typed entries (libffi closures for their encodings);
+    - methods of the program's classes go through typed entries (a fixed pool, one for each function and encoding);
     - callbacks go through a fixed pool of entries; this is exact for scalar arguments because both conventions
       number integer and floating-point arguments separately;
     - a jump straight to a program address faults (not executable), and the fault handler makes it the same entry.

@@ -398,7 +398,7 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
     # visible (several such libraries each carry a runtime)
     lk = (['-dynamiclib' if imgs[0][1].ftype == 6 else '-bundle', '-undefined', 'dynamic_lookup', '-Wl,-exported_symbols_list,' + os.path.join(out, 'm64_exports.txt')]
           + (['-install_name', imgs[0][1].install_name or '@rpath/' + name0] if imgs[0][1].ftype == 6 else [])) if library else []
-    r = subprocess.run(['clang', '-arch', 'arm64', '-mmacosx-version-min=11.0', '-o', prog] + lk + objs + flags + ['-framework', 'Foundation', '-lobjc', '-lffi', '-lc++'],
+    r = subprocess.run(['clang', '-arch', 'arm64', '-mmacosx-version-min=11.0', '-o', prog] + lk + objs + flags + ['-framework', 'Foundation', '-lobjc', '-lc++'],
                        capture_output=True, text=True)
     if r.returncode: raise SystemExit('build_m64: link failed:\n' + '\n'.join(l for l in r.stderr.splitlines() if 'error' in l or 'ndefined' in l or '"_' in l)[:3000])
     rep = dict(program=prog, images=[dict(path=p, base=hex(b), dynamic=dy) for (p, _, dy, b, _, _) in units], imports=nbind, typed=len(ix),

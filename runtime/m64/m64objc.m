@@ -3,7 +3,7 @@
    An x86-64 image and an arm64 one hold the same Objective-C metadata (the 64-bit "non-fragile" structures, the same
    layouts), so the program's classes are given to the Mac's runtime as they are, with three changes made first in
    the program's (writable) copy of its metadata:
-     - every method's implementation becomes a typed entry (m64abi.c m64_typed_entry: a libffi closure for the method's
+     - every method's implementation becomes a typed entry (m64abi.c m64_typed_entry: one of a fixed pool, for the method's
        type encoding) that runs the program's code with the SysV convention; a method list in the newer relative form
        (offsets, which cannot reach a host entry) is rewritten as a list of pointers;
      - selector references are made the runtime's selectors (sel_registerName);

@@ -5,7 +5,7 @@
      clang++ -x objective-c++ -arch arm64 -c runtime/m64/m64exc.mm -I runtime/m64 -I runtime/arm64 -o m64exc.o
      clang -arch arm64 -fexceptions -I runtime/m64 -I runtime/arm64 tests/mac64/abi_test.m tests/mac64/abi_cxx.cpp runtime/m64/m64glue.c runtime/m64/m64abi.c \
          runtime/m64/m64objc.m runtime/m64/m64posix.c \
-         m64exc.o -framework Foundation -lffi -lobjc -lc++ -o abi_test && ./abi_test
+         m64exc.o -framework Foundation -lobjc -lc++ -o abi_test && ./abi_test
 
    Each arm names what it proves and prints the values it compared. */
 #include "m64.h"
@@ -138,8 +138,24 @@ int m64_find_path(const char *p) { (void)p; return -1; }
 int m64_load_path(const char *p) { (void)p; return -1; }
 uint64_t m64_first_class(int k) { (void)k; return 0; }
 static const char *const vsel_enc[] = {"x16", "@", ":"};
+/* a program function that only hands its call on: the Mac calls it by its types, it calls the Mac with the same ones. The
+   compiler wrote both ends, so whatever it does with an argument has to come through */
+typedef struct { float x, y; } f2; typedef struct { char a, b, c; } c3; typedef struct { float v[4]; } f4; typedef struct { short a; } h1;
+static const char *pass_types; static void *pass_to; static char passed[900];
+static void GP(cpu_t *c) { m64_send_types(c, pass_to, pass_types, -1, 0, 0); ret(c); MUSTTAIL return a64_go(c); }
+#define NOTE(...) snprintf(passed, sizeof passed, __VA_ARGS__)
+static double kinds(char a, short b, int d, long e, _Bool f, unsigned char g, int h, int i, signed char j, short k, _Bool l, int m, char n, long o) {
+    NOTE("%d %d %d %ld %d %d %d %d %d %d %d %d %d %ld", a, b, d, e, f, g, h, i, j, k, l, m, n, o); return -1.5; }
+static f2 floats(double a, float b, f2 c, double d, float e, float f, f2 g, float h, f2 i, float j, f4 k, double l) {
+    NOTE("%g %g %g,%g %g %g %g %g,%g %g %g,%g %g %g,%g,%g,%g %g", a, b, c.x, c.y, d, e, f, g.x, g.y, h, i.x, i.y, j, k.v[0], k.v[1], k.v[2], k.v[3], l); return (f2){7, -8}; }
+static c3 small(c3 a, h1 b, big c, mix d, long e, long f, long g, c3 h, char i, h1 j, mix k, big l, char m) {
+    NOTE("%d%d%d %d %s%ld %d,%g %ld %ld %ld %d%d%d %d %d %d,%g %s%ld %d", a.a, a.b, a.c, b.a, c.s, c.n, d.a, d.b, e, f, g, h.a, h.b, h.c, i, j.a, k.a, k.b, l.s, l.n, m); return (c3){9, 8, 7}; }
+static big large(rect a, float b, pt c, rect d, _Bool e) { big r = {"big", 0}; r.n = (long)(a.h + b + c.y + d.x + e);
+    NOTE("%g %g %g %g %g", a.x, a.w, b, c.x, d.h); return r; }
+static signed char narrow(long a) { NOTE("%ld", a); return -5; }
+#define ENC(t) @encode(t)
 static const a64_entry64 map[] = {{0, G1}, {0, G2}, {0, G3}, {0, G4}, {0, G5}, {0, G6}, {0, G7}, {0, G8}, {0, G9}, {0, G10}, {0, G11}, {0, G12}, {0, G13},
-                                  {0, G14}, {0, G15}, {0, G16}, {0, G17}, {0, G18}, {0, G19}, {0, G20}, {0, G21}, {0, G22}, {0, G23}, {0, G24}, {0, G25}, {0, G26}, {0, G27}, {0, G28}};
+                                  {0, G14}, {0, G15}, {0, G16}, {0, G17}, {0, G18}, {0, G19}, {0, G20}, {0, G21}, {0, G22}, {0, G23}, {0, G24}, {0, G25}, {0, G26}, {0, G27}, {0, G28}, {0, GP}};
 #define NMAP (sizeof map / sizeof *map)
 static a64_entry64 mapw[NMAP];
 static a64_mod64 mod = {0, NMAP, 0, mapw, 0, 0};
@@ -525,6 +541,25 @@ int main(void) {
         key_chk = m64_raw_key("___chkstk_darwin");
         m64_call(A(26), 0, 0, 0, 0, 0, 0, 0, 0, 0);
         arm("an x86-64 stack probe (___chkstk_darwin) returns with rax still the frame's size, not the Mac's x0", key_chk && chk_rax == 0x2c40, "rax %#llx (want 0x2c40)", (unsigned long long)chk_rax);
+    }
+    /* 39. every kind of argument in registers and on the stack, in and out again */
+    {
+        char want[900]; int all = 1; static char ty[5][200];
+        snprintf(ty[0], 200, "dcsiqBCiicsBicq"); 
+        snprintf(ty[1], 200, "%sdf%sdff%sf%sf%sd", ENC(f2), ENC(f2), ENC(f2), ENC(f2), ENC(f4));
+        snprintf(ty[2], 200, "%s%s%s%s%sqqq%sc%s%s%sc", ENC(c3), ENC(c3), ENC(h1), ENC(big), ENC(mix), ENC(c3), ENC(h1), ENC(mix), ENC(big));
+        snprintf(ty[3], 200, "%s%sf%s%sB", ENC(big), ENC(rect), ENC(pt), ENC(rect));
+        snprintf(ty[4], 200, "cq");
+#define THROUGH(k, f, same, ...) do { pass_types = ty[k]; pass_to = (void *)f; __auto_type r1 = f(__VA_ARGS__); strcpy(want, passed); passed[0] = 0; \
+            __typeof__(&f) via = (__typeof__(&f))m64_typed_entry(A(29), ty[k]); __auto_type r2 = via(__VA_ARGS__); int good = (same) && !strcmp(want, passed); \
+            all &= good; if (!good) printf("     %s: %s\n       want %s\n", #f, passed, want); } while (0)
+        c3 q = {1, 2, 3}; f2 u = {1.5, 2.5}; big g = {"hello", 77};
+        THROUGH(0, kinds, r1 == r2, -1, -2, -3, -4, 1, 250, 7, 8, -9, -10, 1, -11, -12, 13);
+        THROUGH(1, floats, r1.x == r2.x && r1.y == r2.y, 1, 2, u, 3, 4, 5, u, 6, u, 7, ((f4){{1, 2, 3, 4}}), 9);
+        THROUGH(2, small, r1.a == r2.a && r1.c == r2.c, q, (h1){5}, g, ((mix){6, 7.5}), 1, 2, 3, q, 4, (h1){-6}, ((mix){-8, 9.5}), g, -7);
+        THROUGH(3, large, r1.n == r2.n && !strcmp(r1.s, r2.s), ((rect){1, 2, 3, 4}), 5, ((pt){6, 7}), ((rect){8, 9, 10, 11}), 1);
+        THROUGH(4, narrow, r1 == r2, 1234567890123);
+        arm("arguments of every size through the program and back (registers, packed stack, structures of floats, by reference)", all, "%s", all ? "same" : "different");
     }
     printf("abi_test: %d ok, %d failed\n", oks, fails);
     return fails != 0;

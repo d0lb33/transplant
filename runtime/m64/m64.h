@@ -13,7 +13,7 @@
        selector;
      - a variadic one (printf, NSLog, stringWithFormat:): its format string says what each further argument is.
    Calls the other way (the Mac calling the program: a method of the program's own classes, a callback, a block) go
-   through an entry that converts back: typed for methods (libffi closures, as the 32-bit Mac layer does), and for
+   through an entry that converts back: typed for methods (a fixed pool of them, m64abi.c), and for
    anything else the fact that both conventions number integer and floating-point arguments separately, which makes
    the scalar case exact without knowing the type. A call from the Mac straight to a program address (the program's
    pages are not executable) faults, and the fault handler turns it into such an entry. */
@@ -134,7 +134,7 @@ void m64_send_types(cpu_t *c, void *fn, const char *types, int fmt, int fmtkind,
 void m64_call_generic(cpu_t *c, void *fn);
 void m64_call_protected(cpu_t *c, void *fn);  /* an integer result, native longjmp may skip callbacks */
 void m64_call_generic_sret(cpu_t *c, void *fn);   /* the same for a function returning in memory */
-/* the entry for a host call into the program of the given method encoding (libffi closure); its host address */
+/* the entry for a host call into the program of the given method encoding (one of a fixed pool); its host address */
 void *m64_typed_entry(uint64_t guest_fn, const char *types);
 uint64_t m64_typed_guest(uint64_t host_entry);   /* the program function behind a typed entry, or 0 */
 
