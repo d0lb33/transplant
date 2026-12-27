@@ -8,6 +8,7 @@
 #import <MetalKit/MetalKit.h>
 #include <AudioToolbox/AudioToolbox.h>
 #include <mach-o/dyld.h>
+#include <dirent.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <sys/mman.h>
@@ -123,6 +124,9 @@ static void *worker(void *u) { @autoreleasepool { for (int i = 0; i < 30; i++) d
     say("place of the program", !_NSGetExecutablePath(exe, &size) && strstr(exe, "Checks.app/Contents/MacOS/checks"));
     say("bundle", [NSBundle.mainBundle.bundleIdentifier hasPrefix:@"local.transplant.test.checks"] && [NSString stringWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"level" ofType:@"txt"] encoding:NSUTF8StringEncoding error:nil].length == 5);
     say("library of its own", helper(1) == 7);
+    DIR *dir = opendir(NSBundle.mainBundle.resourceURL.fileSystemRepresentation); BOOL level = NO;      // Intel code has other names for these
+    for (struct dirent *e; dir && (e = readdir(dir));) level |= !strcmp(e->d_name, "level.txt");
+    say("files of a folder", level && !closedir(dir));
     int wrong = words(folder().fileSystemRepresentation);
     if (wrong) fprintf(stderr, "C++ part %d\n", wrong);
     say("C++", !wrong);

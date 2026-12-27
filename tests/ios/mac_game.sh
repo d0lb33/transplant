@@ -33,7 +33,7 @@ for run in 1 2; do
     SIMCTL_CHILD_PE2_ADD=1 SIMCTL_CHILD_PE2_PLAY=1 SIMCTL_CHILD_PE2_GAME=local.transplant.test.checks xcrun simctl launch --terminate-running-process "$where" "$id" >/dev/null
     for _ in $(seq 40); do grep -q "^check run $run\$" "$log" 2>/dev/null && grep -q "^check end" "$log" && break; sleep .5; done
     sleep 1; [ "$run" = 1 ] || sleep 4; cp "$log" "$d/run$run.log"; grep "^check" "$d/run$run.log" || true
-    grep -q "^check run $run\$" "$d/run$run.log" && grep -q "^check end" "$d/run$run.log" && [ "$(grep -c '^check .*: ok$' "$d/run$run.log")" = $((36 - run)) ] && ! grep -q "^check .*FAILED" "$d/run$run.log" || bad=1
+    grep -q "^check run $run\$" "$d/run$run.log" && grep -q "^check end" "$d/run$run.log" && [ "$(grep -c '^check .*: ok$' "$d/run$run.log")" = $((37 - run)) ] && ! grep -q "^check .*FAILED" "$d/run$run.log" || bad=1
     jobs=$(xcrun simctl spawn "$where" launchctl list); [[ "$jobs" = *"$id"* ]] || { echo "The app closed with the game"; bad=1; }
 done
 sim terminate "$id" 2>/dev/null || true; sim uninstall "$id"

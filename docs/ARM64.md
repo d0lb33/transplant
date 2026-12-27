@@ -27,7 +27,7 @@ to the next block for a direct branch, or to the dispatcher `a64_go` for a retur
 a push of the return address and a jump, and a guest return is a pop and a dispatch, so in this form the host stack never
 grows with guest calls, recursion included. Inside a block the registers stay in arm64 registers; across blocks they go through
 `cpu_t`. This is the *stored* form, which x86-64 Linux programs, `-DA64_STORED` and the x86_64 lift use. Windows
-programs on arm64 use the *pinned* form below, where registers stay in registers between blocks too.
+and Intel Mac programs on arm64 use the *pinned* form below, where registers stay in registers between blocks too.
 
 **The pinned form** (`runtime/arm64/pinned.h`). A block has five instructions on average, so loading and storing the
 guest registers cost more than the work. Here blocks are `preserve_none` functions that take the guest registers as
