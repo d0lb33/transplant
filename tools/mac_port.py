@@ -243,19 +243,22 @@ def make_adapter(directory, spec, sdk, out, log):
             raise Problem(f"Build SDL2 for {sdk} in the game's work folder first.")
         sources = ["-DTRANSPLANT_PACKAGE", "-I", sdl / "include-config-release/SDL2", "-I", sdl / "include/SDL2",
                    ROOT / "macios/Host.m", "-Xlinker", "-force_load", "-Xlinker", sdl / "libSDL2.a"]
-    elif spec["host"] == "sdl3-vulkan":
+    elif spec["host"] in ("sdl3-metal", "sdl3-vulkan"):
         work = directory.parent
-        slice_name = "ios-arm64_x86_64-simulator" if sdk == "iphonesimulator" else "ios-arm64"
-        mvk = work / "MoltenVK.xcframework" / slice_name / "libMoltenVK.a"
         sdl = work / ("sdl-" + sdk) / "libSDL3.a"
         headers = work / "SDL3/include"
-        vulkan = work / "VulkanHeaders"
-        if not all(p.is_file() for p in (mvk, sdl, headers / "SDL3/SDL.h", vulkan / "vulkan/vulkan.h")):
-            raise Problem(f"Provide static SDL3, the MoltenVK XCFramework and headers for {sdk} first.")
-        sources = ["-I", headers, "-I", vulkan, directory / "entry.m",
-                   "-Xlinker", "-force_load", "-Xlinker", sdl, "-Xlinker", "-force_load", "-Xlinker", mvk,
+        if not (sdl.is_file() and (headers / "SDL3/SDL.h").is_file()):
+            raise Problem(f"Provide static SDL3 for {sdk} and its headers first.")
+        sources = ["-I", headers, directory / "entry.m", "-Xlinker", "-force_load", "-Xlinker", sdl,
                    "-framework", "CoreMedia", "-framework", "IOSurface", "-framework", "AVFAudio",
                    "-Wl,-dead_strip_dylibs"]
+        if spec["host"] == "sdl3-vulkan":
+            slice_name = "ios-arm64_x86_64-simulator" if sdk == "iphonesimulator" else "ios-arm64"
+            mvk = work / "MoltenVK.xcframework" / slice_name / "libMoltenVK.a"
+            vulkan = work / "VulkanHeaders"
+            if not (mvk.is_file() and (vulkan / "vulkan/vulkan.h").is_file()):
+                raise Problem(f"Provide the MoltenVK XCFramework and Vulkan headers for {sdk} first.")
+            sources += ["-I", vulkan, "-Xlinker", "-force_load", "-Xlinker", mvk]
     elif spec["host"] == "window":
         sources = [directory / "desktop.m", directory / "entry.m"]
     else:

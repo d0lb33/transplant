@@ -56,14 +56,20 @@ to put those assets directly in the package. A top-level `Contents` folder
 confuses iOS bundle lookup. The builder reserves it and the library's metadata,
 code and artwork paths.
 
-The `sdl3-vulkan` adapter compiles the profile's `entry.m` and links static
-iOS builds of SDL3 and MoltenVK. The private work folder needs
-`SDL3/include/SDL3`, `sdl-<sdk>/libSDL3.a`, `VulkanHeaders/vulkan` and
-`MoltenVK.xcframework` with static libraries in `ios-arm64` and
-`ios-arm64_x86_64-simulator`. Tested with SDL 3.4.2 and MoltenVK 1.4.2.
-Build SDL for each SDK with Metal and Vulkan enabled. Attach the SDL window
-to the host scene. Point the SDL Vulkan loader to the adapter containing
-MoltenVK. Test the window size, touch coordinates and Metal features separately.
+For games using SDL3, build static SDL3 for each SDK and provide the
+profile's `entry.m`, `SDL3/include/SDL3` and `sdl-<sdk>/libSDL3.a` under
+the private work folder. Attach the SDL window to the host scene.
+
+- Use `sdl3-metal` for games that render directly to a Metal layer. Check
+  the reported GPU family, drawable size and texture formats. A simulator
+  may lack a desktop compression format even when the Mac supports it.
+- Use `sdl3-vulkan` for Vulkan games. Enable Vulkan and Metal in SDL3.
+  Also provide `VulkanHeaders/vulkan` and `MoltenVK.xcframework` with
+  static libraries in `ios-arm64` and `ios-arm64_x86_64-simulator`. Point
+  the SDL Vulkan loader to the adapter containing MoltenVK.
+
+Tested with SDL 3.4.2 and, for Vulkan, MoltenVK 1.4.2. Verify the window
+size, touch coordinates and Metal features separately.
 
 The package contains unsigned `game.dylib` (adapter) and
 `Frameworks/MacGame.dylib` (converted guest). The guest binds host symbols

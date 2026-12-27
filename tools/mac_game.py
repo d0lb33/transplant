@@ -251,6 +251,9 @@ def link(image, targets, simulator, offline=frozenset(), imports=None, *, packag
         if (lib, name) == ("IOKit", "_SCDynamicStoreCopyValue"):
             print("iOS provider:", name, "IOKit -> SystemConfiguration")
             lib = "SystemConfiguration"
+        # macOS CoreServices re-exports these C library functions.
+        if lib == "CoreServices" and name in ("_feholdexcept", "_fesetenv", "_modff", "_nan"):
+            lib = "libSystem"
         if lib == "host" and not package:
             ordinal = 0x3f  # BIND_SPECIAL_DYLIB_MAIN_EXECUTABLE
         elif lib in libraries:

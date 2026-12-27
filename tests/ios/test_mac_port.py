@@ -140,6 +140,34 @@ class MacPort(unittest.TestCase):
         with self.assertRaises(mac_port.Problem):
             mac_port.adapt(bytearray(512), [(200, 1, 2)])
 
+    def test_sdl3_backends(self):
+        work = self.profile.parent
+        headers = work / "SDL3/include/SDL3"
+        headers.mkdir(parents=True)
+        (headers / "SDL.h").touch()
+        for sdk in ("iphoneos", "iphonesimulator"):
+            sdl = work / ("sdl-" + sdk) / "libSDL3.a"
+            sdl.parent.mkdir()
+            sdl.touch()
+            with self.subTest(sdk=sdk), patch.object(subprocess, "run") as run:
+                def build(host):
+                    mac_port.make_adapter(self.profile, {"host": host}, sdk, self.root, None)
+                    return [str(a) for a in run.call_args.args[0]]
+                metal = build("sdl3-metal")
+                self.assertIn(str(sdl), metal)
+                self.assertIn("Metal", metal)
+                self.assertFalse(any("MoltenVK" in arg or "VulkanHeaders" in arg for arg in metal))
+                with self.assertRaisesRegex(mac_port.Problem, "MoltenVK"):
+                    build("sdl3-vulkan")
+                inc = work / "VulkanHeaders/vulkan"
+                inc.mkdir(parents=True, exist_ok=True)
+                (inc / "vulkan.h").touch()
+                arch = "ios-arm64" if sdk == "iphoneos" else "ios-arm64_x86_64-simulator"
+                lib = work / "MoltenVK.xcframework" / arch / "libMoltenVK.a"
+                lib.parent.mkdir(parents=True)
+                lib.touch()
+                self.assertIn(str(lib), build("sdl3-vulkan"))
+
     def test_resource_root(self):
         resources = self.app / "Contents/Resources"
         resources.mkdir()
@@ -174,6 +202,19 @@ class MacPort(unittest.TestCase):
         self.assertIn("__RESTRICT", mac_game.segments(image))
         body = mac_game.link(image, {"_display": "_present"}, True, package=True)
         self.assertIn(b"__RESTRICT", body)
+        # Simulate the re-exports seen in older Mac binaries without relying
+        # on the installed macOS SDK to choose CoreServices for these imports.
+        rebases, binds, weak = mac_game.fixups(image)
+        slot = next(addr for addr, (_, name, _) in binds.items() if name == "_strlen")
+        with patch.object(mac_game, "fixups", return_value=(rebases, binds, weak)):
+            for name in ("_feholdexcept", "_fesetenv", "_modff", "_nan"):
+                binds[slot] = ("CoreServices", name, 0)
+                linked = mac_game.link(image, {}, True, package=True)
+                # Bind ordinal 1 is libSystem, followed by the symbol opcode.
+                self.assertIn(b"\x11\x40" + name.encode() + b"\0", linked)
+            binds[slot] = ("CoreServices", "_UnknownMacFunction", 0)
+            with self.assertRaisesRegex(ValueError, "unsupported import CoreServices"):
+                mac_game.link(image, {}, True, package=True)
         self.assertEqual(mac_port.digest(self.binary), self.spec["sha256"])
         with self.assertRaisesRegex(mac_port.Problem, "differ"):
             mac_port.arm_image(self.binary, self.app, dict(self.spec, symbols_sha256="wrong"), self.root)
