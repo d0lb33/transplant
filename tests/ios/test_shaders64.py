@@ -69,6 +69,17 @@ def asset_bundle(name, content):
 
 
 class Addresses(unittest.TestCase):
+    def test_hundreds_of_plugin_modules_fit_the_device(self):
+        sizes = [0x5000, 0xfff000, 0x100000, 0x4000] * 114
+        at = build_ios.bases64(sizes, "iphoneos")
+        self.assertGreaterEqual(at[0], build_ios.DEVICE_FLOOR64)
+        self.assertTrue(all(a % 0x100000 == 0 for a in at))
+        for a, n, end in zip(at, sizes, at[1:] + [build_ios.DEVICE_TOP64]):
+            self.assertLessEqual(a + n + 0x10000, end)
+        for sdk, base in (("maccatalyst", None), ("iphonesimulator", None), ("iphoneos", 1 << 40)):
+            old = build_ios.bases64(sizes, sdk, base)
+            self.assertEqual(old[1] - old[0], 0x3000000)
+
     def test_many_small_modules_fit_the_device(self):
         sizes = [0x10000, 0xfff000, 0x1000000, 0x4000] * 48
         at = build_ios.bases64(sizes, "iphoneos")
