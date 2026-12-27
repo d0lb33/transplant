@@ -155,6 +155,65 @@ class Libraries(unittest.TestCase):
         write("Plugins/play.modules", ["remote.dll"])
         self.assertEqual([f["path"] for f in libraries64.included(self.find(), {})], ["Bin/right.dll"])
 
+    def test_unreal_engine_project_and_plugin_manifests(self):
+        exe = "Package/Engine/Binaries/Win64/play.exe"
+        library(self.game / exe, need="base.dll", program=True)
+        home = (self.game / exe).parent
+        library(home / "base.dll")
+        (home / "play.modules").write_text(json.dumps({"BuildId": "42", "Modules": {}}))
+        project = "Package/World/Binaries/Win64"
+        plugin = "Package/Engine/Plugins/Media/Sound/Binaries/Win64"
+        extra = "Package/World/Plugins/Weather/Binaries/Win64"
+        for directory, name in ((project, "world"), (plugin, "sound"), (extra, "rain")):
+            root = self.game / directory
+            library(root / (name + ".dll"), "decoder.dll" if name == "sound" else "")
+            (root / "PLAY.modules").write_text(json.dumps({"BuildId": "42", "Modules": {
+                name: name.upper() + ".DLL", "Base": "base.dll", "Steam": "steam_api64.dll",
+                "Outside": "../escape.dll", "Link": "link.dll", "WrongFolder": "elsewhere.dll"
+            }}), encoding="utf-8-sig")
+        for name in ("decoder", "spare", "base", "steam_api64"):
+            library(self.game / plugin / (name + ".dll"))
+        library(self.game / "other/elsewhere.dll")
+        (self.game / plugin / "link.dll").symlink_to(home / "base.dll")
+        library(self.game / plugin / "../escape.dll")
+        found = libraries64.find(self.game, exe)
+        rows = {f["path"]: f for f in libraries64.included(found, {})}
+        self.assertEqual(set(rows), {"Package/Engine/Binaries/Win64/base.dll", project + "/world.dll",
+                                     plugin + "/sound.dll", plugin + "/decoder.dll", extra + "/rain.dll"})
+        self.assertIn(plugin + "/PLAY.modules", rows[plugin + "/sound.dll"]["why"])
+        self.assertEqual(rows[plugin + "/decoder.dll"]["reason"], "import")
+        self.assertEqual([f["name"] for f in libraries64.included(found, None)], ["base.dll"])
+        args, record = self.built(exe=exe, libraries={extra.lower() + "/rain.dll": False})
+        self.assertNotIn(extra + "/rain.dll", args)
+        self.assertEqual(set(record["late_dlls"]), {project + "/world.dll", plugin + "/sound.dll", plugin + "/decoder.dll"})
+
+    def test_unreal_plugins_require_same_game_build_and_platform(self):
+        exe = "Package/Game/Binaries/Win64/play.exe"
+        library(self.game / exe, program=True)
+        main = (self.game / exe).with_suffix(".modules")
+        for directory, name, build in (
+            ("Package/Game/Plugins/A/Binaries/Win64", "right", "abc"),
+            ("Package/Game/Plugins/B/Binaries/Win64", "stale", "old"),
+            ("Package/Game/Plugins/C/Binaries/Win64", "other", "abc"),
+            ("Package/Game/Plugins/D/Binaries/Win64", "broken", "abc"),
+            ("Package/Game/Plugins/E/Binaries/Win64", "link", "abc"),
+            ("Package/Game/Plugins/F/Binaries/Win64", "empty", ""),
+            ("Package/Game/Plugins/G/Binaries/Win32", "platform", "abc"),
+            ("Package/Game/Backup/Binaries/Win64", "backup", "abc"),
+            ("Another/Game/Plugins/A/Binaries/Win64", "outside", "abc"),
+        ):
+            root = self.game / directory
+            library(root / (name + ".dll"))
+            m = root / ("other.modules" if name == "other" else "play.modules")
+            if name == "link":
+                m.symlink_to(root / "linked.json")
+            m.write_text("{" if name == "broken" else json.dumps({"BuildId": build, "Modules": {name: name + ".dll"}}))
+        for build in (None, "", "abc"):
+            if build is not None:
+                main.write_text(json.dumps({"BuildId": build, "Modules": {}}))
+            rows = libraries64.included(libraries64.find(self.game, exe), {})
+            self.assertEqual([f["name"] for f in rows], ["right.dll"] if build else [])
+
     def test_manifest_keeps_the_existing_dll_positions(self):
         self.program(need="base.dll", names=["old.dll"])
         library(self.game / "Bin/base.dll")
@@ -180,6 +239,13 @@ class Libraries(unittest.TestCase):
         after = jobs()
         self.assertEqual([name for name, _, _ in after], ["old.dll", "side.dll", "base.dll", "decoder.dll", "audio.dll", "play.exe"])
         self.assertEqual(before[:-1], after[:3])
+        plugin = self.game / "Plugins/Extra/Binaries/Win64"
+        library(plugin / "extra.dll", "add.dll")
+        library(self.game / "A/add.dll")
+        (plugin / "play.modules").write_text(json.dumps({"BuildId": "abc", "Modules": {"Extra": "extra.dll"}}))
+        expanded = jobs()
+        self.assertEqual(expanded[:-3], after[:-1])
+        self.assertEqual([name for name, _, _ in expanded[-3:]], ["add.dll", "extra.dll", "play.exe"])
 
     def test_invalid_unreal_manifest_leaves_imports_intact(self):
         self.program(need="needed.dll")

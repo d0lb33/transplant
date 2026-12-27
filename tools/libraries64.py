@@ -84,20 +84,37 @@ def names_in(path):
 
 
 def unreal_modules(manifest):
-    """Unreal resolves short module names through the selected program's sibling .modules file.
-    Return names only. The caller matches them against native DLLs already found beside the EXE."""
+    """Unreal's build identity and the DLL basenames it maps short module names to."""
     if manifest.is_symlink() or not manifest.is_file():
-        return set()
+        return "", set()
     try:
         with manifest.open(encoding="utf-8-sig") as stream:
             data = json.load(stream)
     except (OSError, ValueError, RecursionError):
-        return set()
+        return "", set()
     if not isinstance(data, dict) or not isinstance(data.get("BuildId"), str) or not isinstance(data.get("Modules"), dict):
-        return set()
-    return {dll.lower() for module, dll in data["Modules"].items()
+        return "", set()
+    dlls = {dll.lower() for module, dll in data["Modules"].items()
             if module and isinstance(dll, str) and dll.lower().endswith(".dll")
             and not any(c in dll for c in "/\\:")}
+    return data["BuildId"], dlls
+
+
+def unreal_companion(primary, candidate):
+    """The engine and project in a packaged game share a root. Each can have nested plug-ins."""
+    home, other = primary.parent.parts, candidate.parent.parts
+    win64 = ("binaries", "win64")
+    if other[-2:] != win64:
+        return False
+    if len(home) >= 3 and home[-2:] == win64:
+        root = home[:-3]
+        if other[:len(root)] != root or len(other) < len(root) + 3:
+            return False
+        other = other[len(root):]
+        # An engine EXE can start a sibling project. A project EXE already identifies it.
+        if other[0] != "plugins" and (home[-3] == "engine" or other[0] in ("engine", home[-3])):
+            return len(other) == 3 or (len(other) >= 5 and other[1] == "plugins")
+    return len(other) >= 4 and other[0] == "plugins"
 
 
 def some(names):
@@ -116,15 +133,19 @@ def find(folder, exe, given=None, keep=None, choice=None):
     needs, missing, absent: as ms_runtime.survey."""
     folder, exe = Path(folder), Path(exe).as_posix()
     beside, program = Path(exe).parent.as_posix(), Path(exe).name
-    manifest = Path(exe).with_suffix(".modules")
+    primary = Path(exe.lower()).with_suffix(".modules")
+    manifest, companions = None, []
     at = {}                              # library name: {path in lowercase: path}
     for root, dirs, names in os.walk(folder):
         dirs[:] = sorted(d for d in dirs if d.lower() not in INSTALLERS)
         for n in sorted(names):
             path = os.path.join(root, n)
             rel = os.path.relpath(path, folder)
-            if n.lower().endswith(".modules") and rel.lower() == manifest.as_posix().lower():
-                manifest = Path(rel)
+            if n.lower() == primary.name:
+                if Path(rel.lower()) == primary:
+                    manifest = Path(rel)
+                elif unreal_companion(primary, Path(rel.lower())):
+                    companions.append(Path(rel))
             if n.lower().endswith(".dll") and not rel.startswith(("-", "@")) and is_native64(path):
                 at.setdefault(n.lower(), {})[rel.lower()] = rel
     browsers = {os.path.dirname(p) for p in at.get("libcef.dll", {})}
@@ -217,7 +238,29 @@ def find(folder, exe, given=None, keep=None, choice=None):
     for rel in added:
         chosen[os.path.basename(rel).lower()] = rel
         real[rel] = folder / rel
-    before_manifest = None
+    build, primary_names = unreal_modules(folder / manifest) if manifest else ("", set())
+    others = {}
+    if build.strip():
+        for other in companions:
+            identity, names = unreal_modules(folder / other)
+            if identity == build:
+                others[other] = names
+    managed = {str(m.parent) for m in others}
+    listed_by = {}
+
+    def add_modules(group):
+        count = len(listed_by)
+        for m, names in group.items():
+            for name in sorted(names):
+                path = at.get(name, {}).get(str(m.parent / name).lower())
+                if not path or path in reached or chosen.get(name, near.get(name, path)) != path:
+                    continue
+                if not out(path) and not (folder / path).is_symlink():
+                    chosen[name], listed_by[path] = path, m
+                    edges[exe][path] = "manifest"
+        return len(listed_by) > count
+
+    before_manifest = before_companions = None
     while True:
         reached = follow([exe, *added])
         fresh = wanted - microsoft.keys()
@@ -235,6 +278,8 @@ def find(folder, exe, given=None, keep=None, choice=None):
             if path not in microsoft and path not in auto and path not in broken_by_browser and not out(path) and os.path.dirname(path) not in ("", beside if beside != "." else ""):
                 homes.setdefault(os.path.dirname(path), []).append(path)
         for home, users in homes.items():
+            if home in managed:  # Only listed modules and actual dependencies belong to this build.
+                continue
             for name, paths in at.items():
                 mate = next((p for p in paths.values() if os.path.dirname(p) == home), None)
                 if mate and mate not in reached and chosen.get(name, mate) == mate and name not in near and not out(mate):
@@ -247,12 +292,11 @@ def find(folder, exe, given=None, keep=None, choice=None):
         # runtime modules, so existing DLLs keep their translation positions.
         if before_manifest is None:
             before_manifest = reached
-            for name in sorted(unreal_modules(folder / manifest)):
-                path = near.get(name)
-                if path and path not in reached and chosen.get(name, path) == path and not out(path) and not (folder / path).is_symlink():
-                    chosen[name] = path
-                    edges[exe][path] = "manifest"
-            if "manifest" in edges[exe].values():
+            if manifest and add_modules({manifest: primary_names}):
+                continue
+        if before_companions is None:
+            before_companions = reached
+            if add_modules(others):
                 continue
         break
     late = reached - before_manifest
@@ -292,7 +336,7 @@ def find(folder, exe, given=None, keep=None, choice=None):
         who = some(asked[kind]) if kind else ""
         many = kind and len(set(asked[kind])) > 1
         why = {"import": f"{who} need{'' if many else 's'} it to start", "delay": f"{who} ask{'' if many else 's'} for it while the game runs",
-               "name": f"{who} open{'' if many else 's'} it by name", "manifest": f"Listed in {manifest.name} for Unreal to load by name",
+               "name": f"{who} open{'' if many else 's'} it by name", "manifest": f"Listed in {listed_by.get(path)} for Unreal to load by name",
                "set": f"It is kept with {who}, which the game uses"}.get(kind, "")
         return {"path": path, "name": os.path.basename(path), "bytes": built_size(real.get(path, folder / path)), "on": True, "fixed": False, "auto": False,
                 "reason": kind, "why": why, "asked_by": [n for names in asked.values() for n in names if n], "parts": [], "product": "", "source": "", **more}
@@ -310,6 +354,8 @@ def find(folder, exe, given=None, keep=None, choice=None):
     for f in files:
         if f["path"] in late:
             f["late"] = True
+            if f["path"] not in before_companions:
+                f["companion"] = True
     listed = {f["path"] for f in files}
     for name in sorted(at):
         for path in sorted(at[name].values()):

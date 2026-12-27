@@ -148,7 +148,9 @@ Two DLLs can import functions or data from each other. Transplant resolves impor
 
 `--auto` takes the DLLs beside the program that it imports. `tools/libraries64.py` looks through the whole game folder, for the scan and for the build of `tools/port_setup.py`. From the program on, it follows imports, delay imports and names of DLLs in the text of each file. When a library in a folder of its own is used, the others in that folder come too, because an engine puts some names together as it runs. The scan's `libraries` has one row for each 64-bit DLL, with the reason that it is in or out.
 
-Unreal games can load modules by short names that never appear as DLL filenames in the program. For `Game.exe`, Transplant also reads `Game.modules` beside it and suggests the 64-bit DLLs listed there in the same folder, along with their dependencies. It leaves other programs' and plug-ins' manifests alone. The Libraries page lets you switch these suggestions off. In an Original build, `--late-dll` places the extra libraries after the existing imports, before the EXE, to preserve cached translations when addresses stay the same.
+Unreal games can load modules by short names that never appear as DLL filenames in the program. For `Game.exe`, Transplant reads `Game.modules` beside it. When that file has a nonempty `BuildId`, Transplant also checks matching `Game.modules` files in the engine and project `Binaries/Win64` folders and in `Plugins/.../Binaries/Win64`. The build IDs must match. Each manifest suggests 64-bit DLLs in its own folder, along with their dependencies. The Libraries page lets you switch these suggestions off.
+
+In an Original build, `--late-dll` adds the EXE manifest's DLLs after the existing imports, followed by the other manifests' DLLs and finally the EXE. This preserves cached DLL translations when addresses stay the same.
 
 These stay out, and the build's log and `built-<target>.json` name each one: Steam's files (the Steam choice decides), anti-cheat, web browsers, libraries that Transplant has its own version of, helpers for NVIDIA and AMD cards, a second file with the same name, packed files, and those that nothing mentions.
 

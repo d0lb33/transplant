@@ -1443,7 +1443,8 @@ def build_port(dest, target, folder=None, plan=None):
     if not plan and (found := libraries_of(dest, port)):
         libraries = told_libraries(*found)
         runtime = [found[0]["from"][f["name"]] for f in found[1] if f["product"]]
-        for f in found[1]:
+        # Append plug-ins and their dependencies after the EXE manifest's DLLs.
+        for f in sorted(found[1], key=lambda row: row.get("companion", False)):
             if not f["auto"] and not f["product"]:
                 (late if f.get("late") else extra).append(f["path"])
         without = [n["name"] for n in found[0]["needs"] + found[0]["missing"]]
