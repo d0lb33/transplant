@@ -1,6 +1,7 @@
 """A 64-bit game on a Mac takes the mouse and lets it go without the pointer jumping: it stays where it is, and goes where the
 program has its own."""
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -10,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class MousePlace(unittest.TestCase):
     def test_one_pointer(self):
-        text = Path(__file__).with_name("mouse_place64.m").read_text().replace("../../w64", f"{ROOT}/w64")
+        handlers = "\n".join(re.findall(r"^- \(void\)on(?:Hover|Scroll):.*?^}", (ROOT / "w64/user32.m").read_text(), re.M | re.S))
+        text = Path(__file__).with_name("mouse_place64.m").read_text().replace("../../w64", f"{ROOT}/w64").replace("\nHANDLERS\n", f"\n{handlers}\n")
         sdk = subprocess.run(["xcrun", "--show-sdk-path"], capture_output=True, text=True, check=True).stdout.strip()
         with tempfile.TemporaryDirectory() as tmp:
             source, probe = Path(tmp) / "m.m", Path(tmp) / "m"

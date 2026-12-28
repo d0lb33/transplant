@@ -7,6 +7,7 @@
 static BOOL g_held, g_freed;
 static id mac_app(void) { return [NSClassFromString(@"NSApplication") valueForKey:@"sharedApplication"]; }
 static int pointer_locked(void) { return g_held; }
+static int pointer_freed(void) { return g_freed; }      /* Control+Command: the mouse is the person's, and the game's camera stands still */
 static BOOL mac_ours(void) { return !g_freed && [[mac_app() valueForKey:@"isActive"] boolValue] && w64_ios_host_view().window.isKeyWindow; }
 /* the Mac's pointer goes where the program has its own */
 static void mac_back(void) {

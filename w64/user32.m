@@ -257,6 +257,7 @@ static void views_forget(void);
 #include "mac_pointer.h"
 static void pointer_apply(void) { mac_start(); mac_hold(); for (UIView *v in w64_ios_host_view().subviews) for (id<UIInteraction> i in v.interactions) if ([i isKindOfClass:UIPointerInteraction.class]) [(UIPointerInteraction *)i invalidate]; }
 #else
+static int pointer_freed(void) { return 0; }
 /* iPadOS has given the pointer to this app: UIKit reports no movement then, and GCMouse does */
 static int pointer_locked(void) { return w64_ios_host_view().window.windowScene.pointerLockState.locked; }
 static void mouse_found(GCMouse *found) {
@@ -320,6 +321,7 @@ static void pointer_apply(void) {   /* main thread */
 - (void)put:(CGPoint)p { lastPt = p; hasLast = 1; g_ox = w->rx; g_oy = w->ry; g_mx = p.x; g_my = p.y; }
 - (void)onHover:(UIHoverGestureRecognizer *)gr {
     if (!w || pointer_locked()) return;
+    if (pointer_freed()) { hasLast = 0; return; }
     CGPoint p = [self mapPoint:[gr locationInView:self]];
     if (gr.state == UIGestureRecognizerStateBegan) hasLast = 0;   /* it was elsewhere: that way is no movement in the game */
     int dx = hasLast ? (int)(p.x - lastPt.x) : 0, dy = hasLast ? (int)(p.y - lastPt.y) : 0;
@@ -329,6 +331,7 @@ static void pointer_apply(void) {   /* main thread */
 }
 - (void)onScroll:(UIPanGestureRecognizer *)gr {
     if (!w || gr.state != UIGestureRecognizerStateChanged) return;
+    if (pointer_freed()) { [gr setTranslation:CGPointZero inView:self]; return; }
     CGPoint t = [gr translationInView:self]; [gr setTranslation:CGPointZero inView:self];
     [self scroll:t.y];
 }
@@ -384,7 +387,7 @@ static void pointer_apply(void) {   /* main thread */
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event; if (!w) return;
     UITouch *m = [self mouseOf:touches];
-    if (m && mouseDown && !pointer_locked()) {
+    if (m && mouseDown && !pointer_locked() && !pointer_freed()) {
         CGPoint p = [self mapPoint:[m locationInView:self]];
         int dx = hasLast ? (int)(p.x - lastPt.x) : 0, dy = hasLast ? (int)(p.y - lastPt.y) : 0;
         [self put:p];

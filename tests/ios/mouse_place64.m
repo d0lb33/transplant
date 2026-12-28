@@ -18,6 +18,18 @@ static UIView *w64_ios_host_view(void) { return view; } static int daisy_covered
 static UIView *game_view(CGPoint *at) { if (at) *at = CGPointMake(g_mx / 2, g_my / 2); return view; }                /* the program has two pixels to a point */
 #include "../../w64/mac_pointer.h"
 static void pointer_apply(void) { mac_hold(); }
+/* the game's view, with its handlers from w64/user32.m */
+static int pushed; static CGPoint hover;
+static void rawpush(int k, int dx, int dy, uint32_t b, uint32_t wh, uint32_t vk, uint32_t sc, int up) { pushed += abs(dx) + abs(dy); } static void mouse(w64win *w, uint32_t m, int vk, int d, uint32_t r, uint64_t x) { pushed++; } static void (*w64_input_tap)(int, int, int);
+@interface Hover : NSObject @end
+@implementation Hover - (int)state { return UIGestureRecognizerStateChanged; } - (CGPoint)locationInView:(id)v { return hover; } - (CGPoint)translationInView:(id)v { return hover; } - (void)setTranslation:(CGPoint)p inView:(id)v {} @end
+@interface Handlers : UIView { @public w64win *w; CGPoint lastPt; int hasLast; } @end
+@implementation Handlers
+- (CGPoint)mapPoint:(CGPoint)p { return p; }
+- (void)put:(CGPoint)p { lastPt = p; hasLast = 1; }
+- (int)scroll:(double)by { pushed++; return 1; }
+HANDLERS
+@end
 #import <objc/runtime.h>
 /* a UIWindow needs an app with a scene */
 @interface Window : UIView @end
@@ -48,4 +60,8 @@ int main(void) { @autoreleasepool {
     over = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 100, 100)]; [win addSubview:over]; desk = CGPointMake(150, 100); mac_hold(); assert(g_held); at(500, 364);   /* a button of the app: clicks have to reach the game */
     g_mx = 9000; g_my = -9; take(0); at(899, 78);                                       /* outside the picture: its edge */
     frame = CGRectMake(0, 0, 1600, 1200); g_mx = g_my = 200; take(1); take(0); at(200, 200);                /* a window twice as large as UIKit has it */
+    Handlers *h = [Handlers new]; h->w = &g_w; id by = [Hover new];
+    hover = CGPointMake(10, 10); [h onHover:by]; hover.x = 30; pushed = 0; [h onHover:by]; assert(pushed == 21); [h onScroll:by]; assert(pushed == 22);
+    take(1); mac_free(1); assert(!g_held && g_freed); pushed = 0; hover.x = 300; [h onHover:by]; [h onScroll:by]; hover.x = 90; [h onHover:by]; assert(!pushed);   /* Control+Command: the camera stands still */
+    mac_free(0); assert(g_held); take(0); [h onHover:by]; assert(pushed == 1);                              /* given back: no jump from where it was */
     puts("ok"); return 0; } }
