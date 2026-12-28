@@ -55,7 +55,33 @@ int w64_has_luajit(void) {
 uint8_t *w64_teb(void) { void w64_thread_attach(void); uint8_t *t = pthread_getspecific(g_key); if (!t) { w64_thread_attach(); t = pthread_getspecific(g_key); } return t; }
 static void w64_thread_notify(uint32_t reason);
 
-static uint8_t w64_peb[0x1000];
+static _Alignas(8) uint8_t w64_peb[0x1000];
+/* Win64 PEB.LoaderLock points to an RTL_CRITICAL_SECTION. Crashpad checks
+   OwningThread directly before starting a helper. Keep the recursive loader
+   mutex in the first word, as EnterCriticalSection in natives.c expects. */
+static pthread_mutex_t g_ldm = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
+static struct {
+    pthread_mutex_t *mutex;
+    int32_t count, depth;
+    _Atomic uint64_t owner;
+    uint64_t semaphore, spin;
+} loader_lock = { .mutex = &g_ldm, .count = -1 };
+
+static void loader_enter(void) {
+    pthread_mutex_lock(&g_ldm);
+    loader_lock.count++;
+    if (!loader_lock.depth++) {
+        uint64_t tid;
+        pthread_threadid_np(NULL, &tid);  /* same ID as TEB.ClientId.UniqueThread */
+        loader_lock.owner = tid;
+    }
+}
+static void loader_leave(void) {
+    if (!--loader_lock.depth) loader_lock.owner = 0;
+    loader_lock.count--;
+    pthread_mutex_unlock(&g_ldm);
+}
+
 void w64_thread_attach(void) {
     if (pthread_getspecific(g_key)) return;
     uint8_t *t = calloc(1, 0x2000), *sp = pthread_get_stackaddr_np(pthread_self());
@@ -64,8 +90,7 @@ void w64_thread_attach(void) {
     *(uint64_t *)(t + 0x30) = (uint64_t)t;
     uint64_t tid; pthread_threadid_np(0, &tid);
     *(uint64_t *)(t + 0x40) = getpid(); *(uint64_t *)(t + 0x48) = tid;
-    /* process block: image base, start-up parameters; no debugger, no heap flags */
-    static uint8_t par[0x600]; uint8_t *peb = w64_peb; *(void **)(peb + 0x20) = par; par[8] = 1; extern const w64_mod *w64_main; if (w64_main) *(uint64_t *)(peb + 0x10) = w64_main->base; *(void **)(t + 0x60) = peb;
+    *(void **)(t + 0x60) = w64_peb;
     void **arr = calloc(W64_MAXMODS, 8); *(void ***)(t + 0x58) = arr;
     pthread_mutex_lock(&g_tlsm); for (uint32_t i = 0; i < g_tls_count; i++) tls_fill(arr, i);
     if (g_ntarr == g_captarr) { g_captarr = g_captarr ? g_captarr * 2 : 64; g_tarr = realloc(g_tarr, sizeof *g_tarr * g_captarr); } g_tarr[g_ntarr++] = arr; pthread_mutex_unlock(&g_tlsm);
@@ -98,6 +123,10 @@ static void thread_gone(void *v) {
     pthread_setspecific(g_key, 0); }
 void w64_init(void) {
     if (pthread_key_create(&g_key, thread_gone)) abort();
+    /* Shared by all threads. w64_prepare supplies the image base. */
+    static uint8_t par[0x600] = {[8] = 1};
+    *(void **)(w64_peb + 0x20) = par;
+    *(void **)(w64_peb + 0x110) = &loader_lock;
     w64_thread_attach();
 #ifndef DAISY_MANAGED
     w64_seh_init();
@@ -346,7 +375,6 @@ const w64_mod *w64_mod_at(uint64_t);
    0x110). The libraries the program links to, directly or through each other, still load first, in order.
    W64_EAGER=1 starts everything at once, as before. */
 static uint8_t g_need[W64_MAXMODS], g_needok;
-static pthread_mutex_t g_ldm = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
 static int app_index(const char *dll) { if (plan) return plan_index(dll); for (int i = 0; i < W64_MAXMODS && app_mods[i]; i++) if (!strcasecmp(app_mods[i]->name, dll)) return i; return -1; }
 static void need_of(const w64_mod *m) {   /* mark every library m links to, normally or delay-loaded, and theirs */
     uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t); if (nt[0] != 0x4550) return; uint32_t imp = nt[(24 + 112 + 8) / 4], dly = nt[(24 + 112 + 104) / 4];
@@ -388,7 +416,7 @@ static void load_result(int i, int bad) {
 }
 static const w64_mod *load_index(int i) {
     if (i < 0 || i >= (plan ? planned_count : W64_MAXMODS)) return NULL;
-    pthread_mutex_lock(&g_ldm);
+    loader_enter();
     const w64_mod *m = app_mods[i];
     if (loads[i].state == waiting) {
         int first = npending;
@@ -414,7 +442,7 @@ static const w64_mod *load_index(int i) {
         }
     }
     if (loads[i].state == failed) m = NULL;
-    pthread_mutex_unlock(&g_ldm);
+    loader_leave();
     return m;
 }
 int w64_load(const w64_mod *m) {
@@ -424,11 +452,16 @@ int w64_load(const w64_mod *m) {
     if (i == W64_MAXMODS || !app_mods[i]) {
         /* Standalone probes supply modules one at a time without an app_mods table. */
         module_load load = {0};
-        if (plan || bind_module(m, &load)) return 1;
-        register_module(m);
-        if (!attach_module(m, &load)) return 0;
-        unregister_module(m);
-        return 1;
+        if (plan) return 1;
+        loader_enter();
+        int bad = bind_module(m, &load);
+        if (!bad) {
+            register_module(m);
+            bad = attach_module(m, &load);
+            if (bad) unregister_module(m);
+        }
+        loader_leave();
+        return bad;
     }
     if (w64_main && m != w64_main && !getenv("W64_EAGER")) {
         if (!g_needok) {
@@ -531,13 +564,20 @@ static int attach_module(const w64_mod *m, const module_load *load) {
 }
 static void w64_thread_notify(uint32_t reason) {
     /* A callback can load another DLL. Only notify the ones already attached at thread entry or exit. */
+    int locked = 0;
     for (int k = 0, count = nattached; k < count; k++) {
         const w64_mod *m = attached[k];
         uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t), tls = nt[(24 + 112 + 72) / 4];
         uint64_t *td = tls ? AT(m, tls, uint64_t) : 0;
-        if (td) for (uint64_t *cb = (uint64_t *)td[3]; cb && *cb; cb++) ((WINAPI64 void (*)(void *, uint32_t, void *))A64_FN((void *)*cb))((void *)m->base, reason, 0);
-        if (((nt[22 / 4] >> 16) & 0x2000) && m->entry) ((WINAPI64 int (*)(void *, uint32_t, void *))A64_FN((void *)(m->base + m->entry)))((void *)m->base, reason, 0);
+        uint64_t *cb = td ? (uint64_t *)td[3] : NULL;
+        int entry = ((nt[22 / 4] >> 16) & 0x2000) && m->entry;
+        /* A thread without callbacks need not wait for another thread's DLL initialization. */
+        if (!entry && !(cb && *cb)) continue;
+        if (!locked) { loader_enter(); locked = 1; }
+        for (; cb && *cb; cb++) ((WINAPI64 void (*)(void *, uint32_t, void *))A64_FN((void *)*cb))((void *)m->base, reason, 0);
+        if (entry) ((WINAPI64 int (*)(void *, uint32_t, void *))A64_FN((void *)(m->base + m->entry)))((void *)m->base, reason, 0);
     }
+    if (locked) loader_leave();
 }
 /* A handle to one of our own (native) DLLs starts with its name (the rest of the runtime reads the handle as the
    name), and is also a minimal PE image: e_lfanew at 0x3c, NT headers at 0x40 with an empty import and export table.

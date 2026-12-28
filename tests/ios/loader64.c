@@ -35,6 +35,25 @@ static uint32_t indices[COUNT];
 static int callbacks[COUNT], calls[COUNT], notifications[COUNT], deferred;
 enum { NT = 64, DIR = NT + 24 + 112, IAT = 0x380, VALUE = 0x400, ENTRY = 0x500 };
 
+/* Crash reporters walk TEB.Self -> PEB.LoaderLock -> OwningThread directly. */
+static uint8_t *shared_lock;
+static uint64_t main_tid;
+static uint64_t lock_owner(void) {
+    uint8_t *teb = *(uint8_t **)(w64_teb() + 0x30);
+    uint8_t *peb = *(uint8_t **)(teb + 0x60);
+    uint8_t *lock = *(uint8_t **)(peb + 0x110);
+    assert(lock);
+    if (!shared_lock) shared_lock = lock;
+    assert(lock == shared_lock);
+    return *(uint64_t *)(lock + 0x10);
+}
+static void check_lock(int owned) {
+    assert(lock_owner() == (owned ? *(uint64_t *)(w64_teb() + 0x48) : 0));
+    int depth = *(int *)(shared_lock + 0xc);
+    assert(owned ? depth > 0 : depth == 0);
+    assert(*(int *)(shared_lock + 8) == depth - 1);
+}
+
 static void check_cycle(void) {
     for (int i = A; i <= B; i++) {
         int other = i == A ? B : A;
@@ -46,24 +65,29 @@ static void check_cycle(void) {
         assert(h == mem[i] && w64_proc(h, "value") == mem[i] + VALUE);
     }
 }
-static void *worker(void *unused) {
+static void *worker(void *expected) {
     w64_thread_attach();
+    assert(*(uint64_t *)(w64_teb() + 0x48) != main_tid);
+    assert(lock_owner() == *(uint64_t *)expected);
     return NULL;
 }
-static void check_thread(int expected) {
+static void check_thread(int expected, uint64_t owner) {
     pthread_t thread;
-    assert(!pthread_create(&thread, NULL, worker, NULL));
+    assert(!pthread_create(&thread, NULL, worker, &owner));
     assert(!pthread_join(thread, NULL));
+    assert(lock_owner() == owner);
     assert(notifications[A] == expected && notifications[B] == expected);
 }
 static void tls_callback(void *base, unsigned reason, void *reserved) {
+    check_lock(1);
     if (reason != 1) return;
     int i = base == mem[A] ? A : B;
     assert(!callbacks[i]++ && !calls[i]);
     check_cycle();
-    if (!calls[A] && !calls[B]) check_thread(0);
+    if (!calls[A] && !calls[B]) check_thread(0, main_tid);
 }
 static int entry(void *base, unsigned reason, void *reserved) {
+    check_lock(1);
     int i = 0;
     while (i < COUNT && base != mem[i]) i++;
     assert(i < COUNT);
@@ -72,10 +96,14 @@ static int entry(void *base, unsigned reason, void *reserved) {
         return 1;
     }
     assert(!calls[i]++);
+    if (i == PLUGIN && !deferred) assert(*(int *)(shared_lock + 0xc) > 1);
     if (i <= B) {
         assert(callbacks[i] == 1);
         check_cycle();
+        int depth = *(int *)(shared_lock + 0xc);
         if (!deferred) assert(w64_module("plugin") == mem[PLUGIN]);
+        check_lock(1);
+        assert(*(int *)(shared_lock + 0xc) == depth);
     }
     return i != BROKEN;
 }
@@ -130,19 +158,24 @@ int main(int argc, char **argv) {
     image(BROKEN, NULL, 0);
     image(EXE, deferred ? NULL : "a.dll", 0);
     w64_init();
+    main_tid = *(uint64_t *)(w64_teb() + 0x48);
+    check_lock(0);
     w64_prepare(app_mods[EXE], argc, argv);
     for (int i = 0; i < COUNT; i++) assert(!w64_load(app_mods[i]));
     if (deferred) {
         assert(!calls[A] && !calls[B] && !calls[PLUGIN]);
         assert(w64_module("plugin.dll") == mem[PLUGIN]);
     }
+    check_lock(0);
     check_cycle();
     assert(w64_module("plugin.dll") == mem[PLUGIN]);
     assert(calls[A] == 1 && calls[B] == 1 && calls[PLUGIN] == 1);
     assert(!calls[BROKEN]);
     assert(!w64_module("broken.dll") && !w64_module("broken.dll") && calls[BROKEN] == 1);
+    check_lock(0);
     assert(!w64_module("absent.dll"));
-    check_thread(2);  /* thread attach and detach */
+    check_thread(2, 0);  /* thread attach and detach */
+    check_lock(0);
     assert(notifications[PLUGIN] == 2 && !notifications[BROKEN]);
     puts("passed");
 }

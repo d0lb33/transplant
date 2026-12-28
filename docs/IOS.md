@@ -146,6 +146,8 @@ List every DLL the program loads by name, with its path inside the game folder i
 
 Two DLLs can import functions or data from each other. Transplant resolves imports and sets up thread storage for the group before its first TLS callback or `DllMain` runs. A plug-in the program opens later goes through the same steps when it is requested. Each DLL receives process attach once.
 
+The 64-bit process environment block exposes the loader lock at `PEB+0x110`. Programs such as Crashpad read its owning thread at offset `0x10` before starting a helper. The owner matches the Windows thread ID during loader callbacks, including nested DLL loads, and returns to zero after the last release.
+
 `--auto` takes the DLLs beside the program that it imports. `tools/libraries64.py` looks through the whole game folder, for the scan and for the build of `tools/port_setup.py`. From the program on, it follows imports, delay imports and names of DLLs in the text of each file. When a library in a folder of its own is used, the others in that folder come too, because an engine puts some names together as it runs. The scan's `libraries` has one row for each 64-bit DLL, with the reason that it is in or out.
 
 Unreal games can load modules by short names that never appear as DLL filenames in the program. For `Game.exe`, Transplant reads `Game.modules` beside it. When that file has a nonempty `BuildId`, Transplant also checks matching `Game.modules` files in the engine and project `Binaries/Win64` folders and in `Plugins/.../Binaries/Win64`. The build IDs must match. Each manifest suggests 64-bit DLLs in its own folder, along with their dependencies. The Libraries page lets you switch these suggestions off.
