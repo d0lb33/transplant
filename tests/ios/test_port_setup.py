@@ -818,11 +818,12 @@ class ProgressTest(Case):
         home, code = self.tmp / "phone-app", self.tmp / "Checkout"
         for d in ("ios", "runtime", "w64", "tools"):
             (code / d).mkdir(parents=True)
-        for n in ("build_ios.py", "package_ios.py"):
+        for n in ("build_ios.py", "package_ios.py", "dxil_kit.py"):
             (code / "tools" / n).touch()
         (code / "ios/a.m").write_text("one")
         (code / "tools/build_library.py").write_text(
             "import os, pathlib, sys\nif os.environ.get('FAKE_FAILS'): sys.exit('error: The disk is full')\n"
+            "assert ('--device-shaders' in sys.argv) == ('FAKE_MAKES' in os.environ), sys.argv\n"
             "print('64-bit runtime: 3 files')\npathlib.Path(sys.argv[sys.argv.index('--ipa') + 1]).write_bytes(b'ipa')\n")
 
         def make():
@@ -842,6 +843,9 @@ class ProgressTest(Case):
             self.assertEqual(port_setup.phone_state(home), {**first, "current": False})       # the older one is still there
             self.assertEqual(make()["number"], 2)
             self.assertTrue((home / "Transplant-1.ipa").is_file())
+            with mock.patch.dict(os.environ, FAKE_MAKES="1"), mock.patch("sys.stdout", io.StringIO()), mock.patch.object(port_setup.signal, "signal"):
+                port_setup.phone_app(home, device_shaders=True)
+            os.unlink(home / "Transplant-3.ipa")
             os.unlink(home / "Transplant-2.ipa")
             self.assertEqual(port_setup.phone_state(home)["ipa"], "")
 
