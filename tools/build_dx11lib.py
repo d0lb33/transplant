@@ -39,11 +39,13 @@ def rewrite(job):
         return n, None, f'cannot be read: {e!r}', None
 
 
-def maths(name):
+def maths(name, sdk):
     """how a shader's maths is compiled. Direct3D lets a multiply and an add be one step, and asks little of pow or sin, as
     Metal does by default; infinities and NaNs still count. A vertex shader stays exact: two of them that place the same
-    triangle in two passes have to agree to the last bit"""
-    return ('-fno-fast-math',) if name[:3] == 'vs_' else ('-fmetal-math-mode=relaxed', '-fmetal-math-fp32-functions=fast')
+    triangle in two passes have to agree to the last bit. What a shader writes and is too large for the texture becomes the
+    largest number of its format, as in Direct3D. A Mac does that by itself, but iOS would store infinity"""
+    if name[:3] == 'vs_': return ('-fno-fast-math',)
+    return ('-fmetal-math-mode=relaxed', '-fmetal-math-fp32-functions=fast', *(['-ftexture-write-rounding-mode=rtz'] if sdk.startswith('iphone') else []))
 
 
 def main():
@@ -87,9 +89,9 @@ def main():
         system = subprocess.run(['xcrun', '-sdk', tools, '--show-sdk-build-version'], capture_output=True, text=True, check=True).stdout
         def kept(n):
             source = open(f'{tmp}/{n}.metal', 'rb').read()
-            return os.path.join(a.cache, hashlib.sha256('\0'.join([target, version, system, *maths(n), '']).encode() + source).hexdigest()[:40] + '.air')
+            return os.path.join(a.cache, hashlib.sha256('\0'.join([target, version, system, *maths(n, a.sdk), '']).encode() + source).hexdigest()[:40] + '.air')
         def compile_(names):
-            return subprocess.run([metal, '-target', target, '-isysroot', sdk, *maths(names[0]), '-w', '-c'] + [n + '.metal' for n in names],
+            return subprocess.run([metal, '-target', target, '-isysroot', sdk, *maths(names[0], a.sdk), '-w', '-c'] + [n + '.metal' for n in names],
                                   cwd=tmp, capture_output=True, text=True)
         def keep(names):
             for n in names if a.cache else ():
@@ -115,7 +117,7 @@ def main():
             done = len(jobs) - len(new)
             print(f'{done} of {len(jobs)} shaders are ready from an earlier build', flush=True)
         with ThreadPoolExecutor(a.jobs) as ex:
-            kinds = [[n for n in new if maths(n) == m] for m in sorted(set(map(maths, new)))]
+            kinds = [[n for n in new if maths(n, a.sdk) == m] for m in sorted({maths(n, a.sdk) for n in new})]
             groups = [k[i:i + 16] for k in kinds for i in range(0, len(k), 16)]
             for g, failed in zip(groups, ex.map(batch, groups)):
                 for n, why in failed: bad.append((n, why)); del B[n]

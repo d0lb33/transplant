@@ -12,6 +12,8 @@ def build(recipes, out, target, workers, sdk="iphoneos"):
     """The compiled shaders stay beside the library, in <name>-air, so the next build compiles only new ones."""
     triple = "air64-apple-ios" + target + {"iphonesimulator": "-simulator", "maccatalyst": "-macabi"}.get(sdk, "")
     xcrun = "macosx" if sdk == "maccatalyst" else sdk
+    # a number too large for a texture becomes its format's largest, as in Direct3D. A Mac does that by itself, iOS would store infinity
+    rounds = [] if sdk == "maccatalyst" else ["-ftexture-write-rounding-mode=rtz"]
     root = Path(__file__).resolve().parents[1]
     files = sorted(recipes.glob("*.recipe"))
     if not files:
@@ -37,7 +39,7 @@ def build(recipes, out, target, workers, sdk="iphoneos"):
             src, part = tmp / (name + ".metal"), tmp / (name + ".air")
             for cmd in ([tool, recipe, src, name],
                         ["xcrun", "-sdk", xcrun, "metal", "-target", triple,
-                         "-fno-fast-math", "-w", "-c", src, "-o", part]):
+                         "-fno-fast-math", *rounds, "-w", "-c", src, "-o", part]):
                 result = subprocess.run(cmd, capture_output=True, text=True)
                 if result.returncode:
                     print(name, result.stderr[:500], flush=True)
