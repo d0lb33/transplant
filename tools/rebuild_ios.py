@@ -34,6 +34,7 @@ import sys
 HERE = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(HERE / "tools"), str(HERE)]
 import build_ios  # noqa: E402
+import build_jobs  # noqa: E402
 import fault_rows  # noqa: E402
 
 build_ios.ensure_capstone()
@@ -174,7 +175,7 @@ def translate(out, state, pfx, base, path):
     flags = ["-O2", "-fno-strict-aliasing", "-I", str(HERE), "-I", str(HERE / "w64"), "-I", str(HERE / "runtime/arm64")]
     jobs = [(c, str(tmp / f"{pfx}_{n:05d}.o"), state["sdk"], sdk, t, dev, flags) for n, c in enumerate(cs)]
     jobs.append((asm, str(tmp / f"{pfx}.s.o"), state["sdk"], sdk, t, dev, [f"-Wa,-I{tmp}"]))
-    with ProcessPoolExecutor(max_workers=build_ios.build_jobs(len(jobs))) as ex:
+    with ProcessPoolExecutor(max_workers=build_jobs.start("compile", len(jobs), state["sdk"])) as ex:
         for c, rc, se in ex.map(build_ios._compile_obj64, jobs):
             if rc:
                 raise SystemExit(f"Compile failed for {c}:\n{se[:3000]}")

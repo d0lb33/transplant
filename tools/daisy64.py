@@ -83,7 +83,7 @@ files = {f.lower(): os.path.join(SYS, f) for f in os.listdir(SYS)}; files.update
 # run-time code generators (tools/codegen.py, docs/CODEGEN.md): LuaJIT 2.1 swapped for the Mac build with its JIT compiled
 # out (its DLL is not built; tools/luajit_bridge.c answers it), CEF named with its version, any other generator named
 # here and stopped by name if it asks for executable memory while running (w64/codegen.c)
-sys.path.insert(0, H + '/tools'); import codegen as _codegen, sign_masks, buildcache
+sys.path.insert(0, H + '/tools'); import codegen as _codegen, sign_masks, buildcache, build_jobs
 _cg = _codegen.decide(folder) if not plan and os.environ.get('DAISY_LUAJIT', 'swap') != 'off' else dict(luajit=None, cef=None, generic=[])
 _lj = _cg.get('luajit') if (_cg.get('luajit') or {}).get('route') == 'swap' and os.environ.get('DAISY_LUAJIT', 'swap') == 'swap' else None
 if _cg.get('luajit'): print(f'LuaJIT {_cg["luajit"].get("version") or "?"} ({_cg["luajit"]["dll"]}): {_cg["luajit"]["route"]} - {_cg["luajit"]["why"]}', flush=True)
@@ -168,9 +168,10 @@ regs = []
 # 0x180000000-0xac0000000 and the range 64 GB-448 GB is reserved by the system (an mmap hint there is moved), so an
 # arm64 build puts them at 1 TB, which is free; x86-64 keeps 8 GB.
 base = 0x200000000 if ARCH == 'x86_64' else 0x10000000000
-# compiles at once: one per core, but no more than one per 2 GB of memory - a big lifted file takes about 1 GB to
-# compile, and one per core on a 16 GB Mac with 10 cores would swap
-JOBS = int(os.environ.get('DAISY_JOBS') or 0) or max(1, min(os.cpu_count() or 4, os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') // (2 << 30)))
+# the arm64 entry points made at once. The compilers have a limit of their own, tools/build_jobs.py
+try: build_jobs.check(); _by_hand = build_jobs.setting('compile')
+except ValueError as e: raise SystemExit(f'error: {e}')
+THUNK_JOBS = _by_hand[1] if _by_hand else max(1, min(os.cpu_count() or 4, os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') // (2 << 30)))
 def progress(stage, done, total): print('@P %s %.4f' % (stage, min(1.0, done / total) if total else 1.0), flush=True)   # read by app/convert.sh for the progress bar
 _tot = sum(os.path.getsize(files[f]) for f in order); _done = 0
 if ARCH == 'arm64':
@@ -385,7 +386,7 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
             o = f.rsplit('.', 1); o = o[0] + '.a64.' + o[1]
             r = subprocess.run([sys.executable, '-I', '-B', H + '/tools/a64thunks.py', f, o, '-I', 'src', '-I', 'src/w64'], capture_output=True, text=True)
             return f, o, r
-        with cf.ThreadPoolExecutor(JOBS) as ex:
+        with cf.ThreadPoolExecutor(THUNK_JOBS) as ex:
             gen = list(ex.map(thunks, [f for f in srcs if f.endswith(('.c', '.m')) and not f.endswith('a64glue.c')]))
         if any(r.returncode for _, _, r in gen): print('\n'.join((r.stdout + r.stderr).strip() for _, _, r in gen if r.returncode)); sys.exit('arm64 entry points could not all be made')
         print('arm64 entry points:', sum(int(r.stdout.split()[1]) for _, _, r in gen if r.stdout.split()[1:2] and r.stdout.split()[1].isdigit()))
@@ -412,7 +413,7 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
         return r
     started = time.monotonic()
     stot = sum(os.path.getsize(f) for f in srcs); sdone = 0; bad = []
-    with cf.ThreadPoolExecutor(JOBS) as ex:
+    with cf.ThreadPoolExecutor(build_jobs.start('compile', len(srcs), 'macosx')) as ex:
         for f, r in zip(srcs, ex.map(one, srcs)):
             if '_a64/' in f: buildcache.stats.part(getattr(r, 'reused', False))
             sdone += os.path.getsize(f); progress('compile', sdone, stot)

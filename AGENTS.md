@@ -22,6 +22,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 |---|---|
 | Recommended settings per game, and what was tested | `games/`, `tests/ios/test_games.py` |
 | Reusing ARM64 translations and compiled guest code, cache limits and build counts | `tools/lift_cache.py`, `tools/buildcache.py`, `tools/build_ios.py`, `tools/build.py`, `tools/daisy64.py`, `tools/port_setup.py`, `tests/ios/test_incremental.py`, `tests/ios/test_cache_processes.py` |
+| How many files a build translates or compiles at once | `tools/build_jobs.py`, `tools/build.py` (`all_a64`), `docs/WINDOWS-GAME-PORTING.md`, `tests/ios/test_build_jobs.py` |
 | Intake, dependency discovery and Mac baseline | `tools/intake.py`, `tools/build.py`, `tools/daisy64.py` |
 | Guest translation, imports and memory layout | `pe2mac/`, `tools/sign_masks.py`, `runtime/arm64/glue.c`, `runtime/k32_core.c`, `w64/` |
 | The Mac app that sets up and builds a game | `app/transplant/` (`LibraryView.swift`, `GamePage.swift`, `PhoneApp.swift`, `Cover.swift`), `tools/port_setup.py`, `tests/ios/test_port_setup.py` |

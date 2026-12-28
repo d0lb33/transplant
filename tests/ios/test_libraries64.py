@@ -95,7 +95,7 @@ class Libraries(unittest.TestCase):
         (dest / "scan.json").write_text("{}")
         said = io.StringIO()
         with mock.patch.object(port_setup.subprocess, "Popen", start), mock.patch.object(port_setup, "intake", return_value=(0, "", "")), \
-                mock.patch.object(port_setup, "free_jobs", return_value=1), mock.patch.object(port_setup, "transplant_version", return_value=""), \
+                mock.patch.object(port_setup, "transplant_version", return_value=""), \
                 contextlib.redirect_stdout(said), self.assertRaises(port_setup.Problem):
             port_setup.build(dest, "mac")
         self.said = said.getvalue()

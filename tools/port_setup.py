@@ -44,6 +44,7 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE / "tools"))
 import build as daisy_build  # noqa: E402
 import build_ios  # noqa: E402
+import build_jobs  # noqa: E402
 import game_data  # noqa: E402
 import dx12_shaders  # noqa: E402
 import game_kept  # noqa: E402
@@ -655,19 +656,6 @@ def cover_of(dest):
     return next((dest / n for n in ("cover.jpg", "cover.png", "cover.heic") if (dest / n).is_file()), None)
 
 
-def free_jobs(cores=None, free=None):
-    """Compile jobs that fit in the memory that is free now. One large module can take 8 GB, and a Mac that runs out of
-    memory restarts."""
-    if os.environ.get("DAISY_JOBS"):
-        return int(os.environ["DAISY_JOBS"])
-    if free is None:
-        out = subprocess.run(["vm_stat"], capture_output=True, text=True).stdout
-        page = int(re.search(r"page size of (\d+)", out)[1])
-        pages = {k: int(v) for k, v in re.findall(r"^Pages (free|inactive|speculative|purgeable):\s+(\d+)", out, re.M)}
-        free = page * (pages.get("free", 0) + pages.get("inactive", 0) + pages.get("speculative", 0))
-    return max(1, min(cores or os.cpu_count() or 4, int(free * 0.75) // (8 << 30)))
-
-
 def say(stage, fraction, words):
     if status := Status.now:                         # one variable: a thread of Progress can still be here as the build ends
         status.set(fraction=max(fraction, status.values["fraction"]), words=words, step=None)
@@ -999,7 +987,7 @@ def explain(lines):
             if m := re.search(pattern, text):
                 return words.format(*(g.strip() for g in m.groups()))
     for text in reversed(lines):
-        if text.strip() and not text.startswith((" ", "Traceback", "@P")):
+        if text.strip() and not text.startswith((" ", "Traceback", "@")):
             return text.strip()[:400]
     return "The build stopped without saying why"
 
@@ -1107,6 +1095,10 @@ def planned(dest, folder, name, choice, added, port, view=None):
 
 def build(dest, target):
     dest = Path(dest).expanduser().resolve()
+    try:
+        build_jobs.check()
+    except ValueError as e:
+        raise Problem(str(e))
     if not (dest / PORT).is_file():
         raise Problem(f"The port's settings cannot be read: there is no {PORT} in {dest}")
     try:
@@ -1298,16 +1290,14 @@ def build_port_mac64(dest, port, settings, started, plan=None):
         command.append("--args=" + ",".join(launch))
     if (own := dest / "mac.args").is_file():        # options of daisy64.py for this game, one on a line, as in options.args
         command += [line.strip() for line in own.read_text().splitlines() if line.strip()]
-    jobs = free_jobs()
-    env = dict(os.environ, DAISY_ARCH="arm64", DAISY_OUT=str(out), DAISY_JOBS=str(jobs))
+    env = dict(os.environ, DAISY_ARCH="arm64", DAISY_OUT=str(out))
     env.setdefault("DAISY_SYS", "/Applications/DAISY.app/Contents/Resources/kit/sys")
     env.setdefault("DAISY_BUILD_CACHE", build_cache(dest))
     print("$ " + shlex.join(command), flush=True)
-    print(f"Compile jobs: {jobs}, for the memory that is free now", flush=True)
     note = dest / "built-mac.json"
     record = {"for": "mac", "started": now(), "transplant": transplant_version(), "settings": settings,
               "modules": [port["exe"], "--auto"], "options": [], "added": [], "missing": [], "videos": 0,
-              "videos_without_copy": 0, "jobs": jobs, "result": "stopped before the end"}
+              "videos_without_copy": 0, "jobs": None, "result": "stopped before the end"}
     if plan:
         record.update(providers=plan, modules=[m["path"] for m in plan["modules"]])
     note.write_text(json.dumps(record, indent=1, ensure_ascii=False))
@@ -1324,6 +1314,9 @@ def build_port_mac64(dest, port, settings, started, plan=None):
             text = text.rstrip("\n")
             print(text, flush=True)
             tail = (tail + [text])[-200:]
+            if text.startswith("@JOBS "):
+                build_jobs.note(record, text)
+                note.write_text(json.dumps(record, indent=1, ensure_ascii=False))      # a build that is stopped keeps it too
             if text.startswith("@CACHE "):
                 record["cache"] = json.loads(text[7:])
             if m := re.fullmatch(r"@MODULES (\d+)", text):
@@ -1540,17 +1533,15 @@ def build_port(dest, target, folder=None, plan=None):
     else:
         ipa, number = next_ipa(dest, port)
         command += ["--sdk", "iphoneos", "--build-number", str(number), "--ipa", str(ipa)]
-    jobs = free_jobs()
-    env = dict(os.environ, DAISY_JOBS=str(jobs), DAISY_STEPS="1")
+    env = dict(os.environ, DAISY_STEPS="1")
     env.setdefault("DAISY_BUILD_CACHE", build_cache(dest))
     print("$ " + shlex.join(command), flush=True)
-    print(f"Compile jobs: {jobs}, for the memory that is free now", flush=True)
     mark = fingerprint(folder)
     tail = []
     count = len(modules) + len(late) + len(added) + (1 + len(port.get("launcher_files", [])) + len(added) if launcher_of(port) else 0)
     progress = Progress(out, len(plan["modules"]) if plan and port["bits"] == 64 else count, kind if make else "")
     record = {"for": target, "started": now(), "transplant": transplant_version(), "settings": settings, "modules": modules,
-              "options": (dest / "options.args").read_text().splitlines(), "added": added, "missing": without, "videos": len(videos), "videos_without_copy": silent, "jobs": jobs, "result": "stopped before the end"}
+              "options": (dest / "options.args").read_text().splitlines(), "added": added, "missing": without, "videos": len(videos), "videos_without_copy": silent, "jobs": None, "result": "stopped before the end"}
     if libraries:
         record["libraries"] = libraries
         if late:
@@ -1579,6 +1570,9 @@ def build_port(dest, target, folder=None, plan=None):
                 text = text.rstrip("\n")
                 print(text, flush=True)
                 tail = (tail + [text])[-200:]
+                if text.startswith("@JOBS "):
+                    build_jobs.note(record, text)
+                    note.write_text(json.dumps(record, indent=1, ensure_ascii=False))
                 if text.startswith("@CACHE "):
                     record["cache"] = json.loads(text[7:])
                 progress.line(text)

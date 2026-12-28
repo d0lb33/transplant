@@ -215,16 +215,5 @@ class LauncherTest(unittest.TestCase):
         self.assertNotIn("GuestLauncher.m", [os.path.basename(p) for p, _ in build_ios.host32(False)])
 
 
-class JobsTest(unittest.TestCase):
-    def test_build_jobs(self):
-        self.assertEqual(build_ios.build_jobs(1), 1)
-        self.assertGreaterEqual(build_ios.build_jobs(1000), 1)
-        os.environ["DAISY_JOBS"] = "3"
-        try:
-            self.assertEqual(build_ios.build_jobs(1000), 3)
-        finally:
-            del os.environ["DAISY_JOBS"]
-
-
 if __name__ == "__main__":
     unittest.main()

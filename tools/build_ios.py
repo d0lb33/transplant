@@ -44,6 +44,7 @@ import fault_rows  # noqa: E402
 import game_data  # noqa: E402
 import lift_cache  # noqa: E402
 import buildcache  # noqa: E402
+import build_jobs  # noqa: E402
 import steamstub  # noqa: E402
 import variants64  # noqa: E402
 
@@ -72,18 +73,6 @@ def check_bundle_id(bundle_id):
         raise SystemExit(f"--bundle-id {bundle_id!r} is not a valid bundle identifier "
                          "(letters, digits and '-', in dot-separated parts, e.g. local.daisy.MyGame).")
     return bundle_id
-
-
-def build_jobs(n):
-    """Parallel lifts and compiles: one per core, capped at one per 2 GB of memory (big programs need that much each)."""
-    env = int(os.environ.get("DAISY_JOBS") or 0)
-    if env > 0:
-        return env
-    try:
-        mem = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
-    except (ValueError, OSError):
-        mem = 8 << 30
-    return max(1, min(n, os.cpu_count() or 4, mem // (2 << 30)))
 
 
 def file_stem(name):
@@ -266,10 +255,10 @@ def _compile_shard32(job):
 def lift_and_compile_all_32(jobs):
     """Lift every 32-bit module, then compile all their C shards in one pool (a big .exe has hundreds of shards, so
     compiling per module left all but one core idle), then combine each module's shards into <out>.ios.o."""
-    workers = build_jobs(len(jobs))
+    sdk_name = jobs[0][4][0] if jobs else ""
     to_compile = {}
     started = time.monotonic()
-    with ProcessPoolExecutor(max_workers=workers) as ex:
+    with ProcessPoolExecutor(max_workers=build_jobs.start("translate", len(jobs), sdk_name)) as ex:
         for job, shards, msg, count in ex.map(_lift32, jobs):
             buildcache.stats.module(msg)
             if shards is None:
@@ -282,9 +271,10 @@ def lift_and_compile_all_32(jobs):
     shard_jobs = [(c, job[4], job[5], job[6]) for job, cs in to_compile.items() for c in cs]
     failed = set()
     if shard_jobs:
-        print(f"Compiling {len(shard_jobs)} lifted C files on {build_jobs(len(shard_jobs))} workers…", flush=True)
+        workers = build_jobs.start("compile", len(shard_jobs), sdk_name)
+        print(f"Compiling {len(shard_jobs)} lifted C files on {workers} workers…", flush=True)
         owner = {c: job for job, cs in to_compile.items() for c in cs}
-        with ProcessPoolExecutor(max_workers=build_jobs(len(shard_jobs))) as ex:
+        with ProcessPoolExecutor(max_workers=workers) as ex:
             for c, obj, rc, err, reused in ex.map(_compile_shard32, shard_jobs):
                 buildcache.stats.part(reused)
                 if rc:
@@ -1115,7 +1105,8 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         jobs = [(files[f], pfx, b, d) for f, pfx, b in zip(order, regs, place)]
         lifted_cs, asm_files = [], []
         started = time.monotonic()
-        with ProcessPoolExecutor(max_workers=build_jobs(len(jobs))) as ex:
+        targets = " and ".join(sdk for sdk, at in places.items() if at == place)
+        with ProcessPoolExecutor(max_workers=build_jobs.start("translate", len(jobs), targets)) as ex:
             for pfx, msg, cs, asm_path in ex.map(_lift64, jobs):
                 print(msg, flush=True)
                 buildcache.stats.module(msg)
@@ -1192,7 +1183,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         extra_objs.append(mods_o)
 
         started = time.monotonic()
-        cworkers = build_jobs(len(compile_jobs))
+        cworkers = build_jobs.start("compile", len(compile_jobs), sdk_name)
         print(f"Compiling {len(compile_jobs)} parts of the 64-bit guest code ({sdk_name})...", flush=True)
         with ProcessPoolExecutor(max_workers=cworkers) as ex:
             for src, rc, se, reused in ex.map(_compile_part64, compile_jobs):
@@ -1595,6 +1586,10 @@ def main():
     p.add_argument("--args", default="", help="Command-line options the program starts with, separated by commas. With --launcher they follow the ones it gives")
     p.add_argument("--offline", action="store_true", help="Disable outbound network access for 64-bit programs")
     args = p.parse_args()
+    try:
+        build_jobs.check()
+    except ValueError as e:
+        p.error(str(e))
 
     gamedir = os.path.abspath(args.gamedir)
     outdir = os.path.abspath(args.outdir)

@@ -505,12 +505,6 @@ class BuildTest(Case):
         self.assertEqual(lines("--name\nA\n--steam\nnone\n"), lines("--name\nB\n--steam\nnone\n"))
         self.assertNotEqual(lines("--name\nA\n--steam\nnone\n"), lines("--name\nA\n--steam\ngame\n"))
 
-    def test_jobs_fit_in_memory(self):
-        gb = 1 << 30
-        self.assertEqual(port_setup.free_jobs(18, 100 * gb), 9)
-        self.assertEqual(port_setup.free_jobs(4, 100 * gb), 4)
-        self.assertEqual(port_setup.free_jobs(18, 2 * gb), 1)
-
     def test_zip_is_kept_until_the_game_changes(self):
         dest = port_setup.save(self.tmp / "title" / "work" / "app", settings(self.game))
         port = settings(self.game)
