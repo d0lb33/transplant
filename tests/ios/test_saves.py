@@ -1,4 +1,5 @@
 """Backups of saves: ios/Saves.m finds what a game wrote, zips it, and puts it back in another copy of the game. Needs macOS."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import json
 import os
 import plistlib

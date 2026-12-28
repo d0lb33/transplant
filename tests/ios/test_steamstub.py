@@ -1,3 +1,4 @@
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import hashlib
 import os
 from pathlib import Path

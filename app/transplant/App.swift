@@ -31,6 +31,14 @@ final class Delegate: NSObject, NSApplicationDelegate {
             guard ask.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
             Mover.shared.stop()
         }
+        if SharedFolder.shared.moving {
+            let ask = NSAlert()
+            ask.messageText = "Stop moving your Transplant folder?"
+            ask.informativeText = "It stays whole where it is now, and the unfinished copy is removed."
+            ask.addButton(withTitle: "Go On"); ask.addButton(withTitle: "Stop and Quit")
+            guard ask.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+            SharedFolder.shared.stopMoving()
+        }
         guard phone || !busy.isEmpty else { return .terminateNow }
         let ask = NSAlert()
         ask.messageText = "Stop building \(busy.first?.title ?? "Transplant for iPhone and iPad")?"
@@ -52,11 +60,12 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 CommandGroup(replacing: .newItem) {
                     Button("Add Game…") { Delegate.library.choose() }.keyboardShortcut("o")
                     Divider()
-                    Button("Library Location…") { Delegate.library.locating = true }
                     Button("Get Transplant for iPhone and iPad…") { Delegate.library.gettingApp = true }
                     Divider()
                     Button("Check This Mac…") { ThisMac.shared.asking = true }
                 }
+                CommandGroup(replacing: .appInfo) { About() }
+                CommandGroup(replacing: .help) { HelpCommands() }
                 CommandGroup(after: .textEditing) {
                     Button("Find Game") { findGame() }.keyboardShortcut("f")
                 }
@@ -67,9 +76,26 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 }
                 CommandMenu("Game") { GameCommands(library: Delegate.library) }
             }
+        Window("Transplant Guide", id: "guide") { Guide() }.defaultSize(width: 860, height: 640)
+        SwiftUI.Settings { Preferences() }
     }
     @MainActor private func findGame() {
         NSApp.keyWindow?.toolbar?.items.compactMap { $0 as? NSSearchToolbarItem }.first?.beginSearchInteraction()
+    }
+}
+
+private struct About: View {
+    @Environment(\.openSettings) private var open
+    @AppStorage("settingsTab") private var tab = "storage"
+    var body: some View { Button("About Transplant") { tab = "about"; open() } }
+}
+private struct HelpCommands: View {
+    @Environment(\.openWindow) private var open
+    var body: some View {
+        Button("Transplant Guide") { open(id: "guide") }.keyboardShortcut("?")
+        Button("Welcome to Transplant") { Delegate.library.welcoming = true }
+        Divider()
+        Link("Report a Problem", destination: URL(string: "https://github.com/d0lb33/transplant/issues")!)
     }
 }
 
@@ -80,7 +106,7 @@ struct GameCommands: View {
         if let port = library.selected {
             Button("Build") { Task { await port.build() } }.keyboardShortcut("b").disabled(!port.canBuild)
             Button("Stop Building") { port.stop() }.keyboardShortcut(".").disabled(!port.building)
-            Button("Open") { Task { await port.open() } }.keyboardShortcut("r").disabled(port.macApp == nil || port.playing || port.building)
+            Button("Play") { Task { await port.open() } }.keyboardShortcut("r").disabled(port.macApp == nil || port.playing || port.building)
             Button("Find Out Why It Closed") { Task { await port.findOut() } }.disabled(port.macApp == nil || port.asking || port.playing || port.building)
             Divider()
             Button("Rename…") { library.renaming = port }

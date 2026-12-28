@@ -1,4 +1,5 @@
 """Direct3D 12 feature queries and subresource transfers on Metal."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

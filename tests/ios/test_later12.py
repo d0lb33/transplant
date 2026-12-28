@@ -1,4 +1,5 @@
 """Direct3D 12 pipelines are made away from the program's threads, and only draws that need them wait (w64/d3d12_pipes.h)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

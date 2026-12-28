@@ -1,4 +1,5 @@
 """First-launch game import: ios/game_import.m against archives from tools/game_data.py and hostile ones. Needs macOS."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
 from pathlib import Path
 import plistlib

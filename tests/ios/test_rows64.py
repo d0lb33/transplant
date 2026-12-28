@@ -1,4 +1,5 @@
 """The fault tables of a 64-bit game stay in its library's file, because an iPhone has few addresses (w64/fault_rows.h)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

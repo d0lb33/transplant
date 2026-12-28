@@ -23,7 +23,7 @@ def project(*args, **kwargs):
 
 
 def main(udid):
-    bundle = f"local.transplant.sharetest{os.getpid()}"
+    bundle = f"io.github.d0lb33.transplant.test.sharetest{os.getpid()}"
 
     def sim(action, *args):
         return subprocess.check_output(["xcrun", "simctl", action, udid, *args], text=True).strip()

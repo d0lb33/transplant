@@ -353,14 +353,14 @@ BOOL daisy_sign_keep(NSData *p12, NSString *password, NSError **error) {
     SecKeyRef key = NULL;
     NSData *cert = !s && who ? certificateOf(who) : openPlain(p12, &key);
     id held = CFBridgingRelease(key);
-    if (!cert) { *error = fail(@"This file has no certificate with its key (%d). Export it again as a .p12.", (int)s); return NO; }
+    if (!cert) { *error = fail(@"This file has no complete signing certificate (%d). Export it again, as a file that ends in .p12, from the tool that installed Transplant.", (int)s); return NO; }
     NSString *team = teamOf(cert), *own = daisy_sign_team();
     if (own && ![own isEqual:team]) {
-        *error = fail(@"This certificate is for team %@, but Transplant was signed for team %@. Use the certificate Transplant was signed with.", team ?: @"(none)", own);
+        *error = fail(@"This certificate belongs to team %@, but Transplant was installed with one of team %@. Use the certificate that Transplant was installed with.", team ?: @"(none)", own);
         return NO;
     }
     NSDate *until = endOf(cert);
-    if (until && until.timeIntervalSinceNow < 0) { *error = fail(@"This certificate has expired."); return NO; }
+    if (until && until.timeIntervalSinceNow < 0) { *error = fail(@"This certificate has expired. Get the new one from the tool that installed Transplant."); return NO; }
     daisy_sign_forget();
     if (held) {         // iOS pairs the two in its keychain by the public key
         SecCertificateRef c = SecCertificateCreateWithData(NULL, (__bridge CFDataRef)cert);
@@ -551,7 +551,7 @@ static BOOL signOpen(int in, uint64_t size, const char *to, NSString *identifier
     uint64_t end = signature ? signature->dataoff : size, limit = (end + 15) & ~15ull;
     if (end > size || end < linkedit->fileoff || limit > 0xf0000000) { *error = fail(@"The game's code is damaged or larger than 3.7 GB."); return NO; }
     if (!signature) {
-        if (sizeof *h + h->sizeofcmds + sizeof *signature > room) { *error = fail(@"The game's code has no room for a signature. Build the package again."); return NO; }
+        if (sizeof *h + h->sizeofcmds + sizeof *signature > room) { *error = fail(@"This game cannot be signed. Make it again on your Mac."); return NO; }
         signature = (void *)stop;
         *signature = (struct linkedit_data_command){.cmd = LC_CODE_SIGNATURE, .cmdsize = sizeof *signature};
         h->ncmds++;
@@ -559,7 +559,7 @@ static BOOL signOpen(int in, uint64_t size, const char *to, NSString *identifier
     }
     NSData *cert = who ? certificateOf(who) : nil;
     NSArray *chain = who ? chainOf(cert, issuers()) : @[];
-    if (!chain) { *error = fail(@"This certificate was not issued by an authority that Transplant knows. Use the one Transplant was signed with."); return NO; }
+    if (!chain) { *error = fail(@"Transplant does not know who issued this certificate. Use the one that Transplant was installed with."); return NO; }
     NSData *none = [NSData dataWithBytes:"\0\0\0\0" length:4], *requirements = blob(0xfade0c01, none);
     size_t extra = 0;
     for (NSData *c in chain) extra += c.length;

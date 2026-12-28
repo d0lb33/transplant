@@ -411,7 +411,7 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
     prog = os.path.join(out, name0)
     # a library: the host's symbols (napi_*, a JVM's) are found when it is loaded, and only the original's exports are
     # visible (several such libraries each carry a runtime)
-    lk = (['-dynamiclib' if imgs[0][1].ftype == 6 else '-bundle', '-undefined', 'dynamic_lookup', '-Wl,-exported_symbols_list,' + os.path.join(out, 'm64_exports.txt')]
+    lk = (['-dynamiclib' if imgs[0][1].ftype == 6 else '-bundle', '-undefined', 'dynamic_lookup', '-exported_symbols_list', os.path.join(out, 'm64_exports.txt')]
           + (['-install_name', imgs[0][1].install_name or '@rpath/' + name0] if imgs[0][1].ftype == 6 else [])) if library else []
     end = ['clang', '-arch', 'arm64', '-mmacosx-version-min=11.0', '-o', prog] + lk + objs + flags + ['-framework', 'Foundation', '-lobjc', '-lc++']
     if ios:   # the host first: it has its own of some of the system's functions

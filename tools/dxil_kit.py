@@ -5,7 +5,7 @@
 
 It holds dxil-spirv (MIT) and SPIRV-Cross (Apache 2.0 or MIT), which other projects maintain. Their sources are not in this
 repository: the first build that needs them fetches the commits named here from GitHub, checks that it got exactly those,
-and keeps them in ~/Library/Caches/DAISY/dxil. DAISY_DXIL_CACHE names another folder. Nothing in them runs during a build
+and keeps them in Cache/dxil of the shared folder (tools/places.py). DAISY_DXIL_CACHE names another folder. Nothing in them runs during a build
 except the compiler."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -17,7 +17,9 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent.parent
-CACHE = Path(os.environ.get("DAISY_DXIL_CACHE") or os.path.expanduser("~/Library/Caches/DAISY/dxil"))
+sys.path.insert(0, str(HERE / "tools"))
+import places  # noqa: E402
+
 SOURCES = {     # folder: (where from, commit). dxil-spirv's own list of submodules names the other three
     "dxil-spirv": ("https://github.com/HansKristian-Work/dxil-spirv.git", "5544e4080ad9d13863be6c2809b627a183d99c6e"),
     "dxil-spirv/third_party/SPIRV-Cross": ("https://github.com/KhronosGroup/SPIRV-Cross.git", "c8eacd0f807daa80d7c80762eda6343b03f50c9b"),
@@ -48,8 +50,13 @@ LICENSES = [("dxil-spirv", D + "/LICENSE.MIT"), ("dxbc-spirv", X + "/LICENSE"), 
             ("LLVM decoder of RenderDoc", D + "/third_party/bc-decoder/llvm_decoder.cpp")]
 
 
-def fetch(cache=CACHE):
+def cache_folder():
+    return Path(os.environ.get("DAISY_DXIL_CACHE") or places.cache("dxil"))
+
+
+def fetch(cache=None):
     """the folder with the sources, exactly as named above"""
+    cache = cache or cache_folder()
     name = hashlib.sha256(repr(sorted(SOURCES.items())).encode()).hexdigest()[:16]
     place = cache / f"sources-{name}"
     if place.is_dir():
@@ -126,8 +133,9 @@ def joined(name, parts, out):
         made.rename(out)
 
 
-def library(sdk, cache=CACHE):
+def library(sdk, cache=None):
     """the static library for this SDK, made if need be. Link it with libc++"""
+    cache = cache or cache_folder()
     name, flags = target(sdk)
     compiler = subprocess.run(["xcrun", "--sdk", name, "clang++", "--version"], check=True, capture_output=True, text=True).stdout
 

@@ -156,32 +156,10 @@ static NSString *mismatch(NSDictionary *info) {
     NSString *sdk = @"iphoneos";
 #endif
     if (![text(info, @"TransplantSDK") isEqual:sdk]) return @"It was made for another kind of device.";
-    return daisy_library_accepts(text(info, @"TransplantABI")) ? nil : @"It was made for another version of Transplant. Build its package again with the tools of this version.";
+    return daisy_library_accepts(text(info, @"TransplantABI")) ? nil : @"It was made for another version of Transplant. Update Transplant on your Mac and here, then make the game again and send it.";
 }
 
 static NSUserDefaults *settingsOf(NSString *ident) { return [[NSUserDefaults alloc] initWithSuiteName:[@"game." stringByAppendingString:ident]]; }
-/* The game's EXE, by which some games are known (ios/ControlProfiles.m). A package from before it was noted has it in its list of files,
- * which can have 60,000 of them, so it is looked for once and not on the main queue. nil: nobody has looked yet. */
-static NSString *programOf(NSDictionary *info) { return text(info, DaisyProgramKey) ?: [settingsOf(text(info, @"CFBundleIdentifier") ?: @"none") stringForKey:DaisyProgramKey]; }
-static void learnProgram(NSURL *folder) {
-    NSDictionary *info = infoOf(folder);
-    NSString *ident = text(info, @"CFBundleIdentifier"), *found = nil;
-    if (!ident || programOf(info)) return;
-    NSDictionary *list = [NSDictionary dictionaryWithContentsOfURL:[folder URLByAppendingPathComponent:@"GameFiles.plist"]];
-    for (NSDictionary *f in [list[@"files"] isKindOfClass:NSArray.class] ? list[@"files"] : @[]) {
-        if (![f isKindOfClass:NSDictionary.class] || ![f[@"code"] isEqual:@YES]) continue;
-        NSString *exe = text(f, @"path").lastPathComponent;
-        if (![exe.pathExtension.lowercaseString isEqual:@"exe"]) continue;
-        if (!found || daisy_controls_start(exe, nil, nil, NULL)) found = exe;      // it can have a launcher beside it
-    }
-    [settingsOf(ident) setObject:found ?: @"" forKey:DaisyProgramKey];
-    if (daisy_controls_start(found, nil, nil, NULL)) dispatch_async(dispatch_get_main_queue(), ^{ [NSNotificationCenter.defaultCenter postNotificationName:DaisyControlsChanged object:nil]; });
-}
-void daisy_library_learn(void) {
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        for (NSURL *u in [fm() contentsOfDirectoryAtURL:packages() includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nil]) @autoreleasepool { learnProgram(u); }
-    });
-}
 static NSString *const namesKey = @"DaisyNames";
 static NSDictionary *nameOf(NSString *ident) {
     NSDictionary *n = ident ? [NSUserDefaults.standardUserDefaults dictionaryForKey:namesKey][ident] : nil;
@@ -208,7 +186,7 @@ static DaisyControlGame *controlsOf(NSURL *folder) {
     c.title = nameIn(info);
     if (!c.ident) return nil;
     NSUserDefaults *d = settingsOf(c.ident);
-    NSString *why = nil, *start = daisy_controls_start(programOf(info), text(info, DaisyControlsStartKey), [d stringForKey:daisyOptionsKey] ?: [d stringForKey:daisyBuiltKey], &why);
+    NSString *why = nil, *start = daisy_controls_start(text(info, DaisyProgramKey), text(info, DaisyControlsStartKey), [d stringForKey:daisyOptionsKey] ?: [d stringForKey:daisyBuiltKey], &why);
     if ([daisy_controls() profile:start]) { c.start = start; c.why = why; }
     return c;
 }
@@ -471,8 +449,8 @@ BOOL daisy_game_add(NSURL *package, NSString **added, NSError **error) {
         name = nameIn(info);
         if (!ident || !info[@"TransplantABI"] || [ident rangeOfString:@"^[A-Za-z0-9][A-Za-z0-9.-]{0,99}$" options:NSRegularExpressionSearch].location == NSNotFound ||
             ![fm() fileExistsAtPath:libraryOf(fresh).path] || (macPackage(info) && !macComplete(fresh, info)) ||
-            (imagesApart(info) && ![fm() fileExistsAtPath:imagesOf(fresh).path])) *error = fail(@"%@ is not a Transplant game package.", package.lastPathComponent);
-        else if (why) *error = fail(@"%@ can not be added. %@", name, why);
+            (imagesApart(info) && ![fm() fileExistsAtPath:imagesOf(fresh).path])) *error = fail(@"%@ is not a complete game file. Send it from your Mac again.", package.lastPathComponent);
+        else if (why) *error = fail(@"%@ cannot be added. %@", name, why);
         else {
             if (!daisy_sign_team() || daisy_sign_name()) ok = signAll(fresh, ident, error);
             NSURL *place = [packages() URLByAppendingPathComponent:[ident stringByAppendingString:@".game"] isDirectory:YES];
@@ -486,11 +464,7 @@ BOOL daisy_game_add(NSURL *package, NSString **added, NSError **error) {
                 [place setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
             }
             if (ok && macPackage(info)) daisy_mac_came(place);
-            if (ok) {                                               // this build may have others
-                [settingsOf(ident) removeObjectForKey:daisyBuiltKey];
-                [settingsOf(ident) removeObjectForKey:DaisyProgramKey];
-                learnProgram(place);
-            }
+            if (ok) [settingsOf(ident) removeObjectForKey:daisyBuiltKey];      // this build may have others
             if (ok) { *added = ident; fprintf(stderr, "Transplant library: added %s (%s)\n", ident.UTF8String, name.UTF8String); return YES; }
         }
     }
@@ -772,11 +746,9 @@ NSArray<DaisyParcel *> *daisy_game_parcels(DaisyGame *g, NSString **lacks) {
 }
 
 static BOOL chosen(DaisyGame *game, double start) {
-    learnProgram(game.folder);
     chosenGame = [NSBundle bundleWithURL:game.folder];
     chosenSettings = settingsOf(game.ident);
     [chosenSettings setObject:@(daisy_built_options() ?: "") ?: @"" forKey:daisyBuiltKey];
-    if (!daisy_wide && ![chosenSettings stringForKey:DaisyProgramKey].length) [chosenSettings setObject:@(*daisy_program_exe_at ?: "") forKey:DaisyProgramKey];     // no list of files said it
     fprintf(stderr, "Transplant library: %s loaded in %.2f s, %s-bit\n", game.ident.UTF8String, NSProcessInfo.processInfo.systemUptime - start, daisy_wide ? "64" : "32");
     return YES;
 }
@@ -825,7 +797,7 @@ BOOL daisy_game_load(DaisyGame *game, NSError **error) {
         void *start_ = dlsym(image, "transplant_mac_start");
         const TransplantControls *(*controls)(const TransplantApp *) = dlsym(image, "transplant_mac_controls");
         const TransplantControls *c = start_ && controls ? controls(&macApp) : NULL;
-        if (!c || c->size < sizeof *c) { *error = fail(@"%@ has an incomplete Mac package.", game.name); return NO; }
+        if (!c || c->size < sizeof *c) { *error = fail(@"%@ is incomplete. Send it from your Mac again.", game.name); return NO; }
         // The addresses that were held for a Windows game are free now
         uint64_t window[2] = {0, 0};
         if (daisy_engine64.letGo) daisy_engine64.letGo(window);
@@ -849,7 +821,7 @@ BOOL daisy_game_load(DaisyGame *game, NSError **error) {
     daisy_game64_entry_fn entry64 = (daisy_game64_entry_fn)dlsym(image, DAISY_GAME64_ENTRY);
     const daisy_game64 *w = entry64 ? entry64(&daisy_engine64.calls, sizeof engine) : NULL;
     if (w && w->magic == DAISY_GAME64_MAGIC && (w->size == sizeof *w || w->size == sizeof(daisy_variant64)) && fits(w->abi)) {
-        if (!daisy_engine64.images(imagesApart(infoOf(game.folder)) ? imagesOf(game.folder).fileSystemRepresentation : NULL)) { *error = fail(@"%@ is incomplete. Add its package again.", game.name); return NO; }
+        if (!daisy_engine64.images(imagesApart(infoOf(game.folder)) ? imagesOf(game.folder).fileSystemRepresentation : NULL)) { *error = fail(@"%@ is incomplete. Send it from your Mac again.", game.name); return NO; }
         daisy_engine64.use(w);
         daisy_app_name_at = w->app_name;
         daisy_steam_appid_at = w->steam_appid;
@@ -858,7 +830,7 @@ BOOL daisy_game_load(DaisyGame *game, NSError **error) {
         return chosen(game, start);
     }
     const daisy_game *g = entry ? entry(&engine, sizeof engine) : NULL;
-    if (!g || g->magic != DAISY_GAME_MAGIC || g->size != sizeof *g || !fits(g->abi)) { *error = fail(@"%@ was made for another version of Transplant.", game.name); return NO; }
+    if (!g || g->magic != DAISY_GAME_MAGIC || g->size != sizeof *g || !fits(g->abi)) { *error = fail(@"%@ was made for another version of Transplant. Update Transplant on your Mac and here, then send the game again.", game.name); return NO; }
     daisy_modules_at = g->modules;
     daisy_api_args_at = g->api_args;
     daisy_napi_args_at = g->napi_args;

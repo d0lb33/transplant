@@ -1,6 +1,7 @@
 """An iPhone has about 6 GB of addresses for all of an app. A 64-bit program that reserves much more than it uses gets its reservation, and the unused
 end is given back when addresses get few. No block of the program is put there meanwhile: Unreal
 tells objects that are never deleted by their address in its reservation. A block that cannot be recorded is refused: Unreal stops when it frees one that Windows does not know."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
 from pathlib import Path
 import subprocess

@@ -1,4 +1,5 @@
 """Threads that the C runtime starts, and the speed of the processor's counter, in 64-bit programs."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

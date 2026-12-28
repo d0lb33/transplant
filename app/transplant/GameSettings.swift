@@ -62,21 +62,21 @@ struct EverydaySettings: View {
             }
             Section("Graphics") {
                 Toggle(isOn: Binding { port.settings.preparedShaders != false } set: { port.settings.preparedShaders = $0 ? nil : false }) {
-                    Text("Precompiled shaders")
-                    Text("The build includes the shaders found in the game's files, so the game does not make them while you play. Turn this off to test without them. The next build then leaves them out, and Transplant keeps them for when you turn it on again.")
+                    Text("Prepare graphics ahead of time")
+                    Text("Recommended. Makes the game's shaders, the small programs that draw it, while building. The game then stutters less. Turn this off only to find out whether they cause a problem.")
                 }
                 if port.settings.bits == 64 {
                     Toggle(isOn: Binding { port.settings.deviceShaders == true } set: { port.settings.deviceShaders = $0 ? true : nil }) {
-                        Text("Make missing DirectX 12 shaders while playing (experimental)")
-                        Text("For DirectX 12 games on iPhone and iPad. Without this, what needs a shader that is not in the build is not drawn. With it, the device makes the shader the first time and keeps it. The first build with this gets the shader translator from the internet. It has no effect on other games.")
+                        Text("Make missing DirectX 12 graphics while playing (experimental)")
+                        Text("For DirectX 12 games on iPhone and iPad. Try it if parts of the picture are missing. The device then makes what the build lacks the first time, and keeps it. The first build with this gets the shader translator from the internet. It has no effect on other games.")
                     }
                 }
             }
             Section("Game Files") {
                 let size = port.scan.bytes.formatted(.byteCount(style: .file))
-                Choice(picked: $port.settings.gameFiles, id: "blocks", title: "Compressed zip (DAISYZ)", detail: "The smallest. The app can play from it without unpacking the large files. Takes the longest to make.")
-                Choice(picked: $port.settings.gameFiles, id: "plain", title: "Plain zip", detail: "Up to \(size). Quicker to make, and any zip program can open it. The app can play from it too.")
-                Choice(picked: $port.settings.gameFiles, id: "none", title: "No zip", detail: "For when you have one already. The app also takes the game's folder.")
+                Choice(picked: $port.settings.gameFiles, id: "blocks", title: "Compressed (recommended)", detail: "Takes the least space, and the game plays straight from it. Building takes a little longer.")
+                Choice(picked: $port.settings.gameFiles, id: "plain", title: "Not compressed", detail: "Up to \(size), and quicker to make. Any zip program can open it.")
+                Choice(picked: $port.settings.gameFiles, id: "none", title: "Leave them out", detail: "For when an earlier build made them already. The app also takes the game's folder.")
                 Choice(picked: $port.settings.gameFiles, id: "inside", title: "Inside the app", detail: "Nothing to add later, but the app holds all \(size), and so does every new build.")
             }
             LocationSection(port: port)
@@ -117,7 +117,7 @@ struct AdvancedSettings: View {
                     }
                 }
                 if !port.scan.preset.isEmpty {
-                    Label("Started from the settings tested in games/\(port.scan.preset).args", systemImage: "checkmark.seal").foregroundStyle(.secondary)
+                    Label("Uses settings that were tested with this game", systemImage: "checkmark.seal").foregroundStyle(.secondary)
                 }
                 ForEach(port.scan.notes.filter { !$0.hasPrefix("Transplant picks the files of a 64-bit game by itself.") }, id: \.self) { Label($0, systemImage: "info.circle").foregroundStyle(.secondary) }
             }
@@ -298,8 +298,8 @@ private struct ConfigurationSection: View {
         Date(timeIntervalSince1970: (Double(name) ?? 0) / 1e9).formatted(date: .abbreviated, time: .standard)
     }
     var body: some View {
-        Section("Configuration") {
-            LabeledContent("Schema \(port.configurationVersion)") {
+        Section("Saved Settings") {
+            LabeledContent("Settings file") {
                 Button("Show in Finder") {
                     NSWorkspace.shared.selectFile(port.place.appending(path: "port.json").path, inFileViewerRootedAtPath: port.place.path)
                 }
@@ -312,16 +312,6 @@ private struct ConfigurationSection: View {
                             Button(date(name)) { snapshot = name }
                         }
                     }.fixedSize()
-                }
-            }
-            LabeledContent("Older engine") {
-                Button("Export Configuration…") {
-                    let panel = NSSavePanel()
-                    panel.allowedContentTypes = [.zip]
-                    panel.nameFieldStringValue = port.title + " - Transplant 0.1.zip"
-                    panel.message = "For Transplant 0.1 with file sets. This private copy includes local paths and settings. Game files and saves stay here."
-                    guard panel.runModal() == .OK, let url = panel.url else { return }
-                    Task { if await port.flushSettings() { await port.configure(legacy: url) } }
                 }
             }
         }

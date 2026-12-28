@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build both bundled PE probes for both SDKs and validate unsigned export. Build both for Mac Catalyst too.
 set -euo pipefail
+. "$(cd "$(dirname "$0")" && pwd)/sandbox.sh"
 cd "$(dirname "$0")/../.."
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT

@@ -1,4 +1,5 @@
 """Windows' keys for 64-bit games (w64/keys.c): against published examples and OpenSSL."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

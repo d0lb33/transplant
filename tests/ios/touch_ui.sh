@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+. "$(cd "$(dirname "$0")" && pwd)/sandbox.sh"
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -f "$tmp/probe" "$tmp/logprobe" "$tmp/Current.log" "$tmp/Previous.log"; rmdir "$tmp"' EXIT

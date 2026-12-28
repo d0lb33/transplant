@@ -1,4 +1,5 @@
 """A 64-bit program that lists devices gets an empty list, not an error (Unity stops looking for controllers after an error)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import re
 import subprocess

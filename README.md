@@ -78,7 +78,7 @@ Frame rates are from an iPhone with an A20 Pro, some of them from short sessions
 
 ## Transplant for Mac
 
-Add the folder of a game. Transplant finds its program and libraries, tells you what is missing, and builds it.
+Drop in the folder of a game. Transplant finds its program and libraries, tells you what is missing, and builds it.
 
 <img src="docs/images/mac-game.jpg" alt="The page of L.A. Noire in the Mac app, ready to send to an iPhone or iPad">
 
@@ -88,7 +88,7 @@ Add the folder of a game. Transplant finds its program and libraries, tells you 
     <td width="50%"><img src="docs/images/mac-devices.jpg" alt="A paired iPad in the Mac app, with a game on its way to it"></td>
   </tr>
   <tr>
-    <td valign="top"><b>Build without a terminal</b><br>Pick this Mac, or iPhone and iPad, and press Build. You see each step and how far it is. Shaders the game files contain are made ahead of time, so there is less to wait for in play.</td>
+    <td valign="top"><b>Build without a terminal</b><br>Press Build to play on this Mac, or pick iPhone and iPad first. You see each step and how far it is. Shaders the game files contain are made ahead of time, so there is less to wait for in play.</td>
     <td valign="top"><b>Send over Wi-Fi</b><br>Pair a device once, then send games to it. A transfer can be paused, and picks up where it was after a lost connection or a restart.</td>
   </tr>
 </table>
@@ -117,7 +117,7 @@ One app holds all your games, each with its own cover, settings and saves. Every
 
 **You need**
 
-- An Apple silicon Mac with Xcode and the [DAISY app](https://github.com/nullmoth/daisy/releases/latest), whose Python the tools use
+- An Apple silicon Mac with macOS 14 or newer and Xcode, which is free in the App Store
 - An iPhone or iPad with iOS 18 and an A14 or M1 chip or newer
 - A Windows copy of a game you own, installed to a folder, or a [Mac game](docs/MAC-GAMES.md), for Apple silicon if you can choose
 - A way to sign apps, such as SideStore or Xcode with your Apple Account
@@ -127,13 +127,15 @@ One app holds all your games, each with its own cover, settings and saves. Every
 ```sh
 git clone https://github.com/d0lb33/transplant.git
 cd transplant
-app/transplant/build.sh
-open build/Transplant.app
+app/transplant/build.sh && app/transplant/make_dmg.sh
+open build/Transplant.dmg
 ```
 
-Keep the folder where it is, because the app uses the tools in it. If this Mac still lacks DAISY or Xcode, the app shows what to get, and **File > Check This Mac** shows it again.
+Drag Transplant to Applications and open it. Making it takes the Python in the [DAISY app](https://github.com/nullmoth/daisy/releases/latest). The finished app has its own, so you can delete this folder afterward. It shows you around, and says what this Mac still needs. A few newer games with DirectX 11 or 12 also need the graphics tools in DAISY, and Transplant tells you which.
 
-**2. Build a game.** Add its folder, check what Transplant found, and choose **This Mac** or **iPhone and iPad**. Then press **Build**.
+**2. Build a game.** Drop its folder on the window. Transplant chooses the settings. Press **Build**, then **Play**. No game at hand? Try Little Sprout, a tiny game that comes with it.
+
+Your games and everything made from them are in one folder, `Transplant` in your home folder. **Settings > Storage** moves it to another drive.
 
 **3. Put Transplant on your device.** Choose **File > Get Transplant for iPhone and iPad**. Sign and install the IPA it makes, open it, and add the certificate you signed it with. Transplant uses that certificate to sign games on the device ([why](docs/IOS.md#many-games-in-one-app)).
 
@@ -226,6 +228,7 @@ The translator, the Windows runtime and the Mac app come from DAISY, up to versi
 | [ARM64 engine](docs/ARM64.md) | How the translation works and how it is tested |
 | [Unity](docs/UNITY.md) | How Unity games are handled |
 | [DAISY for macOS](docs/DAISY.md) | The Mac app and the other converters |
+| [Making a release](docs/RELEASE.md) | The Mac app, its icon, the installer, signing and notarization |
 | [Contributing](CONTRIBUTING.md) | Where to start and how to check a change |
 
 ## Credits

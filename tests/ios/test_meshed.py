@@ -1,4 +1,5 @@
 """Geometry shaders as mesh shaders draw the picture the merged vertex shader draws (tools/stagemerge.py, tools/gsmerge.py)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import os
 import subprocess
@@ -55,7 +56,7 @@ class Meshed(unittest.TestCase):
                 request = f"{vs} {gs} - - 0\nPOSITION 0 6 0 0 0 0\n"
                 made[name] = f"{learned.fnv(request.encode()):016x}"
                 (learn / f"{made[name]}_{rs}.reqx").write_text(request)
-            learned.convert(learn, tmp / "sc", KIT.parent)
+            learned.convert(learn, tmp / "sc", KIT)
             subprocess.run(["clang", "-fobjc-arc", "-O1", "-framework", "Foundation", "-framework", "Metal",
                             Path(__file__).with_name("meshed.m"), "-o", tmp / "meshed"], check=True)
             for name, merged in made.items():

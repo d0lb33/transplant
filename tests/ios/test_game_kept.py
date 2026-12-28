@@ -1,4 +1,5 @@
 """Keeping only a game's compressed zip (tools/game_kept.py), with made-up games. Their Trash is a folder of the test."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import contextlib
 import json
 import os
@@ -15,6 +16,7 @@ from test_game_place import Case, tree  # noqa: E402
 import game_data  # noqa: E402
 import game_kept  # noqa: E402
 import game_place  # noqa: E402
+import places  # noqa: E402
 import port_setup  # noqa: E402
 
 
@@ -27,7 +29,7 @@ class KeptTest(Case):
         super().setUp()
         self.trash = self.tmp / "Trash"
         self.trash.mkdir()
-        self.zip = self.games / "paddle/zips/Paddle-files.zip"
+        self.zip = self.games / "Paddle/Original/Zips/Paddle-files.zip"
         self.dates, self.mark = exact(self.game), game_place.fingerprint(self.game)
 
     def run_tool(self, *args, **env):
@@ -52,11 +54,14 @@ class KeptTest(Case):
                     b.writestr(i, body)
         os.replace(other, self.zip)
 
+    def beside(self):
+        return sorted(p.name for p in self.game.parent.iterdir() if p != self.zip.parent)
+
     def only_zip(self):
         self.assertFalse(self.game.exists())
         self.assertFalse((self.dest / "unzipped").exists(), "the temporary copy stayed")
         self.assertEqual(game_place.state(self.dest, str(self.game)), ("zip", ""))
-        self.assertEqual((self.dest / "mac/data/Saves/slot1.sav").read_bytes(), b"hours of play")
+        self.assertEqual((self.saves(self.dest) / "slot1.sav").read_bytes(), b"hours of play")
 
     def test_there_and_back(self):
         out = self.keep()
@@ -68,7 +73,7 @@ class KeptTest(Case):
         self.whole(self.game)
         self.assertEqual(exact(self.game), self.dates)
         self.assertFalse((self.dest / "kept.json").exists())
-        self.assertEqual([p.name for p in self.game.parent.iterdir()], ["Paddle Game"])
+        self.assertEqual(self.beside(), ["Paddle Game"])
 
     def test_refuses_when_anything_differs(self):
         good = self.zip.read_bytes()
@@ -105,13 +110,15 @@ class KeptTest(Case):
         self.assertTrue(self.game.is_dir())
 
     def test_refuses_a_folder_something_needs(self):
-        app = self.dest / "mac/Paddle.app/Contents/data"
+        app = places.builds(self.dest, places.MAC) / "Desktop/Paddle.app/Contents/data"
+        app.parent.mkdir(parents=True)
         app.symlink_to(self.game)
         self.assertIn("Paddle.app reads the game from it", self.keep(1))
         app.unlink()
-        self.make(self.games / "other/work/app", self.tmp / "Other", "Other")
-        port = json.loads((self.games / "other/work/app/port.json").read_text())
-        (self.games / "other/work/app/port.json").write_text(json.dumps({**port, "folder": str(self.game)}))
+        other = self.games / "Other/Settings"
+        self.make(other, self.tmp / "Other", "Other")
+        port = json.loads((other / "port.json").read_text())
+        (other / "port.json").write_text(json.dumps({**port, "folder": str(self.game)}))
         self.assertIn("Other uses it too", self.keep(1))
         self.assertTrue(self.game.is_dir())
 
@@ -140,10 +147,10 @@ class KeptTest(Case):
         self.only_zip()
         self.restore(9, TRANSPLANT_TEST_DIE="unzipping")
         self.assertEqual(self.run_tool("settle", self.dest)[0], 0)
-        self.assertEqual(list(self.game.parent.iterdir()), [])
+        self.assertEqual(self.beside(), [])
         self.only_zip()
         self.assertIn("Only the zip is kept", self.restore(1, TRANSPLANT_TEST_CANCEL="unzipping"))
-        self.assertEqual(list(self.game.parent.iterdir()), [])
+        self.assertEqual(self.beside(), [])
         self.restore(9, TRANSPLANT_TEST_DIE="unzipped")
         self.run_tool("settle", self.dest)
         self.only_zip()
@@ -168,7 +175,7 @@ class KeptTest(Case):
             self.assertEqual(exact(real), self.dates)
             self.assertTrue((Path(real) / "Saves").is_dir())
             self.assertEqual(game_place.fingerprint(real), self.mark)
-            port = {**self.value("port.json"), "folder": real}
+            port = {**port_setup.saved(self.dest), "folder": real}
             self.assertEqual(port_setup.game_zip(self.dest, port, real), (self.zip, False), "the zip would be made again")
         self.only_zip()
         with self.assertRaises(ValueError), game_kept.at_hand(self.dest, folder):
@@ -241,7 +248,7 @@ class KeptTest(Case):
 
     def test_settings_can_change(self):
         self.keep()
-        port = {**self.value("port.json"), "launch": "-windowed"}
+        port = {**port_setup.saved(self.dest), "launch": "-windowed"}
         r = subprocess.run([sys.executable, "-B", str(port_setup.HERE / "tools/port_setup.py"), "save", self.dest], input=json.dumps(port), capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.only_zip()

@@ -9,6 +9,7 @@ import tempfile
 
 from convert_learned_stages import convert, fnv
 import dx12_own as own
+import places
 
 
 def embedded(data, others=False):
@@ -122,7 +123,7 @@ def prepare(program, learned, library, sdk, report=print):
                 (source / (name + ".req")).touch()
             output = source.parent / "converted"
             try:
-                convert(source, output, Path("/Applications/DAISY.app/Contents/Resources/kit"), sdk)
+                convert(source, output, places.part("kit/sc"), sdk)
             except (SystemExit, subprocess.CalledProcessError) as e:
                 report(f"Direct3D 12 shader conversion failed: {e}")
                 continue

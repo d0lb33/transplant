@@ -1,4 +1,5 @@
 """Which packages an app of many games takes: those of its own version and of older ones that still fit (runtime/library_version.json)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import json
 from pathlib import Path
 import subprocess

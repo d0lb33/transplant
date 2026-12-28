@@ -3,12 +3,14 @@
 # with the zip at another place, and from the folder when no zip was made. When the zip or its drive is away, Transplant says so first.
 #   tests/ios/mac_files.sh [a Transplant.app that build.sh --test made]
 set -euo pipefail
+. "$(cd "$(dirname "$0")" && pwd)/sandbox.sh"
+unset TRANSPLANT_CONTAINERS       # a real app is started, which has a real container with the test's own ID
 cd "$(dirname "$0")/../.."
-py="${PYTHON:-/Applications/DAISY.app/Contents/Resources/py/arm64/bin/python3}"; tmp="$(mktemp -d)"; id=local.daisy.MacFilesTestMac; app=
+py="${PYTHON:-/Applications/DAISY.app/Contents/Resources/py/arm64/bin/python3}"; tmp="$(mktemp -d)"; app=
 over() { for p in $([ -z "$app" ] || pgrep -f "$app/Contents/MacOS/"); do kill "$p"; while kill -0 "$p" 2>/dev/null; do sleep .1; done; done; }
 trap 'over; rm -r "$tmp"' EXIT
 made="${1:-}"; if [ -z "$made" ]; then app/transplant/build.sh --test "$tmp/app" > /dev/null; made="$tmp/app/Transplant.app"; fi
-mkdir "$tmp/Game" "$tmp/games"
+mkdir "$tmp/Game"
 { echo "LIBRARY kernel32.dll"; echo EXPORTS; printf '%s\n' GetStdHandle WriteFile Sleep CreateFileA ReadFile SetFilePointer; } > "$tmp/k.def"
 "${LLVM_WIN:-/opt/homebrew/opt/llvm/bin}/llvm-dlltool" -m i386:x86-64 -d "$tmp/k.def" -l "$tmp/k.lib"
 clang -target x86_64-pc-windows-msvc -O1 -ffreestanding -fno-stack-protector -mno-stack-arg-probe -c tests/ios/mac_files.c -o "$tmp/t.obj"
@@ -28,7 +30,7 @@ read_done() { "$py" -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.
 app="$(read_done app)"; zip="$(read_done zip)"; id="$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")"
 data="$HOME/Library/Containers/$id/Data"; log="$data/Documents/DAISY Logs/Current.log"
 fresh() { rm -rf "$data/Library/Application Support/$(plutil -extract CFBundleName raw "$app/Contents/Info.plist")"; }
-transplant() { TRANSPLANT_GAMES="$tmp/games" TRANSPLANT_SYNC="$tmp/sync" TRANSPLANT_DEVICES="$tmp/devices" SNAPSHOT_OPEN="$port" "$made/Contents/MacOS/Transplant" -ApplePersistenceIgnoreState YES 2>/dev/null; }
+transplant() { SNAPSHOT_OPEN="$port" "$made/Contents/MacOS/Transplant" -ApplePersistenceIgnoreState YES 2>/dev/null; }
 plays() { for _ in $(seq 60); do grep -aq "^probe: large first last" "$log" 2>/dev/null && { echo "ok: $1"; over; rm -f "$log"; return; }; sleep .25; done; echo "FAILED: $1"; tail -5 "$log" 2>/dev/null; exit 1; }
 says() { local now; now="$(transplant)"; [[ "$now" == "$1"* ]] && echo "ok: $1" || { echo "FAILED: $now"; exit 1; }; }
 moved() { "$py" - "$port" "$1" <<'P'

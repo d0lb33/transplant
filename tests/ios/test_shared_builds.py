@@ -1,4 +1,5 @@
-"""A build for the Mac and one for an iPhone or iPad use each other's work (tools/buildcache.py, tools/build_ios.py: layout64, share_earlier)."""
+"""A build for the Mac and one for an iPhone or iPad use each other's work (tools/buildcache.py, tools/build_ios.py: layout64)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import json
 import os
 from pathlib import Path
@@ -164,7 +165,6 @@ class Parts(unittest.TestCase):
             self.assertFalse(self.build("phone")[1])
             self.assertFalse(self.build("mac")[1])
             self.assertFalse(buildcache.ready(self.cc("mac", "mac"), str(self.dir / "mac/m0_a64/m0a_000.c")))
-            self.assertEqual(buildcache.unnamed(), [])
 
     def test_ready_says_what_a_build_finds(self):
         src = str(self.dir / "mac/m0_a64/m0a_000.c")
@@ -192,73 +192,10 @@ class Parts(unittest.TestCase):
         self.assertFalse(self.from_folder("/", "phone", None, "-g")[1])          # debugging data names the folder
         self.assertFalse(self.from_folder(self.dir, "phone", None, "-g")[1])
 
-    # caches from before
-
-    def older(self):
-        """the cache as the earlier tools left it"""
-        shutil.rmtree(self.dir / "cache/guest-same", ignore_errors=True)
-        for note in list((self.dir / "cache/guest-seen").glob("*/note")):
-            was = json.loads(buildcache.zlib.decompress(note.read_bytes()))
-            was.pop("same", None)
-            new = self.dir / "note"
-            new.write_bytes(buildcache.zlib.compress(json.dumps(was).encode(), 1))
-            buildcache.put("guest-seen", note.parent.name, {"note": str(new)})
-
-    def test_an_earlier_build_is_used_by_its_own_system_at_once(self):
+    def test_what_was_read_is_remembered(self):
         first = self.build("mac")[0]
-        src = str(self.dir / "mac/m0_a64/m0a_000.c")
-        k = buildcache.compiler_input(self.cc("mac", "mac"), src, ("file", sign_masks.__file__), env=dict(os.environ))
-        self.assertTrue(buildcache.has("guest-obj", k))         # an entry has the name that the earlier tools look for
-        self.older()
         with mock.patch.object(buildcache, "_preprocessed", side_effect=AssertionError("slow")):
             self.assertEqual(self.build("mac"), (first, True))
-
-    def test_an_earlier_build_is_named_for_the_other(self):
-        self.build("phone")
-        self.older()
-        (seen, src, files), = buildcache.unnamed()
-        self.assertEqual(src, str(self.dir / "phone/m0_a64/m0a_000.c"))
-        self.assertIn(str(self.dir / "phone/include/used.h"), files)
-        env = dict(os.environ)
-        self.assertTrue(buildcache.name_earlier(seen, src, [self.cc("phone", "mac"), self.cc("phone", "phone")], env))
-        self.assertEqual(buildcache.unnamed(), [])
-        self.made.clear()
-        self.assertEqual((self.build("mac")[1], self.made), ("shared", []))
-
-    def test_an_earlier_build_that_was_started_elsewhere(self):
-        real = buildcache._driver_of
-        with mock.patch.object(buildcache, "_driver_of", lambda cc, env, began="/": real(cc, env, str(self.dir))):       # as the earlier tools: where they were
-            self.build("phone")
-        self.older()
-        (seen, src, _), = buildcache.unnamed()
-        command = [self.cc("phone", "phone")]
-        self.assertTrue(buildcache.name_earlier(seen, src, command, dict(os.environ), ("/elsewhere", str(self.dir))))
-        self.made.clear()
-        self.assertEqual((self.build("phone")[1], self.build("mac")[1], self.made), ("shared", "shared", []))
-
-    def test_an_earlier_part_that_cannot_be_checked_is_left_out(self):
-        env = dict(os.environ)
-        for what in ("another command", "the part changed", "a header changed", "the part is gone"):
-            with self.subTest(what):
-                shutil.rmtree(self.dir / "cache", ignore_errors=True)
-                self.write("phone")
-                self.build("phone")
-                self.older()
-                right, commands = buildcache.unnamed(), [self.cc("phone", "phone")]
-                if what == "another command":
-                    commands = [self.cc("phone", "phone", "-DOTHER"), self.cc("phone", "mac")]
-                elif what == "the part changed":
-                    self.write("phone", CODE + "int more;\n")
-                elif what == "a header changed":
-                    self.write("phone", header="#define N 5\n")
-                else:
-                    (self.dir / "phone/m0_a64/m0a_000.c").unlink()
-                    self.assertEqual(buildcache.unnamed(), [])
-                    continue
-                seen, src, _ = right[0]
-                self.assertFalse(buildcache.name_earlier(seen, src, commands, env))
-                self.write("mac")
-                self.assertFalse(self.build("mac")[1])
 
     def test_only_an_object_gets_another_system(self):
         obj = self.dir / "o"
@@ -279,47 +216,41 @@ class Addresses(unittest.TestCase):
     SIZES = [0x80000, 0x220F000, 0xA5000]
 
     def ways(self, sizes=SIZES):
-        return {"new": tuple(build_ios.bases64(sizes, "iphoneos", down=True)), "phone": tuple(build_ios.bases64(sizes, "iphoneos")), "mac": tuple(build_ios.bases64(sizes, "maccatalyst"))}
+        return {k: tuple(build_ios.bases64(sizes, sdk)) for k, sdk in (("both", "iphoneos"), ("mac", "maccatalyst"))}
 
     def choose(self, kept=(), left=None, sdk="maccatalyst"):
         """kept: {layout: how many translations}, left: {layout: parts to compile}. Returns (the layout, what was translated to count)"""
         ways, kept, lifted, n = self.ways(), dict(kept), [], len(self.SIZES)
         name = {at: k for k, at in ways.items()}
-        have = {(f"m{n}", ways[k][n]) for k, count in kept.items() for n in range(count)}       # two layouts can share a place
+        have = {(f"m{n}", ways[k][n]) for k, count in kept.items() for n in range(count)}
         at, _ = build_ios.layout64(sdk, [f"{k}.dll" for k in range(n)], [f"m{k}" for k in range(n)], [True] * n, self.SIZES,
                                    lambda path, pfx, b: (pfx, b) in have, lambda place: lifted.append(name[place]) or [name[place]] * 1000, lambda parts: left[parts[0]])
         return name[at], lifted
 
     def test_a_new_game_has_the_same_for_both(self):
         for sdk in ("maccatalyst", "iphoneos"):
-            for kept in ({}, {"new": 3}, {"new": 1}):
-                self.assertEqual(self.choose(kept, sdk=sdk), ("new", []))
-
-    def test_the_iphones_code_from_before_stays_good(self):
-        for sdk in ("maccatalyst", "iphoneos"):
-            self.assertEqual(self.choose({"phone": 3}, sdk=sdk), ("phone", []))
-            self.assertEqual(self.choose({"phone": 3, "new": 1}, sdk=sdk), ("phone", []))
-        self.assertEqual(self.choose({"mac": 3}, sdk="iphoneos"), ("new", []))                      # a phone has no such addresses
+            for kept in ({}, {"both": 3}, {"both": 1}):
+                self.assertEqual(self.choose(kept, sdk=sdk), ("both", []))
+        self.assertEqual(self.choose({"mac": 3}, sdk="iphoneos"), ("both", []))                     # a phone has no such addresses
 
     def test_a_game_that_is_built_for_the_mac_is_not_compiled_again(self):
         self.assertEqual(self.choose({"mac": 3}, {"mac": 0}), ("mac", ["mac"]))
         self.assertEqual(self.choose({"mac": 2}, {"mac": 400}), ("mac", ["mac"]))                   # an update changed a part of it
-        self.assertEqual(self.choose({"mac": 3, "phone": 1}, {"mac": 0}), ("mac", ["mac"]))                          # a build for the iPhone was stopped
-        self.assertEqual(self.choose({"mac": 3, "phone": 3}, {"phone": 900, "mac": 0}), ("mac", ["phone", "mac"]))      # while it compiled
+        self.assertEqual(self.choose({"mac": 3, "both": 1}, {"mac": 0}), ("mac", ["mac"]))                         # a build for the iPhone was stopped
+        self.assertEqual(self.choose({"mac": 3, "both": 3}, {"both": 900, "mac": 0}), ("mac", ["both", "mac"]))       # while it compiled
 
     def test_a_few_files_that_an_update_left_do_not_keep_it_from_the_iphone(self):
-        self.assertEqual(self.choose({"mac": 1}), ("new", []))
-        self.assertEqual(self.choose({"mac": 1, "phone": 1}), ("phone", []))
-        self.assertEqual(self.choose({"mac": 3}, {"mac": 940}), ("new", ["mac"]))                   # and a build for them was stopped
-        self.assertEqual(self.choose({"mac": 3, "phone": 1}, {"mac": 940}), ("phone", ["mac"]))
-        self.assertEqual(self.choose({"mac": 3, "phone": 3}, {"mac": 940, "phone": 950}), ("phone", ["phone", "mac"]))
+        self.assertEqual(self.choose({"mac": 1}), ("both", []))
+        self.assertEqual(self.choose({"mac": 1, "both": 1}), ("both", []))
+        self.assertEqual(self.choose({"mac": 3}, {"mac": 940}), ("both", ["mac"]))                  # and a build for them was stopped
+        self.assertEqual(self.choose({"mac": 3, "both": 1}, {"mac": 940}), ("both", ["mac"]))
+        self.assertEqual(self.choose({"mac": 3, "both": 3}, {"mac": 940, "both": 950}), ("both", ["both", "mac"]))
 
     def test_it_moves_when_that_costs_nothing(self):
-        self.assertEqual(self.choose({"mac": 3, "phone": 3}, {"phone": 0}), ("phone", ["phone"]))
-        self.assertEqual(self.choose({"mac": 3, "new": 3}, {"new": 0}), ("new", ["new"]))
-        self.assertEqual(self.choose({"mac": 3, "phone": 3}, {"phone": 5, "mac": 5}), ("phone", ["phone", "mac"]))      # an update changed one module
-        self.assertEqual(self.choose({"mac": 3, "phone": 3}, {"phone": 5, "mac": 9}), ("phone", ["phone", "mac"]))
-        self.assertEqual(self.choose({"mac": 1, "phone": 3}), ("phone", []))
+        self.assertEqual(self.choose({"mac": 3, "both": 3}, {"both": 0}), ("both", ["both"]))
+        self.assertEqual(self.choose({"mac": 3, "both": 3}, {"both": 5, "mac": 5}), ("both", ["both", "mac"]))        # an update changed one module
+        self.assertEqual(self.choose({"mac": 3, "both": 3}, {"both": 5, "mac": 9}), ("both", ["both", "mac"]))
+        self.assertEqual(self.choose({"mac": 1, "both": 3}), ("both", []))
 
     def test_a_game_that_no_iphone_has_room_for(self):
         sizes = [6 << 30]
@@ -336,9 +267,8 @@ class Addresses(unittest.TestCase):
 
     def test_an_added_module_moves_no_other(self):
         for sizes in (self.SIZES, [0x5000, 0xfff000, 0x100000, 0x4000] * 114):
-            at = build_ios.bases64(sizes, "iphoneos", down=True)
-            self.assertEqual(build_ios.bases64(sizes + [0x300000], "iphoneos", down=True)[:-1], at)
-            self.assertEqual(sorted(at)[0], build_ios.bases64(sizes, "iphoneos")[0])                 # no more room than before
+            at = build_ios.bases64(sizes, "iphoneos")
+            self.assertEqual(build_ios.bases64(sizes + [0x300000], "iphoneos")[:-1], at)
             tops = [build_ios.DEVICE_TOP64] + at
             self.assertTrue(all(a % 0x100000 == 0 and a + n + 0x10000 <= top for a, n, top in zip(at, sizes, tops)))
 
@@ -349,7 +279,7 @@ class Addresses(unittest.TestCase):
 
 
 class Builds(unittest.TestCase):
-    """The real builder and translator, for a 32-bit and a 64-bit game, with an old cache too."""
+    """The real builder and translator, for a 32-bit and a 64-bit game."""
 
     def setUp(self):
         if subprocess.run([PYTHON, "-I", "-B", "-c", "import capstone"], capture_output=True).returncode:
@@ -392,7 +322,7 @@ class Builds(unittest.TestCase):
                     self.assertEqual(self.build(bits, first)[:2], (0, 0))
                     self.assertEqual(self.build(bits, then)[:2], (0, 0))
 
-    def test_a_mac_build_from_before_stays_until_the_iphone_has_all(self):
+    def test_a_build_with_the_macs_own_addresses_stays_until_the_iphone_has_all(self):
         old = "--base64", "0x10000000000"
         self.assertEqual(self.build(64, "maccatalyst", *old)[0], 1)
         self.assertEqual(self.build(64, "maccatalyst"), (0, 0, 0))              # not compiled again
@@ -402,34 +332,6 @@ class Builds(unittest.TestCase):
         self.assertEqual(self.build(64, "maccatalyst"), (0, 0, compiled))
         self.assertIn("the same for a Mac and an iPhone", self.said)
         self.assertEqual(self.build(64, "iphoneos")[:2], (0, 0))
-
-    def test_a_cache_of_the_earlier_tools_in_another_checkout(self):
-        """What a build with the tools from before left for one system is used for the other, and nothing in it is made again."""
-        tree = self.dir / "earlier"
-        got = subprocess.run(["git", "archive", "9a50c8b", "tools", "pe2mac", "w64", "runtime", "ios", "m32/shim"], cwd=HERE, capture_output=True)
-        if got.returncode:
-            self.skipTest("the commit from before is not in this clone")
-        tree.mkdir()
-        subprocess.run(["tar", "-x", "-C", tree], input=got.stdout, check=True)
-        same = [f for f in ("tools/lift_cache.py", "tools/sign_masks.py", "pe2mac/lift_a64.py", "runtime/arm64/x86cpu.h") if (tree / f).read_bytes() != (HERE / f).read_bytes()]
-        if same:
-            self.skipTest(f"changed since: {same}")
-        for bits in (32, 64):
-            with self.subTest(bits=bits):
-                out = self.dir / f"iphoneos{bits}"
-                game = self.dir / f"game{bits}"
-                game.mkdir()
-                source = HERE / ("tests/ipados/data/loader-test.exe" if bits == 32 else "tests/pe-packers/prebuilt/target64.exe")
-                shutil.copyfile(source, game / source.name)
-                r = subprocess.run([PYTHON, "-I", "-B", tree / "tools/build_ios.py", game, out, source.name, "--auto", "--name", "Fixture", "--sdk", "iphoneos", "--external-data",
-                                    "--no-prepared-shaders"], capture_output=True, text=True, timeout=300, env={**os.environ, "DAISY_BUILD_CACHE": str(self.dir / "cache"), "DAISY_JOBS": "2"})
-                self.assertEqual(r.returncode, 0, r.stderr[-1500:])
-                compiled = json.loads((out / "build-stats.json").read_text())["c_compiled"]
-                self.assertEqual(self.build(bits, "maccatalyst"), (0, 0, compiled), self.said)
-                self.assertIn(f"{compiled} of them can be used", self.said)
-                self.assertEqual(self.build(bits, "maccatalyst")[:2], (0, 0))
-                self.assertNotIn("Checking", self.said.split("Compiling")[0])   # once
-                self.assertEqual(self.build(bits, "iphoneos")[:2], (0, 0))
 
 
 if __name__ == "__main__":

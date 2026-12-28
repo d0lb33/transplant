@@ -4,7 +4,7 @@ Transplant takes a Mac game for Apple silicon as it is, and translates one that 
 
 ## Add a game
 
-Drop an app, a folder, a ZIP, a DMG or the program itself on the Transplant window. An archive is unpacked once, into `private/games/.unpacked`, and stays as it was. A disk image that asks you to agree to a license is not opened: open it in the Finder and drop the app that is in it.
+Drop an app, a folder, a ZIP, a DMG or the program itself on the Transplant window. An archive is unpacked once, into the game's own folder in the Transplant folder, and stays as it was. A disk image that asks you to agree to a license is not opened: open it in the Finder and drop the app that is in it.
 
 Transplant says at once what stands in a game's way:
 

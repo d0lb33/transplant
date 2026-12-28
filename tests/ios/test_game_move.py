@@ -1,4 +1,5 @@
 """Moving a game's files on a device: ios/GameMove.m, with a made-up game. The drives are disk images. Needs macOS."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import hashlib
 import os
 from pathlib import Path

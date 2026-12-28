@@ -1,4 +1,5 @@
 """A program's splash window: its picture is drawn, and it stays small in the app's view (it was white and as large as the screen)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import re
 import subprocess

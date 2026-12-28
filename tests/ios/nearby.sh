@@ -2,6 +2,7 @@
 # Pairing and sending between the Mac's code (app/transplant/Nearby.swift) and the device's (ios/Nearby.m), as two commands on
 # this Mac over 127.0.0.1. Finding each other with Bonjour and peer-to-peer Wi-Fi need the apps and a device.
 set -eu
+. "$(cd "$(dirname "$0")" && pwd)/sandbox.sh"
 cd "$(dirname "$0")"; top="$(cd ../.. && pwd)"
 d=$(mktemp -d); pid=; trap 'defaults delete transplant-test-mac 2>/dev/null || true; defaults delete transplant-test-device 2>/dev/null || true; if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi; rm -r "$d"' EXIT
 clang -fobjc-arc -fmodules -Wall -Wextra -Werror -DDAISY_NEARBY_TEST -I "$top/ios" -I "$top/runtime" nearby.m "$top"/ios/{Nearby,NearbyOut,SyncLink,SaveSync,Saves,game_import,zip_stream}.m "$top/ios/zip_blocks.c" -lz -lcompression -framework Foundation -framework Network -framework Security -o "$d/transplant-test-device" &
@@ -47,7 +48,6 @@ bad '{"op":"put","kind":"game","name":"x.transplant","size":5,"sha256":"../../..
 bad '{"op":"put","kind":"game","name":"x.transplant","size":-5,"sha256":"'$sum'","game":"g"}'
 if "$d/mac" raw "$to" '{"op":"put","kind":"game","name":"x.transplant","size":9000000000000000,"sha256":"'$sum'","game":"g"}' > "$d/out"; then fail "took more than fits"; fi; grep -q "not enough room" "$d/out" || fail "$(cat "$d/out")"
 dd if=/dev/urandom of="$d/in/$(shasum -a 256 "$d/Game.transplant" | cut -d' ' -f1).part" bs=1m count=1 2>/dev/null       # a part that is not this file's
-if OLD_MAC=1 "$d/mac" send "$to" game "$d/Game.transplant" test.game > "$d/out"; then fail "took a damaged file"; fi; grep -q damaged "$d/out" || fail "$(cat "$d/out")"
 "$d/mac" send "$to" game "$d/Game.transplant" test.game > "$d/out" || fail "$(cat "$d/out")"
 ! ls "$d/in" | grep part || fail "parts are left"
 kill -0 "$pid" || fail "the device's side ended"

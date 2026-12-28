@@ -10,7 +10,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 
 ## Start here
 
-- Read [the porting guide](docs/WINDOWS-GAME-PORTING.md) for intake, sandboxed Mac testing, conversion, signing and troubleshooting. Copy [the port record](docs/PORT-RECORD.md) into `private/games/<title>/work` for each title.
+- Read [the porting guide](docs/WINDOWS-GAME-PORTING.md) for intake, sandboxed Mac testing, conversion, signing and troubleshooting. Copy [the port record](docs/PORT-RECORD.md) into `private/games/<title>` for each title.
 - Read [the platform notes](docs/IOS.md) for architecture, supported APIs, ownership verification, touch controls and logs.
 - Check `git status -sb` and `git remote -v`. The destination for this integration is `d0lb33/transplant`, branch `main`. In the original workspace `fork` points there, `origin` points to nullmoth and `ipad` points to orisson003. Verify the destination before publishing. Keep upstream contributions separate and only submit them when requested.
 - Look in `private/README.md` first if that folder exists. It lists the games on this machine with their files, zips, IPAs, logs and projects. See Private files below.
@@ -27,6 +27,13 @@ A successful port should be reproducible from a clean checkout, a private game d
 | The bar and time left of each step of a build | `tools/port_setup.py` (`bar`, `Pace`, `Progress`), `tools/build_ios.py` (`tell_step`, `tell_modules`), `app/transplant/Port.swift` (`Step`), `tests/ios/test_port_setup.py` |
 | Intake, dependency discovery and Mac baseline | `tools/intake.py`, `tools/build.py`, `tools/daisy64.py` |
 | Guest translation, imports and memory layout | `pe2mac/`, `tools/sign_masks.py`, `runtime/arm64/glue.c`, `runtime/k32_core.c`, `w64/` |
+| Where everything is: the Transplant folder, its cache and its limit | `tools/places.py`, `app/transplant/Places.swift`, `tests/ios/test_places.py` |
+| Tests that never touch a person's folders | `tests/ios/sandbox.py`, `tests/ios/sandbox.sh` |
+| A dropped game: its copy in the Transplant folder | `tools/bring.py`, `tests/ios/test_places.py` |
+| First run, guide and settings of the Mac app | `app/transplant/Welcome.swift`, `Guide.swift`, `Preferences.swift`, `Sunrise.swift` |
+| First run on an iPhone or iPad | `ios/LibraryUI.m` (`DaisyGuide`), `docs/IOS.md` (Many games in one app) |
+| What the Mac app holds, its icon, signing and the installer | `docs/RELEASE.md`, `app/transplant/bundle.py`, `icon.py`, `sign.sh`, `make_dmg.sh`, `installer/` |
+| The sample game | `games/sample/` |
 | The Mac app that sets up and builds a game | `app/transplant/` (`LibraryView.swift`, `GamePage.swift`, `PhoneApp.swift`, `Cover.swift`), `tools/port_setup.py`, `tests/ios/test_port_setup.py` |
 | What a Mac needs before the app can build, and its checklist | `app/transplant/ThisMac.swift`, `app/transplant/Setup.swift`, `tests/ios/test_this_mac.py` |
 | Intel Mac games: translating them for iOS | `docs/MAC-GAMES.md` (Intel games), `docs/MAC64.md`, `tools/build_m64.py`, `tools/mac_port.py` (`intel`), `tools/cxx_kit.py`, `runtime/m64/` (`M64_GAME`), `macios/kit/System.m` (`take`), `tests/mac64/`, `tests/ios/mac_game.sh` (`ARCH=x86_64`) |
@@ -108,6 +115,12 @@ A successful port should be reproducible from a clean checkout, a private game d
 
 Fix shared sources or the generator. Regenerate projects in a fresh output directory to catch hidden dependencies on hand-edited projects. Preserve the Mac sandbox and the platform's existing ownership and provisioning paths. Keep game files, extracted code, recipes, profiles, credentials, logs, saves, IPAs and debug symbols out of Git.
 
+## The Transplant folder
+
+A person's games are in one folder, `~/Transplant` or where they moved it: `Games/<title>/{Original,Settings,Builds}`, `Cache` and `Logs`. `tools/places.py` is the only code that decides these places: use it, and write no path of your own. Never change what is in `Original`. Tests import `sandbox` first (or source `sandbox.sh`), which gives them an empty folder and stops them from using the real one.
+
+Everyone starts fresh with this layout. Do not add code that reads older settings, folders or packages.
+
 ## Private files
 
 `private/` holds everything about a game that must not be published: installers, game folders, zips, IPAs with their symbols, logs, mods and port work folders. Git ignores it. Keep one folder per title, `private/games/<title>`, named like its file in `games/`, and keep the table of current builds in `private/README.md` up to date. Put new game files there and not in Downloads. Never change what is in `original/` or `source/`. The one exception is a game for which the person chose **Keep Only the Zip** or **Move Game Files** in the Transplant app: see below. Git does not back this folder up: do not run `git clean -x` here, and do not remove this checkout while the folder has files in it.
@@ -133,7 +146,7 @@ PYTHON="$py" tests/ios/ports.sh
 The SDK smoke test builds both PE formats for both SDKs, checks the device archives and rejects simulator packaging. Use `tests/ios/touch_ui.sh <booted-UDID>` for UIKit routing, simultaneous input and log recovery. For shared PE32 runtime changes run the Mac fixtures listed at the end of the porting guide. Use the bundled 64-bit Counter demo for a standalone GUI check.
 
 - Compile with the correct SDK for each target. PE32 `--sdk both` emits separate projects. PE32+ emits one dual-SDK project. `--device-family universal` controls phone and tablet support.
-- Build a game that has a `work/app` folder with `tools/port_setup.py build private/games/<title>/work/app --for mac` or `--for iphone`. The person can then follow the build in the Transplant app. The tools below do not show there.
+- Build a game of the library with `tools/port_setup.py build <Transplant folder>/Games/<title>/Settings --for mac`, `--for library` or `--for iphone`. The person can then follow the build in the Transplant app. The tools below do not show there.
 - Keep build improvements in sync between Mac and iPhone or iPad. When you make one faster, safer or clearer, do the same for the other in the same change, for 32-bit and 64-bit games. This covers caching, progress, error messages and shader handling. Prefer one shared function over two copies, such as `compile_guest` in `tools/buildcache.py`, which compiles translated code for both. If it cannot apply to one of them, say why in the commit.
 - After a change in `ios/`, `runtime/` or `w64/`, use `tools/rebuild_ios.py <project folder> build` on the existing project, 32-bit or 64-bit. It keeps the translated game. When switching DLL variants, verify that cached translations match the selected files. Retranslate affected modules when guest code, translation options, module addresses or the translator change. After a CPU header change use Build Again to recompile affected guest code from cached translations. Keep the header check in `rebuild_ios.py` because that tool links existing objects.
 - Use `--external-data` for repeated device installs of a large game. Keep the bundle ID, signing team and `--name` so the imported files survive.

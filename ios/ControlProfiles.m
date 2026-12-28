@@ -120,23 +120,10 @@ static NSDictionary *cleanDeck(id v) {
     for (id game in dictionary(all[@"games"])) if (string(game) && string(all[@"games"][game])) _games[game] = all[@"games"][game];
     for (id game in dictionary(all[@"titles"])) if (string(game) && string(all[@"titles"][game])) _titles[game] = all[@"titles"][game];
     for (id game in dictionary(all[@"others"])) if (string(game) && string(all[@"others"][game])) _others[game] = all[@"others"][game];
-    _global = global ? [DaisyProfile from:global ident:DaisyGlobal] : [self before];
+    _global = [DaisyProfile from:global ?: @{@"mode": TARGET_OS_MACCATALYST ? @3 : @1, @"base": gamepad} ident:DaisyGlobal];     // a Mac has no touch screen
     _global.name = name;
     if (!global) [self write];
     return self;
-}
-/* What the player had set before there were profiles. Those settings stay where they are, but nothing changes them any more. */
-- (DaisyProfile *)before {
-    id (^old)(NSString *) = ^id(NSString *key) { return [self->_defaults objectForKey:key]; };
-    BOOL show = yes(old(@"DaisyPadShow"), !TARGET_OS_MACCATALYST), fades = yes(old(@"DaisyPadAuto"), YES);      // a Mac has no touch screen; two switches, before
-    NSMutableDictionary *d = [NSMutableDictionary dictionary];
-    d[@"mode"] = @((int)number(old(@"DaisyPadMode"), 0, 3, !show ? 3 : fades ? 1 : 0));
-    d[@"floats"] = old(@"DaisyPadFloat");
-    d[@"haptics"] = old(@"DaisyPadHaptics");
-    d[@"opacity"] = old(@"DaisyPadOpacity");
-    d[@"layout"] = old(@"DaisyPadLayout");
-    d[@"base"] = gamepad;
-    return [DaisyProfile from:d ident:DaisyGlobal];
 }
 - (void)write {
     NSMutableDictionary *profiles = [NSMutableDictionary dictionary];

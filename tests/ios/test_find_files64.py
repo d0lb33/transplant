@@ -1,4 +1,5 @@
 """A 64-bit program that closes or continues a file search that found nothing gets an error, as on Windows, not a crash."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

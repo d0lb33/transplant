@@ -1,5 +1,6 @@
 """A Direct3D 11 object takes little memory (Halo: Reach has 98,000 of them, and at 5 KB each they took half a gigabyte), and a
 game is told the same amount of graphics memory whichever way it asks."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
 from pathlib import Path
 import subprocess

@@ -1,4 +1,5 @@
 """Vertices past the end of a Direct3D 11 buffer, or from an empty slot, read as zeros (w64/d3d11.m)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

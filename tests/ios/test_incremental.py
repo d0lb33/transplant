@@ -1,4 +1,5 @@
 """Run both PE fixtures through real translation and guest compilation in an isolated tree."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import json
 import os
 from pathlib import Path

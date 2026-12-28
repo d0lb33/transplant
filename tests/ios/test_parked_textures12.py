@@ -1,4 +1,5 @@
 """Direct3D 12 textures that nothing uses leave the memory and come back as they were when a table names them or a list copies them (w64/d3d12_park.h)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
 from pathlib import Path
 import subprocess

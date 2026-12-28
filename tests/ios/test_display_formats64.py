@@ -1,4 +1,5 @@
 """Direct3D 11 says which formats can be on a screen (CheckFormatSupport in w64/d3d11.m)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

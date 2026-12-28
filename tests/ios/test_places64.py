@@ -1,4 +1,5 @@
 """The app that holds many games loads a game's library although it holds the few addresses an iPhone has (w64/places.h)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import shutil
 import subprocess

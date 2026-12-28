@@ -1,4 +1,5 @@
-"""steam_sdk.py <kit folder>: makes the Steam bridge's tables (w64/steam_gen.h, w64/steam_structs.h, w64/steam_widths.h, w64/steam_answers.h) on this Mac.
+"""steam_sdk.py: makes the Steam bridge's tables (steam_gen.h, steam_structs.h, steam_widths.h, steam_answers.h) on this Mac,
+in Cache/steam of the shared folder (tools/places.py; DAISY_STEAM_CACHE overrides it). Builders pass that folder to the compiler: the app's own is read-only.
 
 DAISY does not include Valve's files. The interface tables the bridge is generated from are part of Valve's Proton
 (lsteamclient), which Valve publishes under its own Steamworks license, so they are downloaded here, from Valve's own
@@ -6,6 +7,8 @@ public repository at one fixed commit, checked against the checksums below, and 
 gen_steam.py on the user's Mac, the way the user gets Steam itself from Valve. This runs once; later Steam games reuse
 the result. Prints OK, or FAILED: <why> (then the game is built without the bridge and Steam features do not work)."""
 import hashlib, os, shutil, subprocess, sys, tempfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import places
 
 COMMIT = 'e78e12322b45bb31e95420a98d41e9aa13c2c07f'   # Proton 11.0, the tables gen_steam.py was written against
 URL = 'https://raw.githubusercontent.com/ValveSoftware/Proton/' + COMMIT + '/lsteamclient/'
@@ -55,12 +58,16 @@ FILES = {
 OUTS = ('steam_gen.h', 'steam_structs.h', 'steam_widths.h', 'steam_answers.h')
 
 
+def folder():
+    return os.environ.get('DAISY_STEAM_CACHE') or str(places.cache('steam'))
+
+
 def main():
-    kit = os.path.abspath(sys.argv[1]); w64 = os.path.join(kit, 'w64'); stamp = os.path.join(w64, 'steam_tables.commit')
+    to = folder(); stamp = os.path.join(to, 'steam_tables.commit')
     # the stamp names the Proton commit and the generator itself, so a DAISY update that changes gen_steam.py remakes the tables
     gen = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gen_steam.py')
     want = COMMIT + ' ' + hashlib.sha256(open(gen, 'rb').read()).hexdigest()[:16]
-    if all(os.path.isfile(os.path.join(w64, o)) for o in OUTS) and os.path.isfile(stamp) and open(stamp).read().strip() == want:
+    if all(os.path.isfile(os.path.join(to, o)) for o in OUTS) and os.path.isfile(stamp) and open(stamp).read().strip() == want:
         print('OK (already made)'); return 0
     tmp = tempfile.mkdtemp(prefix='daisy-steam.')
     try:
@@ -76,10 +83,11 @@ def main():
         r = subprocess.run([sys.executable, '-I', '-B', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gen_steam.py'), src, os.path.join(tmp, 'out')],
                            capture_output=True, text=True)
         if r.returncode: print('FAILED: making the bridge tables: ' + (r.stderr.strip().splitlines() or ['?'])[-1]); return 1
-        for o in OUTS:
-            shutil.copy(os.path.join(tmp, 'out', 'w64', o), os.path.join(w64, o + '.t')); os.replace(os.path.join(w64, o + '.t'), os.path.join(w64, o))
-        with open(stamp + '.t', 'w') as f: f.write(want + '\n')
-        os.replace(stamp + '.t', stamp)
+        os.makedirs(to, exist_ok=True)
+        with open(os.path.join(tmp, 'out', 'w64', 'steam_tables.commit'), 'w') as f: f.write(want + '\n')
+        for o in (*OUTS, 'steam_tables.commit'):                  # the stamp last
+            part = os.path.join(to, f'.{o}.{os.getpid()}')        # two builds can do this at once
+            shutil.copy(os.path.join(tmp, 'out', 'w64', o), part); os.replace(part, os.path.join(to, o))
         print('OK'); return 0
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

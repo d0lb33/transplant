@@ -122,7 +122,7 @@ static void *worker(void *u) { @autoreleasepool { for (int i = 0; i < 30; i++) d
     say("home", [folder() hasPrefix:NSHomeDirectory()] && !strcmp(getenv("HOME"), NSHomeDirectory().fileSystemRepresentation));
     char exe[4096]; uint32_t size = sizeof exe;
     say("place of the program", !_NSGetExecutablePath(exe, &size) && strstr(exe, "Checks.app/Contents/MacOS/checks"));
-    say("bundle", [NSBundle.mainBundle.bundleIdentifier hasPrefix:@"local.transplant.test.checks"] && [NSString stringWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"level" ofType:@"txt"] encoding:NSUTF8StringEncoding error:nil].length == 5);
+    say("bundle", [NSBundle.mainBundle.bundleIdentifier hasPrefix:@"io.github.d0lb33.transplant.test.checks"] && [NSString stringWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"level" ofType:@"txt"] encoding:NSUTF8StringEncoding error:nil].length == 5);
     say("library of its own", helper(1) == 7);
     DIR *dir = opendir(NSBundle.mainBundle.resourceURL.fileSystemRepresentation); BOOL level = NO;      // Intel code has other names for these
     for (struct dirent *e; dir && (e = readdir(dir));) level |= !strcmp(e->d_name, "level.txt");

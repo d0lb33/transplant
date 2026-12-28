@@ -1,4 +1,5 @@
 """A game's Steam add-ons: what the build asks Steam on the Mac, and what the app then answers."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import plistlib
 import subprocess
@@ -9,6 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import steam_ios_helper as helper  # noqa: E402
+import steam_sdk  # noqa: E402
 
 RECORD = '''"AppState"
 {
@@ -70,11 +72,11 @@ class AddOns(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(RuntimeError):
             helper.provision(Steam(owned=False), tmp, None)
 
-    @unittest.skipUnless((ROOT / "w64/steam_answers.h").is_file(), "the Steam tables are not made yet (tools/steam_sdk.py)")
+    @unittest.skipUnless(Path(steam_sdk.folder(), "steam_answers.h").is_file(), "needs DAISY_STEAM_CACHE, a folder with the tables of tools/steam_sdk.py")
     def test_answers(self):
         with tempfile.TemporaryDirectory() as tmp:
             probe, sdk = Path(tmp) / "probe", subprocess.run(["xcrun", "--show-sdk-path"], capture_output=True, text=True, check=True).stdout.strip()
-            subprocess.run(["clang", "-target", "arm64-apple-ios17.0-macabi", "-isysroot", sdk, "-O1", "-g", "-w", *(f"-I{ROOT / d}" for d in ("w64", "runtime", "runtime/arm64")),
+            subprocess.run(["clang", "-target", "arm64-apple-ios17.0-macabi", "-isysroot", sdk, "-O1", "-g", "-w", *(f"-I{ROOT / d}" for d in ("w64", "runtime", "runtime/arm64")), "-I", steam_sdk.folder(),
                             Path(__file__).with_name("steam_dlc64.c"), "-o", probe], check=True)
             run = subprocess.run([probe], capture_output=True, text=True, timeout=60)
             self.assertEqual((run.returncode, run.stdout), (0, "passed\n"), run.stderr[-2000:])

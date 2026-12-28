@@ -464,7 +464,9 @@ py=/Applications/DAISY.app/Contents/Resources/py/arm64/bin/python3
 "$py" -I -B tools/build_library.py game <folder made by build_ios.py> "My Game.transplant"
 ```
 
-The Transplant app on the Mac makes this IPA too: press the iPhone button above the library, or choose **File > Get Transplant for iPhone and iPad** (`tools/port_setup.py phone-app`). It is made from the checkout, so it takes the packages that are built there, and the app says when the checkout has newer code. The IPAs go in `build/phone-app`, each with its symbols. They are unsigned.
+The Transplant app on the Mac makes this IPA too: press the iPhone button above the library, or choose **File > Get Transplant for iPhone and iPad** (`tools/port_setup.py phone-app`). It is made from the tools in that app, so it takes the packages that are built there, and the app says when a newer one can be made. The IPAs go in `iPhone and iPad App` in the Transplant folder, each with its symbols. They are unsigned.
+
+The first time the app opens, it says what it does and lists three steps: pair a Mac, add the certificate, get a game. Each ticks itself off when it is done, and **Settings > Help** shows them again. It explains why it looks for devices before iOS asks for the local network. In a simulator, `SIMCTL_CHILD_PE2_ONBOARD=welcome|steps|empty|firstgame` opens one of these screens, and `PE2_ONBOARD_DONE=0` to `3` says how many steps are done.
 
 The Mac app makes the package as well: pick **iPhone and iPad** and press Build (`tools/port_setup.py build <port folder> --for library`). It goes in the game's `packages` folder, and a new build replaces it. Unless the game's files are set to be inside, they stay in their own zip. A new build of the game then changes only the small package.
 
@@ -761,8 +763,8 @@ A profile holds the layout for wide and narrow screens, **Show**, **Gamepad** (w
 pieces are there at all), **Floating Sticks**, **Opacity**, **Haptics**, and the trackpad
 and keys. Frame rate, resolution and diagnostics are not in it.
 
-- **Global** is what a game uses until it has something else. The layout and options from
-  before there were profiles become Global the first time.
+- **Global** is what a game uses until it has something else. The first time, it is the
+  standard gamepad.
 - Profiles of the player have a name. Several games can share one, or a game has its own.
 - **Gamepad**, **Trackpad**, **Trackpad and WASD** and **Gamepad and Keys** come with Transplant and
   cannot be changed. A change made while playing with one goes into a new profile for that game.
@@ -797,9 +799,7 @@ the end of `ios/ControlProfiles.m` has the known ones:
 | Left 4 Dead, Left 4 Dead 2 | Trackpad and WASD, unless the launch options have `360controller`. Then Global |
 | Dead Island | Trackpad and WASD. For a gamepad, also choose *Xbox controller* in the game's options |
 
-Builds write the EXE's name to Info.plist as `DaisyProgram`. For a package from before that, the
-library reads it from the list of game files. A 32-bit game without such a list is recognised
-after it ran once. To recommend one for another game, build it with `--controls mouse` or
+Builds write the EXE's name to Info.plist as `DaisyProgram`. To recommend one for another game, build it with `--controls mouse` or
 `--controls wasd`, which goes before the table.
 
 `tests/ios/test_control_profiles.py` checks the store, with damaged data too, and the table.

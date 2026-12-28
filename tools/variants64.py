@@ -13,6 +13,7 @@ import unicodedata
 
 import game_data
 import game_place
+import places
 import port_config
 from game_place import Problem
 import steamstub
@@ -99,8 +100,8 @@ def plain(name, choice, port):
 
 def built(dest, name):
     try:
-        return (dest / "builds64" / variant_id(name)).stat().st_mtime
-    except OSError:
+        return max(p.stat().st_mtime for p in (places.game(dest) / places.BUILDS).glob(f"*/Sets/{variant_id(name)}"))
+    except ValueError:                      # none
         return 0
 
 
@@ -225,7 +226,9 @@ def inputs(dest, folder, choice):
 @contextmanager
 def materialize(dest, folder, choice):
     view, empty = inputs(dest, folder, choice)
-    with tempfile.TemporaryDirectory(prefix="view64-", dir=dest) as temp:
+    home = places.game(dest) / places.BUILDS
+    home.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="view64-", dir=home) as temp:
         root = Path(temp)
         for name in empty:
             (root / name).mkdir(parents=True, exist_ok=True)

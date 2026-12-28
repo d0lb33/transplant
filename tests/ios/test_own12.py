@@ -1,5 +1,6 @@
 """Shaders that a build finds in the game's files work with whatever root signature the game makes (tools/dx12_library.py,
 tools/dx12_own.py, tools/unreal_archives.py, w64/d3d12_own.h)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
 from pathlib import Path
 import shutil
@@ -14,12 +15,13 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import build_ios  # noqa: E402
+import places  # noqa: E402
 import dx12_library as library  # noqa: E402
 import dx12_own as own  # noqa: E402
 import unreal_archives as unreal  # noqa: E402
 from convert_learned_stages import fnv  # noqa: E402
 
-KIT = build_ios.SHADER_KIT
+KIT = places.part("kit/sc")
 CS_ROOT = ("RootConstants(num32BitConstants=4,b1),CBV(b0),DescriptorTable(SRV(t0,numDescriptors=8),CBV(b2)),DescriptorTable(UAV(u0)),"
            "SRV(t0,space=1),StaticSampler(s0,filter=FILTER_MIN_MAG_MIP_POINT),StaticSampler(s1,filter=FILTER_MIN_MAG_MIP_LINEAR,addressU=TEXTURE_ADDRESS_CLAMP)")
 GS_ROOT = ("RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT),DescriptorTable(SRV(t0),visibility=SHADER_VISIBILITY_VERTEX),"

@@ -22,9 +22,9 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dx12_own as own  # noqa: E402
 import unreal_archives as unreal  # noqa: E402
-from convert_learned_stages import OS, fnv  # noqa: E402
+from convert_learned_stages import NO_CONVERTER, OS, fnv  # noqa: E402
+import places  # noqa: E402
 
-KIT = Path("/Applications/DAISY.app/Contents/Resources/kit/sc")
 MAGIC, VERSION, BLOCK, LZFSE = b"D12OWN1\0", 1, 256 << 10, 0x801
 HEAD, ENTRY, PLACE = struct.Struct("<8s6I"), struct.Struct("<Q4sIIIII"), struct.Struct("<QII")
 GROUPS = 48                     # groups of an archive that a worker takes at once
@@ -228,7 +228,7 @@ def write(out, sdk, results, report, total):
     return len(entries), failed
 
 
-def build(game, out, sdk, loose_folder=None, kit=KIT, jobs=0, report=print):
+def build(game, out, sdk, loose_folder=None, kit=None, jobs=0, report=print):
     out = Path(out)
     todo, libraries, why = search(game, report)
     for line in why:
@@ -243,9 +243,9 @@ def build(game, out, sdk, loose_folder=None, kit=KIT, jobs=0, report=print):
             subprocess.run(["clang", "-arch", "arm64", "-arch", "x86_64", "-dynamiclib", "-undefined", "dynamic_lookup", "-o", swap,
                             Path(__file__).with_name("msc12") / "target_os.c"], check=True)
             env.update(DYLD_INSERT_LIBRARIES=str(swap), DAISY_SC_OS=OS[sdk], DAISY_SC_MIN="18.0.0")
-        env.setdefault("DAISY_CONV12", str(Path(kit) / "bin/conv12"))
+        env.setdefault("DAISY_CONV12", str(Path(kit or places.part("kit/sc")) / "bin/conv12"))
         if not Path(env["DAISY_CONV12"]).is_file():
-            raise SystemExit(f"Missing shader tool: {env['DAISY_CONV12']}")
+            raise SystemExit(NO_CONVERTER)
         seen, tasks, unread = {int(p.stem[-16:], 16) for p in files}, [], 0
         for (archive, wanted), found in zip(todo, pool.map(names, todo)):
             new = {k for keys in found if keys for k in keys} - seen

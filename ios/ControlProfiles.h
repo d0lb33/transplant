@@ -31,8 +31,7 @@ NSDictionary *daisy_clean_layout(id saved);
 
 @interface DaisyControls : NSObject
 /* decks: @[@[name, title, deck, gamepad], …], the starting points with a trackpad or keys, and whether they have the gamepad
- * too (NO if it is left out). The first time, what the player had set
- * before there were profiles becomes Global. */
+ * too (NO if it is left out). The first time, Global is the standard gamepad. */
 - (instancetype)initWithDefaults:(NSUserDefaults *)defaults decks:(NSArray<NSArray *> *)decks globalName:(NSString *)name;
 @property(nonatomic, readonly) DaisyProfile *global;
 @property(nonatomic, readonly) NSArray<DaisyProfile *> *made, *fixed;       /* the player's by name, and Transplant's */

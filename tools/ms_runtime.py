@@ -21,6 +21,7 @@ import tempfile
 
 import build as daisy_build
 import build_ios
+import places
 
 HERE = Path(__file__).resolve().parent.parent
 YEARS = {"70": "2002", "71": "2003", "80": "2005", "90": "2008", "100": "2010", "110": "2012", "120": "2013", "140": "2015-2022"}
@@ -47,10 +48,10 @@ def product(name, wide=False):
 
 
 def kit(wide=False):
-    """DAISY's folder with the newest of these libraries, which it also gives its own apps."""
+    """The folder with the newest of these libraries, which came with this app or with DAISY."""
     if wide:
-        return Path(os.environ.get("DAISY_SYS") or "/Applications/DAISY.app/Contents/Resources/kit/sys")
-    return Path(os.environ.get("DAISY_SYS32") or "/Applications/DAISY.app/Contents/Resources/kit/sys32")
+        return Path(os.environ.get("DAISY_SYS") or places.part("kit/sys"))
+    return Path(os.environ.get("DAISY_SYS32") or places.part("kit/sys32"))
 
 
 def is_library(path, name, wide=False):
@@ -82,8 +83,7 @@ def version(path):
 
 
 def unpacker():
-    return next((p for p in (shutil.which("7zz"), "/Applications/DAISY.app/Contents/Resources/bin/7zz",
-                             os.path.expanduser("~/Applications/DAISY.app/Contents/Resources/bin/7zz")) if p and os.path.isfile(p)), None)
+    return next((p for p in (shutil.which("7zz"), str(places.part("bin/7zz"))) if p and os.path.isfile(p)), None)
 
 
 def cabinets(path, into):
@@ -223,14 +223,14 @@ def survey(files, own, sources=()):
     for f in files:
         read(f, Path(f).name.lower())
     needs, found, queue = [], set(), list(asked)
-    places = [*map(Path, sources), kit()]
+    folders = [*map(Path, sources), kit()]
     while queue:
         dll = queue.pop(0)
         want = SHARED if daisy_build.crt_family(dll) and dll not in names else dll if (CXX.match(dll) or dll in beyond) and dll not in own else ""
         if dll == "msvcrt.dll" or want in found or want in own or not want:      # msvcrt is Windows's own, and Transplant's
             continue
         found.add(want)
-        place = next((p for p in places if (p / want).is_file()), None)
+        place = next((p for p in folders if (p / want).is_file()), None)
         path = place and place / want
         needs.append({"name": want, "product": product(want), "asked_by": asked[dll], "path": str(path or ""),
                       "source": "" if not path else "DAISY" if place == kit() else origins(place).get(want, "added")})
@@ -284,8 +284,8 @@ def take_wide(folder, wanted, given, dest):
         if given and (Path(given) / name).is_file():
             found[name] = (Path(given) / name, origins(given).get(name, "added"))
             continue
-        places = [p for p in (Path(dest) / name, kit(True) / name) if p.is_file()]
-        if places:
-            best = max(places, key=version)
+        copies = [p for p in (Path(dest) / name, kit(True) / name) if p.is_file()]
+        if copies:
+            best = max(copies, key=version)
             found[name] = (best, "DAISY" if best.parent == kit(True) else origins(dest).get(name, "added"))
     return found

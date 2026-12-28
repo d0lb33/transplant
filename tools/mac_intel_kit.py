@@ -20,7 +20,7 @@ def libcxx(tmp, sdkroot, arch):
     # Use the same classic string layout and isolated std namespace as
     # Intel-on-Mac. Leave exception handling to the iOS system libc++abi.
     for name, pin in cxx_kit.PINS.items():
-        archive = Path(cxx_kit.fetch(name, cxx_kit.CACHE))
+        archive = Path(cxx_kit.fetch(name, cxx_kit.cache_folder()))
         if hashlib.sha256(archive.read_bytes()).hexdigest() != pin['sha256']:
             raise SystemExit(f'Wrong SHA-256 for {archive}')
         with tarfile.open(archive) as tf:

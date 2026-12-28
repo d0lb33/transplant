@@ -1,6 +1,7 @@
 """The app's shader converter (w64/dxbc.c) writes what pe2mac/dxbc.py writes, for shaders made here and for a folder of real ones.
 
 DAISY_DXBC_DIR=<folder of .dxbc> adds that folder (a game's shaders stay private)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from concurrent.futures import ProcessPoolExecutor
 import json
 import os

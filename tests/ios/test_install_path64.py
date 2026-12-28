@@ -1,4 +1,5 @@
 """Exercise both directions of the install mapping with an architecture subfolder."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

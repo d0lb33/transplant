@@ -1,4 +1,5 @@
 """The 64-bit dispatcher's searches and the memory in front of them (w64/a64glue.c)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

@@ -3,17 +3,19 @@ compile of an Intel Mac program), kept by the hash of everything they were made 
 a change to DAISY's own runtime reuses them and only compiles and links what changed (minutes, not the half hour of a
 whole compile). A step whose inputs changed in any byte has another key and is made again.
 
-  DAISY_BUILD_CACHE=<folder>   where (default ~/Library/Caches/DAISY/build); "off": nothing kept or reused
-  DAISY_BUILD_CACHE_GB=<n>     the most it holds (default 12); the least recently used go first
+  DAISY_BUILD_CACHE=<folder>   where (default: Cache/build in the shared folder, tools/places.py); "off": nothing kept or reused
+  DAISY_BUILD_CACHE_GB=<n>     the most it holds (default: places.cache_limit); the least recently used go first
   buildcache.py --selftest"""
 import sys; sys.dont_write_bytecode = True
 import ctypes, fcntl, gzip, hashlib, json, time, os, re, shlex, shutil, subprocess, tempfile, zlib
 from contextlib import contextmanager, ExitStack
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import places
 
 _clone = getattr(ctypes.CDLL(None), 'clonefile', None)
 
 def root():
-    r = os.environ.get('DAISY_BUILD_CACHE') or os.path.expanduser('~/Library/Caches/DAISY/build')
+    r = os.environ.get('DAISY_BUILD_CACHE') or places.cache('build')
     return None if r == 'off' else os.path.abspath(r)
 
 def content_hash(p):
@@ -46,9 +48,9 @@ def key(*parts):
 
 _driver = {}
 _BEGAN = re.compile(rb'("-f(?:debug|coverage)-compilation-dir=)[^"]*')
-def _driver_of(cc, env, began='/'):
+def _driver_of(cc, env):
     """what the compiler's driver passes on for these options, with its version, or None. It also names the folder that the
-    build was started in, for debugging data. A part without such data is the same from anywhere, so began stands there: the
+    build was started in, for debugging data. A part without such data is the same from anywhere, so / stands there: the
     Transplant app starts a build in /, and one from a terminal finds the same parts"""
     d = (*cc, (env or os.environ).get('DEVELOPER_DIR'))
     if d not in _driver:
@@ -56,11 +58,11 @@ def _driver_of(cc, env, began='/'):
         _driver[d] = r.stdout + r.stderr if not r.returncode and b' version ' in r.stderr else None
     said = _driver[d]
     if said is None or b'"-debug-info-kind' in said: return said
-    return _BEGAN.sub(lambda m: m[1] + os.fsencode(began), said)
+    return _BEGAN.sub(rb'\1/', said)
 
-def _preprocessed(cc, src, more, env, began='/'):
+def _preprocessed(cc, src, more, env):
     """(the key of compiler_input, the text it was made from), or None"""
-    driver = _driver_of(cc, env, began)
+    driver = _driver_of(cc, env)
     r = subprocess.run([*cc, '-E', src], capture_output=True, env=env)
     if driver is None or r.returncode or re.search(rb'\.incbin|#\s*embed|@import|#\s*pragma\s+clang\s+module', r.stdout): return None
     return key('input 1', driver, *cc, src, r.stdout, *more), r.stdout
@@ -197,9 +199,8 @@ def _from_other(cc, same, obj, env):
         os.replace(new, obj)
     return True
 
-def _guest_input(cc, src, more, env, later=False):
-    """compiler_input, without running the preprocessor when what it read the last time is the same, and _same_input.
-    later: '' in place of the second, if it was not remembered with the first and the preprocessor would have to run for it"""
+def _guest_input(cc, src, more, env):
+    """compiler_input, without running the preprocessor when what it read the last time is the same, and _same_input"""
     driver = _driver_of(cc, env)
     if driver is None: return None, None
     seen = key('seen 1', driver, *cc, src, ('file', src), *more)
@@ -209,11 +210,7 @@ def _guest_input(cc, src, more, env, later=False):
             try:
                 with open(note, 'rb') as f: was = json.loads(zlib.decompress(f.read()))
                 if all(file_hash(p) == h for p, h in was['files'].items()) and _places(was['names'], was['dirs']) == was['places']:
-                    if 'same' in was or later: return was['key'], was.get('same', '')
-                    got = _preprocessed(cc, src, more, env)          # remembered before there was a second key
-                    same = _same_input(driver, src, got[1], more) if got and got[0] == was['key'] else None
-                    _remember(seen, dict(was, same=same), note)
-                    return was['key'], same
+                    return was['key'], was['same']
             except (OSError, ValueError, KeyError, TypeError, AttributeError, zlib.error): pass
         began = time.time_ns()
         got = _preprocessed(cc, src, more, env)
@@ -237,11 +234,10 @@ def compile_guest(cc, src, obj, env=None, wider=None):
     made from exactly the same. For the Mac and for iOS alike: a change of what may be reused belongs here, not in a builder.
     wider: a key for a file whose text does not show all it uses. Returns the CompletedProcess"""
     import sign_masks
-    k, same = _guest_input(cc, src, _after(), env, later=True) if root() else (None, None)
+    k, same = _guest_input(cc, src, _after(), env) if root() else (None, None)
     k = k or (wider if root() else None)
     reused = bool(k) and get('guest-obj', k, {'o': obj})
     if not reused:
-        if same == '': k, same = _guest_input(cc, src, _after(), env)
         reused = 'shared' if same and _from_other(cc, same, obj, env) else False
     if reused:
         if same and reused is True and not has('guest-obj', _named(same)): _name(same, k)
@@ -258,38 +254,6 @@ def ready(cc, src, env=None):
     """whether compile_guest would find this part"""
     k, same = _guest_input(cc, src, _after(), env) if root() else (None, None)
     return has('guest-obj', k) or has('guest-obj', _named(same))
-
-def unnamed():
-    """The parts of builds from before _same_input that are still kept, as [(entry, its C file, the files it read)]. A part
-    whose C file is gone or has changed since is left out: what it was made from cannot be checked any more"""
-    r, found = root(), []
-    folder = os.path.join(r or '', 'guest-seen')
-    for seen in os.listdir(folder) if r and os.path.isdir(folder) else ():
-        try:
-            with open(os.path.join(folder, seen, 'note'), 'rb') as f: was = json.loads(zlib.decompress(f.read()))
-            if 'same' in was or not has('guest-obj', was['key']): continue
-            src, = [p for p in was['files'] if p.endswith('.c')]
-            if os.path.isfile(src): found.append((seen, src, was['files']))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, zlib.error): pass
-    return found
-
-def name_earlier(seen, src, commands, env=None, folders=()):
-    """Makes one of those parts known to other builds. commands: how it can have been compiled, folders: where that build can
-    have been started, besides /. Its entry's name is a hash of the command, the compiler and the C file, so only the right one
-    is taken, and the text has to give the object's key again"""
-    with tempfile.TemporaryDirectory() as t:
-        note, same = os.path.join(t, 'note'), None
-        if not get('guest-seen', seen, {'note': note}): return False
-        with open(note, 'rb') as f: was = json.loads(zlib.decompress(f.read()))
-        for cc, began in ((cc, began) for cc in commands for began in dict.fromkeys(('/', *folders))):
-            driver = _driver_of(cc, env, began)
-            if driver is None or key('seen 1', driver, *cc, src, ('file', src), *_after()) != seen: continue
-            got = _preprocessed(cc, src, _after(), env, began)
-            if got and got[0] == was['key'] and has('guest-obj', got[0]): same = _same_input(driver, src, got[1], _after())
-            break
-        if same and not has('guest-obj', _named(same)): _name(same, was['key'])
-        _remember(seen, dict(was, same=same), note)          # also without one, so this is not looked at again
-        return bool(same)
 
 class BuildStats:
     """The parent collects worker results. Count translated C only, excluding runtime and assembly."""
@@ -408,12 +372,8 @@ def get(kind, k, files):
     try:
         with _lock(r), ExitStack() as stack:
             if not os.path.isdir(d): return False
-            try:
-                with open(os.path.join(d, '.sums')) as f:
-                    sums = dict(l.rstrip('\n').split(' ', 1)[::-1] for l in f)
-            except FileNotFoundError:
-                if kind in ('lift32', 'lift64'): return False
-                sums = None
+            with open(os.path.join(d, '.sums')) as f:
+                sums = dict(l.rstrip('\n').split(' ', 1)[::-1] for l in f)
             tmp = {}
             for n, dst in files.items():
                 parent = os.path.dirname(os.path.abspath(dst))
@@ -425,7 +385,7 @@ def get(kind, k, files):
                         shutil.copyfileobj(a, b, 1 << 20)
                 else:
                     _copy(src, t)
-                if sums is not None and sums.get(n) != content_hash(t): return False
+                if sums.get(n) != content_hash(t): return False
                 # clonefile preserves the source mtime. Progress and rebuild_ios
                 # need the time this verified output became part of this build.
                 os.utime(t)
@@ -486,7 +446,7 @@ def prune(r):
 
 
 def _prune(r):
-    cap = float(os.environ.get('DAISY_BUILD_CACHE_GB') or 12) * (1 << 30)
+    cap = places.cache_limit(r)
     protected = set()
     for name in os.listdir(r):
         if name.startswith('.active-'):

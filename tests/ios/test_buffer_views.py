@@ -1,4 +1,5 @@
 """A typed view of a Direct3D 11 buffer reads what the program last wrote, also after the buffer was given other memory (w64/d3d11.m)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

@@ -25,7 +25,7 @@ import Network
                 let p = Parcel(kind: .init(rawValue: a[3])!, file: URL(fileURLWithPath: a[4]), game: a[5], version: "")
                 let stop = a.count > 6 ? Int64(a[6])! : .max, began = Date()
                 var from: Int64 = -1
-                try await Delivery.send(p, sums: try Sums.of(p.file) { false }, pieces: ProcessInfo.processInfo.environment["OLD_MAC"] == nil, over: w) { at in
+                try await Delivery.send(p, sums: try Sums.of(p.file) { false }, over: w) { at in
                     if from < 0, let at { from = at; print("from \(at)") }
                     if let at, at >= stop { print("stopped at \(at)"); exit(0) }
                 }

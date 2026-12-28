@@ -1,4 +1,4 @@
-// The Transplant app for iPhone and iPad: made from this checkout as an unsigned IPA (tools/port_setup.py phone-app), so that it
+// The Transplant app for iPhone and iPad: made on this Mac as an unsigned IPA (tools/port_setup.py phone-app), so that it
 // always takes the games that are built here.
 import AppKit
 import Observation
@@ -6,7 +6,7 @@ import SwiftUI
 
 @MainActor @Observable final class PhoneApp {
     static let shared = PhoneApp()
-    /// The last IPA. current: it has everything that this checkout has now.
+    /// The last IPA. current: it is as new as this app.
     struct Made: Decodable { var ipa: String, bytes: Int64, number: Int, current: Bool }
 
     private(set) var made: Made?
@@ -65,9 +65,9 @@ struct PhoneAppRow: View {
         HStack(spacing: 12) {
             Image(systemName: "square.stack.3d.up.fill").font(.title3).foregroundStyle(.secondary).frame(width: 26)
             VStack(alignment: .leading, spacing: 2) {
-                Text(app.making ? "Making the IPA" : app.ipa?.lastPathComponent ?? "Transplant for iPhone and iPad").lineLimit(1).truncationMode(.middle)
+                Text(app.making ? "Making the app" : app.ipa?.lastPathComponent ?? "Transplant for iPhone and iPad").lineLimit(1).truncationMode(.middle)
                 Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if app.making { ProgressView(value: app.fraction).accessibilityLabel("Making the IPA") }
+                if app.making { ProgressView(value: app.fraction).accessibilityLabel("Making the app") }
             }
             Spacer(minLength: 8)
             if app.making { Button("Stop") { app.stop() } }
@@ -80,7 +80,7 @@ struct PhoneAppRow: View {
                     ShareLink(item: ipa) { Image(systemName: "square.and.arrow.up") }.help("Send with AirDrop or another app").accessibilityLabel("Share")
                     Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([ipa]) }.help("Show in Finder")
                 }
-                if app.made?.current != true { Button(app.ipa == nil ? "Make IPA" : "Update") { Task { await app.make() } }.disabled(app.made == nil) }
+                if app.made?.current != true { Button(app.ipa == nil ? "Make App" : "Update") { Task { await app.make() } }.disabled(app.made == nil) }
             }
         }
         .task { await app.check() }
@@ -90,20 +90,21 @@ struct PhoneAppRow: View {
     private func send(_ d: Device) {
         guard let made = app.made, let ipa = app.ipa else { return }
         if Demo.on { Demo.nearby(sending: true); return }
-        Task { await nearby.send([Parcel(kind: .app, file: ipa, game: "local.transplant.library", version: "")], title: "Transplant \(made.number)", to: d) }
+        Task { await nearby.send([Parcel(kind: .app, file: ipa, game: "io.github.d0lb33.transplant", version: "")], title: "Transplant \(made.number)", to: d) }
     }
     private var detail: String {
         if app.making { return app.words }
         guard let made = app.made else { return "Looking for the last one" }
-        if app.ipa == nil { return "The app that holds your games. Made on this Mac, once" }
+        if app.ipa == nil { return "The app that holds your games. Your Mac makes it once" }
         let size = made.bytes.formatted(.byteCount(style: .file))
-        return made.current ? "The latest version, \(size), unsigned" : "\(size), unsigned. A newer version can be made"
+        return made.current ? "The latest version, \(size)" : "\(size). A newer version can be made"
     }
 }
 
 struct PhoneAppSheet: View {
     var nearby = Nearby.shared
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openWindow) private var open
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Transplant for iPhone and iPad").font(.title2.bold()).padding([.horizontal, .top], 20)
@@ -113,15 +114,16 @@ struct PhoneAppSheet: View {
                     if let job = nearby.job, job.app { SendingBar(job: job) }
                 }
                 Section("Install it") {
-                    Text("1. Sign and install the IPA with the tool you use for that, such as SideStore. A paired device gets the next ones over Wi-Fi.")
-                    Text("2. Open Transplant on the device and add your certificate, so that it can sign games.")
+                    Text("1. Install it with a tool such as SideStore, which signs it with your Apple Account. Share or show the file above to get it there.")
+                    Text("2. Open Transplant on the device. Its first pages help you add your certificate, so that it can sign games.")
                     Text("3. Build a game here for iPhone and iPad, then press Send on its page.")
+                    Button("Show Every Step") { open(id: "guide") }.buttonStyle(.link)
                 }
             }
             .formStyle(.grouped).scrollBounceBehavior(.basedOnSize)
             if PhoneApp.shared.making || nearby.sending { Text("This goes on when you close the window").font(.callout).foregroundStyle(.secondary).padding(.horizontal, 24).padding(.vertical, 8) }
         }
-        .frame(width: 560, height: 390)
+        .frame(width: 560, height: 430)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         .onAppear { if !Demo.on { nearby.look(true) } }
         .onDisappear { if !Demo.on { nearby.look(false); if nearby.job?.app == true { nearby.clear() } } }

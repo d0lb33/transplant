@@ -1,4 +1,5 @@
 """Sockets on the Mac's own address, as libcurl's name lookup makes them in 64-bit games."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

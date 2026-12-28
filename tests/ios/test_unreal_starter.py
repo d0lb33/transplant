@@ -1,4 +1,5 @@
 """Launch options that the starter of an Unreal Engine game gives it: read, put into each kind of build, and used."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import plistlib
 import struct

@@ -1,4 +1,5 @@
 """Pipelines one run of a Direct3D 11 program made are ready before the next run draws with them (w64/d3d11_pipes.h)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

@@ -12,9 +12,18 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import places  # noqa: E402
+
 
 # Apple's converter's numbers for the systems. It has none for Mac Catalyst, which loads what is made for iOS.
 OS = {"iphoneos": "1", "iphonesimulator": "3", "maccatalyst": "1"}
+
+
+NO_CONVERTER = ("Apple's shader converter is missing, so what the game draws with its Direct3D 12 shaders will not be shown. "
+                "Installing the free DAISY app adds the converter")
+NO_MERGER = ("Microsoft's shader tools are missing, so what the game draws with geometry and tessellation shaders will not be shown. "
+             "Installing the free DAISY app adds them")
 
 
 def fnv(b):
@@ -71,11 +80,15 @@ def convert(learn, output, kit, sdk="macosx", min_ios="18.0", stages=None):
     if not any(p.suffix.startswith(".req") for p in files):
         raise SystemExit(f"No recorded Direct3D stage requests in {learn}")
     env = os.environ.copy()
-    for name, path in {"DXC": "bin/dxc", "DXASM": "bin/dxasm", "DXBC2DXIL": "bin/dxbc2dxil",
-                       "DXLIB": "lib/libdxcompiler.dylib", "CONV12": "bin/conv12"}.items():
-        tool = env.setdefault("DAISY_" + name, str(kit / "sc" / path))
-        if not Path(tool).is_file():
-            raise SystemExit(f"Missing shader tool: {tool}. Set --kit or DAISY_{name}.")
+
+    def there(tools):
+        return all([Path(env.setdefault("DAISY_" + name, str(kit / path))).is_file() for name, path in tools.items()])
+    if not there({"CONV12": "bin/conv12"}) or not ("DAISY_CONV12" in os.environ or (kit / "lib/libmetalirconverter.dylib").is_file()):
+        raise SystemExit(NO_CONVERTER)
+    # Only stages that become one, and Direct3D 11 bytecode, go through Microsoft's tools (gsmerge.py)
+    old = any(p.suffix in (".reqg", ".reqx", ".reqm") or p.suffix == ".dxc" and b"DXIL" not in p.read_bytes() for p in files)
+    if not there({"DXC": "bin/dxc", "DXASM": "bin/dxasm", "DXBC2DXIL": "bin/dxbc2dxil", "DXLIB": "lib/libdxcompiler.dylib"}) and (old or stages):
+        raise SystemExit(NO_MERGER)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         scratch = Path(tmp)
@@ -123,7 +136,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("learn", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--kit", type=Path, default=Path("/Applications/DAISY.app/Contents/Resources/kit"))
+    parser.add_argument("--kit", type=Path, default=places.part("kit/sc"), help="Folder with bin and lib of the shader tools")
     parser.add_argument("--sdk", choices=["macosx", *OS], default="macosx")
     parser.add_argument("--min-ios", default="18.0")
     parser.add_argument("--stages", type=Path, help="Folder from tools/unity_shaders.py")

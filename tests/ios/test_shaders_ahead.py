@@ -1,4 +1,5 @@
 """On a Mac shaders are made ahead of the draw that needs them, and at once for those an earlier run made (w64/d3d11.m)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

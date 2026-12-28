@@ -1,4 +1,5 @@
 """A 64-bit game's web requests (w64/winhttp.m), against a server of our own on this computer."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import base64
 import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

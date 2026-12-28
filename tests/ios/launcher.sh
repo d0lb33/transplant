@@ -2,6 +2,7 @@
 # launcher.sh catalyst | <booted simulator UDID>: a launcher starts a game, on a Mac or in the simulator.
 # Each way for the launcher to end is played through, RUNS times (3). KEEP=folder keeps the build there, and uses it again.
 set -eu
+. "$(cd "$(dirname "$0")" && pwd)/sandbox.sh"
 cd "$(dirname "$0")"
 where="${1:?catalyst or a simulator UDID}"; top="$(cd ../.. && pwd)"
 if [ -n "${KEEP:-}" ]; then d="$KEEP"; mkdir -p "$d"; else d=$(mktemp -d); trap 'rm -r "$d"' EXIT; fi

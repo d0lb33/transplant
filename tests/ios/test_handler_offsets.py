@@ -1,5 +1,6 @@
 """An interpreter's handlers that only a list of 16-bit offsets names are places the program can jump to
 (pe2mac/lift_a64.py Disc64.handler_offsets). LuaJIT is built like this."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import re
 import struct
 import sys

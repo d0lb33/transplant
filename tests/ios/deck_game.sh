@@ -2,6 +2,7 @@
 # deck_game.sh <new folder> <folder of library/games.sh>: Deck Test for 32-bit and 64-bit, as programs and as packages for a
 # simulator's library app. They start with the trackpad and WASD on the screen, and log all input that arrives.
 set -eu
+. "$(cd "$(dirname "$0")" && pwd)/sandbox.sh"
 cd "$(dirname "$0")"
 to="${1:?new folder}"; games="${2:?folder of games.sh}"; top="$(cd ../.. && pwd)"; py="${PYTHON:-/Applications/DAISY.app/Contents/Resources/py/arm64/bin/python3}"
 llvm="${LLVM_WIN:-/opt/homebrew/opt/llvm/bin}"; lld="${LLD_LINK:-/opt/homebrew/bin/lld-link}"
@@ -17,7 +18,7 @@ clang -target x86_64-pc-windows-msvc -O1 -fno-stack-protector -mno-stack-arg-pro
 shaders="$(dirname "$games")/shaders11"
 for g in 32 64; do
     more=(--touch-input keyboard); [ $g = 64 ] && more=(--d3d11-shaders "$shaders")
-    "$py" -I -B "$top/tools/build_ios.py" "$to/deck$g" "$to/build$g" "deck$g.exe" --auto --name "DeckTest$g" --display-name "Deck Test $g" --bundle-id "local.transplant.test.deck$g" \
+    "$py" -I -B "$top/tools/build_ios.py" "$to/deck$g" "$to/build$g" "deck$g.exe" --auto --name "DeckTest$g" --display-name "Deck Test $g" --bundle-id "io.github.d0lb33.transplant.test.deck$g" \
         --controls wasd --sdk iphonesimulator --device-family universal ${more[@]+"${more[@]}"} > "$to/$g.log" 2>&1 || { tail -30 "$to/$g.log"; exit 1; }
     rm -f "$to/Deck Test $g.transplant"; "$py" -I -B "$top/tools/build_library.py" game "$to/build$g" "$to/Deck Test $g.transplant" >> "$to/$g.log" 2>&1 || { tail -30 "$to/$g.log"; exit 1; }
 done

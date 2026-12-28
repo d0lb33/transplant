@@ -1,4 +1,5 @@
 """Mac games: what a person drops, the settings, the package, and the parts of the Mac library that can be checked on a Mac."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import importlib.util
 import json
 import os
@@ -19,6 +20,7 @@ HERE = Path(__file__).parent / "mac_kit"
 sys.path.insert(0, str(ROOT / "tools"))
 import mac_image
 import mac_port
+import places
 import port_setup
 
 MAC = sys.platform == "darwin" and platform.machine() == "arm64"
@@ -47,16 +49,16 @@ class MacGames(unittest.TestCase):
         (cls.made / "Contents/Resources").mkdir()
         (cls.made / "Contents/Resources/level.txt").write_text("level")
         (cls.made / "Contents/Info.plist").write_bytes(plistlib.dumps(dict(
-            CFBundleExecutable="probe", CFBundleName="Probe", CFBundleIdentifier="local.transplant.test.probe", CFBundleShortVersionString="1.2")))
+            CFBundleExecutable="probe", CFBundleName="Probe", CFBundleIdentifier="io.github.d0lb33.transplant.test.probe", CFBundleShortVersionString="1.2")))
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
-        self.games = self.root / "games"
+        self.games = self.root / "home/Games"
         self.app = self.root / "in/Probe.app"
         shutil.copytree(self.made, self.app, symlinks=True)
-        swap = patch.dict(os.environ, TRANSPLANT_GAMES=str(self.games))
+        swap = patch.dict(os.environ, TRANSPLANT_HOME=str(self.games.parent))
         swap.start()
         self.addCleanup(swap.stop)
 
@@ -78,7 +80,7 @@ class MacGames(unittest.TestCase):
             with self.subTest(path=path.name):
                 found = port_setup.scan(path)
                 self.assertEqual((found["title"], found["exe"], found["mac_profile"], found["stop"], found["bits"]), ("Probe", "Contents/MacOS/probe", "generic", "", 64))
-                self.assertEqual(port_setup.port_folder(found["folder"], found["title"], found["mac_game"]), self.games / "probe/work/app")
+                self.assertEqual(port_setup.port_folder(found["folder"], found["title"], found["mac_game"]), self.games / "Probe/Settings")
                 self.assertTrue((Path(found["folder"]) / "Contents/Frameworks/libhelper.dylib").is_symlink())
         self.assertNotIn(str(self.root), subprocess.check_output(["mount"], text=True))
         self.assertFalse([p for p in self.games.rglob("*") if p.is_symlink() and not p.resolve().is_relative_to(self.games)])
@@ -146,10 +148,10 @@ class MacGames(unittest.TestCase):
             (self.root / at).mkdir(exist_ok=True)
             return mac_port.identity(self.root / at, *about)
         self.assertEqual(made("org.game", "probe", "Probe"), "org.game")
-        self.assertEqual(made(None, "probe-bin", "Probe"), "local.transplant.mac.probe-bin")
-        self.assertEqual(made("not an ID", "probe-bin", "Another title", at="two"), "local.transplant.mac.probe-bin")
-        self.assertEqual(made("", "Game", "One", at="three"), "local.transplant.mac.one-game")          # many are called that
-        self.assertEqual(made("", "Game", "Renamed", at="three"), "local.transplant.mac.one-game")
+        self.assertEqual(made(None, "probe-bin", "Probe"), places.app_id() + ".mac.probe-bin")
+        self.assertEqual(made("not an ID", "probe-bin", "Another title", at="two"), places.app_id() + ".mac.probe-bin")
+        self.assertEqual(made("", "Game", "One", at="three"), places.app_id() + ".mac.one-game")          # many are called that
+        self.assertEqual(made("", "Game", "Renamed", at="three"), places.app_id() + ".mac.one-game")
         self.assertNotEqual(made("", "игра 1", "One", at="four"), made("", "другая 1", "One", at="five"))
 
     def test_each_game_has_its_place(self):
@@ -158,8 +160,8 @@ class MacGames(unittest.TestCase):
             found = {**port_setup.scan(self.app), **other}
             return port_setup.port_folder(found["folder"], found["title"], found.get("mac_game", ""))
         self.assertEqual(place(folder="/elsewhere/Probe.app"), dest)                        # a newer copy
-        self.assertEqual(place(folder="/x", mac_game="another.game").parts[-3], "probe-mac")
-        self.assertEqual(place(folder="/x", mac_game="").parts[-3], "probe-2")              # the Windows version
+        self.assertEqual(place(folder="/x", mac_game="another.game").parts[-2], "Probe (Mac)")
+        self.assertEqual(place(folder="/x", mac_game="").parts[-2], "Probe 2")              # the Windows version
 
     def test_a_link_cannot_lead_a_zip_outside(self):
         aim = self.root / "aim"
@@ -209,7 +211,7 @@ class MacGames(unittest.TestCase):
                 self.assertNotRegex(json.dumps(spec), r"/Users/|(?<!\w)~/")
         folder = self.root / "presets"
         folder.mkdir()
-        (folder / "probe.json").write_text(json.dumps(dict(title="The Probe", bundle="local.transplant.test.probe", arguments=["-fast"], environment={"PROBE_LEVEL": "2"})))
+        (folder / "probe.json").write_text(json.dumps(dict(title="The Probe", bundle="io.github.d0lb33.transplant.test.probe", arguments=["-fast"], environment={"PROBE_LEVEL": "2"})))
         self.addCleanup(mac_port.presets.cache_clear)
         with patch.object(mac_port, "PRESETS", folder):
             mac_port.presets.cache_clear()
@@ -235,7 +237,7 @@ class MacGames(unittest.TestCase):
                     game = "Mac/Probe.app/Contents/"
                     self.assertEqual(set(z.namelist()), {"Info.plist", "game.dylib", game + "MacOS/probe", game + "Info.plist",
                                                          game + "Frameworks/libhelper.1.dylib", game + "PlugIns/extra.so", game + "Resources/level.txt"})
-                    self.assertEqual((info["TransplantSDK"], info["CFBundleIdentifier"], info["TransplantProgram"]), (sdk, "local.transplant.test.probe", game + "MacOS/probe"))
+                    self.assertEqual((info["TransplantSDK"], info["CFBundleIdentifier"], info["TransplantProgram"]), (sdk, "io.github.d0lb33.transplant.test.probe", game + "MacOS/probe"))
                     self.assertEqual(set(info["TransplantCode"]), {"game.dylib", game + "MacOS/probe", game + "Frameworks/libhelper.1.dylib", game + "PlugIns/extra.so"})
                     self.assertEqual(info["TransplantLinks"], {game + "Frameworks/libhelper.dylib": "libhelper.1.dylib"})
                     out = self.root / sdk

@@ -1,4 +1,5 @@
 """Fingers, the pointer's place and typed characters in the 64-bit runtime, without UIKit or a game."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import os
 import re

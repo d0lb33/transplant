@@ -26,7 +26,11 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import unicodedata
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import places as where  # noqa: E402
 
 NOTE = "files.json"
 JOURNAL = "moving.json"
@@ -38,8 +42,7 @@ CHUNK = 4 << 20
 libc = ctypes.CDLL(None, use_errno=True)
 
 
-class Problem(SystemExit):
-    """A message for the person, without a traceback."""
+Problem = where.Problem
 
 
 class Stopped(BaseException):
@@ -139,34 +142,15 @@ def listing(folder):
     return files, sorted(dirs)
 
 
-def fingerprint(folder, all_names=False):
-    """Changes when a file of the game does, so a zip that no longer matches is not offered. all_names: as it was counted before
-    Finder's ._ files were left out."""
+def fingerprint(folder):
+    """Changes when a file of the game does, so a zip that no longer matches is not offered. Finder's own files do not count."""
     count = size = newest = 0
     for root, _, names in os.walk(folder):
         for n in names:
-            if n != ".DS_Store" and (all_names or not n.startswith("._")):
+            if n != ".DS_Store" and not n.startswith("._"):
                 st = os.stat(os.path.join(root, n))
                 count, size, newest = count + 1, size + st.st_size, max(newest, st.st_mtime_ns)
     return [count, size, newest]
-
-
-def marks(folder):
-    now = fingerprint(folder)
-    before = fingerprint(folder, True)
-    return [now] if now == before else [now, before]
-
-
-def translated(dest):
-    """The notes that say which file a 32-bit module was translated from (tools/build_ios.py)."""
-    return list(Path(dest).glob("*/m_*.a64.ios.base")) + list(Path(dest).glob("*/launcher/m_*.a64.ios.base"))
-
-
-def by_contents(dest, folder):
-    """Notes from before they had the file's hash have its path, and the file would be translated again at another one."""
-    import build_ios
-    for note in translated(dest):
-        build_ios.stamp_by_contents(note, folder)
 
 
 # ---- drives --------------------------------------------------------------------------------------------------------
@@ -255,12 +239,10 @@ def current(dest, folder):
 def zips_of(dest):
     """{kind: path} of the zips made from this game that are known."""
     made = read(Path(dest) / "zip.json", {}) or {}
-    if "zip" in made:                                 # from before there was a choice
-        made = {"blocks": made}
     return {k: v["zip"] for k, v in made.items() if isinstance(v, dict) and v.get("zip")}
 
 
-def rewrite(dest, places, was=(), now=None):
+def rewrite(dest, places, was=None, now=None):
     """Every record that names an old path names the new one. was, now: the game folder's fingerprint at each place, because a
     drive can keep dates less exactly. Doing it again changes nothing."""
     dest = Path(dest)
@@ -274,10 +256,10 @@ def rewrite(dest, places, was=(), now=None):
             write(dest / name, new)
 
     def mark(value):
-        return now if now and value in was else value
+        return now if now and was and value == was else value
 
     def zips(v):
-        for one in [v] if "zip" in v else [x for x in v.values() if isinstance(x, dict)]:
+        for one in v.values():
             one["zip"], one["game"] = moved(one["zip"]), mark(one.get("game"))
         return v
 
@@ -296,8 +278,8 @@ def rewrite(dest, places, was=(), now=None):
                 one["zip"] = moved(one["zip"])
         return v
     change("zip.json", zips)
-    for name in ("shaders.json", "shaders-mac.json"):
-        change(name, shaders)
+    for path in [p for name in ("shaders.json", "dx12.json") for p in where.shared(dest).rglob(name)]:
+        change(path, shaders)
     for path in [*dest.glob("done-*.json"), dest / "progress.json"]:
         change(path.name, done)
     own = dest / "mac.args"                           # options that a person wrote can name a file of the game
@@ -376,8 +358,8 @@ def unused(path):
 def other_ports(dest):
     """(title, game folder) of the other games in the library that has this port."""
     dest = Path(dest)
-    games = dest.parent.parent.parent if dest.name == "app" and dest.parent.name == "work" else dest.parent
-    for path in [*games.glob("*/work/app/port.json"), *games.glob("*/port.json")]:
+    games = where.game(dest).parent
+    for path in [*games.glob(f"*/{where.SETTINGS}/port.json"), *games.glob("*/port.json")]:
         port = read(path) if path.parent != dest else None
         if port and port.get("folder"):
             yield port.get("title", path.parent.name), port["folder"]
@@ -391,7 +373,7 @@ def plan(dest, port, to):
         if not home:
             raise Problem("These files have not been moved")
         items = [(folder, home["folder"])]
-        spare = Path(home.get("zips_folder") or (dest.parent.parent if dest.parent.name == "work" else dest) / "zips")
+        spare = Path(home.get("zips_folder") or where.zips(dest))
         for kind, path in zips.items():
             at = home["zips"].get(kind)
             items.append((path, at if at and os.path.basename(at) == os.path.basename(path) else str(spare / os.path.basename(path))))
@@ -407,14 +389,14 @@ def plan(dest, port, to):
             raise Problem(f"The files of {port['title']} are there already")
         if inside(to, folder):
             raise Problem("Choose a folder that is not inside the game's own")
-        if inside(to, dest):
+        if inside(to, dest) or inside(to, where.game(dest)):
             raise Problem("Choose a folder that is not inside the game's builds")
         for title, theirs in other_ports(dest):
             if inside(to, theirs):
                 raise Problem(f"Choose a folder that is not inside {title}")
         place = unused(str(to / name))
         items = [(folder, os.path.join(place, os.path.basename(folder)))]
-        items += [(path, os.path.join(place, "zips", os.path.basename(path))) for path in zips.values()]
+        items += [(path, os.path.join(place, where.ZIPS, os.path.basename(path))) for path in zips.values()]
     return list(dict.fromkeys(i for i in items if i[0] != i[1])), place
 
 
@@ -437,9 +419,8 @@ def move(dest, to, say=lambda fraction, words: None):
         for title, theirs in other_ports(dest):
             if inside(theirs, folder) or inside(folder, theirs):
                 raise Problem(f"{title} uses the same folder. Remove one of them from the library first")
-        for build in ("mac", "catalyst"):
-            if inside(folder, dest / build):
-                raise Problem("The game folder is inside a build, which can hold saves. It stays where it is")
+        if inside(folder, where.game(dest) / where.BUILDS):
+            raise Problem("The game folder is inside a build, which can hold saves. It stays where it is")
         items, place = plan(dest, port, to)
         for a, b in items:
             if not os.path.lexists(a) and a != folder and (name := drive_away(a, note)):
@@ -468,8 +449,7 @@ def carry(dest, folder, items, place, say):
     tops = {a: os.path.join(os.path.dirname(place) if place else dir_above(b), name) for a, b in real}
     disk, source = drive_of(place or items[0][1]), drive_of(real[0][0])
     room(tops, lists)
-    was = marks(folder) if folder in lists else []
-    by_contents(dest, folder)
+    was = fingerprint(folder) if folder in lists else None
     journal = {"state": "copying", "folder": folder, "items": items, "real": [a for a, _ in real], "place": place, "tops": sorted(set(tops.values())),
                "disk": disk, "source": source, "note": note_of(dest) or None}
     write(dest / JOURNAL, journal)
@@ -601,7 +581,7 @@ def tidy(top, disk):
 
 def empty(place):
     """The folder a game had at a place, if nothing is left in it."""
-    for t in (os.path.join(place, "zips"), place) if place else ():
+    for t in (os.path.join(place, where.ZIPS), place) if place else ():
         with contextlib.suppress(OSError):
             names = [os.path.join(t, n) for n in os.listdir(t)]
             if all(finders(n) for n in names):
@@ -614,7 +594,7 @@ def empty(place):
 def back(dest, journal):
     """The new place went at the moment of the switch. The original is whole, so every record names it again."""
     dest = Path(dest)
-    rewrite(dest, {b: a for a, b in journal["items"]}, [journal["now"]], journal["was"][0] if journal["was"] else None)
+    rewrite(dest, {b: a for a, b in journal["items"]}, journal["now"], journal["was"])
     if journal["note"]:
         write(dest / NOTE, journal["note"])
     else:

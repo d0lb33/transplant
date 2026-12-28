@@ -16,7 +16,45 @@ struct Main: View {
         }
     }
 
+    @AppStorage("welcomed") private var welcomed = false
+    private var welcome: Bool { library.welcoming || (!welcomed && library.ports.isEmpty && !Demo.on) }
+    private func endWelcome() { withAnimation { welcomed = true; library.welcoming = false } }
+
     var body: some View {
+        Group {
+            if Places.notInstalled {
+                BlockedPage(symbol: "arrow.down.app", title: "Move Transplant to Applications", text: "Drag Transplant to the Applications folder and open it from there. From here it cannot keep its place between visits.")
+            } else if !SharedFolder.shared.place.problem.isEmpty {
+                BlockedPage(symbol: "externaldrive.badge.questionmark", title: "Transplant Cannot Open Your Library", text: SharedFolder.shared.place.problem) { SharedFolder.shared.look() }
+            } else if welcome { Welcome(library: library, over: over, done: endWelcome).transition(.opacity) }
+            else { games }
+        }
+        .onChange(of: library.selected) { if library.selected != nil, welcome { endWelcome() } }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !Places.notInstalled, SharedFolder.shared.place.problem.isEmpty, let url = urls.first(where: \.isFileURL) else { return false }
+            Task { await library.add(url) }
+            return true
+        } isTargeted: { over = $0 }
+        .overlay {
+            if over {
+                RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.tint, lineWidth: 3).padding(6).allowsHitTesting(false)
+            }
+        }
+        .sheet(item: $library.sheet) { sheet in
+            switch sheet.kind {
+            case .log: LogSheet(port: sheet.port)
+            case .send: SendSheet(port: sheet.port)
+            case .mods: ModsSheet(port: sheet.port)
+            }
+        }
+        .modifier(RenameAlert(library: library))
+        .sheet(item: $library.choosing) { SavesSheet(choice: $0) }
+        .sheet(isPresented: $library.gettingApp) { PhoneAppSheet() }
+        .sheet(isPresented: Binding { ThisMac.shared.asking } set: { ThisMac.shared.asking = $0 }) { SetupSheet() }
+        .modifier(Questions(library: library))
+    }
+
+    private var games: some View {
         NavigationSplitView {
             List(selection: place) {
                 Section("Library") {
@@ -47,41 +85,31 @@ struct Main: View {
         }
         .searchable(text: $library.search, prompt: "Search Games")
         .onChange(of: library.search) { if !library.search.isEmpty { library.selected = nil; library.shelf = .all } }
-        .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first(where: { $0.isFileURL && ($0.hasDirectoryPath || ["app", "zip", "dmg", "exe", ""].contains($0.pathExtension.lowercased())) }) else { return false }
-            Task { await library.add(url) }
-            return true
-        } isTargeted: { over = $0 }
-        .overlay {
-            if over {
-                RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.tint, lineWidth: 3).padding(6).allowsHitTesting(false)
-            }
-        }
-        .sheet(item: $library.sheet) { sheet in
-            switch sheet.kind {
-            case .log: LogSheet(port: sheet.port)
-            case .send: SendSheet(port: sheet.port)
-            case .mods: ModsSheet(port: sheet.port)
-            }
-        }
-        .modifier(RenameAlert(library: library))
-        .sheet(item: $library.choosing) { SavesSheet(choice: $0) }
-        .sheet(isPresented: $library.gettingApp) { PhoneAppSheet() }
-        .sheet(isPresented: Binding { ThisMac.shared.asking } set: { ThisMac.shared.asking = $0 }) { SetupSheet() }
-        .sheet(isPresented: $library.locating) { LocationSheet(library: library) }
+    }
+}
+
+/// What the person is asked, and what went wrong.
+struct Questions: ViewModifier {
+    @Bindable var library: Library
+    func body(content: Content) -> some View {
+        content
         .confirmationDialog("Remove \(library.removing?.title ?? "")?", isPresented: Binding { library.removing != nil } set: { if !$0 { library.removing = nil } }, presenting: library.removing) { port in
             Button("Remove from Library") { Task { await library.remove(port, trash: false) } }
             if port.hasBuild {
-                Button("Remove and Move Builds to Trash", role: .destructive) { Task { await library.remove(port, trash: true) } }
+                Button("Remove and Move Files to Trash", role: .destructive) { Task { await library.remove(port, trash: true) } }
             }
             Button("Cancel", role: .cancel) {}
         } message: { port in
-            Text("The game's folder, zips, IPAs and .transplant files stay where they are.\(port.hasBuild ? " Its settings, cover and builds, with any Mac app made here, stay too unless you move them to the Trash." : "")\(port.zipOnly ? " Only the zip of this game is kept. Restore its folder first if you want to add the game again later." : "")")
+            Text("You can take it off the list and keep everything, or also move Transplant's copy of the game, its settings and its builds to the Trash. The folder you added it from is not touched, and saves stay.\(port.zipOnly ? " Only the zip of this game is kept, and it goes to the Trash too." : "")")
         }
         .confirmationDialog("Forget \(library.forgetting?.name ?? "")?", isPresented: Binding { library.forgetting != nil } set: { if !$0 { library.forgetting = nil } }, presenting: library.forgetting) { d in
             Button("Forget Device", role: .destructive) { if library.device == .one(d.id) { library.selected = nil }; Nearby.shared.forget(d) }
         } message: { _ in Text("This Mac can no longer send to it or read its log until you pair them again. The games on it stay.") }
-        .alert("Something Went Wrong", isPresented: Binding { library.problem != nil } set: { if !$0 { library.problem = nil } }) {
+        .alert("Add the Newer Version?", isPresented: Binding { library.newer != nil } set: { if !$0 { library.newer = nil } }, presenting: library.newer) { new in
+            Button("Replace") { Task { await library.add(new.url, update: true) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { new in Text("\(new.title) is already in your library, and the folder you dropped has different files. Transplant can take them in place of its copy. Your settings and saves stay, and the old files go to the Trash. Then build the game again.") }
+        .alert(library.problemTitle, isPresented: Binding { library.problem != nil } set: { if !$0 { library.problem = nil } }) {
             Button("OK") {}
         } message: { Text(library.problem ?? "") }
     }
@@ -138,7 +166,7 @@ struct Shelf: View {
         let ports = library.found.filter(library.shelf.holds)
         Group {
             if library.ports.isEmpty {
-                if let name = library.adding { Looking(name: name) } else if !ThisMac.shared.missing.isEmpty { SetupPage().modifier(ClearToolbar()) } else { Welcome(library: library).modifier(ClearToolbar()) }
+                EmptyLibrary(library: library).modifier(ClearToolbar())
             } else if ports.isEmpty && library.adding == nil {
                 if library.search.isEmpty {
                     ContentUnavailableView("No Games Here", systemImage: library.shelf.symbol, description: Text(["Ready": "A game moves here when its build is finished.", "Not Built": "Every game in the library has been built."][library.shelf.rawValue] ?? "Nothing needs your attention."))
@@ -272,35 +300,6 @@ struct AddingTile: View {
             Text("Looking through it").font(.subheadline).foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
-    }
-}
-
-struct Looking: View {
-    var name: String
-    var body: some View {
-        VStack(spacing: 12) { ProgressView(); Text("Looking through \(name)").foregroundStyle(.secondary) }
-    }
-}
-
-struct Welcome: View {
-    var library: Library
-    var body: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                ForEach([-1, 1, 0], id: \.self) { i in
-                    DrawnCover(title: ["Harbor", "Rally", "Moth"][i + 1]).frame(width: 108)
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
-                        .rotationEffect(.degrees(Double(i) * 11), anchor: .bottom).offset(x: CGFloat(i) * 62, y: i == 0 ? 0 : 8)
-                }
-            }
-            .padding(.bottom, 18).accessibilityHidden(true)
-            Text("Add Your First Game").font(.system(size: 26, weight: .black).width(.expanded))
-            Text("Drop a Windows game folder here, or a Mac game as an app, folder, ZIP or DMG.")
-                .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 400)
-            Button("Choose Game…") { library.choose() }.modifier(MainButton()).padding(.top, 6)
-        }
-        .padding(30)
     }
 }
 

@@ -1,4 +1,5 @@
 """Objects set on a Direct3D 11 context outlive their last reference, and empty buffer slots read zeros (w64/d3d11.m)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

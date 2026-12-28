@@ -25,6 +25,7 @@ import zipfile
 
 from game_place import Problem
 import mac_image
+import places
 
 ROOT = Path(__file__).resolve().parents[1]
 KIT = ROOT / "macios/kit"
@@ -274,7 +275,7 @@ def scan(path, games=None, exe=None):
     if not path.exists():
         return None
     if path.is_file() and path.suffix.lower() in ARCHIVES:
-        path = unpack(path, games or ROOT / "private/games")
+        path = unpack(path, games or places.games())
         path = next((p for p in [path] if locate(p)), None)
         if not path:
             raise Problem("There is no Mac game in this archive. For a Windows game, drop its installed folder.")
@@ -560,7 +561,7 @@ def identity(dest, bundle, program, title):
         return kept.read_text().strip()
     name = program if program.lower() not in ("app", "client", "game", "launcher", "main", "play", "run", "start") else f"{title} {program}"
     words = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:60]
-    made = "local.transplant.mac." + (words if name.isascii() and words else "game-" + hashlib.sha256(name.encode()).hexdigest()[:8])
+    made = places.app_id() + ".mac." + (words if name.isascii() and words else "game-" + hashlib.sha256(name.encode()).hexdigest()[:8])
     kept.write_text(made)
     return made
 

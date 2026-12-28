@@ -1,4 +1,5 @@
 """What the Mac app says a Mac lacks before it can build a game (app/transplant/ThisMac.swift), for made-up Macs."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

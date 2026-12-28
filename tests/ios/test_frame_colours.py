@@ -1,4 +1,5 @@
 """A frame shown on a Mac is sRGB, whatever the screen's own colours are (pe2_present_surface in w64/d9glue.m)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

@@ -1,4 +1,5 @@
 """Exercise the actual native ZIP reader, profile store and both guest runtimes' filesystem interface."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import json
 import os
 from pathlib import Path

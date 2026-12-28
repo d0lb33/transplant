@@ -1,4 +1,5 @@
 """Control profiles: the store in ios/ControlProfiles.m, and what a build says about its game. Needs macOS for the store."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
 from pathlib import Path
 import plistlib

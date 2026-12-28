@@ -33,7 +33,7 @@ def ensure_capstone():
             os.path.expanduser("~/Applications/DAISY.app/Contents/Resources/py/arm64/bin/python3"),
         ):
             if os.path.isfile(cand) and os.path.realpath(sys.executable) != os.path.realpath(cand):
-                os.execv(cand, [cand] + sys.argv)
+                os.execv(cand, [cand, "-I", "-B", *sys.argv])
         raise SystemExit("Python package 'capstone' is required (or install DAISY.app in /Applications).")
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -45,9 +45,11 @@ import fault_rows  # noqa: E402
 import guest_archive  # noqa: E402
 import game_data  # noqa: E402
 import lift_cache  # noqa: E402
+import places  # noqa: E402
 import buildcache  # noqa: E402
 import build_jobs  # noqa: E402
 import dxil_kit  # noqa: E402
+import steam_sdk  # noqa: E402
 import steamstub  # noqa: E402
 import unreal_starter  # noqa: E402
 import variants64  # noqa: E402
@@ -224,29 +226,17 @@ def _ios_cc(sdk, min_ios):
     return ["xcrun", "--sdk", xcrun_sdk(name), "clang", "-target", triple(name, min_ios), "-isysroot", path]
 
 
-def stamp_by_contents(note, folder=None):
-    """Whether note (a module's .ios.base) can tell the module by its contents. One from before notes had its hash names its
-    path: it gets the hash if that file is in folder, if one is given, and not newer than what was made from it."""
-    try:
-        said, made = Path(note).read_text(), os.path.getmtime(str(note)[:-len(".a64.ios.base")] + ".ios.o")
-    except OSError:
-        return
-    head, colon, path = said.partition("):")
-    if colon and os.path.isabs(path) and (folder is None or Path(folder) in Path(path).parents) and os.path.isfile(path) and os.path.getmtime(path) < made:
-        Path(note).write_text(head + colon + game_data.sha256(path))
-
-
-def _guest_cc32(folder, sdk, min_ios, here=HERE):
+def _guest_cc32(folder, sdk, min_ios):
     return _ios_cc(sdk, min_ios) + [
         *GUEST_CPU, "-O2", "-w", "-fno-strict-aliasing",
-        "-I", os.path.join(here, "runtime", "arm64"),
-        "-I", os.path.join(here, "runtime"), "-I", folder,
+        "-I", os.path.join(HERE, "runtime", "arm64"),
+        "-I", os.path.join(HERE, "runtime"), "-I", folder,
     ]
 
 
-def _guest_cc64(sdk, min_ios, here=HERE):
+def _guest_cc64(sdk, min_ios):
     return ["xcrun", "--sdk", xcrun_sdk(sdk[0]), "clang", "-target", triple(sdk[0], min_ios), "-isysroot", sdk[1], "-w", *GUEST_CPU,
-            "-O2", "-fno-strict-aliasing", "-I", here, "-I", os.path.join(here, "w64"), "-I", os.path.join(here, "runtime", "arm64")]
+            "-O2", "-fno-strict-aliasing", "-I", HERE, "-I", os.path.join(HERE, "w64"), "-I", os.path.join(HERE, "runtime", "arm64")]
 
 
 def _checkers(tasks):
@@ -280,37 +270,6 @@ def tell_modules(sizes, n, workers):
     tell_step("modules", sum(sizes[:n]), sum(sizes), max(sum(rest), max(rest) * min(workers, len(rest))) if rest else 0)
 
 
-def _name_earlier(job):
-    seen, src, commands, dev_dir, folders = job
-    return buildcache.name_earlier(seen, src, commands, env=_ios_env(dev_dir), folders=folders)
-
-
-def share_earlier(sdk_name, min_ios, dev_dir):
-    """Builds from before parts were shared (buildcache._same_input) left parts that only the same system, checkout and
-    folder to start in can find. Name those that this build could use. Each is looked at once, and what it was made with is checked, not assumed."""
-    if sdk_name not in ("iphoneos", "maccatalyst"):
-        return
-    here = {}
-    jobs = []
-    for seen, src, files in buildcache.unnamed():
-        root = next((p[:-len("/runtime/arm64/x86cpu.h")] for p in files if p.endswith("/runtime/arm64/x86cpu.h")), None)
-        folder = os.path.dirname(src)
-        if not root or not folder.endswith(("_a64", ".a64")):
-            continue
-        commands = []
-        for other in ("iphoneos", "maccatalyst"):
-            if other not in here:
-                here[other] = (other, xcode_env(other)[1])
-            commands.append(_guest_cc64(here[other], min_ios, root) if folder.endswith("_a64") else _guest_cc32(folder, here[other], min_ios, root))
-        jobs.append((seen, src, commands, dev_dir, (root, os.getcwd(), os.path.expanduser("~"))))
-    if not jobs:
-        return
-    print(f"Checking {len(jobs)} compiled parts of earlier builds, once, for all builds to use…", flush=True)
-    with ProcessPoolExecutor(max_workers=_checkers(len(jobs))) as ex:
-        named = sum(told_each("saved", ex.map(_name_earlier, jobs, chunksize=4), len(jobs)))
-    print(f"{named} of them can be used", flush=True)
-
-
 def _lift32(job):
     path, pfx, base, out, sdk, min_ios, dev_dir = job
     folder = out + ".a64"
@@ -330,8 +289,6 @@ def lift_and_compile_all_32(jobs):
     """Lift every 32-bit module, then compile all their C shards in one pool (a big .exe has hundreds of shards, so
     compiling per module left all but one core idle), then combine each module's shards into <out>.ios.o."""
     sdk_name = jobs[0][4][0] if jobs else ""
-    if jobs:
-        share_earlier(sdk_name, *jobs[0][5:])
     to_compile = {}
     started = time.monotonic()
     sizes, workers = [os.path.getsize(job[0]) for job in jobs], build_jobs.start("translate", len(jobs), sdk_name)
@@ -391,9 +348,18 @@ def detect_steam_appid(gamedir):
     return 0
 
 
+def steam_tables():
+    """Makes Valve's tables for Transplant's Steam support, if they are not there yet. Returns their folder."""
+    r = subprocess.run([sys.executable, "-I", "-B", os.path.join(HERE, "tools", "steam_sdk.py")], capture_output=True, text=True)
+    if r.returncode:
+        said = (r.stdout.strip() or r.stderr.strip() or "no answer").splitlines()[-1].removeprefix("FAILED: ")
+        raise SystemExit(f"Transplant's Steam support could not be prepared: {said}")
+    return steam_sdk.folder()
+
+
 def confirm_owner(steam_appid, helper_dir, gamedir):
     """Steam on this Mac confirms that the signed-in account owns the game and says which add-ons, and SteamProfile.plist tells the app."""
-    r = subprocess.run([sys.executable, "-u", os.path.join(HERE, "tools", "steam_ios_helper.py"),
+    r = subprocess.run([sys.executable, "-I", "-B", "-u", os.path.join(HERE, "tools", "steam_ios_helper.py"),
                         "--app-id", str(steam_appid), "--out-dir", helper_dir, "--game-dir", gamedir, "--provision"])
     if r.returncode:
         raise SystemExit("Steam did not confirm that this account owns the game")
@@ -594,6 +560,8 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
         ftype = "folder" if is_folder else ("text.plist.xml" if res_path.endswith(".plist") else "file")
         if res_path.endswith(".xcassets"):
             ftype = "folder.assetcatalog"
+        elif res_path.endswith(".icon"):
+            ftype = "folder.iconcomposer.icon"
         add_file(rel, ftype, res_ref_ids, res_bf_ids)
 
     add_file("Info.plist", "text.plist.xml", res_ref_ids, None)
@@ -631,16 +599,16 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
         lines = []
         for k, v in d.items():
             if isinstance(v, list):
-                # Xcode splits each list entry on whitespace; quote entries that contain any (a repo under
-                # "Application Support" or "My Projects" otherwise breaks every header and library path).
-                items = ", ".join(_pbx_str(f'"{x}"' if re.search(r"\s", x) and not x.startswith('"') else x) for x in v)
+                # Xcode splits each list entry on whitespace, also that of a path it puts in for $(SRCROOT). A game's folder has
+                # its title as a name, so quote every entry with a path or a space.
+                items = ", ".join(_pbx_str(f'"{x}"' if re.search(r"\s|\$\(SRCROOT\)", x) and not x.startswith('"') else x) for x in v)
                 lines.append(f"\t\t\t\t{_pbx_str(k)} = ({items});")
             else:
                 lines.append(f"\t\t\t\t{_pbx_str(k)} = {_pbx_str(str(v))};")
         return "\n".join(lines)
 
     hdr_paths = ["$(inherited)"]
-    for hp in (extra_header_paths or []):
+    for hp in [*(extra_header_paths or []), steam_sdk.folder()]:
         hdr_paths.append(f"$(SRCROOT)/{os.path.relpath(hp, outdir)}")
     hdr_paths += [f"$(SRCROOT)/{rt_a64_rel}", f"$(SRCROOT)/{rt_rel}", f"$(SRCROOT)/{ios_rel}"]
 
@@ -690,7 +658,7 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
             rel_lib = os.path.relpath(lib_path, outdir)
             common_target[f"OTHER_LDFLAGS[sdk={sdk_key}*]"] = [
                 "$(inherited)",
-                f"-Wl,-force_load,$(SRCROOT)/{rel_lib}",
+                "-force_load", f"$(SRCROOT)/{rel_lib}",         # not with -Wl, which a comma in the path would split
                 *(sdk_flags or {}).get(sdk_key, []),
             ]
     if team_id:
@@ -932,13 +900,14 @@ def _gen_thunk64(job):
         "-I", HERE,
         "-I", os.path.join(HERE, "w64"),
         "-I", os.path.join(HERE, "runtime", "arm64"),
+        "-I", steam_sdk.folder(),
     ]
     r = subprocess.run(cmd, capture_output=True, text=True, env=env)
     return src, out, r.returncode, r.stdout.strip(), r.stderr.strip()
 
 
-def bases64(sizes, sdk, base=None, down=False):
-    """One base address for each module, in order. down: from the top of an iPhone's addresses, each below the one before. So
+def bases64(sizes, sdk, base=None):
+    """One base address for each module, in order. For an iPhone from the top of its addresses, each below the one before. So
     a module that is added at the end moves no other one, and their translated and compiled code stays good."""
     room = [(n + 0x2ffffff) & ~0xffffff for n in sizes]
     if base is None:
@@ -952,26 +921,25 @@ def bases64(sizes, sdk, base=None, down=False):
                 if sum(room) <= DEVICE_TOP64 - DEVICE_FLOOR64:
                     break
                 room = [(n + 0x10000 + alignment - 1) & -alignment for n in sizes]
-            base = DEVICE_TOP64 - sum(room)
-            if base < DEVICE_FLOOR64:
+            if DEVICE_TOP64 - sum(room) < DEVICE_FLOOR64:
                 raise SystemExit(f"The modules need {sum(room):#x} bytes of addresses, more than an iOS app has free")
-            if down:
-                return [DEVICE_TOP64 - sum(room[:i + 1]) for i in range(len(room))]
+            return [DEVICE_TOP64 - sum(room[:i + 1]) for i in range(len(room))]
     return [base + sum(room[:i]) for i in range(len(room))]
 
 
 def layout64(sdk, files, regs, moves, sizes, kept64, lift=None, missing=None):
     """Where a game's modules are: an iPhone's addresses also for a Mac Catalyst app, so that both use the same translated and
-    compiled code. A game that already has code for another layout, an earlier one of the iPhone or the Mac's own, stays there
-    while that leaves the least to compile. The Mac's own needs most of the game compiled for it: after an update a few files
-    that did not change must not decide, or an iPhone's build compiles everything once more. kept64: whether a translation is
-    kept, lift: translates for a layout, missing: how many parts of it have to be compiled. Returns (the address of each module or None, what to say)"""
-    def place(*how, **more):
-        at = iter(bases64(sizes, *how, **more))
+    compiled code. A game that already has code for the Mac's own addresses, such as from the desktop build, stays there while
+    that leaves the least to compile. It needs most of the game compiled for it: after an update a few files that did not change
+    must not decide, or an iPhone's build compiles everything once more. kept64: whether a translation is kept, lift: translates
+    for a layout, missing: how many parts of it have to be compiled. Returns (the address of each module or None, what to say)"""
+    def place(system):
+        at = iter(bases64(sizes, system))
         return tuple(next(at) if m else None for m in moves)
     ways, own = {}, None
     try:
-        ways[place("iphoneos", down=True)] = ways[place("iphoneos")] = "the same for a Mac and an iPhone or iPad, so a build for one uses the other's code"
+        both = place("iphoneos")
+        ways[both] = "the same for a Mac and an iPhone or iPad, so a build for one uses the other's code"
     except SystemExit:
         if sdk != "maccatalyst":
             raise
@@ -995,7 +963,7 @@ def layout64(sdk, files, regs, moves, sizes, kept64, lift=None, missing=None):
             if not left:
                 break
         if best == own and least * 2 > all_of[own]:       # translated, but a build was stopped before it compiled much
-            best = max((at for at in ways if at != own), key=lambda at: kept[at])
+            best = both
     return best, ways[best]
 
 
@@ -1142,8 +1110,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         steam_appid = args.steam_appid or stub_appid or detect_steam_appid(gamedir)
         if not steam_appid:
             raise SystemExit("--steam account: no Steam AppID found for this game. Add --steam-appid")
-        if not os.path.isfile(os.path.join(HERE, "w64", "steam_answers.h")):   # made on this Mac from Valve's own download
-            subprocess.run([sys.executable, "-I", "-B", os.path.join(HERE, "tools", "steam_sdk.py"), HERE], check=True)
+        steam_tables()
         print(f"Steam: Transplant's Steam support, with ownership checked on this Mac (AppID {steam_appid})", flush=True)
         if protected:
             verified = False
@@ -1255,8 +1222,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         buildcache.stats.elapsed("translate", started)
         return lifted_cs, asm_files, d, said
 
-    share_earlier(args.sdk, args.min_ios, dev_dir)
-    places, lifted = {}, {}
+    layouts, lifted = {}, {}
     shared = "iphoneos" if args.sdk == "both" else args.sdk
     if shared in ("iphoneos", "maccatalyst") and not args.base64:
         def once(place):
@@ -1275,19 +1241,19 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
             with ProcessPoolExecutor(max_workers=_checkers(len(jobs))) as ex:
                 return sum(told_each("saved", ex.map(_missing_part64, jobs, chunksize=4), len(jobs)))
 
-        places[shared], why = layout64(shared, ready or order, regs, moves, [p.size for p, m in zip(parsed, moves) if m], kept64,
+        layouts[shared], why = layout64(shared, ready or order, regs, moves, [p.size for p, m in zip(parsed, moves) if m], kept64,
                                        *((once, missing) if args.sdk != "both" else ()))
         print(f"Addresses of the modules: {why}", flush=True)
     for sdk_name in sdk_modes:
-        if sdk_name in places:
+        if sdk_name in layouts:
             continue
         at = iter(bases64([p.size for p, m in zip(parsed, moves) if m], sdk_name, int(args.base64, 0) if args.base64 else None))
-        places[sdk_name] = tuple(next(at) if m else None for m in moves)
+        layouts[sdk_name] = tuple(next(at) if m else None for m in moves)
 
-    for n, place in enumerate(dict.fromkeys(places.values())):
+    for n, place in enumerate(dict.fromkeys(layouts.values())):
         if place not in lifted:
             lifted[place] = lift(place, src_dir if not n else os.path.join(src_dir, f"at{n}"),
-                                 " and ".join(sdk for sdk, at in places.items() if at == place))
+                                 " and ".join(sdk for sdk, at in layouts.items() if at == place))
         for msg in lifted[place][3]:
             buildcache.stats.module(msg)
 
@@ -1336,7 +1302,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
     # Compile lifted guest code + image embeds into static archive(s) per selected SDK.
     sdk_guest_libs = {}
     for sdk_name in sdk_modes:
-        lifted_cs, asm_files, lift_dir, _ = lifted[places[sdk_name]]
+        lifted_cs, asm_files, lift_dir, _ = lifted[layouts[sdk_name]]
         s_env, s_path = xcode_env(sdk_name)
         target_triple, tool = triple(sdk_name, args.min_ios), ["xcrun", "--sdk", xcrun_sdk(sdk_name)]
         obj_dir = os.path.join(outdir, f"obj64_{sdk_name}")
@@ -1352,7 +1318,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         extra_objs = []
         for s in asm_files:
             obj = os.path.join(obj_dir, os.path.basename(s) + ".o")
-            compile_jobs.append((s, obj, sdk_name, s_path, target_triple, dev_dir, [f"-Wa,-I{lift_dir}"]))
+            compile_jobs.append((s, obj, sdk_name, s_path, target_triple, dev_dir, ["-I", lift_dir]))
             extra_objs.append(obj)
         mods_o = os.path.join(obj_dir, "mods.o")
         compile_jobs.append((mods_c, mods_o, sdk_name, s_path, target_triple, dev_dir, ["-O1"] + c_inc))
@@ -1428,7 +1394,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         sources, resources, single_lib, rt_dir, ios_dir,
         extra_header_paths=[HERE, w64_dir],
         preproc_defs=["DAISY_EXTERNAL_W64_IMAGES=1"] + (["DAISY_PROVIDERS64=1"] if plan else []) + maker,
-        other_ldflags=([] if len(sdk_guest_libs) > 1 else [f"-Wl,-force_load,$(SRCROOT)/{os.path.relpath(single_lib, outdir)}", *maker_flags.get(sdk_modes[0], [])]),
+        other_ldflags=([] if len(sdk_guest_libs) > 1 else ["-force_load", f"$(SRCROOT)/{os.path.relpath(single_lib, outdir)}", *maker_flags.get(sdk_modes[0], [])]),
         sdk_flags=maker_flags,
         supported_platforms=supported,
         sdk_guest_libs=(sdk_guest_libs if len(sdk_guest_libs) > 1 else None),
@@ -1460,10 +1426,9 @@ def names_dll(files, dll):
 
 
 WINSOCK = rb"(?:ws2_32|wsock32)"
-SHADER_KIT = Path("/Applications/DAISY.app/Contents/Resources/kit/sc")
 
 
-def shader_converter(outdir, files, sdk, kit=SHADER_KIT):
+def shader_converter(outdir, files, sdk, kit=None):
     """[(file, folder in Contents)] that has a Mac app convert the Direct3D 12 shaders it meets (w64/d3d12_convert.h).
 
     Empty for iOS, which starts no other programs, and for a game that has no use for it."""
@@ -1471,9 +1436,11 @@ def shader_converter(outdir, files, sdk, kit=SHADER_KIT):
         return []
     if not names_dll(files, rb"d3d12"):
         return []
+    kit = Path(kit or places.part("kit/sc"))
     tool, lib = kit / "bin" / "conv12", kit / "lib" / "libmetalirconverter.dylib"
     if not tool.is_file() or not lib.is_file():
-        warn("the Direct3D 12 shader converter is missing from the DAISY app. Shaders that are not prepared will not be drawn")
+        warn("Apple's shader converter is missing, so what needs a Direct3D 12 shader that is not prepared will not be drawn. "
+             "Installing the free DAISY app adds the converter")
         return []
     dest = Path(outdir) / "converter"
     shutil.rmtree(dest, ignore_errors=True)
@@ -2091,7 +2058,7 @@ def build_ios_32(args, gamedir, outdir, app_name, bundle_id, env, sdk, exe_path)
         if args.provision_steam:
             confirm_owner(steam_appid, helper_dir, gamedir)
         if args.prepare_wifi:
-            subprocess.run([sys.executable, "-u", os.path.join(HERE, "tools", "steam_ios_helper.py"),
+            subprocess.run([sys.executable, "-I", "-B", "-u", os.path.join(HERE, "tools", "steam_ios_helper.py"),
                             "--app-id", str(steam_appid), "--out-dir", helper_dir, "--prepare-wifi"], check=True)
 
     (Path(outdir) / "guest32.json").unlink(missing_ok=True)

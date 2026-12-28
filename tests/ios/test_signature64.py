@@ -1,4 +1,5 @@
 """D3DGetInputSignatureBlob's container (w64/d3dreflect.c): the input signature alone, with a checksum that Direct3D accepts."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import struct
 import subprocess

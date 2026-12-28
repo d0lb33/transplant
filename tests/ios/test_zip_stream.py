@@ -1,4 +1,5 @@
 """Games played from their zip: ios/zip_stream.m through the importer and the calls the runtime makes. Needs macOS."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import array
 import math
 import os

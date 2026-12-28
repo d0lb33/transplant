@@ -1,6 +1,8 @@
 """Unit tests for tools/build_ios.py helpers. They need no Xcode and no capstone:
     python3 -m unittest discover -s tests/ios -v
 """
+import sandbox  # noqa: F401  first: no test uses a person's folders
+import json
 import os
 import plistlib
 from pathlib import Path
@@ -205,6 +207,23 @@ class LauncherTest(unittest.TestCase):
             self.assertIn("dstSubfolderSpec = 10;", both)
             self.assertIn("CodeSignOnCopy", both)
             self.assertIn("disable-library-validation", Path(out, "Mac.entitlements").read_text())
+
+    def test_a_project_in_a_folder_of_any_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "Wars 40,000 of Bob's")
+            os.makedirs(os.path.join(out, "AppIcon.icon"))
+            lib = os.path.join(out, "libGuest.a")
+            text = Path(build_ios.write_xcodeproj(out, "Any", "local.daisy.T", "18.0", "ipad", "", [], [(os.path.join(out, "AppIcon.icon"), False)], lib,
+                                                  os.path.join(HERE, "runtime"), os.path.join(HERE, "ios")), "project.pbxproj")
+            read = json.loads(subprocess.run(["plutil", "-convert", "json", "-o", "-", text], capture_output=True, check=True).stdout)["objects"].values()
+        found = [o["buildSettings"] for o in read if o["isa"] == "XCBuildConfiguration" and "OTHER_LDFLAGS" in o["buildSettings"]]
+        self.assertTrue(found)
+        for s in found:         # Xcode puts the folder in for $(SRCROOT) and then splits at spaces, but not in quotes
+            for one in s["HEADER_SEARCH_PATHS"] + s["LIBRARY_SEARCH_PATHS"] + s["OTHER_LDFLAGS"]:
+                if "$(SRCROOT)" in one:
+                    self.assertRegex(one, r'^"[^"]*"$')
+            self.assertFalse([f for f in s["OTHER_LDFLAGS"] if "," in f and "SRCROOT" in f], "a comma ends an option of -Wl")
+        self.assertEqual([o["lastKnownFileType"] for o in read if o.get("name") == "AppIcon.icon"], ["folder.iconcomposer.icon"])
 
     def test_only_a_mac_app_of_a_networked_game_may_listen(self):
         with tempfile.TemporaryDirectory() as out:

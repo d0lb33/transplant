@@ -1,4 +1,5 @@
 """A Direct3D 11 draw does not stop the program for a shader or pipeline that is still made, where leaving it out is safe (w64/d3d11.m)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

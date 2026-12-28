@@ -2,6 +2,7 @@
 # steam64.sh <booted simulator UDID> <App ID>: a 64-bit program starts Steam with the account that owns the game.
 # Steam must be open and signed in on this Mac, with an account that owns the App ID.
 set -euo pipefail
+. "$(cd "$(dirname "$0")" && pwd)/sandbox.sh"
 cd "$(dirname "$0")/../.."
 udid=$1 app=$2 py="${PYTHON:-python3}" id=local.daisy.Steam64Test
 tmp="$(mktemp -d)"

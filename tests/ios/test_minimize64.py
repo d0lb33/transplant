@@ -1,4 +1,5 @@
 """On the Mac a 64-bit program can minimize a window with no frame, and is told when it is minimized and when it is back."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import re
 import subprocess

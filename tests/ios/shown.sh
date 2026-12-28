@@ -2,6 +2,7 @@
 # Every place where 64-bit Direct3D changes a window's layer from the program's thread must send the change
 # (w64/d3d11.m, layer_changed): the thread has no run loop, and until then iOS and macOS drop every frame.
 set -euo pipefail
+. "$(cd "$(dirname "$0")" && pwd)/sandbox.sh"
 cd "$(dirname "$0")/../.."
 bad=$(grep -nE 'layer\.(drawableSize|pixelFormat|device) *= ' w64/d3d11.m w64/d3d12.h | grep -v layer_changed | grep -v '\[CAMetalLayer layer\]' || true)
 if [[ -n "$bad" ]]; then echo "changed but not sent: $bad"; exit 1; fi

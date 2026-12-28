@@ -64,18 +64,6 @@ struct Checklist: View {
     }
 }
 
-/// In place of the first page while something is missing.
-struct SetupPage: View {
-    var body: some View {
-        VStack(spacing: 8) {
-            Text("Set Up This Mac").font(.system(size: 26, weight: .black).width(.expanded))
-            Text("Transplant needs these before it can build a game. This page checks again by itself.").foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Checklist().scrollContentBackground(.hidden).frame(maxWidth: 600)
-        }
-        .padding(.top, 24).padding(.horizontal, 20)
-    }
-}
-
 struct SetupSheet: View {
     var mac = ThisMac.shared
     @Environment(\.dismiss) private var dismiss

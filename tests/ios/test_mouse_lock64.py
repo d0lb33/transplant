@@ -1,4 +1,5 @@
 """A program that clips the pointer to a spot and hides it holds the Mac's pointer in its window (w64/user32.m, w64/menu.h)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import re
 import subprocess

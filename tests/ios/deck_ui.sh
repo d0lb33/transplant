@@ -1,6 +1,7 @@
 #!/bin/sh
 # deck_ui.sh mac [folder for pictures], or deck_ui.sh <booted simulator UDID> [folder]: ios/TouchDeck.m with recorded input.
 set -eu
+. "$(cd "$(dirname "$0")" && pwd)/sandbox.sh"
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

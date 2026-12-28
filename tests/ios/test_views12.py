@@ -1,4 +1,5 @@
 """Direct3D 12 views of parts of a buffer go when no descriptor names them any more (w64/d3d12_views.h)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
 from pathlib import Path
 import subprocess

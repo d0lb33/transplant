@@ -1,4 +1,5 @@
 """Processor group queries and affinity masks seen by a 64-bit Windows engine."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

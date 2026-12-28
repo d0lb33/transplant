@@ -1,4 +1,5 @@
 """A 64-bit game's Chromium window (libcef.dll) on the system's web view (w64/cef.m), against a small server of our own."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path

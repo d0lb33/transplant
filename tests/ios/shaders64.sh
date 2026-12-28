@@ -3,6 +3,7 @@
 # Then the shaders are taken out of the program's own file and built in, as tools/port_setup.py does, and none is made.
 # HLSLC is the compiler in the DAISY app (vkd3d-shader); the program gets its shaders already compiled, as a game does.
 set -euo pipefail
+. "$(cd "$(dirname "$0")" && pwd)/sandbox.sh"
 cd "$(dirname "$0")/../.."
 udid=$1 py="${PYTHON:-python3}" id=local.daisy.Shaders64Test
 hlslc="${HLSLC:-/Applications/DAISY.app/Contents/Resources/bin/hlslc}"

@@ -1,5 +1,6 @@
 """A compute shader that goes past the end of its Direct3D 11 buffers changes nothing there and reads zeros (Halo: Reach moved
 32,768 particles in a buffer for 512, and what lay behind it was the constants of other draws)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import json
 from pathlib import Path
 import subprocess

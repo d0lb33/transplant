@@ -1,5 +1,6 @@
 """Lists that a program's threads share through Windows (InterlockedPushEntrySList) say how many entries they hold.
 Halo: Reach asks that before it reads its messages; a depth of 0 left the game waiting on a black screen."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import re
 import subprocess

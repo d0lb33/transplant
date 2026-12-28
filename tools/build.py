@@ -10,7 +10,7 @@ CC = ['clang', '-target', 'x86_64-apple-macos13']
 CC_A64 = ['clang', '-target', 'arm64-apple-macos13']
 sys.path.insert(0, os.path.join(HERE, 'tools'))
 
-import build_jobs, buildcache, functools, struct, lift_cache, time
+import build_jobs, buildcache, functools, steam_sdk, struct, lift_cache, time
 
 
 @functools.lru_cache(maxsize=8)
@@ -275,7 +275,7 @@ def gui_mode(paths):
 def steam_ok(jobs):
     """a Steam game gets the bridge; its tables are made on this Mac from Valve's own download (tools/steam_sdk.py)"""
     if not any(os.path.basename(j[0]).lower() == 'steam_api.dll' for j in jobs): return False
-    r = subprocess.run([sys.executable, '-I', '-B', '-B', os.path.join(HERE, 'tools', 'steam_sdk.py'), HERE], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, '-I', '-B', '-B', os.path.join(HERE, 'tools', 'steam_sdk.py')], capture_output=True, text=True)
     print('steam bridge:', (r.stdout.strip() or r.stderr.strip() or 'FAILED: no answer').splitlines()[-1])
     return r.returncode == 0
 
@@ -505,11 +505,11 @@ def link(arch, gui, plugin, rt, outdir, exe_out, srcs, objs):
                 if r.returncode: return r
                 print(r.stdout.strip().splitlines()[0] if r.stdout.strip() else f'{f}: no invokers')
                 srcs[k] = o
-        cmd = CC_A64 + ['-O1', '-g', '-w'] + (['-DPE2_GUI32'] if gui else []) + (['-DPE2_PLUGIN'] if plugin else []) + ['-I', rt, f'-ffile-prefix-map={HERE}=.', f'-ffile-prefix-map={os.path.abspath(outdir)}=.', '-o', exe_out] + srcs + [os.path.join(outdir, 'modules.c')] + objs + \
+        cmd = CC_A64 + ['-O1', '-g', '-w'] + (['-DPE2_GUI32'] if gui else []) + (['-DPE2_PLUGIN'] if plugin else []) + ['-I', rt, '-I', steam_sdk.folder(), f'-ffile-prefix-map={HERE}=.', f'-ffile-prefix-map={os.path.abspath(outdir)}=.', '-o', exe_out] + srcs + [os.path.join(outdir, 'modules.c')] + objs + \
               ['-Wl,-U,_pe2_layer_trace', '-Wl,-U,_pe2_present_surface', '-Wl,-w',
                '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'IOSurface', '-framework', 'OpenGL', '-framework', 'CoreGraphics', '-framework', 'CoreText', '-framework', 'ImageIO', '-framework', 'CoreServices', '-framework', 'AudioToolbox', '-framework', 'CoreAudio', '-framework', 'GameController', '-framework', 'Security']
         return subprocess.run(cmd, capture_output=True, text=True)
-    cmd = CC + ['-O1', '-g', '-w'] + (['-DPE2_GUI32'] if gui else []) + (['-DPE2_PLUGIN'] if plugin else []) + ['-I', rt, f'-ffile-prefix-map={HERE}=.', f'-ffile-prefix-map={os.path.abspath(outdir)}=.', '-o', exe_out] + srcs + [os.path.join(outdir, 'modules.c')] + objs + \
+    cmd = CC + ['-O1', '-g', '-w'] + (['-DPE2_GUI32'] if gui else []) + (['-DPE2_PLUGIN'] if plugin else []) + ['-I', rt, '-I', steam_sdk.folder(), f'-ffile-prefix-map={HERE}=.', f'-ffile-prefix-map={os.path.abspath(outdir)}=.', '-o', exe_out] + srcs + [os.path.join(outdir, 'modules.c')] + objs + \
           ['-Wl,-U,_pe2_layer_trace', '-Wl,-U,_pe2_present_surface',   # weak hooks of the 64-bit layer (w64/d9glue.m): absent here, so 0
            '-Wl,-pagezero_size,0x1000', '-Wl,-image_base,0xa0000000', '-Wl,-no_pie', '-Wl,-no_fixup_chains', '-Wl,-w',   # without -no_fixup_chains a newer linker ignores the load address
           

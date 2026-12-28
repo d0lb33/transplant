@@ -254,69 +254,7 @@ struct LocationSection: View {
                      : port.blocksZip == nil && !Demo.on ? "It can go once a build has made a compressed zip." : "It can go to the Trash if the compressed zip has every file. That frees \(port.scan.bytes.formatted(.byteCount(style: .file))).")
             }
         } header: { Text("Location") } footer: {
-            Text("The game's folder and its zips can be in another folder or on a drive. Builds and saves stay on this Mac.").foregroundStyle(.secondary)
+            Text("The game's folder and its zips can be in another folder or on a drive. Its settings and builds stay in your Transplant folder.").foregroundStyle(.secondary)
         }
     }
-}
-
-/// Where the games of the library are, and moving all of them.
-struct LocationSheet: View {
-    var library: Library
-    @Environment(\.dismiss) private var dismiss
-    @AppStorage("libraryLocation") private var chosen = ""
-    var body: some View {
-        let mover = Mover.shared, there = library.ports.filter { $0.isIn(chosen) }, others = library.ports.filter { !$0.isIn(chosen) && $0.canMove }, moved = library.ports.filter { $0.placeNote?.home != nil && $0.canMove }
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Library Location").font(.title2.bold())
-            Text("Keep the game folders and zips of the whole library in one place, such as an external drive. Each game is copied and checked before its old files are removed. Settings, builds and saves stay on this Mac.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Label(chosen.isEmpty ? "Each game is where you added it" : (chosen as NSString).abbreviatingWithTildeInPath, systemImage: chosen.isEmpty ? "folder" : "externaldrive").lineLimit(1).truncationMode(.middle)
-                Spacer()
-                Button(chosen.isEmpty ? "Choose…" : "Change…") { choose() }.disabled(mover.busy)
-            }
-            .card()
-            List(library.ports) { port in
-                HStack {
-                    CoverView(port: port, radius: 4).frame(width: 20, height: 30).accessibilityHidden(true)
-                    VStack(alignment: .leading) {
-                        Text(port.title).lineLimit(1)
-                        Text(state(port)).font(.callout).foregroundStyle(port.moveEnded?.good == false ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary)).lineLimit(2)
-                    }
-                    Spacer()
-                    if mover.now?.port === port { ProgressView(value: mover.fraction).frame(width: 90).accessibilityLabel("Moving \(port.title)") }
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-        .padding(20).frame(minWidth: 520, idealWidth: 580, minHeight: 380, idealHeight: 460)
-        .toolbar {
-            ToolbarItemGroup(placement: .automatic) {
-                if mover.busy { Button("Stop Moving") { mover.stop() }.disabled(mover.stopping) }
-                else {
-                    if !moved.isEmpty { Button("Move All Back…") { if Mover.ask(moved, to: nil) { chosen = ""; mover.add(moved, to: nil) } } }
-                    if !chosen.isEmpty, !others.isEmpty {
-                        Button("Move \(others.count) \(others.count == 1 ? "Game" : "Games")…") { let to = URL(fileURLWithPath: chosen); if Mover.ask(others, to: to) { mover.add(others, to: to) } }
-                            .disabled(!FileManager.default.fileExists(atPath: chosen)).help("\(there.count) \(there.count == 1 ? "is" : "are") there already")
-                    }
-                }
-            }
-            ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-        }
-    }
-    private func state(_ p: Port) -> String {
-        if Mover.shared.now?.port === p { return Mover.shared.words }
-        if p.moving { return "Waiting" }
-        if let e = p.moveEnded, !e.good { return e.text }
-        return p.away.map { "On \($0). Not connected" } ?? (p.settings.folder as NSString).abbreviatingWithTildeInPath
-    }
-    private func choose() {
-        let p = NSOpenPanel()
-        p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true
-        p.message = "Choose the folder or drive for the library's game files. Nothing moves yet"; p.prompt = "Choose"
-        if p.runModal() == .OK, let url = p.url { chosen = url.path }
-    }
-}
-extension Port {
-    func isIn(_ folder: String) -> Bool { !folder.isEmpty && placeNote?.place.map { ($0 as NSString).deletingLastPathComponent == folder } ?? false }
 }

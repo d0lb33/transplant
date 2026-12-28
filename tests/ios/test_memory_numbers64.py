@@ -1,4 +1,5 @@
 """What a 64-bit program is told of memory is measured: how much there is, what is left, and what it holds itself (w64/k32.c, w64/pro.c)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import os
 import subprocess

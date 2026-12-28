@@ -1,5 +1,6 @@
 """A 64-bit program's WASAPI sound without gaps on a device that takes 20 to 25 ms at once: Windows takes 10 ms at a time and wakes the program
 after each. Woken once for three of those, a program with a short buffer left a gap many times a second, a steady tick (w64/game.m, pace)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

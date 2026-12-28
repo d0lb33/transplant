@@ -83,8 +83,6 @@ NSURL *daisy_seed_writable_data(NSURL *root, BOOL requireBundleData, void (^stat
         return nil;
     }
     if (![fm createDirectoryAtURL:data withIntermediateDirectories:YES attributes:nil error:error]) return nil;
-    /* Earlier builds excluded the whole folder from backup, saves included; now only pristine copies are excluded. */
-    [root setResourceValue:@NO forKey:NSURLIsExcludedFromBackupKey error:nil];
     if (!hasBundleData) return data;
 
     NSString *stamp = installStamp(bundleData);

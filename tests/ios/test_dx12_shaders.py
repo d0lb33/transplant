@@ -1,4 +1,5 @@
 """Preparations shared by Catalyst and iOS. No game or shader compiler needed."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import lzma
 from pathlib import Path
 import struct
@@ -10,6 +11,7 @@ import zipfile
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+import convert_learned_stages as learned_stages
 import dx12_merged as merged
 import dx12_shaders as shaders
 import port_setup
@@ -89,6 +91,23 @@ class ShaderPairs(unittest.TestCase):
             (folder / f"{v}_{r}.reqx").write_text(f"{v} p1 - - 0\n")
             self.assertEqual(list(merged.complete_merges(folder)), [])
 
+    def test_a_missing_tool_is_said_plainly(self):
+        """Apple's converter is needed for every shader, and Microsoft's tools only for merged ones and Direct3D 11 bytecode."""
+        with tempfile.TemporaryDirectory() as tmp:
+            kit, learn = Path(tmp) / "kit", Path(tmp) / "learn"
+            for f in (kit / "bin/conv12", kit / "lib/libmetalirconverter.dylib", learn / "ps_1_2.req", learn / "1.dxc"):
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_bytes(b"DXBC DXIL")
+            for tool, args in ((learned_stages.NO_CONVERTER, (learn, Path(tmp) / "no kit")), (learned_stages.NO_MERGER, (learn, kit))):
+                with self.assertRaises(SystemExit) as e:
+                    learned_stages.convert(args[0], Path(tmp) / "out", args[1])
+                self.assertEqual(str(e.exception), tool)
+                (learn / "1_2.reqx").touch()
+            (learn / "1_2.reqx").unlink()
+            with patch.object(learned_stages.subprocess, "run") as run, self.assertRaisesRegex(SystemExit, "No Metal libraries"):
+                learned_stages.convert(learn, Path(tmp) / "out", kit)       # nothing else is asked for
+            self.assertEqual(run.call_count, 2)
+
     def test_d3d11_build_failure_does_not_lose_dxil(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -105,7 +124,7 @@ class ShaderPairs(unittest.TestCase):
                 return True
 
             self.assertFalse(port_setup.library_11(folder, {"folder": tmp}, folder, run))
-            saved = port_setup.library_place(folder, "iphone") / "dxil" / "vs_1234567890abcdef.dxc"
+            saved = port_setup.library_place(folder) / "dxil" / "vs_1234567890abcdef.dxc"
             self.assertEqual(saved.read_bytes(), container(1))
 
     def test_first_build_from_archives_without_learning_or_d3d11(self):
@@ -136,10 +155,10 @@ class ShaderPairs(unittest.TestCase):
                     (output / (req.stem + ".json")).write_text("{}")
 
             with patch.object(shaders, "convert", side_effect=convert) as job:
-                for target, sdk in (("mac", "iphoneos"), ("library", "iphoneos")):      # the Mac app loads the same
-                    lib = port_setup.library_place(folder, target)
+                for sdk in ("iphoneos", "iphoneos"):      # the Mac app loads the same
+                    lib = port_setup.library_place(folder)
                     for _ in range(2):
-                        port_setup.game_shaders(folder, port, target=target)
+                        port_setup.game_shaders(folder, port)
                         shaders.prepare(game / "main.exe", folder / "absent", lib, sdk)
                     self.assertEqual({f.stem: f.read_text() for f in (lib / "sc").glob("*.metallib")},
                                      dict.fromkeys(expected, sdk))

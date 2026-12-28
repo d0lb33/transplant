@@ -1,4 +1,5 @@
 """A game is told a desktop size it knows, lying down, whatever the screen and however it is held."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os, subprocess, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))

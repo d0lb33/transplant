@@ -1,4 +1,5 @@
 """A 64-bit program's DirectInput mouse reports movement, the wheel and its buttons (w64/dinput.c), and user32.m tells it of them."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

@@ -1,4 +1,5 @@
 """A Mac app converts the Direct3D 12 shaders it meets while the game runs (w64/d3d12_convert.h, tools/build_ios.py)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
 from pathlib import Path
 import shutil
@@ -10,8 +11,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import build_ios  # noqa: E402
+import places  # noqa: E402
 
-KIT = build_ios.SHADER_KIT
+KIT = places.part("kit/sc")
 HLSL = """[RootSignature("RootConstants(num32BitConstants=4, b0)")]
 float4 main(float4 at : SV_Position) : SV_Target { return at * tint; }
 """

@@ -3,6 +3,7 @@
 # password as SideStore writes it. The certificates are made up. SIDESTORE_P12=<maker> adds a file that another program makes:
 # it is run with the certificate, the key and the new file.
 set -eu
+. "$(cd "$(dirname "$0")" && pwd)/sandbox.sh"
 cd "$(dirname "$0")"
 where="${1:?a simulator UDID}"; top="$(cd ../.. && pwd)"; ssl="${OPENSSL:-/opt/homebrew/opt/openssl@3/bin/openssl}"
 d=$(mktemp -d); trap 'rm -r "$d"' EXIT
@@ -21,9 +22,9 @@ echo 'int daisy_test_library = 1;' | "${cc[@]}" -x c - -dynamiclib -Wl,-headerpa
 # a simulator's keychain wants to know whose the program is, which it reads from this section
 cat > "$d/who.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>application-identifier</key><string>TESTTEAM01.local.transplant.certificatetest</string><key>keychain-access-groups</key><array><string>TESTTEAM01.local.transplant.certificatetest</string></array></dict></plist>
+<plist version="1.0"><dict><key>application-identifier</key><string>TESTTEAM01.io.github.d0lb33.transplant.test.certificatetest</string><key>keychain-access-groups</key><array><string>TESTTEAM01.io.github.d0lb33.transplant.test.certificatetest</string></array></dict></plist>
 P
 "${cc[@]}" -fobjc-arc -fmodules -DDAISY_SIGN_TEST -Wall -I"$top/runtime" -I"$top/ios" certificate.m -framework Foundation -framework Security \
     -Wl,-sectcreate,__TEXT,__entitlements,"$d/who.plist" -o "$d/certificate"
-codesign --force --sign - --identifier local.transplant.certificatetest "$d/certificate" 2>/dev/null
+codesign --force --sign - --identifier io.github.d0lb33.transplant.test.certificatetest "$d/certificate" 2>/dev/null
 SIMCTL_CHILD_DAISY_TEST_TEAM=TESTTEAM01 xcrun simctl spawn "$where" "$d/certificate" "$d"

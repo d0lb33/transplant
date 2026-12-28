@@ -1,4 +1,5 @@
 """Raw input goes to the window a program registers for it, and to the one with the focus if it names none (w64/user32.m)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

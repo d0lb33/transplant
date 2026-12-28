@@ -1,4 +1,5 @@
 """A new game zip takes the files that did not change from the last one (tools/game_data.py). Needs macOS."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import contextlib
 import io
 import os
