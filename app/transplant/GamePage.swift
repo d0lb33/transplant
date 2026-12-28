@@ -391,7 +391,7 @@ struct Done: View {
         var out = [String]()
         if let n = f.packageBytes, f.target == "library" { out.append("\(n.formatted(.byteCount(style: .file))). Transplant on your iPhone or iPad signs it when it arrives") }
         if let variant = f.variant, !port.plain(variant) { out.append("With the added files of “\(port.setTitle(variant))”") }
-        if !f.steam.isEmpty, f.steam != "No Steam" { out.append("Steam: \(f.steam)") }
+        if !f.steam.isEmpty, !f.steam.hasPrefix("No Steam") { out.append("Steam: \(f.steam)") }
         if f.zipBytes > 0 { out.append("Game zip: \(f.zipBytes.formatted(.byteCount(style: .file))), from \(port.scan.bytes.formatted(.byteCount(style: .file))) of files") }
         if f.gameFiles == "none" { out.append(f.target == "library" ? "It still needs a zip of the game’s files" : "The first time you open it, it takes the game’s files from an earlier zip or from the folder") }
         if !f.added.isEmpty { out.append("Microsoft files in the app: \(f.added.formatted())") }
