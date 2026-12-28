@@ -61,6 +61,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Stacks of a 64-bit program's threads, and the log of what uses the addresses | `w64/a64glue.c` (`a64_cpu`, `a64_thread_done`), `w64/vm_free.h` (`w64_refused`), `ios/PerfMonitor.m` (`memoryKinds`), `tests/ios/test_thread_stacks64.py` |
 | Direct3D 12 pipelines made on other threads, draws left out until theirs is ready, and vertex strides kept for the next launch | `w64/d3d12_pipes.h`, `w64/d3d12.h` (`gfx12`, `draw12`), `tests/ios/test_later12.py` |
 | Depth that a shader reads while it is attached | `w64/d3d11.m` (`depth_state`), `tests/ios/test_read_only_depth64.py` |
+| Sound of a 64-bit game through WASAPI: even steps of 10 ms, and what is ready for the device | `w64/game.m` (`pace`, `wcb`), `tests/ios/test_sound_steps64.py` |
 | Sockets of 64-bit games, and which Mac apps may accept connections | `w64/net.c`, `tools/build_ios.py` (`names_dll`, `listens`), `docs/IOS.md` (On a Mac), `tests/ios/test_local_sockets64.py` |
 | Windows functions that large 64-bit engines ask for, file calls that end in a routine, and PCM conversion | `w64/engines.c`, `w64/gap.c`, `w64/k32.c` (`file_ex`, `ReOpenFile`), `w64/acm.c`, `tests/ios/test_engines64.py`, `tests/ios/test_file_calls64.py` |
 | Encrypted connections through Windows (Schannel), certificates in crypt32, and which Windows version a 64-bit program is told | `docs/IOS.md` (Large game engines), `w64/schannel.c`, `w64/cert.c`, `w64/k32.c` (`ver_ok`), `tests/ios/test_schannel64.py`, `tests/ios/test_version64.py` |

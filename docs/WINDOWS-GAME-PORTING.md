@@ -253,6 +253,8 @@ Press Command or switch apps to release. Click in the game to resume. With `PE2_
 
 ### Diagnose intermittent WASAPI sound
 
+Windows takes 10 ms of sound at a time from a program and wakes it after each. An iPhone takes 20 ms or more at once, so the runtime takes the program's sound in even steps and keeps 30 ms ready for the device (`pace` in `w64/game.m`). If the program is still too late, every log says so without an option: `wasapi: the program's sound came too late 12 times, 80 ms missing`, at most every ten seconds.
+
 For a Mac game using the w64 WASAPI output layer, quit the app and launch with `open --env W64_AUDIO_STATS=1 "$app"`. Compare startup against a steady scene. The log records buffer capacity and period in frames, then reports every 100 output callbacks for the first 30 seconds of submitted audio and every 500 callbacks thereafter. An underrun counts a callback where DAISY had to insert silence. The longest callback gap can include a deliberate pause. The guest counters report whole silent writes and adjacent identical non-silent writes of the same length, measured before DAISY applies volume. A repeated checksum can also reflect intentional repetition. Short glitches within a write and repeats that span multiple writes may go undetected. Compare the counters against the time of the symptom. This option logs counts and timing only, never audio, and leaves playback settings unchanged.
 
 ### Test quitting a Mac game

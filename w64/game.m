@@ -48,13 +48,16 @@ static H uint32_t c_qi(com *c, const uint32_t *i, void **o) { if (!o) return 0x8
 static com *mk(void **vt, size_t n) { com *c = calloc(1, n); c->vt = vt; c->ref = 1; return c; }
 #define UNK F(c_qi), F(c_add), F(c_rel)
 typedef struct { com c; com ren, clk, vol, svol; AudioQueueRef q; uint32_t al, rate, ch, frames, per; uint8_t *ring; uint32_t rd, fill; uint64_t played; void *ev; int run, shared_ev; pthread_mutex_t m; float v; int32_t mute; int held; uint8_t *tmp; int bits, silence; int cap; com capc;
-    int trace;
+    int trace, dead;
+    uint8_t *out; uint32_t ord, ofill; pthread_cond_t more; uint32_t dry; uint64_t dry_frames;   /* what the device takes next, and how often it found too little */
     w64_audio_stats writes;
     uint32_t pulls, short_pulls, peak_fill;
     uint64_t missing, last_pull, max_gap;
 } acl;
 #define OF(p, f) ((acl *)((char *)(p) - __builtin_offsetof(acl, f)))
-static void wcb(void *u, AudioQueueRef q, AudioQueueBufferRef b) { acl *a = u; w64_thread_attach(); pthread_mutex_lock(&a->m); uint32_t want = a->per, got = a->run ? (a->fill < want ? a->fill : want) : 0; uint8_t *d = b->mAudioData;
+#define AHEAD 3   /* steps of 10 ms */
+static void wcb(void *u, AudioQueueRef q, AudioQueueBufferRef b) { acl *a = u; w64_thread_attach(); pthread_mutex_lock(&a->m); uint32_t want = a->per, got = a->run ? (a->ofill < want ? a->ofill : want) : 0; uint8_t *d = b->mAudioData;
+    if (a->run && got < want && a->played) { a->dry++; a->dry_frames += want - got; }
     /* Count only while running. Leave logging to the producer thread. */
     if (a->trace && a->run) {
         uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -63,8 +66,24 @@ static void wcb(void *u, AudioQueueRef q, AudioQueueBufferRef b) { acl *a = u; w
         a->pulls++;
         if (got < want) { a->short_pulls++; a->missing += want - got; }
     }
-    for (uint32_t k = 0; k < got;) { uint32_t n = got - k, e = a->frames - a->rd; if (n > e) n = e; memcpy(d + k * a->al, a->ring + a->rd * a->al, n * a->al); a->rd = (a->rd + n) % a->frames; k += n; }
-    memset(d + got * a->al, a->bits == 8 ? 0x80 : 0, (want - got) * a->al); a->fill -= got; a->played += got; pthread_mutex_unlock(&a->m); b->mAudioDataByteSize = want * a->al; AudioQueueEnqueueBuffer(q, b, 0, NULL); if (a->run) sig(a->ev); }
+    for (uint32_t k = 0; k < got;) { uint32_t n = got - k, e = a->per * AHEAD - a->ord; if (n > e) n = e; memcpy(d + k * a->al, a->out + a->ord * a->al, n * a->al); a->ord = (a->ord + n) % (a->per * AHEAD); k += n; }
+    memset(d + got * a->al, a->bits == 8 ? 0x80 : 0, (want - got) * a->al); a->ofill -= got; a->played += got; pthread_cond_signal(&a->more); pthread_mutex_unlock(&a->m); b->mAudioDataByteSize = want * a->al; AudioQueueEnqueueBuffer(q, b, 0, NULL); }
+/* Windows takes 10 ms at a time from a program, evenly, and wakes it after each. A device takes more at once: an iPhone 20 ms or so, as two
+   or three of our buffers in a row. The program was then woken once for all of them, and one with a short buffer (Wwise asks for 31 ms) left
+   a gap that is heard as a steady tick. So this thread takes the program's sound in even steps and has it ready for the device. */
+static void *pace(void *u) {
+    acl *a = u; pthread_setname_np("daisy.sound"); pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); w64_thread_attach(); uint64_t told = 0;
+    pthread_mutex_lock(&a->m);
+    while (!a->dead) {
+        uint32_t all = a->per * AHEAD; if (!a->run || a->ofill + a->per > all) { pthread_cond_wait(&a->more, &a->m); continue; }
+        uint32_t n = a->fill < a->per ? a->ofill ? 0 : a->fill : a->per;   /* a part of a step only when there is nothing else to play */
+        for (uint32_t k = 0; k < n;) { uint32_t m = n - k, e = a->frames - a->rd, w = (a->ord + a->ofill) % all; if (m > e) m = e; if (m > all - w) m = all - w; memcpy(a->out + w * a->al, a->ring + a->rd * a->al, m * a->al); a->rd = (a->rd + m) % a->frames; a->ofill += m; a->fill -= m; k += m; }
+        uint32_t dry = 0; uint64_t lost = 0, now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (a->dry && now - told > 10000000000ull) { told = now; dry = a->dry; lost = a->dry_frames; a->dry = 0; a->dry_frames = 0; }
+        void *ev = a->ev; pthread_mutex_unlock(&a->m); sig(ev);
+        if (dry) fprintf(stderr, "wasapi: the program's sound came too late %u times, %.0f ms missing\n", dry, 1000. * lost / a->rate);
+        usleep(n ? 2500 : 5000);   /* the program's turn */
+        pthread_mutex_lock(&a->m); }
+    pthread_mutex_unlock(&a->m); return 0; }
 /* a filled capture buffer: its frames are appended to the ring; when the program has not read for a while the oldest
    frames give way (Windows marks that as a glitch, AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, on the next packet) */
 static void icb(void *u, AudioQueueRef q, AudioQueueBufferRef b, const AudioTimeStamp *t, UInt32 np, const AudioStreamPacketDescription *pd) {
@@ -89,18 +108,19 @@ static H uint32_t ac_init(acl *a, uint32_t mode, uint32_t fl, int64_t dur, int64
         for (int i = 0; i < 3; i++) { AudioQueueBufferRef b; AudioQueueAllocateBuffer(a->q, a->per * a->al, &b); AudioQueueEnqueueBuffer(a->q, b, 0, NULL); } return 0; }
     a->trace = getenv("W64_AUDIO_STATS") && atoi(getenv("W64_AUDIO_STATS"));
     if (a->trace) fprintf(stderr, "wasapi: period=%u capacity=%u mode=%u flags=%x\n", a->per, n, mode, fl);
-    if (AudioQueueNewOutput(&d, wcb, a, NULL, NULL, 0, &a->q)) return 0x88890008u; fprintf(stderr, "wasapi: sound out %u Hz, %u channels, %d bits\n", rate, a->ch, a->bits);
+    if (AudioQueueNewOutput(&d, wcb, a, NULL, NULL, 0, &a->q)) return 0x88890008u; fprintf(stderr, "wasapi: sound out %u Hz, %u channels, %d bits, a buffer of %u ms\n", rate, a->ch, a->bits, n * 1000 / rate);
+    a->out = calloc(a->per * AHEAD, a->al); pthread_cond_init(&a->more, 0); pthread_t t; if (pthread_create(&t, 0, pace, a)) return 0x88890008u; pthread_detach(t);
     for (int i = 0; i < 3; i++) { AudioQueueBufferRef b; AudioQueueAllocateBuffer(a->q, a->per * a->al, &b); memset(b->mAudioData, a->bits == 8 ? 0x80 : 0, b->mAudioDataByteSize = a->per * a->al); AudioQueueEnqueueBuffer(a->q, b, 0, NULL); } return 0; }
 static H uint32_t ac_size(acl *a, uint32_t *n) { SND("ac_size"); *n = a->frames; return a->q ? 0 : 0x88890001u; }
-static H uint32_t ac_lat(acl *a, int64_t *n) { SND("ac_lat"); *n = 300000; return 0; }
+static H uint32_t ac_lat(acl *a, int64_t *n) { SND("ac_lat"); *n = 600000; return 0; }
 static H uint32_t ac_pad(acl *a, uint32_t *n) { SND("ac_pad"); pthread_mutex_lock(&a->m); *n = a->fill; pthread_mutex_unlock(&a->m); return 0; }
 static uint8_t *mixfmt(void) { uint8_t *w = cotask(40); memset(w, 0, 40); uint16_t h[8] = {0xfffe, 2, 48000, 0, 0, 0, 8, 32}; memcpy(w, h, 4); uint32_t r = 48000, bs = 384000; memcpy(w + 4, &r, 4); memcpy(w + 8, &bs, 4); uint16_t t[4] = {8, 32, 22, 32}; memcpy(w + 12, t, 8); uint32_t m = 3; memcpy(w + 20, &m, 4); static const uint8_t g[16] = {3, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71}; memcpy(w + 24, g, 16); return w; }
 static H uint32_t ac_supp(acl *a, uint32_t m, const uint8_t *w, void **o) { SND("ac_supp"); if (o) *o = 0; uint16_t tag; memcpy(&tag, w, 2); if (tag == 0xfffe) memcpy(&tag, w + 24, 2); return tag == 1 || tag == 3 ? 0 : 0x88890008u; }
 static H uint32_t ac_mix(acl *a, void **o) { SND("ac_mix"); *o = mixfmt(); return 0; }
 static H uint32_t ac_per(acl *a, int64_t *d, int64_t *m) { SND("ac_per"); if (d) *d = 100000; if (m) *m = 100000; return 0; }
-static H uint32_t ac_start(acl *a) { SND("ac_start"); if (!a->q) return 0x88890001u; if (a->run) return 0x88890005u; a->run = 1; AudioQueueStart(a->q, NULL); sig(a->ev); return 0; }
+static H uint32_t ac_start(acl *a) { SND("ac_start"); if (!a->q) return 0x88890001u; if (a->run) return 0x88890005u; pthread_mutex_lock(&a->m); a->run = 1; if (a->out) pthread_cond_signal(&a->more); pthread_mutex_unlock(&a->m); AudioQueueStart(a->q, NULL); sig(a->ev); return 0; }
 static H uint32_t ac_stop(acl *a) { SND("ac_stop"); if (a->q && a->run) AudioQueuePause(a->q); a->run = 0; return 0; }
-static H uint32_t ac_reset(acl *a) { SND("ac_reset"); pthread_mutex_lock(&a->m); a->fill = a->rd = 0; a->played = 0;
+static H uint32_t ac_reset(acl *a) { SND("ac_reset"); pthread_mutex_lock(&a->m); a->fill = a->rd = a->ofill = a->ord = 0; a->played = 0; a->dry = 0; a->dry_frames = 0;
     a->writes = (w64_audio_stats){0};
     a->pulls = a->short_pulls = a->peak_fill = 0;
     a->missing = a->last_pull = a->max_gap = 0;
@@ -154,7 +174,7 @@ static H uint32_t cc_get(com *c, uint8_t **d, uint32_t *n, uint32_t *fl, uint64_
 static H uint32_t cc_rel(com *c, uint32_t n) { SND("cc_rel"); acl *a = OF(c, capc); pthread_mutex_lock(&a->m); if (n > a->fill) n = a->fill; a->rd = (a->rd + n) % a->frames; a->fill -= n; a->played += n; a->held = 0; pthread_mutex_unlock(&a->m); return 0; }
 static H uint32_t cc_next(com *c, uint32_t *n) { SND("cc_next"); acl *a = OF(c, capc); pthread_mutex_lock(&a->m); *n = a->fill < a->per ? a->fill : a->per; pthread_mutex_unlock(&a->m); return 0; }
 static void *cc_vt[] = {UNK, F(cc_get), F(cc_rel), F(cc_next)};
-static H uint32_t ac_rel(acl *a) { SND("ac_rel"); int r = __sync_sub_and_fetch(&a->c.ref, 1); if (!r) { a->run = 0; a->ev = 0; if (a->q) AudioQueueDispose(a->q, true); } return r; }
+static H uint32_t ac_rel(acl *a) { SND("ac_rel"); int r = __sync_sub_and_fetch(&a->c.ref, 1); if (!r) { a->run = 0; a->ev = 0; if (a->q) AudioQueueDispose(a->q, true); if (a->out) { pthread_mutex_lock(&a->m); a->dead = 1; pthread_cond_signal(&a->more); pthread_mutex_unlock(&a->m); } } return r; }
 static H uint32_t ac_qi(acl *a, const uint32_t *i, void **o) { SND("ac_qi"); if (i[0] != 0 && i[0] != 0x1cb9ad4c && i[0] != 0x726778cd && i[0] != 0x7ed4ee07) { *o = 0; return 0x80004002u; } *o = a; a->c.ref++; return 0; }
 static void *ac_vt[] = {F(ac_qi), F(c_add), F(ac_rel), F(ac_init), F(ac_size), F(ac_lat), F(ac_pad), F(ac_supp), F(ac_mix), F(ac_per), F(ac_start), F(ac_stop), F(ac_reset), F(ac_ev), F(ac_svc), F(ac_offl), F(s_ok), F(ac_lim), F(ac_eng), F(ac_cur), F(ac_ishared)},
     *ar_vt[] = {UNK, F(ar_get), F(ar_rel)}, *ck_vt[] = {UNK, F(ck_freq), F(ck_pos), F(ck_ch)}, *sv_vt[] = {UNK, F(sv_set), F(sv_get), F(sv_mute), F(sv_gmute)}, *vs_vt[] = {UNK, F(vs_n), F(vs_set), F(vs_get), F(vs_all), F(vs_gall)};
