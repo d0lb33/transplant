@@ -228,6 +228,11 @@ M(ID3D12Device, CheckFeatureSupport, uint32_t, t12 *t, uint32_t f, uint32_t *d, 
     case 19: d[0] = 0; return 0;
     case 20: d[2] = 1; return 0;
     case 37: memset(d, 0, n); d[2] = 1; d[3] = 1; return 0; /* options 9: 64-bit atomics */
+    case 48: /* OPTIONS19: shader-visible descriptor counts. Static samplers have a separate buffer. */
+        memset(d, 0, n);
+        d[6] = d[7] = 2048; /* MaxSamplerDescriptorHeapSize, also with static samplers */
+        d[8] = 1000000;     /* MaxViewDescriptorHeapSize */
+        return 0;
     /* Keep the input fields intact when reporting no optional capabilities. */
     case 24: d[1] = 0; return 0; /* serialization */
     case 51: d[7] = 0; return 0; /* placed resource support */

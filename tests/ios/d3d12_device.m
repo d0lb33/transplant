@@ -89,8 +89,25 @@ static void check_features(void) {
     assert(QUERY(8, data, 4) == E_INVALIDARG);  // OPTIONS1 needs 24 bytes
     assert(QUERY(7, data, 8) == E_INVALIDARG);  // SHADER_MODEL needs 4
     assert(QUERY(37, NULL, 24) == E_INVALIDARG);
+    assert(QUERY(48, NULL, 40) == E_INVALIDARG);
+    assert(QUERY(48, data, 36) == E_INVALIDARG);
+    assert(QUERY(48, data, 44) == E_INVALIDARG);
     assert(QUERY(9, data, 16) == E_INVALIDARG); // unassigned ID
     assert(!memcmp(data, before, sizeof data));
+    // OPTIONS19 returns sampler limits without and with static samplers, then the view limit.
+    assert(!QUERY(48, data, 40));
+    assert(data[6] == 2048 && data[7] == 2048 && data[8] == 1000000);
+    assert(!memcmp(data, (uint32_t[6]){0}, 24) && !data[9] && data[10] == before[10]);
+    for (uint32_t type = 0; type < 2; type++) {
+        uint32_t count = type ? data[7] : data[8];
+        uint32_t heap_desc[] = {type, count, 1, 0}; // shader visible
+        t12 *heap = NULL;
+        assert(!w_ID3D12Device_CreateDescriptorHeap(NULL, heap_desc, NULL, &heap));
+        assert(heap && heap->nslots == count && heap->buf.length >= 24 * count);
+        assert(heap->slots[count - 1].gpu == (uint64_t *)heap->buf.contents + 3 * (count - 1));
+        assert(!t_release(heap));
+    }
+    memcpy(data, before, sizeof data);
     assert(!QUERY(8, data, 24) && data[0] == 1 && data[6] == before[6]);
     data[0] = 0x67;
     assert(!QUERY(7, data, 4) && data[0] == 0x66);
