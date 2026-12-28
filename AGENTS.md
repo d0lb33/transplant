@@ -55,6 +55,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Depth that a shader reads while it is attached | `w64/d3d11.m` (`depth_state`), `tests/ios/test_read_only_depth64.py` |
 | Sockets of 64-bit games, and which Mac apps may accept connections | `w64/net.c`, `tools/build_ios.py` (`names_dll`, `listens`), `docs/IOS.md` (On a Mac), `tests/ios/test_local_sockets64.py` |
 | Windows functions that large 64-bit engines ask for, file calls that end in a routine, and PCM conversion | `w64/engines.c`, `w64/gap.c`, `w64/k32.c` (`file_ex`, `ReOpenFile`), `w64/acm.c`, `tests/ios/test_engines64.py`, `tests/ios/test_file_calls64.py` |
+| Encrypted connections through Windows (Schannel), certificates in crypt32, and which Windows version a 64-bit program is told | `docs/IOS.md` (Large game engines), `w64/schannel.c`, `w64/cert.c`, `w64/k32.c` (`ver_ok`), `tests/ios/test_schannel64.py`, `tests/ios/test_version64.py` |
 | WinHTTP, and keys in BCrypt | `w64/winhttp.m`, `w64/keys.c`, `w64/pro.c`, `tests/ios/test_winhttp64.py`, `tests/ios/test_keys64.py` |
 | Sign-ins that a game saves (Windows' Credential Manager) | `docs/IOS.md` (Large game engines), `w64/cred.m`, `tests/ios/test_cred64.py` |
 | A game's Steam add-ons: which are owned and installed | `docs/IOS.md`, `tools/steam_ios_helper.py`, `ios/SteamProfile.m`, `w64/steam_account.c`, `ios/steam_ios.m`, `tests/ios/test_steam_dlc.py` |

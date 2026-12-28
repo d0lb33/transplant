@@ -176,7 +176,7 @@ RET(advapi32, DeregisterEventSource, 1) RET(advapi32, ReportEventW, 1) RET(advap
 int w64_sid_member(const void *sid);   /* gap2.c: the accounts the program runs as */
 W64(advapi32, CheckTokenMembership, int, void *t, void *s, int *m) { *m = w64_sid_member(s); return 1; }
 #define CRY(n) FAIL(crypt32, n, 0x80092004)
-CRY(CertNameToStrW) CRY(CryptMsgClose) CRY(CryptMsgGetParam) CRY(CryptQueryObject) CRY(CertGetEnhancedKeyUsage) CRY(CertGetIntendedKeyUsage) CRY(CertGetNameStringW)   /* stores, chains and the chain policy: cert.c */
+CRY(CertNameToStrW) CRY(CryptMsgClose) CRY(CryptMsgGetParam) CRY(CertGetEnhancedKeyUsage) CRY(CertGetIntendedKeyUsage)   /* stores, chains and the chain policy: cert.c */
 RET(wintrust, WinVerifyTrust, 0x800b0100)
 /* ---- devices: none listed (an empty set, not a failure: sys.m) */
 RET(cfgmgr32, CM_Get_DevNode_PropertyW, 0x25) RET(cfgmgr32, CM_MapCrToWin32Err, 1168) RET(setupapi, CM_Get_Device_IDW, 0xd) RET(setupapi, CM_Get_Device_ID_ListW, 0xd) RET(setupapi, CM_Locate_DevNodeW, 0xd) W64(setupapi, CM_Get_Device_ID_List_SizeW, uint32_t, uint32_t *n, void *f, uint32_t fl) { *n = 1; return 0; }
@@ -405,8 +405,6 @@ W64(SHLWAPI, StrIsIntlEqualW, int, int cs, const uint16_t *a, const uint16_t *b,
 FAIL(advapi32, LookupAccountNameW, 1332)          /* ERROR_NONE_MAPPED: no such account (Flameshot) */
 FAIL(advapi32, OpenSCManagerW, 5)                 /* access denied: no service manager to open (OBS) */
 K(IsValidLanguageGroup, int, uint32_t g, uint32_t f) { return g >= 1 && g <= 17; }
-W64(secur32, AcquireCredentialsHandleW, uint32_t, void *a, void *b, uint32_t c, void *d, void *e, void *f, void *g, void *h, void *i) { return 0x80090305; }   /* SEC_E_SECPKG_NOT_FOUND */
-W64(secur32, AcquireCredentialsHandleA, uint32_t, void *a, void *b, uint32_t c, void *d, void *e, void *f, void *g, void *h, void *i) { return 0x80090305; }
 /* the kernel display interface: no adapter to open (OBS asks for its GPU's details and goes on without them) */
 W64(gdi32, D3DKMTOpenAdapterFromLuid, uint32_t, void *p) { return 0xC00000BB; }   /* STATUS_NOT_SUPPORTED */
 W64(gdi32, D3DKMTQueryAdapterInfo, uint32_t, void *p) { return 0xC00000BB; }

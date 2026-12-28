@@ -966,9 +966,17 @@ K(MulDiv, int, int a, int b, int c) { if (!c) return -1; int64_t p = (int64_t)a 
 K(LoadLibraryA, void *, const char *n) { void *h = w64_module(n); if (!h && !w64_has_providers()) err(126); return h; }
 K(SetThreadExecutionState, uint32_t, uint32_t f) { return 0x80000000u; }
 K(GetSystemPowerStatus, int, uint8_t *o) { memset(o, 0, 12); o[0] = 1; o[1] = 128; o[2] = 255; return 1; }
-K(VerSetConditionMask, uint64_t, uint64_t m, uint32_t t, uint8_t c) { return m | c; }
-K(VerifyVersionInfoA, int, void *i, uint32_t t, uint64_t m) { return 1; }
-K(VerifyVersionInfoW, int, void *i, uint32_t t, uint64_t m) { return 1; }
+K(VerSetConditionMask, uint64_t, uint64_t m, uint32_t t, uint8_t c) { for (int i = 0; i < 8; i++) if (t & 1u << i) m |= (uint64_t)(c & 7) << 3 * i; return m; }   /* three bits for each field */
+/* compared with the version that GetVersionExW and RtlGetVersion name. A yes to everything made libcurl take Windows for
+   both newer and older than it is. Major, minor and service pack are one number, by the condition of the first one given */
+static int ver_is(uint64_t have, uint64_t want, int c) { return c == 1 ? have == want : c == 2 ? have > want : c == 3 ? have >= want : c == 4 ? have < want : c == 5 ? have <= want : 0; }
+static int ver_ok(const uint32_t *v, const uint16_t *sp, uint8_t product, uint32_t t, uint64_t m) {
+    if (!t) { err(87); return 0; } static const uint8_t bit[4] = {1, 0, 5, 4}; const uint32_t mine[4] = {10, 0, 0, 0}, theirs[4] = {v[1], v[2], sp[0], sp[1]}; uint64_t have = 0, want = 0; int c = 0, ok;
+    for (int i = 0; i < 4; i++) { have <<= 16; want <<= 16; if (t & 1u << bit[i]) { if (!c) c = m >> 3 * bit[i] & 7; have |= mine[i]; want |= theirs[i] & 0xffff; } }
+    ok = !(t & 0x33) || ver_is(have, want, c); if (t & 4) ok = ok && ver_is(19045, v[3], m >> 6 & 7); if (t & 8) ok = ok && ver_is(2, v[4], m >> 9 & 7); if (t & 0x80) ok = ok && ver_is(1, product, m >> 21 & 7);
+    if (!ok) err(1150); return ok; }   /* ERROR_OLD_WIN_VERSION */
+K(VerifyVersionInfoA, int, const uint8_t *i, uint32_t t, uint64_t m) { return ver_ok((const uint32_t *)i, (const uint16_t *)(i + 148), i[154], t, m); }
+K(VerifyVersionInfoW, int, const uint8_t *i, uint32_t t, uint64_t m) { return ver_ok((const uint32_t *)i, (const uint16_t *)(i + 276), i[282], t, m); }
 K(VirtualLock, int, void *p, uint64_t n) { return !mlock(p, n); }
 K(VirtualUnlock, int, void *p, uint64_t n) { return !munlock(p, n); }
 K(GlobalAlloc, void *, uint32_t f, uint64_t n) { return w64_zslack(w64_alloc(n, f & 0x40), n); }

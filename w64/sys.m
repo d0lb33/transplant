@@ -162,9 +162,6 @@ W64(gdi32, SetDeviceGammaRamp, int, void *d, void *r) { return 0; }
 W64(gdi32, GetICMProfileW, int, void *d, uint32_t *n, void *o) { return 0; }
 
 static uint32_t c_nosec(void) { return 0x80090302u; }
-static WINAPI64 uint32_t secfail(void) { return 0x80090305u; }
-W64(Secur32, InitSecurityInterfaceA, void *, void) { static void *t[40]; if (!t[0]) { t[0] = (void *)1; for (int i = 1; i < 40; i++) t[i] = (void *)secfail; } return t; }
-W64(Secur32, InitSecurityInterfaceW, void *, void) { return w_Secur32_InitSecurityInterfaceA(); }
 W64(shlwapi, PathIsRelativeA, int, const char *p) { return !(p[0] && p[1] == ':') && p[0] != '\\'; }
 W64(shlwapi, PathIsRelativeW, int, const uint16_t *p) { return !(p[0] && p[1] == ':') && p[0] != '\\'; }
 W64(shlwapi, PathIsUNCW, int, const uint16_t *p) { return p[0] == '\\' && p[1] == '\\'; }

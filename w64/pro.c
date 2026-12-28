@@ -219,10 +219,6 @@ C(_get_initial_narrow_environment, char **, void) { return w64_penv(); }
 C(copysignf, float, float a, float b) { return copysignf(a, b); }
 C(_get_timezone, int, int *o) { time_t t = time(0); struct tm m; localtime_r(&t, &m); *o = -(int)m.tm_gmtoff; return 0; }
 C(_wgetdcwd, uint16_t *, int d, uint16_t *b, int n) { if (b && n < 9) { errno = ERANGE; return 0; } if (!b) { n = n > 9 ? n : 9; b = malloc(n * 2); } n2w("C:\\daisy", b, n); return b; }
-/* secur32: an empty security package table; TLS from Windows itself is not offered */
-static WINAPI64 uint32_t nosec(void) { return 0x80090302u; }
-W64(secur32, InitSecurityInterfaceA, void *, void) { static void *t[40]; if (!t[0]) { for (int i = 1; i < 40; i++) t[i] = (void *)nosec; *(uint32_t *)t = 1; } return t; }
-W64(secur32, InitSecurityInterfaceW, void *, void) { return w_secur32_InitSecurityInterfaceA(); }
 C(_wgetenv_s, int, uint64_t *n, uint16_t *o, uint64_t k, const uint16_t *v) { char b[256]; *n = 0; if (!w64_wide(v, b, 256)) return 22; const char *e = w64_pgetenv(b); if (!e) { if (o && k) o[0] = 0; return 0; } uint64_t l = strlen(e) + 1; *n = l; if (!o) return 0; if (k < l) return 34; n2w(e, o, (int)k); return 0; }
 W64(KERNEL32, PathAllocCanonicalize, uint32_t, const uint16_t *p, uint32_t f, uint16_t **o) { uint16_t *b = malloc(4096); uint32_t r = w_KERNEL32_PathCchCombineEx(b, 2048, p, 0, 0); if (r) { free(b); *o = 0; return r; } *o = b; return 0; }
 NO(KERNEL32, RoInitialize, 0, 0) NO(KERNEL32, RoUninitialize, 0, 0) NO(KERNEL32, NtSetTimerResolution, 0, 0)
