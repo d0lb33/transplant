@@ -43,7 +43,8 @@ class ShadersAhead(unittest.TestCase):
             helper = t / "Contents/Helpers/dxshader"
             helper.write_text(HELPER)
             helper.chmod(0o755)
-            (t / "a.m").write_text("#import <Metal/Metal.h>\n#import <QuartzCore/QuartzCore.h>\n#include <pthread.h>\n#include <spawn.h>\n#include <signal.h>\n"
+            (t / "a.m").write_text(f'#include "{HERE}/runtime/small_formats.h"\n'
+                                    "#import <Metal/Metal.h>\n#import <QuartzCore/QuartzCore.h>\n#include <pthread.h>\n#include <spawn.h>\n#include <signal.h>\n"
                                    "extern char **environ;\nstatic id<MTLDevice> g_dev;\ntypedef struct { char name[64]; const void *code; uint64_t ncode; } obj;\n" + code + MAIN)
             subprocess.run(["clang", "-w", "-fno-objc-arc", "-framework", "Metal", "-framework", "Foundation", "-framework", "QuartzCore", t / "a.m", "-o", t / "a"], check=True)
 

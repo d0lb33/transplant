@@ -3,6 +3,7 @@
    running it. So each one made is added to a file, and the next launch makes them again on other threads while the program
    still loads. runtime/d3d9_draw.m does the same for Direct3D 9. Shaders are named and not stored: they come from the
    app's library or, in the desktop Mac app, from the learn folder. */
+#include "../runtime/small_formats.h"
 typedef struct { char sem[32]; uint32_t idx, fmt, slot, off, cls, step; } pelem;
 typedef struct { char vs[64], ps[64]; pelem el[32]; uint32_t nel, st[16], f[9], smp, tc, blend, bl[66]; } pipe11;   /* no padding: it is compared as bytes */
 typedef struct { uint32_t magic, size; uint64_t sum; pipe11 d; } pipe_rec;
@@ -11,7 +12,7 @@ typedef struct { uint32_t magic, size; uint64_t sum; pipe11 d; } pipe_rec;
 static pthread_mutex_t g_warm_lock = PTHREAD_MUTEX_INITIALIZER;
 static NSMutableDictionary *g_warm;     /* pipe11 -> pipeline, or NSNull: known and not ready */
 static MTLRenderPipelineDescriptor *pipe_descriptor(const pipe11 *k, id<MTLFunction> vf, id<MTLFunction> pf, NSArray *attr) {
-    MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor new] autorelease]; d.vertexFunction = vf; d.fragmentFunction = pf; d.rasterSampleCount = k->smp; d.inputPrimitiveTopology = (MTLPrimitiveTopologyClass)k->tc;
+    MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor new] autorelease]; uint32_t small = 0; for (int i = 0; i < 8; i++) small |= small_kind((MTLPixelFormat)k->f[i]) << 2 * i; d.vertexFunction = vf; d.fragmentFunction = small_for(pf, small); d.rasterSampleCount = k->smp; d.inputPrimitiveTopology = (MTLPrimitiveTopologyClass)k->tc;
     MTLVertexDescriptor *v = [MTLVertexDescriptor vertexDescriptor]; uint32_t used = 0;
     for (NSArray *a in attr) {
         const pelem *e = 0; for (uint32_t i = 0; i < k->nel && !e; i++) if (!strcasecmp(k->el[i].sem, [a[0] UTF8String]) && k->el[i].idx == [a[1] unsignedIntValue]) e = &k->el[i];

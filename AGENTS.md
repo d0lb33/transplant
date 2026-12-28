@@ -84,7 +84,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | A Direct3D 11 job that fails on the GPU: what the log says, and drawing on | `w64/d3d11.m` (`watched`, `new_queue`), `tests/ios/test_gpu_fails64.py` |
 | Objects that a game lets go of while they are set, and buffer slots with nothing in them | `w64/d3d11.m` (`c_release`, `reap`, `bindstage`), `tests/ios/test_bound_release64.py` |
 | A picture that flashes in a 64-bit Direct3D 11 game: record its frames while it runs and find the draw | `w64/d3d11_record.h`, `tools/record_frames.py`, `tests/ios/test_record_frames64.py` |
-| How shaders round what they write: a number that is too large becomes the format's largest, on iOS too | `tools/msc12/target_os.c` (`compat`), `tools/build_dx11lib.py` (`maths`), `tools/ios_shaderlib.py` (`rounds`), `tests/ios/test_rounding12.py` |
+| How shaders round what they write: a number that is too large becomes the format's largest, on iOS too | `tools/msc12/target_os.c` (`compat`), `tools/build_dx11lib.py` (`maths`), `tools/ios_shaderlib.py` (`rounds`), `runtime/small_formats.h` (shaders made on the device), `tests/ios/test_rounding12.py`, `tests/ios/test_small_formats.py` |
 | Something that Direct3D 12 draws wrong on one device: the results of every step of two frames, and the first with broken numbers | `w64/d3d12_record.h`, `tools/read_steps.py`, `ios/TouchController.m` (`record`), `tests/ios/test_record12.py` |
 | A program's splash window: its picture, and which windows keep their own size in the app | `w64/draw.h` (`DrawStateW`), `w64/user32.m` (`apart`), `tests/ios/test_splash64.py` |
 | The window that raw input goes to | `w64/user32.m` (`RAW_TO`), `tests/ios/test_raw_input64.py` |

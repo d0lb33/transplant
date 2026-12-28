@@ -37,6 +37,7 @@ void *w64_proc_or_missing(const char *dll, const char *name);
 #define E_FAIL 0x80004005u
 typedef struct obj obj;
 #include "private_data.h"
+#include "../runtime/small_formats.h"
 enum { K_DEV = 1, K_CTX, K_BUF, K_TEX, K_SRV, K_RTV, K_DSV, K_UAV, K_SH, K_IL, K_BLEND, K_DS, K_RS, K_SAMP, K_QUERY, K_FACTORY, K_ADAPTER, K_OUTPUT, K_SWAP, K_DXGIDEV, K_DEFER, K_LIST };
 typedef struct { uint32_t fmt, aspect; MTLPixelFormat pf; uint32_t bpp, blk; } fmtinfo;
 /* what a shader reads, out of its description once: constant buffers, resources, images it writes, samplers */
@@ -402,7 +403,7 @@ static uint64_t fnv(const uint8_t *p, uint64_t n) { uint64_t h = 0xcbf29ce484222
 static id<MTLFunction> from_source(const char *name, NSString *src) {
     MTLCompileOptions *o = [[MTLCompileOptions new] autorelease]; o.fastMathEnabled = NO; NSError *e = nil;
     if (strncmp(name, "vs_", 3)) if (@available(macOS 15.0, iOS 18.0, *)) { o.mathMode = MTLMathModeRelaxed; o.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast; }   /* as in tools/build_dx11lib.py */
-    id<MTLLibrary> l = [g_dev newLibraryWithSource:src options:o error:&e]; id<MTLFunction> f = [l newFunctionWithName:[NSString stringWithUTF8String:name]]; [l release];
+    id<MTLLibrary> l = [g_dev newLibraryWithSource:small_source(src) options:o error:&e]; id<MTLFunction> f = small_first(l, [NSString stringWithUTF8String:name]); [l release];
     if (!f) fprintf(stderr, "d3d11: shader source %s did not compile: %s\n", name, e.localizedDescription.UTF8String ?: "no such function");
     return f;
 }
@@ -846,7 +847,12 @@ X(DrawIndexedInstancedIndirect, void, obj *b, uint32_t o) { POOL; if (C.ib && pr
 /* Dispatches that follow each other share an encoder, which runs them in order. One that reads its size from a buffer starts a new one: the buffer may
    be what the dispatch before it wrote. */
 static void disp(uint32_t x, uint32_t y, uint32_t z, obj *ib, uint32_t io) { POOL; obj *s = C.s[CS].sh; if (!s || !s->cps) return; reach(CS); if (!g_ce || ib) { end_enc(); g_ce = [[cb() computeCommandEncoder] retain]; g_ce.label = pass_open(); memset(&E, 0, sizeof E); }
-    id<MTLComputeCommandEncoder> e = g_ce; struct binds *t = binds(s); if (E.pso != s->cps) { [e setComputePipelineState:E.pso = s->cps]; pass_draws(s, 0); for (int i = 0; i < t->ntg; i++) [e setThreadgroupMemoryLength:t->tg[i] atIndex:i]; } bindstage(CS, e); if (g_rec) rec_draw("k", x, y, z, 0, 0);
+    id<MTLComputeCommandEncoder> e = g_ce; struct binds *t = binds(s); id<MTLComputePipelineState> cps = s->cps;
+#if SMALL_FORMATS
+    uint32_t small = 0; for (int i = 0; i < 8; i++) { id<MTLTexture> at = C.uav[i] ? viewtex(C.uav[i]) : nil; if (at) small |= small_kind(at.pixelFormat) << 2 * i; }
+    cps = small_compute(cps, s->fn, small);
+#endif
+    if (E.pso != cps) { [e setComputePipelineState:E.pso = cps]; pass_draws(s, 0); for (int i = 0; i < t->ntg; i++) [e setThreadgroupMemoryLength:t->tg[i] atIndex:i]; } bindstage(CS, e); if (g_rec) rec_draw("k", x, y, z, 0, 0);
     if (ib) [e dispatchThreadgroupsWithIndirectBuffer:ib->buf indirectBufferOffset:io threadsPerThreadgroup:t->threads]; else [e dispatchThreadgroups:MTLSizeMake(x, y, z) threadsPerThreadgroup:t->threads]; }
 X(Dispatch, void, uint32_t x, uint32_t y, uint32_t z) { if (x && y && z) disp(x, y, z, 0, 0); }
 X(DispatchIndirect, void, obj *b, uint32_t o) { disp(0, 0, 0, b, o); }

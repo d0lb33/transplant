@@ -1,6 +1,7 @@
 /* D3D9 draws on Metal: pipeline objects built from the D3D state (vertex declaration, shaders or fixed function,
  * blend, targets), depth-stencil and sampler state caches, constant upload and the draw calls themselves. */
 #include "d3d9_priv.h"
+#include "small_formats.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -146,7 +147,7 @@ static id<MTLFunction> source_function(NSString *name) {
     if (src) {
         if (!g_srcdev) g_srcdev = MTLCreateSystemDefaultDevice();
         MTLCompileOptions *o = [MTLCompileOptions new]; o.fastMathEnabled = NO; NSError *e = nil;   /* as the library build: no fast math */
-        id<MTLLibrary> l = [g_srcdev newLibraryWithSource:src options:o error:&e]; f = [l newFunctionWithName:name]; [l release]; [o release];   /* the function keeps its library */
+        id<MTLLibrary> l = [g_srcdev newLibraryWithSource:small_source(src) options:o error:&e]; f = small_first(l, name); [l release]; [o release];   /* the function keeps its library */
         if (!f) fprintf(stderr, "d3d: shader source %s did not compile: %s\n", name.UTF8String, e.localizedDescription.UTF8String ?: "no such function");
     }
     if (f || src) seen[name] = f ?: (id)NSNull.null;   /* a name with no source yet may get one (make_source) */
@@ -197,9 +198,9 @@ static id<MTLFunction> compile_msl(id<MTLDevice> dev, NSString *key, NSString *e
     MTLCompileOptions *opts = [MTLCompileOptions new];
     opts.fastMathEnabled = NO;
     NSError *err = nil;
-    id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:source] options:opts error:&err];
+    id<MTLLibrary> lib = [dev newLibraryWithSource:small_source([NSString stringWithUTF8String:source]) options:opts error:&err];
     free(source);
-    id<MTLFunction> fn = [lib newFunctionWithName:entry];
+    id<MTLFunction> fn = small_first(lib, entry);
     fprintf(stderr, "d3d: variant %s %s (%.0f ms)\n", key.UTF8String, fn ? "compiled" : (err.localizedDescription.UTF8String ?: "missing"), 1e3 * (CACurrentMediaTime() - t0));
     [lib release];
     [opts release];
@@ -473,7 +474,8 @@ static NSData *pipeline_key(const pkey *k, const elem *el, int nel, res *ps) {
 
 static MTLRenderPipelineDescriptor *pipe_descriptor(const pdesc *k, id<MTLFunction> vf, id<MTLFunction> pf) {
     MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor new] autorelease];
-    pd.vertexFunction = vf; pd.fragmentFunction = pf;
+    uint32_t small = 0; for (int i = 0; i < 4; i++) small |= small_kind((MTLPixelFormat)k->rtfmt[i]) << 2 * i;
+    pd.vertexFunction = vf; pd.fragmentFunction = small_for(pf, small);
     MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
     for (int i = 0; i < 31; i++) {
         if (k->attr[i].used) { vd.attributes[i].format = (MTLVertexFormat)k->attr[i].format; vd.attributes[i].offset = k->attr[i].offset; vd.attributes[i].bufferIndex = k->attr[i].buffer; }
