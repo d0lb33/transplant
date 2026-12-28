@@ -218,7 +218,8 @@ static NSString *runProgram(NSURL *root) {
 }
 
 #ifdef DAISY_LIBRARY_HOST
-extern void w64_let_go(uint64_t window[2]), w64_library_room(uint64_t size), w64_log_free(void), w64_app_started(void);
+#include "vm_free.h"
+extern void w64_let_go(uint64_t window[2]), w64_library_room(uint64_t size), w64_log_free(void), w64_app_started(void), w64_places_ready(void);
 extern int w64_images_from(const char *path);
 extern int w64_quiet(double seconds);
 extern void daisy_key(int vk, int down, int ch), pe2_spin_times(double t[3]);
@@ -275,7 +276,8 @@ static void run(NSURL *root, void (^ended)(NSString *)) {
     pthread_attr_set_qos_class_np(&at, QOS_CLASS_USER_INTERACTIVE, 0);
     pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
     CFTypeRef where = CFBridgingRetain(root);
-    if (pthread_create(&t, &at, firstThread, (void *)where)) { CFRelease(where); ended(@"Could not create the game's thread."); }
+    w64_places_ready();
+    if (pthread_create(&t, &at, firstThread, (void *)where)) { CFRelease(where); w64_log_free(); w64_refused("the game's first thread", 8 << 20); ended(@"Could not create the game's thread."); }
     pthread_attr_destroy(&at);
 }
 __attribute__((visibility("default"))) const DaisyEngine64 daisy_engine64 = {

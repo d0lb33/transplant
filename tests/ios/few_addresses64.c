@@ -5,7 +5,7 @@
 #define MB (1ull << 20)
 #define VA w_KERNEL32_VirtualAlloc
 #define VF w_KERNEL32_VirtualFree
-const w64_mod *w64_main; int w64_argc; char **w64_argv; int w64_has_luajit(void) { return 0; } uint8_t *w64_teb(void) { static _Thread_local uint8_t t[8192]; return t; }
+const w64_mod *w64_main; int w64_argc; char **w64_argv; int w64_has_luajit(void) { return 0; } uint64_t a64_stacks_lend(void) { return 0; } uint8_t *w64_teb(void) { static _Thread_local uint8_t t[8192]; return t; }
 static uint32_t last(void) { return *(uint32_t *)(w64_teb() + 0x68); }
 static int is_free(uint64_t a, uint64_t n) { void *p = mmap((void *)a, n, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0); assert(p != MAP_FAILED); munmap(p, n); return p == (void *)a; }
 static void *few(void) { void *p = VA(0, 65 * MB, 0x3000, 4); assert(p); return p; }   /* reaches the next look at what is free */

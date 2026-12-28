@@ -105,6 +105,9 @@ static struct malloc_introspection_t g_look = {.enumerator = i_each, .good_size 
 static malloc_zone_t g_zone = {.size = z_size, .malloc = z_malloc, .calloc = z_calloc, .valloc = z_valloc, .free = z_free, .realloc = z_realloc, .destroy = z_destroy, .zone_name = "Transplant large blocks", .introspect = &g_look, .version = 4};
 static void add(void) { malloc_zone_register(&g_zone); }
 
+void w64_disk_use(uint64_t *all, uint64_t *left, uint64_t *big) {   /* what the files above take of the addresses, and how much of it is free */
+    uint64_t f = 0, b = 0; pthread_mutex_lock(&g_cutmu); *all = CUT * CUTS * (uint64_t)g_ncut; for (int i = 0; i < g_ncut; i++) f += CUT * (uint64_t)g_cut[i]->left; pthread_mutex_unlock(&g_cutmu);
+    pthread_mutex_lock(&g_mu); for (int i = 0; i < g_top; i++) b += g_big[i].n; pthread_mutex_unlock(&g_mu); *left = f; *big = b; }
 void *w64_disk_alloc(uint64_t n) {
     static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, add);
     uint8_t *p = w64_disk_memory(0, n); if (!p) return 0; n = whole(n);

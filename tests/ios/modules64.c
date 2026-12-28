@@ -19,6 +19,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < N; i++) { where[i] = 0x8000ull * i; mod[i].base = AT + (uint64_t)i * STEP; mod[i].size = SIZE; map[i] = (a64_entry64){mod[i].base + 0x1234, block};
         code[i] = (a64_mod64){mod[i].base, 1, 0, &map[i]}; reg[i] = (a64_reg){&mod[i], &code[i], (const uint8_t *)&where[i]}; }
     char err[4096] = {0}; assert(!w64_images_from("/nonexistent") && w64_images_from(argv[1]));
+    w64_places_ready(); assert(!g_nheld && !g_window.e && g_taken[0] && g_taken[N - 1]);   /* before the first thread */
     int bad = w64_map_images(err, sizeof err); if (argc > 2) { puts(bad && strstr(err, "damaged") ? "refused" : "taken"); return 0; }
     if (bad) { puts(err); return 1; }
     for (int i = 0; i < N; i++) { assert(g_taken[i]); uint32_t *p = (uint32_t *)(uintptr_t)mod[i].base; assert(p[0] == (uint32_t)i && p[SIZE / 4 - 1] == ~(uint32_t)i && !p[SIZE / 4]); p[0] = 77;

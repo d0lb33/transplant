@@ -332,6 +332,9 @@ static int va_slot(void) {
 #define LEND (64ull << 20)
 static uint64_t va_lend(int now) {
     uint64_t sum = 0;
+#if W64_LIFTED
+    if ((sum = a64_stacks_lend())) fprintf(stderr, "vm: %llu KB of the threads' stacks are given back\n", (unsigned long long)sum >> 10);
+#endif
     for (int i = 0; i < g_vatop; i++) {
         struct vae *v = &g_va[i]; if (!v->n || !v->open || v->n < 2 * LEND) continue;
         uint64_t used = v->top - v->a; if (!used && !v->seen++ && !now) continue;   /* it may be a moment old */
@@ -536,6 +539,12 @@ K(CreateFileMappingA, uint64_t, uint64_t h, void *sa, uint32_t p, uint32_t hi, u
 K(CreateFileMappingW, uint64_t, uint64_t h, void *sa, uint32_t p, uint32_t hi, uint32_t lo, const void *n) { return cmap(h, p, (uint64_t)hi << 32 | lo); }
 static struct { void *p; uint64_t n; } g_mv[1024]; static pthread_mutex_t g_mvm = PTHREAD_MUTEX_INITIALIZER;
 static void *mview(mapobj *o, uint32_t acc, uint64_t off, uint64_t n) { if (off & 0xffff) { err(1132); return 0; } if (!n) n = o->size - off; void *r = mmap(0, n, acc & 3 ? PROT_READ | PROT_WRITE : PROT_READ, acc & 1 ? MAP_PRIVATE : MAP_SHARED, o->fd, off); if (r == MAP_FAILED) { err(8); return 0; } pthread_mutex_lock(&g_mvm); for (int i = 0; i < 1024; i++) if (!g_mv[i].p) { g_mv[i].p = r; g_mv[i].n = n; break; } pthread_mutex_unlock(&g_mvm); return r; }
+/* for `perf: files:` (ios/PerfMonitor.m) */
+void w64_files_text(char *s, size_t cap) {
+    uint64_t all, left, big, seen = 0, own = 0; w64_disk_use(&all, &left, &big);
+    pthread_mutex_lock(&g_mvm); for (int i = 0; i < 1024; i++) if (g_mv[i].p) seen += g_mv[i].n; pthread_mutex_unlock(&g_mvm);
+    pthread_mutex_lock(&g_vam); for (int i = 0; i < g_vatop; i++) if (g_va[i].n && !g_va[i].open) own += g_va[i].n; pthread_mutex_unlock(&g_vam);
+    snprintf(s, cap, "files: %llu MB for the program's small blocks, %llu MB of it free; %llu MB for large ones; the program looks at %llu MB of its own files; its blocks are %llu MB", (unsigned long long)all >> 20, (unsigned long long)left >> 20, (unsigned long long)big >> 20, (unsigned long long)seen >> 20, (unsigned long long)own >> 20); }
 K(MapViewOfFile, void *, mapobj *o, uint32_t acc, uint32_t hi, uint32_t lo, uint64_t n) { return mview(o, acc, (uint64_t)hi << 32 | lo, n); }
 K(MapViewOfFileEx, void *, mapobj *o, uint32_t acc, uint32_t hi, uint32_t lo, uint64_t n, void *at) { return mview(o, acc, (uint64_t)hi << 32 | lo, n); }
 K(UnmapViewOfFile, int, void *p) { int ok = 0; pthread_mutex_lock(&g_mvm); for (int i = 0; i < 1024; i++) if (g_mv[i].p == p) { munmap(p, g_mv[i].n); g_mv[i].p = 0; ok = 1; break; } pthread_mutex_unlock(&g_mvm); return ok; }

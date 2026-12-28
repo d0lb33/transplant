@@ -18,6 +18,7 @@
 #include <sys/resource.h>
 extern int proc_pid_rusage(int pid, int flavor, rusage_info_t *out);
 // The rests given to loops that wait for another thread (arm64/spin.h) and for the clock (k32_core.c), where they exist
+__attribute__((weak)) void w64_files_text(char *s, size_t cap) { if (cap) *s = 0; }     // of 64-bit games only
 __attribute__((weak)) int pe2_resting(int which) { (void)which; return -1; }
 __attribute__((weak)) void pe2_spin_times(double t[3]) { t[0] = t[1] = t[2] = 0; }
 #ifdef DAISY_LIBRARY_HOST       // the app has the runtimes of 32-bit and 64-bit games
@@ -469,6 +470,8 @@ static void memoryKinds(void) {
         vmf_count(&use);
         vmf_use_text(line, sizeof line, &use);
         fprintf(stderr, "perf: %s\n", line);
+        w64_files_text(line, sizeof line);
+        if (*line) fprintf(stderr, "perf: %s\n", line);
     });
 #endif
 }

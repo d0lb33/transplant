@@ -121,7 +121,10 @@ void w64_let_go(uint64_t window[2]) {
     g_nheld = 0; g_open = (vmf_range){0, 0};
     pthread_mutex_unlock(&g_places);
 }
+/* The game is chosen (daisy64_a64_at): the places of its modules stay, and everything else that was held for a game is free. Once, and before
+   the game's first thread is made: with all of it still held there was no room for the 8 MB of that thread's stack. */
 static void take_images(void) {
+    static int done; if (done++) return;
     count_modules();
     if (g_window.e) places_hold(g_window);
     g_window = (vmf_range){0, 0};
@@ -133,6 +136,7 @@ static void take_images(void) {
         g_taken[i] = vm_allocate(mach_task_self(), &dst, (vm_size_t)((app_a64[i].m->size + 0x3fff) & ~0x3fffull), VM_FLAGS_FIXED) == KERN_SUCCESS;
     }
 }
+void w64_places_ready(void) { take_images(); }
 #else
 __attribute__((constructor(101))) static void take_images(void) {
     if (!app_a64) return;
@@ -163,6 +167,7 @@ static void free_report(char *err, size_t cap) {
 #include "mac_images.h"
 #endif
 static uint32_t *_Atomic *g_near;   /* near_at, below */
+#include "fault_rows.h"
 #ifdef DAISY_LIBRARY_HOST
 /* The images of a game's modules in a file beside its library (tools/build_library.py): then `img` is where the module's is in it. They
    are mapped from there, so that they take no addresses a second time, and no memory until the program writes to them. */
@@ -223,6 +228,10 @@ int w64_map_images(char *err, size_t errcap) {
             return -1;
         }
     }
+#endif
+#ifdef DAISY_LIBRARY_HOST
+    const void *row = 0; for (const a64_reg *r = app_a64; r->m && !row; r++) if (r->code && r->code->rows != r->code->rows_end) row = r->code->rows;
+    uint64_t away = rows_away(row); if (away) fprintf(stderr, "vm: %llu MB of tables stay in the game's file\n", (unsigned long long)away >> 20);
 #endif
     return 0;
 }
@@ -301,7 +310,7 @@ static __thread cpu_t *t_cpu; static __thread level *t_lv; static __thread xmm_t
 static __thread uint64_t t_want;
 /* What a thread has, in its thread block after the part that Windows defines. A thread's own variables here are gone before the block's
    destructor runs the program's code for the end of the thread (loader.c, thread_gone). */
-typedef struct { cpu_t *cpu; uint8_t *stack; uint64_t size; void *alt; } has;
+typedef struct has { cpu_t *cpu; uint8_t *stack; uint64_t size; void *alt; uint8_t *full; struct has *next; } has;   /* full: where the stack began, if a part was given back */
 #define HAS ((has *)(w64_teb() + 0x1f00))
 /* A thread that starts, before it runs anything of the program: what CreateThread was given. `exact`: with STACK_SIZE_PARAM_IS_A_RESERVATION
    it is the size of the stack, else only of its first part. Unreal starts 80 threads with 128 KB to 1 MB each, and addresses are few on iOS. */
@@ -309,13 +318,40 @@ void a64_stack_size(uint64_t bytes, int exact) {
     uint64_t n = ((bytes < 256 << 10 ? 256 << 10 : bytes) + (64 << 10) + 0xffff) & ~0xffffull;
     t_want = bytes && bytes < 1ull << 30 && (exact || n > STACK_USUAL) ? n : 0;
 }
+/* A thread that names no size gets 8 MB, and Satisfactory has 54 of them: 430 MB of addresses, nearly all untouched. When addresses are few the
+   untouched part is given back, but for as much again as was used and 2 MB at least. A thread that gets there later takes it again (stack_back).
+   The first thread keeps all of its stack. Answers the bytes. */
+static has *g_stacks; static pthread_mutex_t g_stackm = PTHREAD_MUTEX_INITIALIZER;
+#define STACK_LEAST (2ull << 20)
+static void stack_moved(has *h, uint64_t was) { uint64_t *limit = (uint64_t *)((uint8_t *)h - 0x1f00 + 0x10); if (*limit == was) *limit = (uint64_t)h->stack + STACK_END; }
+uint64_t a64_stacks_lend(void) {
+    uint64_t sum = 0, p = (uint64_t)getpagesize(); static char in[8192]; pthread_mutex_lock(&g_stackm);
+    for (has *h = g_stacks; h && h->next; h = h->next) {   /* the last one is the first thread's */
+        uint64_t n = h->size / p, k = 1; if (h->size < STACK_LEAST + (1 << 20) || n > sizeof in || mincore(h->stack, h->size, in)) continue;
+        while (k < n && !((uint8_t)in[k] & ~MINCORE_ANONYMOUS)) k++;   /* in memory, or compressed */
+        uint64_t used = h->size - k * p, keep = ((2 * used > STACK_LEAST ? 2 * used : STACK_LEAST) + STACK_END + 0xffff) & ~0xffffull; if (keep + (1 << 20) > h->size) continue;
+        uint64_t cut = h->size - keep, was = (uint64_t)h->stack + STACK_END; uint8_t *low = h->stack + cut;
+        if (mprotect(low, STACK_END, PROT_NONE)) continue;
+        if (munmap(h->stack, cut)) { mprotect(low, STACK_END, PROT_READ | PROT_WRITE); continue; }
+        if (!h->full) h->full = h->stack; h->stack = low; h->size = keep; stack_moved(h, was); sum += cut; }
+    pthread_mutex_unlock(&g_stackm); return sum; }
+/* A fault at `a`: 1 if it is this thread's stack, which has that part again now. It runs in a signal handler. */
+static int stack_back(uint64_t a) {
+    if (!t_cpu) return 0; has *h = HAS; uint64_t low = (uint64_t)h->stack, to = (uint64_t)h->full; if (!to || a < to + STACK_END || a >= low + STACK_END) return 0;
+    uint64_t from = a & ~0xffffull; from = from > to + (1 << 20) ? from - (1 << 20) : to;   /* with room for the next calls */
+    pthread_mutex_lock(&g_stackm); void *p = mmap((void *)from, low - from, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, VM_MAKE_TAG(241), 0); int yes = p == (void *)from;
+    if (!yes && p != MAP_FAILED) munmap(p, low - from);
+    if (yes) { mprotect((void *)from, STACK_END, PROT_NONE); mprotect((void *)low, STACK_END, PROT_READ | PROT_WRITE); h->stack = p; h->size += low - from; stack_moved(h, low + STACK_END); }
+    pthread_mutex_unlock(&g_stackm);
+    if (!yes) { static const char t[] = "w64: a thread needs a part of its stack that was given back, and something else is there now\n"; write(2, t, sizeof t - 1); }
+    return yes; }
 /* The thread has run the last of the program's code. */
 void a64_thread_done(void) {
     has *h = HAS; stack_t off = {.ss_flags = SS_DISABLE, .ss_size = 65536}, now;
     if (h->alt && !sigaltstack(0, &now) && now.ss_sp == h->alt && !sigaltstack(&off, 0)) free(h->alt);
     h->alt = 0;
-    if (h->cpu) { munmap(h->stack, h->size); free(h->cpu); }
-    h->cpu = t_cpu = 0; t_lv = 0;
+    if (h->cpu) { pthread_mutex_lock(&g_stackm); for (has **p = &g_stacks; *p; p = &(*p)->next) if (*p == h) { *p = h->next; break; } pthread_mutex_unlock(&g_stackm); munmap(h->stack, h->size); free(h->cpu); }
+    h->full = 0; h->next = 0; h->cpu = t_cpu = 0; t_lv = 0;
 }
 cpu_t *a64_cpu(void) {
     if (t_cpu) return t_cpu;
@@ -328,6 +364,7 @@ cpu_t *a64_cpu(void) {
     h->stack = s; h->size = n + STACK_END; h->cpu = c; mprotect(s, STACK_END, PROT_NONE); s += STACK_END;   /* what runs past its end stops there */
     uint8_t *teb = w64_teb();
     *(uint64_t *)(teb + 0x08) = (uint64_t)(s + n); *(uint64_t *)(teb + 0x10) = (uint64_t)s;   /* stack base and limit */
+    pthread_mutex_lock(&g_stackm); h->full = 0; h->next = g_stacks; g_stacks = h; pthread_mutex_unlock(&g_stackm);
     c->r[4] = (uint64_t)(s + n) - 64;
     c->fsbase = (uint64_t)teb; c->mxcsr = 0x1f80; c->fcw = 0x27f;
     for (int k = 0; k < 8; k++) c->ftag[k] = 1;
@@ -598,9 +635,11 @@ static const a64_mod64 *a64_code_at(uint64_t a) { const a64_reg *r = reg_at(a); 
 /* a memory fault in lifted code: the row of the instruction (runtime/arm64/pinned.h) gives its guest address, and the guest
    registers are in the registers they are passed in. An instruction with no row stored them all in cpu_t first. */
 static void fault_state(cpu_t *c, const ucontext_t *uc) {
-    const _STRUCT_MCONTEXT64 *m = uc->uc_mcontext;
-    for (const a64_reg *r = app_a64; r && r->m; r++)
-        if (a64_faulted(c, r->code->rows, r->code->rows_end, r->m->base, m->__ss.__pc, m->__ss.__x, m->__ns.__v)) return;
+    const _STRUCT_MCONTEXT64 *m = uc->uc_mcontext; uint32_t at;
+    static _Atomic uint64_t last[2];   /* a program that uses faults has them at the same place */
+    uint64_t pc = m->__ss.__pc, to = last[1]; if (last[0] == pc && last[1] == to && to) { a64_fault_regs(c, to, m->__ss.__x, m->__ns.__v); return; }
+    for (const a64_reg *r = app_a64; r && r->m; r++) if (rows_find(r->code->rows, r->code->rows_end, pc, &at)) {
+        a64_fault_regs(c, to = r->m->base + at, m->__ss.__x, m->__ns.__v); last[0] = 0; last[1] = to; last[0] = pc; return; }
 }
 static __thread uint64_t t_av[2];
 #ifdef DAISY_LIBRARY_HOST      /* what the loaded game says of itself (ios/AppHost64.m) */
@@ -679,6 +718,7 @@ static void on_stop(int s, siginfo_t *si, void *uc) {
 #endif
 static void on_fault(int s, siginfo_t *si, void *uc_) {
     ucontext_t *uc = uc_; uint64_t pc = uc->uc_mcontext->__ss.__pc;
+    if (stack_back((uint64_t)(uintptr_t)si->si_addr)) return;
     if (a64_entry_fault(si, uc)) return;   /* a jump to the program's code from ours (w64/a64entry.h) */
     if (t_cpu && t_lv && in_lifted(pc)) {
         /* ESR's WnR bit (ISS bit 6) says a write; Windows' first parameter is 0 for a read, 1 for a write */
