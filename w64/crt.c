@@ -250,6 +250,7 @@ C(strpbrk, char *, const char *a, const char *b) { return strpbrk(a, b); }
 C(strspn, uint64_t, const char *a, const char *b) { return strspn(a, b); }
 C(strcspn, uint64_t, const char *a, const char *b) { return strcspn(a, b); }
 C(_beginthreadex, uint64_t, void *sa, uint32_t stk, WINAPI64 uint32_t (*f)(void *), void *arg, uint32_t fl, uint32_t *id) { uint64_t w64_thread_fl(void *, void *, uint32_t *, uint64_t, uint32_t); return w64_thread_fl((void *)f, arg, id, stk, fl); }
+C(_beginthread, uint64_t, WINAPI64 void (*f)(void *), uint32_t stk, void *arg) { uint64_t w64_thread(void *, void *, uint32_t *, uint64_t); uint64_t h = w64_thread((void *)f, arg, 0, stk); return h ? h : ~0ull; }   /* -1 is its failure */
 /* second group: what Microsoft's shader compiler and typical MSVC programs add */
 #include <xlocale.h>
 #include <wchar.h>
@@ -353,6 +354,7 @@ C(_aligned_free, void, void *p) { free(p); }
 C(_assert, void, const char *m, const char *f, uint32_t l) { fprintf(stderr, "w64: assert %s %s:%u\n", m, f, l); abort(); }
 void w64_tend(uint32_t);
 C(_endthreadex, void, uint32_t c) { w64_tend(c); pthread_exit((void *)(uint64_t)c); }
+C(_endthread, void, void) { w64_tend(0); pthread_exit(0); }
 C(_snprintf, int, char *o, uint64_t n, const char *s, ...) { mva a; __builtin_ms_va_start(a, s); int r = vfmt(o, n, s, a); __builtin_ms_va_end(a); return (uint64_t)r <= n ? r : -1; }
 C(_strtoi64, int64_t, const char *s, char **e, int b) { return strtoll(s, e, b); }
 C(_telli64, int64_t, int d) { return lseek(d, 0, SEEK_CUR); }

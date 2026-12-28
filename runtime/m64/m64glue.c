@@ -32,6 +32,7 @@
 #include <sys/mman.h>
 #include <sys/ucontext.h>
 #include <mach/mach_time.h>
+#include "../tsc.h"
 
 int m64_trace;
 void m64_die(const char *fmt, ...) {
@@ -477,7 +478,7 @@ void m64_cpu_init(void) {
     m64_raw_name("sysctlbyname", raw_sysctlbyname);
     m64_raw_name("__cpu_indicator_init", raw_cpu_init);
 }
-uint64_t a64_rdtsc(void) { return mach_absolute_time(); }
+uint64_t a64_rdtsc(void) { return tsc_3ghz(); }
 void a64_fx(cpu_t *c, int op) { (void)op; a64_unimpl(c, c->eip, "x87 operation"); }
 
 /* ---------------------------------------------------------------- setjmp and longjmp, on the program's registers */

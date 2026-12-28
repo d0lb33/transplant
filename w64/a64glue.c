@@ -30,6 +30,7 @@
 #include <mach-o/ldsyms.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#include "../runtime/tsc.h"
 #if TARGET_OS_IOS
 #include <mach/vm_map.h>
 #endif
@@ -524,7 +525,7 @@ void a64_cpuid(cpu_t *c) {
     else if (leaf == 0x80000001) { cx = 1u << 5; d = 1u << 20 | 1u << 29; }
     c->r[0] = a; c->r[3] = b; c->r[1] = cx; c->r[2] = d;
 }
-uint64_t a64_rdtsc(void) { return mach_absolute_time(); }
+uint64_t a64_rdtsc(void) { return tsc_3ghz(); }
 void a64_fx(cpu_t *c, int op) { (void)op; a64_unimpl(c, c->eip, "x87 operation"); }
 
 /* ---------------------------------------------------------------- fibers: a fiber is a saved register file */
