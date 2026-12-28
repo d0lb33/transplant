@@ -24,18 +24,18 @@ Two apps do the work. The **Mac app** sets up, builds and sends your games. The 
 
 ## Games
 
-**All nine of these have started and run on an iPhone.**
+**Ten of these have started and run on an iPhone. Halo: Reach plays on a Mac.**
 
 <table>
   <tr>
     <td align="center" width="33%"><a href="games/README.md"><img src="https://cdn.cloudflare.steamstatic.com/steam/apps/110800/library_600x900.jpg" height="260" alt="L.A. Noire cover"></a></td>
+    <td align="center" width="33%"><a href="games/README.md#satisfactory"><img src="https://cdn.cloudflare.steamstatic.com/steam/apps/526870/library_600x900.jpg" height="260" alt="Satisfactory cover"></a></td>
     <td align="center" width="33%"><a href="games/README.md#farming-simulator-22"><img src="https://cdn.cloudflare.steamstatic.com/steam/apps/1248130/library_600x900.jpg" height="260" alt="Farming Simulator 22 cover"></a></td>
-    <td align="center" width="33%"><a href="games/README.md#left-4-dead-2"><img src="https://cdn.cloudflare.steamstatic.com/steam/apps/550/library_600x900.jpg" height="260" alt="Left 4 Dead 2 cover"></a></td>
   </tr>
   <tr>
     <td align="center"><b>L.A. Noire</b><br>32-bit · DirectX 9<br><sub>28 to 30 fps in busy streets<br>(the game stops at 30)</sub></td>
+    <td align="center"><b>Satisfactory</b><br>64-bit · Unreal Engine 5 · DirectX 12<br><sub>30 to 60 fps at up to 1310×900,<br>depending on the scene and settings</sub></td>
     <td align="center"><b>Farming Simulator 22</b><br>64-bit · DirectX 12<br><sub>60 fps in its menu<br>(play not measured yet)</sub></td>
-    <td align="center"><b>Left 4 Dead 2</b><br>32-bit · Source · DirectX 9<br><sub>Frame rate not measured yet</sub></td>
   </tr>
   <tr>
     <td align="center" width="33%"><a href="games/README.md#portal-2"><img src="https://cdn.cloudflare.steamstatic.com/steam/apps/620/library_600x900.jpg" height="260" alt="Portal 2 cover"></a></td>
@@ -57,9 +57,17 @@ Two apps do the work. The **Mac app** sets up, builds and sends your games. The 
     <td align="center"><b>Dead Island</b><br>32-bit · Chrome Engine 5 · DirectX 9<br><sub>30 to 40 fps at 1024×768</sub></td>
     <td align="center"><b>The Simpsons: Hit &amp; Run</b><br>32-bit · DirectX 8<br><sub>59 fps on average at 800×600</sub></td>
   </tr>
+  <tr>
+    <td align="center" width="33%"><a href="games/README.md#left-4-dead-2"><img src="https://cdn.cloudflare.steamstatic.com/steam/apps/550/library_600x900.jpg" height="260" alt="Left 4 Dead 2 cover"></a></td>
+    <td align="center" width="33%"><a href="games/README.md#halo-reach"><img src="https://cdn.cloudflare.steamstatic.com/steam/apps/976730/library_600x900.jpg" height="260" alt="Halo: The Master Chief Collection cover"></a></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Left 4 Dead 2</b><br>32-bit · Source · DirectX 9<br><sub>Frame rate not measured yet</sub></td>
+    <td align="center"><b>Halo: Reach</b> (on a Mac)<br>64-bit · DirectX 11<br><sub>60 fps on an M5 Max<br>Not tried on an iPhone yet</sub></td>
+  </tr>
 </table>
 
-Frame rates are from an iPhone with an A20 Pro, some of them from short sessions. The [games page](games/README.md) says what was tested, with which settings, and what doesn't work yet. Halo: Reach [plays on a Mac](games/README.md#halo-reach) and has not been tried on an iPhone yet. Got another game running? [Add it](games/README.md#add-or-update-a-game).
+Frame rates are from an iPhone with an A20 Pro, some of them from short sessions. The [games page](games/README.md) says what was tested, with which settings, and what doesn't work yet. Got another game running? [Add it](games/README.md#add-or-update-a-game).
 
 **Mac games:** Factorio (demo), The Powder Toy, Veloren and Warzone 2100 have [started on an iPhone](games/README.md#mac-games) at 56 to 60 fps in short sessions.
 
@@ -175,8 +183,8 @@ flowchart LR
 |---|---|---|
 | **DirectX&nbsp;8** | 32-bit | Through a [d3d8to9](https://github.com/crosire/d3d8to9) bridge you supply ([guide](docs/WINDOWS-GAME-PORTING.md#direct3d-8-on-pe32)). Hit & Run runs on iPhone |
 | **DirectX&nbsp;9** | 32-bit and 64-bit | L.A. Noire, Portal 2, Left 4 Dead, Left 4 Dead 2 and Dead Island (all 32-bit) run on iPhone |
-| **DirectX&nbsp;11** | 64-bit | Lawn Mowing Simulator and Farming Simulator 19 run on iPhone |
-| **DirectX&nbsp;12** | 64-bit | New. Farming Simulator 22 runs on iPhone. Its shaders have to be [prepared in the build](docs/IOS.md#direct3d-12-shaders) |
+| **DirectX&nbsp;11** | 64-bit | Lawn Mowing Simulator and Farming Simulator 19 run on iPhone, and Halo: Reach on a Mac |
+| **DirectX&nbsp;12** | 64-bit | New. Satisfactory and Farming Simulator 22 run on iPhone. Its shaders have to be [prepared in the build](docs/IOS.md#direct3d-12-shaders) |
 
 DirectX 10 is not supported yet.
 
