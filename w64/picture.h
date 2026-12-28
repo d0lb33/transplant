@@ -1,3 +1,4 @@
+#include <stdint.h>
 /* Where the picture of a program that keeps its size is in a view of another shape: as large as fits, in the middle.
    A shape that is the same but for rounding fills the view. pw 0: the program follows the view, and fills it too. */
 typedef struct { double x, y, w, h; } PictureRect;
@@ -11,3 +12,11 @@ static void picture_point(PictureRect r, double gw, double gh, double *x, double
     if (r.w <= 0 || r.h <= 0) return; if (gw <= 0) gw = r.w; if (gh <= 0) gh = r.h;
     double a = (*x - r.x) * gw / r.w, b = (*y - r.y) * gh / r.h;
     *x = a < 0 ? 0 : a > gw - 1 ? gw - 1 : a; *y = b < 0 ? 0 : b > gh - 1 ? gh - 1 : b; }
+/* The sizes a screen of W by H says it can have, smallest first: the usual ones that fit, in its own shape and in 16:9, and its own. Windows always has that one, and
+   a program that is told only of others cannot fill the screen. */
+static int screen_modes(int W, int H, uint32_t (*o)[2], int most) {
+    static const int lines[] = {720, 900, 1080, 1440, 2160}; int n = 0; if (W < 1 || H < 1 || most < 1) return 0;
+    for (int i = 0; i < 5 && lines[i] <= H; i++) { int l = lines[i], wide = l * 16 / 9, own = W > H ? 2 * (int)((double)W * l / H / 2 + .5) : 0, near = own - wide < 8 && wide - own < 8;
+        int w[2] = {own && !near && own < wide ? own : wide, own && !near && own < wide ? wide : near ? 0 : own};
+        for (int k = 0; k < 2; k++) if (w[k] && w[k] <= W && (w[k] != W || l != H) && n < most - 1) { o[n][0] = w[k]; o[n++][1] = l; } }
+    o[n][0] = W; o[n++][1] = H; return n; }

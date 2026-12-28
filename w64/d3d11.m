@@ -26,6 +26,7 @@ typedef NSWindow W64NativeWindow;
 #include <fcntl.h>
 extern char **environ;
 #include "d3d11_vtbl.h"
+#include "picture.h"
 #ifdef DAISY_TOUCH_CONTROLLER
 #import "PerfMonitor.h"      /* what the HUD and the log are made from */
 #include "../runtime/Background.h"
@@ -103,7 +104,13 @@ static int still_set(const obj *o) {
     return C.il == o || C.ib == o || C.dsv == o || C.blend == o || C.ds == o || C.rs == o || C.q == o; }
 static WINAPI64 uint32_t c_release(obj *o);
 static void park_forget(obj *o); static void wake(obj *r, int why); static int copy_to_file(obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj *s, uint32_t ss, const uint32_t *b); static int update_file(obj *o, uint32_t sub, const uint8_t *p, uint32_t rowp, uint32_t slp, const uint32_t *box); static int start_in_file(obj *o, const uint64_t *init);
+#if TARGET_OS_IOS
+#include "fullscreen.h"
+#endif
 static void destroy(obj *o) {
+#if TARGET_OS_IOS
+    if (o->kind == K_SWAP) full_gone(o);
+#endif
     park_forget(o);
     [o->buf release]; [o->tex release]; [o->stg release]; [o->dss release]; for (int i = 0; i < 4; i++) [o->kept[i] release]; [o->ss release]; [o->fn release]; [o->cps release]; [o->wcb release]; [o->ucb release]; free(o->shadow); free(o->stgpitch); if (o->tab) { for (int i = 0; i < 4; i++) free(o->tab->of[i]); free(o->tab); }
     if (o->res) c_release(o->res); free(o); }
@@ -979,8 +986,14 @@ M(IDXGISwapChain, GetDesc, uint32_t, obj *s, uint32_t *d) { memcpy(d, s->st, 72)
 M(IDXGISwapChain, ResizeBuffers, uint32_t, obj *s, uint32_t n, uint32_t w, uint32_t h, uint32_t f, uint32_t fl) { POOL; end_enc(); if (!s->priv && s->back) drop_views(s->back);
     if (!s->priv && s->back && s->back->ref > 1) { static int said; if (!said++) fprintf(stderr, "d3d11: buffers not resized: the program still holds the back buffer\n"); size_stays(s); return 0x887a0001u; }
     swsize(*(void **)(s->st + 12), &w, &h); s->st[0] = w; s->st[1] = h; if (f) s->st[4] = f; if (s->priv) { s->layer.drawableSize = CGSizeMake(w, h); layer_changed(); sw12_count(s, n); swbufs(s); return 0; } c_release(s->back); s->layer.drawableSize = CGSizeMake(w, h); layer_changed(); return mktex(2, w, h, 1, 1, 1, s->st[4], 1, 0, 0x28, 0, 0, 0, &s->back); }
+#if TARGET_OS_IOS
+M(IDXGISwapChain, ResizeTarget, uint32_t, obj *s, const uint32_t *m) { if (!m) return 0x887a0001u; full_target(s, m[0], m[1]); return 0; }
+M(IDXGISwapChain, SetFullscreenState, uint32_t, obj *s, int on, obj *t) { full_set(s, on != 0, s->st[0], s->st[1]); s->st[14] = !on; return 0; }
+M(IDXGISwapChain, GetFullscreenState, uint32_t, obj *s, int *f, obj **t) { int is = full_is(s); if (f) *f = is; if (t) { *t = is ? g_outp : 0; if (*t) c_addref(*t); } return 0; }
+#else   /* a window of macOS keeps the size the program gives it */
 W64ADDR(IDXGISwapChain, ResizeTarget, c_zero) W64ADDR(IDXGISwapChain, SetFullscreenState, c_zero)
 M(IDXGISwapChain, GetFullscreenState, uint32_t, obj *s, int *f, obj **t) { if (f) *f = 0; if (t) *t = 0; return 0; }
+#endif
 static id<MTLRenderPipelineState> g_blitp;
 /* the back buffer drawn over the whole drawable: converts the pixel format and scales to the window's size */
 int pe2_present_surface(CAMetalLayer *ly, id<MTLTexture> src, id<MTLCommandBuffer> cb, void (*draw)(id<MTLTexture>, id<MTLTexture>));
@@ -1004,7 +1017,11 @@ static void present_draw(id<MTLTexture> src, id<MTLTexture> dst) {
     if (pe2_present_fence) [r updateFence:pe2_present_fence afterStages:MTLRenderStageFragment];
     [r endEncoding];
 }
-M(IDXGISwapChain, Present, uint32_t, obj *s, uint32_t sync, uint32_t fl) { WAIT_FRONT(); if (s->priv) return present12(s, sync, fl); @autoreleasepool { end_enc(); if (fl & 1) return 0;
+M(IDXGISwapChain, Present, uint32_t, obj *s, uint32_t sync, uint32_t fl) { WAIT_FRONT();
+#if TARGET_OS_IOS
+    full_frame(s, s->st[0], s->st[1]);
+#endif
+    if (s->priv) return present12(s, sync, fl); @autoreleasepool { end_enc(); if (fl & 1) return 0;
     if (++g_frames % 300 == 0 && (g_left || g_intime)) { fprintf(stderr, "d3d11: %u draws left out in the last 300 frames, until their shaders and pipelines were ready; %u more were waited for and ready in time\n", g_left, g_intime); g_left = g_intime = 0; }
 #if !TARGET_OS_IOS
     s->layer.displaySyncEnabled = sync != 0;
@@ -1049,9 +1066,15 @@ M(ID3D11Device1, CreateBlendState1, uint32_t, obj *t, const uint32_t *d, obj **o
 M(ID3D11Device1, CreateRasterizerState1, uint32_t, obj *t, const void *d, obj **o) { POOL; return mkstate(K_RS, "ID3D11RasterizerState", d, 40, o); }
 
 /* display modes and the small queries engines make at start */
-static const uint32_t g_modes[][2] = {{1280, 720}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3840, 2160}};
-static int nmodes(void) { CGSize z = w64_screen(); int n = 0; while (n < 5 && g_modes[n][0] <= z.width && g_modes[n][1] <= z.height) n++; return n ? n : 1; }
-static void mode1(uint32_t *o, int i, uint32_t f) { uint32_t v[7] = {g_modes[i][0], g_modes[i][1], 60, 1, f ? f : 28, 1, 0}; memcpy(o, v, 28); }
+static uint32_t g_modes[16][2];
+static int nmodes(void) {
+#if TARGET_OS_IOS
+    CGSize z = w64_ios_largest();
+#else
+    CGSize z = w64_screen();
+#endif
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; pthread_mutex_lock(&mu); int k = screen_modes((int)z.width, (int)z.height, g_modes, 16); pthread_mutex_unlock(&mu); return k; }
+static void mode1(uint32_t *o, int i, uint32_t f) { if (i < 0) i = 0; uint32_t v[7] = {g_modes[i][0], g_modes[i][1], 60, 1, f ? f : 28, 1, 0}; memcpy(o, v, 28); }
 M(IDXGIOutput, GetDisplayModeList, uint32_t, obj *t, uint32_t f, uint32_t fl, uint32_t *n, uint32_t *o) { int k = nmodes(); if (o) { uint32_t m = *n; for (uint32_t i = 0; i < m && i < (uint32_t)k; i++) mode1(o + 7 * i, i, f); if (m < (uint32_t)k) return 0x887a0003u; } *n = k; return 0; }
 M(IDXGIOutput, FindClosestMatchingMode, uint32_t, obj *t, const uint32_t *m, uint32_t *o, void *dev) { memcpy(o, m, 28); if (!o[0] || !o[1]) mode1(o, nmodes() - 1, m[4]); if (!o[4]) o[4] = 28; if (!o[2]) { o[2] = 60; o[3] = 1; } o[5] = 1; return 0; }
 M(IDXGIOutput, WaitForVBlank, uint32_t, obj *t) { usleep(16000); return 0; }
@@ -1067,7 +1090,7 @@ W64ADDR(IDXGIFactory2, UnregisterOcclusionStatus, c_zero) W64ADDR(IDXGIFactory2,
 M(IDXGISwapChain, GetContainingOutput, uint32_t, obj *s, obj **o) { obj *f = fac(); c_release(f); *o = g_outp; c_addref(g_outp); return 0; }
 M(IDXGISwapChain, GetFrameStatistics, uint32_t, obj *s, void *o) { memset(o, 0, 32); return 0x887a000bu; }
 M(IDXGISwapChain, GetLastPresentCount, uint32_t, obj *s, uint32_t *n) { *n = 0; return 0; }
-M(IDXGISwapChain1, GetFullscreenDesc, uint32_t, obj *s, uint32_t *d) { uint32_t v[5] = {60, 1, 1, 0, 1}; memcpy(d, v, 20); return 0; }
+M(IDXGISwapChain1, GetFullscreenDesc, uint32_t, obj *s, uint32_t *d) { uint32_t v[5] = {60, 1, 1, 0, s->st[14] != 0}; memcpy(d, v, 20); return 0; }
 M(IDXGISwapChain1, IsTemporaryMonoSupported, int, obj *s) { return 0; }
 M(IDXGIDevice1, GetMaximumFrameLatency, uint32_t, obj *t, uint32_t *n) { *n = 3; return 0; }
 W64ADDR(IDXGIDevice1, SetGPUThreadPriority, c_zero)

@@ -437,6 +437,7 @@ static void useLines(int n) {
     dispatch_async(dispatch_get_main_queue(), ^{ [NSNotificationCenter.defaultCenter postNotificationName:@"DaisyResolutionChanged" object:nil]; });
 }
 int daisy_lines(void) { linesUsed = 1; return linesNow; }
+int daisy_lines_most(void) { return MIN(linesChosen ?: DAISY_LINES_MOST, linesMost); }
 int daisy_lines_used(void) { return linesUsed; }
 void daisy_keep_lines(int lines) {
     if (linesKept) return;

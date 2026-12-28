@@ -10,7 +10,7 @@ HERE = Path(__file__).resolve().parents[2]
 class ResizeBuffers(unittest.TestCase):
     def test_a_held_back_buffer_is_kept(self):
         text = (HERE / "w64/d3d11.m").read_text()
-        body = text[text.index("M(IDXGISwapChain, ResizeBuffers,"):text.index("W64ADDR(IDXGISwapChain, ResizeTarget")]
+        body = text[text.index("M(IDXGISwapChain, ResizeBuffers,"):text.index("#if", text.index("M(IDXGISwapChain, ResizeBuffers,"))]
         with tempfile.TemporaryDirectory() as t:
             Path(t, "r.m").write_text("""#import <QuartzCore/QuartzCore.h>
 typedef struct obj { int ref; void *priv; struct obj *back; uint32_t st[20]; CAMetalLayer *layer; } obj;

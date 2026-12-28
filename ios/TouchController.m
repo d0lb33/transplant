@@ -1536,6 +1536,12 @@ static const CGFloat smallest = .6, largest = 1.6;
     }
     _fps.textColor = rate >= 27 ? accent() : rate >= 18 ? ink(0xffd463,1) : ink(0xff807d,1);
 }
+// The resolution chosen for this game. Told before it starts: a game asks for the sizes of the screen once.
+- (void)applyLines {
+    CGSize points = self.bounds.size;
+    CGFloat most = MIN(points.width, points.height) * UIScreen.mainScreen.scale;
+    if (most > 0) daisy_set_lines(lineChoices[MAX(0, _lines.selectedSegmentIndex)], (int)most);
+}
 - (void)changed {
     NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
     DaisyProfile *p = [_profile copy];
@@ -1556,9 +1562,7 @@ static const CGFloat smallest = .6, largest = 1.6;
     if (_spin) { [prefs setBool:_spin.on forKey:spinKey]; pe2_spin_rest(_spin.on); }
     int lines = lineChoices[MAX(0, _lines.selectedSegmentIndex)];
     [daisy_game_defaults() setInteger:lines forKey:linesKey];
-    CGSize points = self.bounds.size;
-    CGFloat most = MIN(points.width, points.height) * UIScreen.mainScreen.scale;
-    if (most > 0) daisy_set_lines(lines, (int)most);
+    [self applyLines];
     int rate = rateChoices[MAX(0, _rate.selectedSegmentIndex)];
     [daisy_game_defaults() setInteger:rate forKey:rateKey];
     daisy_set_rate(rate);
@@ -2185,5 +2189,6 @@ void daisy_touch_install(UIWindow *window) {
     owner.view = pad;
     [window addSubview:pad];
     installed = pad;
+    [pad applyLines];
 }
 void daisy_touch_settings(UIViewController *over) { [installed settingsOver:over]; }

@@ -175,25 +175,37 @@ void daisy_key(int vk, int down, int ch) {
 #import "PerfMonitor.h"
 #else
 static int daisy_lines(void) { return 720; }
+static int daisy_lines_most(void) { return 720; }
 static uint64_t daisy_frames(void) { return 0; }
 #endif
 static _Atomic uint64_t g_hostsize;   /* the app's view in points, width << 32 | height; read from any thread */
 static _Atomic uint64_t g_kept;       /* the size of a program that did not take another one (w64_ios_keep_size), or 0 */
+static _Atomic uint64_t g_fullmode;   /* the size a program chose for the whole screen (fullscreen.h), or 0 */
+static uint64_t held_size(void) { uint64_t k = g_kept; return k ? k : g_fullmode; }
 #include "picture.h"
 #include <stdatomic.h>
-CGSize w64_ios_guest(void) {
-    uint64_t kept = g_kept; if (kept) return CGSizeMake(kept >> 32, (uint32_t)kept);
+static CGSize ios_lines(int lines) {
     uint64_t v = g_hostsize; double w = v >> 32, h = (uint32_t)v;
     if (!v) { CGSize s = UIScreen.mainScreen.bounds.size; w = MAX(s.width, s.height); h = MIN(s.width, s.height); }   /* before the view is laid out: landscape */
-    double k = daisy_lines() / MAX(1, MIN(w, h)); return CGSizeMake(2 * lround(w * k / 2), 2 * lround(h * k / 2)); }
+    double k = lines / MAX(1, MIN(w, h)); return CGSizeMake(2 * lround(w * k / 2), 2 * lround(h * k / 2)); }
+CGSize w64_ios_full(void) { uint64_t k = g_kept; return k ? CGSizeMake(k >> 32, (uint32_t)k) : ios_lines(daisy_lines()); }
+CGSize w64_ios_guest(void) { uint64_t k = held_size(); return k ? CGSizeMake(k >> 32, (uint32_t)k) : ios_lines(daisy_lines()); }
+/* A program reads the sizes of the screen once, when it starts, and the automatic resolution starts low. A phone or tablet still says what it has now:
+   many programs take the largest, and it could not go down again. */
+CGSize w64_ios_largest(void) {
+#if TARGET_OS_MACCATALYST
+    if (!g_kept) return ios_lines(MAX(daisy_lines(), daisy_lines_most()));
+#endif
+    return w64_ios_full(); }
 static void ios_relayout(UIView *host) { for (UIView *v in host.subviews) [v setNeedsLayout]; }
-static PictureRect ios_picture(CGSize b) { uint64_t k = g_kept; return picture_fit(b.width, b.height, k >> 32, (uint32_t)k); }
+static PictureRect ios_picture(CGSize b) { uint64_t k = held_size(); return picture_fit(b.width, b.height, k >> 32, (uint32_t)k); }
 CGRect w64_ios_picture(CGRect b) { PictureRect r = ios_picture(b.size); return CGRectMake(b.origin.x + r.x, b.origin.y + r.y, r.w, r.h); }
 /* The program goes on drawing w by h whatever the view's size becomes. Its window has to stay that size too: told another
    one it would not draw to, it placed its buttons by the one and drew them by the other (Farming Simulator 2019). */
 void w64_ios_keep_size(int w, int h) {
     uint64_t none = 0; if (w < 1 || h < 1 || !atomic_compare_exchange_strong(&g_kept, &none, (uint64_t)(uint32_t)w << 32 | (uint32_t)h)) return;
     dispatch_async(dispatch_get_main_queue(), ^{ ios_relayout(w64_ios_host_view()); }); }
+void w64_ios_screen_mode(int w, int h) { g_fullmode = w > 0 && h > 0 ? (uint64_t)(uint32_t)w << 32 | (uint32_t)h : 0; dispatch_async(dispatch_get_main_queue(), ^{ ios_relayout(w64_ios_host_view()); }); }
 /* called by the app host whenever its view has a new size */
 void w64_ios_host_sized(UIView *host) {
     CGSize s = host.bounds.size; if (s.width < 1 || s.height < 1) return;
@@ -287,7 +299,7 @@ static void pointer_apply(void) {   /* main thread */
 - (CGPoint)mapPoint:(CGPoint)p {
     if (!w) return p;
     CGSize b = self.bounds.size; double x = p.x, y = p.y;
-    if (g_kept && !apart(w)) picture_point(ios_picture(b), w->rw, w->rh, &x, &y);
+    if (held_size() && !apart(w)) picture_point(ios_picture(b), w->rw, w->rh, &x, &y);
     else { if (b.width > 0 && w->rw > 0) x = x * w->rw / b.width; if (b.height > 0 && w->rh > 0) y = y * w->rh / b.height; }
     return CGPointMake(x, y);
 }
