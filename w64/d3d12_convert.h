@@ -1,8 +1,9 @@
 /* A Direct3D 12 shader that the app was not built with, converted while the program runs (part of d3d12.h).
    A Mac app carries Apple's converter as a program of its own (Contents/Helpers/conv12, from app/convert.sh or
-   tools/build_ios.py). The request alone goes to a temporary folder, and the result to <learn>/out, where the next start
-   finds it. One takes about 20 ms, on the thread that makes the pipeline. iOS starts no other programs, so there a missing
+   tools/build_ios.py). The request alone goes to a temporary folder, and the result to <learn>/LIVE12, where the next start
+   finds it. That folder gets another name when shaders are converted in another way (tools/msc12/target_os.c). One takes about 20 ms, on the thread that makes the pipeline. iOS starts no other programs, so there a missing
    shader stays missing. */
+#define LIVE12 "out2"
 #include <spawn.h>
 #include <sys/wait.h>
 extern char **environ;
@@ -11,7 +12,7 @@ static NSMutableDictionary *live12s;    /* name -> @0 being converted, @1 done, 
 static int run12(const char *tool, const char *in, const char *out) {
     char *argv[] = {(char *)tool, (char *)in, (char *)out, 0}, **env = environ;
 #if TARGET_OS_MACCATALYST
-    /* Mac Catalyst loads iOS libraries. The converter asks for macOS ones unless tools/msc12/target_os.c is in it. */
+    /* Mac Catalyst loads iOS libraries. The converter asks for macOS ones, and ignores where some views of buffers start, unless tools/msc12/target_os.c is in it. */
     char lib[1200]; snprintf(lib, sizeof lib, "DYLD_INSERT_LIBRARIES=%s/Contents/Frameworks/libdaisytarget.dylib", [NSBundle mainBundle].bundlePath.fileSystemRepresentation);
     int n = 0; while (environ[n]) n++; env = calloc(n + 4, sizeof *env); if (!env) return 0; int k = 0;
     for (int i = 0; i < n; i++) if (strncmp(environ[i], "DYLD_", 5) && strncmp(environ[i], "DAISY_SC_", 9)) env[k++] = environ[i];
@@ -29,7 +30,7 @@ static int run12(const char *tool, const char *in, const char *out) {
     return WIFEXITED(st) && !WEXITSTATUS(st); }
 static int convert12(const char *tool, const char *dir, const char *k, uint64_t h0, uint64_t rh, int emu) {
     char t[1200], a[1300], d[1300], q[1300], r[1300], out[1200]; snprintf(t, sizeof t, "%s/live-XXXXXX", dir); if (!mkdtemp(t)) return 0;
-    snprintf(out, sizeof out, "%s/out", dir); mkdir(out, 0755);
+    snprintf(out, sizeof out, "%s/" LIVE12, dir); mkdir(out, 0755);
     snprintf(a, sizeof a, "%s/%016llx.dxc", dir, h0); snprintf(d, sizeof d, "%s/%016llx.dxc", t, h0); int ok = !link(a, d);
     snprintf(a, sizeof a, "%s/%016llx.rts", dir, rh); snprintf(r, sizeof r, "%s/%016llx.rts", t, rh); ok = ok && !link(a, r);
     snprintf(q, sizeof q, "%s/%s_%016llx_%016llx.%s", t, k, h0, rh, emu ? "reqg" : "req"); int fd = ok ? open(q, O_CREAT | O_WRONLY, 0644) : -1; ok = fd >= 0; if (fd >= 0) close(fd);
@@ -37,7 +38,7 @@ static int convert12(const char *tool, const char *dir, const char *k, uint64_t 
     unlink(d); unlink(r); unlink(q); rmdir(t);
     if (ok) { snprintf(a, sizeof a, "%s/%s_%016llx_%016llx%s.metallib", out, k, h0, rh, emu ? "_g" : ""); ok = !access(a, R_OK); }   /* the converter also ends well without a result */
     return ok; }
-/* 1: <learn>/out has it now. Threads that ask for one shader at a time get one conversion. */
+/* 1: <learn>/LIVE12 has it now. Threads that ask for one shader at a time get one conversion. */
 static int conv12_now(const char *dir, const char *k, uint64_t h0, uint64_t rh, int emu) {
     static char tool[1024]; static dispatch_once_t once; static int there;
     dispatch_once(&once, ^{ snprintf(tool, sizeof tool, "%s/Contents/Helpers/conv12", [NSBundle mainBundle].bundlePath.fileSystemRepresentation); there = !access(tool, X_OK); });

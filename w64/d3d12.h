@@ -394,7 +394,7 @@ static void bufview(slot *v, t12 *r, uint64_t first, uint32_t n, uint32_t stride
     uint32_t el = stride ? stride : raw ? 4 : fmt ? fi(fmt, 0).bpp : 4; if (!el) el = 4; uint64_t off = first * el, len = (uint64_t)n * el; if (off >= r->buf.length) { off = 0; len = 0; } else if (off + len > r->buf.length) len = r->buf.length - off; v->e[0] = r->va + off; v->e[2] = len & 0xffffffff; v->res = r;
     if (fmt && !raw && !stride && len) { fmtinfo q = fi(fmt, 0); if (q.pf == MTLPixelFormatInvalid) return; uint64_t al = [g_dev minimumTextureBufferAlignmentForPixelFormat:q.pf]; if (al < 16) al = 16; uint64_t ao = off & ~(al - 1), pad = (off - ao) / el; uint64_t w = n + pad, mx = (r->buf.length - ao) / el; if (w > mx) w = mx; if (w > (256u << 20)) w = 256u << 20;
         v->pk = part_view(r, ao, w, el, q.pf, uav); id<MTLTexture> tx = v->pk ? part_of(v->pk)->tex : nil;
-        if (tx) { MTLResourceID id_ = tx.gpuResourceID; memcpy(&v->e[1], &id_, 8); v->tex = tx; } v->e[2] |= (pad & 0xff) << 32 | 1ull << 63; if (pad) once12("a typed view that starts between two multiples of 16 bytes: shaders from Apple's converter read it from the wrong place"); } }
+        if (tx) { MTLResourceID id_ = tx.gpuResourceID; memcpy(&v->e[1], &id_, 8); v->tex = tx; } v->e[2] |= (pad & 0xff) << 32 | 1ull << 63; } }
 static void settex(slot *v, id<MTLTexture> tx, float clamp) { if (!tx) return; MTLResourceID id_ = tx.gpuResourceID; v->e[0] = 0; memcpy(&v->e[1], &id_, 8); uint32_t c; memcpy(&c, &clamp, 4); v->e[2] = c; v->tex = tx; }
 M(ID3D12Device, CreateConstantBufferView, void, t12 *t, const uint64_t *d, slot *s) { slot v = {0}; if (d) { v.e[0] = d[0]; v.e[2] = (uint32_t)d[1]; } setslot(s, &v); }
 M(ID3D12Device, CreateShaderResourceView, void, t12 *t, t12 *r, const uint8_t *d, slot *s) { @autoreleasepool { slot v = {0}; v.kind = 1; uint32_t dim = d ? RD32(d, 4) : 0, f = d ? RD32(d, 0) : 0;
@@ -479,7 +479,7 @@ static NSDictionary *load12(NSString *b, id<MTLFunction> *fn) {
 static NSDictionary *lib12(const char *k, const void *code, uint64_t n, t12 *rs, int emu, id<MTLFunction> *fn, struct own12 **map) { /* converted function and what the converter said about it */
     uint64_t h0 = fnv(code, n), h = g12fold ? g12fold : h0; char nm[96]; snprintf(nm, 96, "%s_%016llx_%016llx%s", k, h, rs->hash, emu ? "_g" : ""); NSString *N = [NSString stringWithUTF8String:nm];
     NSDictionary *r0 = load12([g12sc stringByAppendingPathComponent:N], fn); if (r0) return r0;
-    const char *dir = getenv("W64_LEARN_DIR"); NSString *lo = dir ? [[NSString stringWithUTF8String:dir] stringByAppendingPathComponent:@"out"] : nil;
+    const char *dir = getenv("W64_LEARN_DIR"); NSString *lo = dir ? [[NSString stringWithUTF8String:dir] stringByAppendingPathComponent:@LIVE12] : nil;
     if (lo && (r0 = load12([lo stringByAppendingPathComponent:N], fn))) return r0;   /* converted on an earlier run */
     /* The file scan converts a self-contained stage once, with its own root. */
     if (!g12fold && !emu && h0 != rs->hash && rs_same(code, n, rs->blob, rs->blobn)) {

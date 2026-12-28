@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import tempfile
 
-from convert_learned_stages import convert, fnv
+from convert_learned_stages import convert, drop_old, fnv, keep_new
 
 
 def folded_name(vs, gs, root):
@@ -90,6 +90,7 @@ def keep(learned, kept):
 
 def prepare(kept, library, sdk, report=print):
     stages = library / "sc"
+    drop_old(stages)
 
     def ready(name):
         suffixes = (".metallib", ".json", ".pull") if name.startswith("vx_") else (".metallib", ".json")
@@ -112,8 +113,6 @@ def prepare(kept, library, sdk, report=print):
             except (SystemExit, subprocess.CalledProcessError) as e:
                 report(f"Could not convert {req.name}: {e}")
                 continue
-            stages.mkdir(parents=True, exist_ok=True)
-            for path in output.iterdir():
-                path.replace(stages / path.name)
+            keep_new(output, stages)
         if not any(ready(name) for name in alternatives):
             report(f"Incomplete Direct3D 12 merged stages for {req.name}")

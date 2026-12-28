@@ -7,7 +7,7 @@ import struct
 import subprocess
 import tempfile
 
-from convert_learned_stages import convert, fnv
+from convert_learned_stages import convert, drop_old, fnv, keep_new
 import dx12_own as own
 
 
@@ -75,6 +75,7 @@ def keep(learned, kept):
 def prepare(program, learned, library, sdk, report=print):
     """Keep the SDK's already converted pairs. Only pass complete new requests to the converter."""
     stages = library / "sc"
+    drop_old(stages)
 
     def wanted(name):
         return not all((stages / (name + ext)).is_file() for ext in (".metallib", ".json"))
@@ -126,9 +127,7 @@ def prepare(program, learned, library, sdk, report=print):
             except (SystemExit, subprocess.CalledProcessError) as e:
                 report(f"Direct3D 12 shader conversion failed: {e}")
                 continue
-            stages.mkdir(parents=True, exist_ok=True)
-            for path in output.iterdir():
-                path.replace(stages / path.name)
+            keep_new(output, stages)
     missing = sum(wanted(name) for name in names)
     if missing:
         report(f"{missing} Direct3D 12 shaders could not be converted")

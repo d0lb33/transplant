@@ -86,10 +86,10 @@ class Live(unittest.TestCase):
             self.assertEqual(r.stderr.count("converted ps_"), 1)                   # by eight threads that asked at a time
             self.assertEqual(r.stderr.count("(DXBC"), 20)                         # the damaged one, and 19 of 90
             self.assertIn("80 shaders are missing so far", r.stderr)
-            libs = list((tmp / "learn/out").glob("*.metallib"))
+            libs = list((tmp / "learn/out2").glob("*.metallib"))
             self.assertEqual(len(libs), 1)
             self.assertEqual(libs[0].read_bytes()[:4], b"MTLB")
-            self.assertFalse(list((tmp / "learn").glob("live-*")) + list((tmp / "learn/out").glob("*.tmp")))
+            self.assertFalse(list((tmp / "learn").glob("live-*")) + list((tmp / "learn/out2").glob("*.tmp")))
             before = os.stat(libs[0]).st_mtime_ns
             r = run(probe, "learn")                                                 # the next start
             self.assertEqual(r.stdout, "8 of 8\n")

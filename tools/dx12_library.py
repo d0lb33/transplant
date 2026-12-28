@@ -22,7 +22,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dx12_own as own  # noqa: E402
 import unreal_archives as unreal  # noqa: E402
-from convert_learned_stages import OS, fnv  # noqa: E402
+from convert_learned_stages import OS, converter, fnv  # noqa: E402
 
 KIT = Path("/Applications/DAISY.app/Contents/Resources/kit/sc")
 MAGIC, VERSION, BLOCK, LZFSE = b"D12OWN1\0", 1, 256 << 10, 0x801
@@ -237,12 +237,7 @@ def build(game, out, sdk, loose_folder=None, kit=KIT, jobs=0, report=print):
     out.parent.mkdir(parents=True, exist_ok=True)
     jobs = jobs or max(1, (os.cpu_count() or 2) - 2)
     with tempfile.TemporaryDirectory(dir=out.parent) as scratch, ProcessPoolExecutor(jobs) as pool:
-        env = dict(os.environ)
-        if sdk != "macosx":     # what the converter makes without being told
-            swap = Path(scratch) / "target_os.dylib"
-            subprocess.run(["clang", "-arch", "arm64", "-arch", "x86_64", "-dynamiclib", "-undefined", "dynamic_lookup", "-o", swap,
-                            Path(__file__).with_name("msc12") / "target_os.c"], check=True)
-            env.update(DYLD_INSERT_LIBRARIES=str(swap), DAISY_SC_OS=OS[sdk], DAISY_SC_MIN="18.0.0")
+        env = converter(scratch, os.environ, sdk)
         env.setdefault("DAISY_CONV12", str(Path(kit) / "bin/conv12"))
         if not Path(env["DAISY_CONV12"]).is_file():
             raise SystemExit(f"Missing shader tool: {env['DAISY_CONV12']}")

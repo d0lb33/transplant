@@ -4,6 +4,7 @@
 A Mac run records only the stage combinations it drew with. --stages, a folder from tools/unity_shaders.py, adds every
 other combination of the same shaders, with the vertex layouts that were recorded for them."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import tempfile
 
 # Apple's converter's numbers for the systems. It has none for Mac Catalyst, which loads what is made for iOS.
 OS = {"iphoneos": "1", "iphonesimulator": "3", "maccatalyst": "1"}
+SETTINGS = Path(__file__).with_name("msc12") / "target_os.c"
 
 
 def fnv(b):
@@ -63,6 +65,32 @@ def complete(scratch, stages):
     print(f"{added} stage combinations added, {without} shaders without a recorded vertex layout")
 
 
+def converter(folder, env, sdk, min_ios="18.0.0"):
+    """env for a conv12 that makes shaders for sdk, with the settings of tools/msc12/target_os.c, which is built in folder"""
+    swap = Path(folder) / "target_os.dylib"
+    subprocess.run(["clang", "-arch", "arm64", "-arch", "x86_64", "-dynamiclib", "-undefined", "dynamic_lookup",
+                    "-o", swap, SETTINGS], check=True)
+    return {**env, "DYLD_INSERT_LIBRARIES": str(swap), **({"DAISY_SC_OS": OS[sdk], "DAISY_SC_MIN": min_ios} if sdk != "macosx" else {})}
+
+
+def drop_old(stages):
+    """Remove what was converted with other settings, so that the build makes it again."""
+    note, now = stages / "converter.txt", hashlib.sha256(SETTINGS.read_bytes()).hexdigest()
+    if stages.is_dir() and (not note.is_file() or note.read_text() != now):
+        for path in stages.iterdir():
+            if path.suffix in (".metallib", ".json", ".pull"):
+                path.unlink()
+        note.write_text(now)
+
+
+def keep_new(output, stages):
+    """What convert made goes to the shaders of the app."""
+    stages.mkdir(parents=True, exist_ok=True)
+    (stages / "converter.txt").write_text(hashlib.sha256(SETTINGS.read_bytes()).hexdigest())
+    for path in output.iterdir():
+        path.replace(stages / path.name)
+
+
 def convert(learn, output, kit, sdk="macosx", min_ios="18.0", stages=None):
     if output.exists():
         raise SystemExit(f"Choose a fresh output directory. Already exists: {output}")
@@ -86,13 +114,7 @@ def convert(learn, output, kit, sdk="macosx", min_ios="18.0", stages=None):
         out.mkdir()
         if stages:
             complete(scratch, stages)
-        conv = dict(env)
-        if sdk != "macosx":
-            swap = scratch / "target_os.dylib"
-            subprocess.run(["clang", "-arch", "arm64", "-arch", "x86_64", "-dynamiclib", "-undefined", "dynamic_lookup",
-                            "-o", swap, Path(__file__).with_name("msc12") / "target_os.c"], check=True)
-            conv.update(DYLD_INSERT_LIBRARIES=str(swap), DAISY_SC_OS=OS[sdk],
-                        DAISY_SC_MIN=".".join((min_ios.split(".") + ["0", "0"])[:3]))
+        conv = converter(scratch, env, sdk, ".".join((min_ios.split(".") + ["0", "0"])[:3]))
         subprocess.run([sys.executable, "-I", "-B", Path(__file__).with_name("gsmerge.py"), scratch],
                        env=env, check=True)
         subprocess.run([env["DAISY_CONV12"], scratch, out], env=conv, check=True)
