@@ -999,7 +999,9 @@ static void present_draw(id<MTLTexture> src, id<MTLTexture> dst) {
         if (!g_blitp) { static int said; if (!said++) fprintf(stderr, "d3d11: present pipeline failed: %s\n", e.localizedDescription.UTF8String); return; }
     }
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor]; rp.colorAttachments[0].texture = dst; rp.colorAttachments[0].loadAction = MTLLoadActionDontCare; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-    id<MTLRenderCommandEncoder> r = [(g_pcb ? g_pcb : cb()) renderCommandEncoderWithDescriptor:rp]; if (pe2_present_fence) [r waitForFence:pe2_present_fence beforeStages:MTLRenderStageFragment]; [r setRenderPipelineState:g_blitp]; [r setFragmentTexture:src atIndex:0]; [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; [r endEncoding];
+    id<MTLRenderCommandEncoder> r = [(g_pcb ? g_pcb : cb()) renderCommandEncoderWithDescriptor:rp]; if (pe2_present_fence) [r waitForFence:pe2_present_fence beforeStages:MTLRenderStageFragment]; [r setRenderPipelineState:g_blitp]; [r setFragmentTexture:src atIndex:0]; [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    if (pe2_present_fence) [r updateFence:pe2_present_fence afterStages:MTLRenderStageFragment];
+    [r endEncoding];
 }
 M(IDXGISwapChain, Present, uint32_t, obj *s, uint32_t sync, uint32_t fl) { WAIT_FRONT(); if (s->priv) return present12(s, sync, fl); @autoreleasepool { end_enc(); if (fl & 1) return 0;
     if (++g_frames % 300 == 0 && (g_left || g_intime)) { fprintf(stderr, "d3d11: %u draws left out in the last 300 frames, until their shaders and pipelines were ready; %u more were waited for and ready in time\n", g_left, g_intime); g_left = g_intime = 0; }

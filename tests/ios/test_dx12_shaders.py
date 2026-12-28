@@ -10,6 +10,7 @@ import zipfile
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+import dx12_merged as merged
 import dx12_shaders as shaders
 import port_setup
 
@@ -21,6 +22,73 @@ def container(kind):
 
 
 class ShaderPairs(unittest.TestCase):
+    def test_merged_layouts_travel_with_their_inputs_and_rebuild_only_when_incomplete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            learned, kept = folder / "learn", folder / "kept"
+            learned.mkdir()
+
+            def record(data, suffix):
+                key = f"{shaders.fnv(data):016x}"
+                (learned / (key + suffix)).write_bytes(data)
+                return key
+
+            vs, gs = (record(container(kind), ".dxc") for kind in (1, 2))
+            root = record(b"root signature", ".rts")
+            folded = merged.folded_name(vs, gs, root)
+            marker = folded.split("_")[1] + f"_{vs}_{gs}_{root}.reqm"
+            (learned / marker).touch()
+            layout = f"{vs} {gs} - - 0\nATTRIBUTE 0 2 0 0 0 0\n".encode()
+            key = f"{shaders.fnv(layout):016x}_{root}"
+            request = key + ".reqx"
+            (learned / request).write_bytes(layout)
+            geom = learned / (gs + ".dxc")
+            geom.write_bytes(container(2)[:-1])
+            merged.keep(learned, kept)
+            self.assertFalse((kept / request).exists())
+            self.assertFalse((kept / marker).exists())
+            geom.write_bytes(container(2))
+            merged.keep(learned, kept)
+            learned.rename(folder / "removed")
+            self.assertEqual((kept / request).read_bytes(), layout)
+
+            def convert(src, output, kit, sdk):
+                self.assertEqual((src / request).read_bytes(), layout)
+                self.assertTrue((src / marker).exists())
+                self.assertEqual((src / (gs + ".dxc")).read_bytes(), container(2))
+                self.assertEqual((src / (vs + ".dxc")).read_bytes(), container(1))
+                self.assertEqual((src / (root + ".rts")).read_bytes(), b"root signature")
+                output.mkdir()
+                name = folded if sdk == "iphoneos" else "vx_" + key
+                if name.startswith("vx_"):
+                    (output / (name + ".pull")).write_text("3 3 3 3 0\n")
+                (output / (name + ".metallib")).write_text(sdk)
+                (output / (name + ".json")).write_text("{}")
+
+            with patch.object(merged, "convert", side_effect=convert) as job:
+                for sdk in ("iphoneos", "maccatalyst"):
+                    for _ in range(2):
+                        merged.prepare(kept, folder / sdk, sdk)
+                self.assertEqual(job.call_count, 2)
+                pull = folder / "maccatalyst" / "sc" / ("vx_" + key + ".pull")
+                pull.unlink()
+                merged.prepare(kept, folder / "maccatalyst", "maccatalyst")
+                self.assertTrue(pull.is_file())
+                self.assertEqual(job.call_count, 3)
+
+    def test_incomplete_or_untrusted_layouts_are_not_forwarded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            v, g, r = ("a"*16, "b"*16, "c"*16)
+            for name in (v + ".dxc", r + ".rts"):
+                (folder / name).write_bytes(b"x")
+            (folder / (g + ".dxc")).symlink_to(folder / (v + ".dxc"))
+            for text in (f"{v} {g} - - 0\n", f"{v} ../outside - - 0\n",
+                         f"{v} p1 - - 0\nATTRIBUTE 0 2\n", f"{v} p1 - - 0"):
+                (folder / f"{shaders.fnv(text.encode()):016x}_{r}.reqx").write_text(text)
+            (folder / f"{v}_{r}.reqx").write_text(f"{v} p1 - - 0\n")
+            self.assertEqual(list(merged.complete_merges(folder)), [])
+
     def test_d3d11_build_failure_does_not_lose_dxil(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

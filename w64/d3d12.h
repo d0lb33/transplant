@@ -395,10 +395,40 @@ M(ID3D12CommandQueue, Wait, uint32_t, t12 *q, t12 *f, uint64_t v) { @autorelease
 static __thread uint64_t g12fold; static __thread const void *g12gs; static __thread uint64_t g12gsn; /* a geometry shader folded into the vertex shader at build (tools/gsmerge.py) */
 static __thread int g12x; static __thread char g12xt[4096]; /* stages merged into one vertex shader (tools/stagemerge.py) */
 static void keep12(const char *dir, const void *c, uint64_t n) { char p[1200]; FILE *f; snprintf(p, 1200, "%s/%016llx.dxc", dir, fnv(c, n)); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(c, 1, n, f); fclose(f); } }
-static NSDictionary *load12(NSString *b, id<MTLFunction> *fn) { /* one converted function: <b>.metallib and what the converter said about it (<b>.json) */
-    NSError *e = nil; id<MTLLibrary> L = [g_dev newLibraryWithURL:[NSURL fileURLWithPath:[b stringByAppendingPathExtension:@"metallib"]] error:&e]; NSData *j = [NSData dataWithContentsOfFile:[b stringByAppendingPathExtension:@"json"]];
-    if (L && j) { NSDictionary *r = [NSJSONSerialization JSONObjectWithData:j options:0 error:nil]; NSString *en = r[@"EntryPoint"]; *fn = [L newFunctionWithName:en]; if (!*fn && L.functionNames.count) *fn = [L newFunctionWithName:L.functionNames[0]]; [L release]; return r; }
-    [L release]; return nil; }
+/* A URL-backed library can keep a descriptor for as long as its function
+   lives. Thousands of stages share the process's file limit with the game.
+   Give Metal an owned copy and close each file before opening the next. */
+static NSDictionary *load12(NSString *b, id<MTLFunction> *fn) {
+    NSError *error = nil;
+    NSData *code = [[NSData alloc] initWithContentsOfFile:[b stringByAppendingPathExtension:@"metallib"] options:0 error:&error];
+    if (!code && [error.domain isEqualToString:NSCocoaErrorDomain] && error.code == NSFileReadNoSuchFileError) return nil;
+    id<MTLLibrary> lib = nil;
+    if (code.length) {
+        dispatch_data_t data = dispatch_data_create(code.bytes, code.length, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+        if (data) {
+            lib = [g_dev newLibraryWithData:data error:&error];
+            dispatch_release(data);
+        }
+    }
+    [code release];
+    NSData *json = lib ? [NSData dataWithContentsOfFile:[b stringByAppendingPathExtension:@"json"] options:0 error:&error] : nil;
+    NSDictionary *info = json ? [NSJSONSerialization JSONObjectWithData:json options:0 error:&error] : nil;
+    NSString *entry = [info isKindOfClass:NSDictionary.class] ? info[@"EntryPoint"] : nil;
+    id<MTLFunction> function = nil;
+    if ([entry isKindOfClass:NSString.class]) {
+        function = [lib newFunctionWithName:entry];
+        if (!function && lib.functionNames.count) function = [lib newFunctionWithName:lib.functionNames[0]];
+    }
+    [lib release];
+    if (!function) {
+        static _Atomic unsigned failures;
+        if (failures++ < 20) fprintf(stderr, "d3d12: cannot load %s: %s\n", b.lastPathComponent.UTF8String,
+                                    error.localizedDescription.UTF8String ?: "invalid library or entry point");
+        return nil;
+    }
+    *fn = function;
+    return info;
+}
 /* A shader the app was not built with is converted the moment the program creates it, by the converter the app carries
    (Contents/Helpers/conv12, put there by convert.sh): its request alone goes to a temporary folder, the result to
    <learn>/out, where the next start finds it. A program that loads thousands of pipelines pays once, on its first run. */
@@ -427,7 +457,9 @@ static NSDictionary *lib12(const char *k, const void *code, uint64_t n, t12 *rs,
         NSString *own = [NSString stringWithFormat:@"%s_%016llx_%016llx", k, h0, h0];
         if ((r0 = load12([g12sc stringByAppendingPathComponent:own], fn))) return r0;
     }
-    static int said; if (said++ < 20) fprintf(stderr, "d3d12: MISSING SHADER %s (%.4s, %llu bytes)\n%s", nm, (char *)code, n, g12x ? g12xt : "");
+    /* A folded vertex shader is optional. Report a miss only if the general
+       merged form also fails, but record both choices for the converter. */
+    static _Atomic unsigned said; if ((!g12fold || g12x) && said++ < 20) fprintf(stderr, "d3d12: MISSING SHADER %s (%.4s, %llu bytes)\n%s", nm, (char *)code, n, g12x ? g12xt : "");
     if (dir && g12fold && !g12x) { char p[1200]; FILE *f; uint64_t gh = fnv(g12gs, g12gsn); snprintf(p, 1200, "%s/%016llx.dxc", dir, gh); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(g12gs, 1, g12gsn, f); fclose(f); } snprintf(p, 1200, "%s/%016llx_%016llx_%016llx_%016llx.reqm", dir, h, h0, gh, rs->hash); if ((f = fopen(p, "wb"))) fclose(f); }
     if (dir) { char p[1200]; FILE *f; snprintf(p, 1200, "%s/%016llx.dxc", dir, h0); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(code, 1, n, f); fclose(f); } snprintf(p, 1200, "%s/%016llx.rts", dir, rs->hash); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(rs->blob, 1, rs->blobn, f); fclose(f); } if (!g12fold || g12x) { if (g12x) snprintf(p, 1200, "%s/%016llx_%016llx.reqx", dir, g12fold, rs->hash); else snprintf(p, 1200, "%s/%s_%016llx_%016llx.%s", dir, k, h, rs->hash, emu ? "reqg" : "req"); if ((f = fopen(p, "wb"))) { if (g12x) fputs(g12xt, f); fclose(f); } } }
     if (dir && !g12fold && !g12x && conv12_now(dir, k, h0, rs->hash, emu) && (r0 = load12([lo stringByAppendingPathComponent:N], fn))) {
@@ -742,17 +774,47 @@ typedef struct { t12 *q, *b[8]; uint32_t n, cur; } sw12;
 static void sw12_count(obj *s, uint32_t n) { if (n) ((sw12 *)s->priv)->n = n > 8 ? 8 : n; }
 static void swbufs(obj *s) { sw12 *w = s->priv; for (uint32_t i = w->n; i < 8; i++) if (w->b[i]) { t_release(w->b[i]); w->b[i] = 0; } for (uint32_t i = 0; i < w->n; i++) { if (w->b[i]) t_release(w->b[i]); uint8_t d[56] = {0}; *(uint32_t *)d = 3; *(uint64_t *)(d + 16) = s->st[0]; *(uint32_t *)(d + 24) = s->st[1]; *(uint16_t *)(d + 28) = 1; *(uint16_t *)(d + 30) = 1; *(uint32_t *)(d + 32) = s->st[4]; *(uint32_t *)(d + 36) = 1; *(uint32_t *)(d + 48) = 1; mkres(1, 0, d, &w->b[i]); if (w->b[i]) w->b[i]->shown = 1; } w->cur = 0; }
 static void sw12_make(obj *s, t12 *q, uint32_t n) { sw12 *w = calloc(1, sizeof *w); w->q = q; w->n = n < 1 ? 1 : n > 8 ? 8 : n; s->priv = w; s->iface = "IDXGISwapChain4"; s->also = "IDXGIObject IDXGIDeviceSubObject IDXGISwapChain IDXGISwapChain1 IDXGISwapChain2 IDXGISwapChain3"; s->vt = vtfor("IDXGISwapChain4"); swbufs(s); }
+/* DISCARD and FLIP_DISCARD let us discard the picture after presenting it.
+   Give the next use a defined background even if the game only draws its
+   cursor and other overlays. Sequential swap chains retain their pixels. */
+static void discard_presented12(id<MTLCommandBuffer> cb, id<MTLTexture> texture, id<MTLFence> fence, uint32_t effect) {
+    if (effect != 0 && effect != 4) return;
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = texture;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> clear = [cb renderCommandEncoderWithDescriptor:pass];
+    [clear waitForFence:fence beforeStages:MTLRenderStageVertex];
+    [clear updateFence:fence afterStages:MTLRenderStageFragment];
+    [clear endEncoding];
+}
 static uint32_t present12(obj *s, uint32_t sync, uint32_t fl) { @autoreleasepool { if (fl & 1) return 0; exhume(); if (g12gpt && g12frame == g12gpt + 3) tsreport12(); if (!g12frame++) { if (getenv("W64_WATCH")) g12watch = atol(getenv("W64_WATCH")); if (getenv("W64_GPUTIME")) g12gpt = atol(getenv("W64_GPUTIME")); } if (g12frame % 300 == 0) { uint32_t n = atomic_exchange(&g12left, 0); if (n) fprintf(stderr, "d3d12: %u draws left out in the last 300 frames, until their pipelines were ready\n", n); } sw12 *w = s->priv; t12 *b = w->b[w->cur]; int qi = qidx(w->q->ltype); setcommit();
 #if !TARGET_OS_IOS
     s->layer.displaySyncEnabled = sync != 0;
 #endif
     MTLPixelFormat p = b->tex.pixelFormat; if (s->layer.pixelFormat != p) { s->layer.pixelFormat = p; layer_changed(); } id<CAMetalDrawable> dr = nil; static uint64_t n, t0; n++; if (n == 60) fprintf(stderr, "d3d12: 60 frames presented\n"); if (n % 600 == 1) { uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (n > 1) fprintf(stderr, "d3d12: %.1f fps (600 frames)\n", 600e9 / (t - t0)); t0 = t; }
-    id<MTLCommandBuffer> cb = [g12q[qi] commandBuffer]; id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder]; [e waitForFence:g12f[qi]]; if (dr && dr.texture.pixelFormat == p && dr.texture.width == b->tex.width && dr.texture.height == b->tex.height) [e copyFromTexture:b->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(b->tex.width, b->tex.height, 1) toTexture:dr.texture destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+    id<MTLCommandBuffer> cb = [g12q[qi] commandBuffer];
+    id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+    [e waitForFence:g12f[qi]];
     const char *sd = getenv("W64_SHOT"); static uint64_t at; if (!at) at = getenv("W64_SHOT_AT") ? strtoull(getenv("W64_SHOT_AT"), 0, 0) : 30; id<MTLBuffer> sb = nil; if (sd && n % at == 0) { uint32_t bp = fi(s->st[4], 0).bpp; sb = [g_dev newBufferWithLength:s->st[0] * s->st[1] * bp options:MTLResourceStorageModeShared]; [e copyFromTexture:b->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(s->st[0], s->st[1], 1) toBuffer:sb destinationOffset:0 destinationBytesPerRow:s->st[0] * bp destinationBytesPerImage:s->st[0] * s->st[1] * bp]; }
     [e updateFence:g12f[qi]]; [e endEncoding];
     /* frames reach the window as IOSurfaces (d9glue.m); the drawable is the fallback */
     pe2_present_fence = g12f[qi]; g_pcb = cb; int shown = pe2_present_surface(s->layer, b->tex, cb, present_draw); g_pcb = nil; pe2_present_fence = nil;
-    if (!shown && (dr = NEXT_DRAWABLE(s->layer))) { id<MTLBlitCommandEncoder> e2 = [cb blitCommandEncoder]; [e2 waitForFence:g12f[qi]]; if (dr.texture.pixelFormat == p && dr.texture.width == b->tex.width && dr.texture.height == b->tex.height) [e2 copyFromTexture:b->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(b->tex.width, b->tex.height, 1) toTexture:dr.texture destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)]; [e2 endEncoding]; SHOW(cb, dr); }
+    if (!shown && (dr = NEXT_DRAWABLE(s->layer))) {
+        id<MTLBlitCommandEncoder> copy = [cb blitCommandEncoder];
+        [copy waitForFence:g12f[qi]];
+        if (dr.texture.pixelFormat == p && dr.texture.width == b->tex.width && dr.texture.height == b->tex.height) {
+            [copy copyFromTexture:b->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(b->tex.width, b->tex.height, 1) toTexture:dr.texture
+                 destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+            shown = 1;
+        }
+        [copy updateFence:g12f[qi]];
+        [copy endEncoding];
+    }
+    if (shown) discard_presented12(cb, b->tex, g12f[qi], s->st[15]);
+    if (dr) SHOW(cb, dr);
     commit12(w->q, cb); if (sb) { [cb waitUntilCompleted]; fprintf(stderr, "d3d12: shot format %u\n", s->st[4]); FILE *f = fopen(sd, "wb"); if (f) { fwrite(sb.contents, 1, sb.length, f); fclose(f); } [sb release]; } w->cur = (w->cur + 1) % w->n; FRAME_SHOWN(); return 0; } }
 M(IDXGISwapChain3, GetCurrentBackBufferIndex, uint32_t, obj *s) { return s->priv ? ((sw12 *)s->priv)->cur : 0; }
 M(IDXGISwapChain3, CheckColorSpaceSupport, uint32_t, obj *s, uint32_t c, uint32_t *f) { *f = c == 0; return 0; }

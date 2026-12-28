@@ -46,6 +46,7 @@ import build as daisy_build  # noqa: E402
 import build_ios  # noqa: E402
 import build_jobs  # noqa: E402
 import game_data  # noqa: E402
+import dx12_merged  # noqa: E402
 import dx12_shaders  # noqa: E402
 import game_kept  # noqa: E402
 import game_place  # noqa: E402
@@ -1497,12 +1498,14 @@ def build_port(dest, target, folder=None, plan=None):
         kept = dest / "shaders12"
         try:
             dx12_shaders.keep(learned, kept)
+            dx12_merged.keep(learned, kept)
         except OSError as e:
             print(f"Could not keep the Mac's Direct3D 12 shaders: {e}", flush=True)
         shader_sdk = "maccatalyst" if target == "mac" else sdk or "iphoneos"
         try:
             dx12_shaders.prepare(Path(folder) / port["exe"], kept, library.parent, shader_sdk,
                                  lambda line: say("start", 0.018, line))
+            dx12_merged.prepare(kept, library.parent, shader_sdk, lambda line: say("start", 0.018, line))
         except OSError as e:
             print(f"Could not prepare Direct3D 12 shaders: {e}", flush=True)
         if library.is_file() or (library.parent / "sc").is_dir():

@@ -47,6 +47,24 @@ static uint32_t frame(t12 *p) { @autoreleasepool {
     w_ID3D12GraphicsCommandList_DrawInstanced(list, 3, 1, 0, 0); w_ID3D12GraphicsCommandList_Close(list); w_ID3D12CommandQueue_ExecuteCommandLists(queue, 1, &list); g12frame++;
     id<MTLBuffer> b = [[g_dev newBufferWithLength:N * N * 4 options:0] autorelease]; id<MTLCommandBuffer> c = [g12q[0] commandBuffer]; id<MTLBlitCommandEncoder> e = [c blitCommandEncoder]; [e waitForFence:g12f[0]];
     [e copyFromTexture:color->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(N, N, 1) toBuffer:b destinationOffset:0 destinationBytesPerRow:N * 4 destinationBytesPerImage:N * N * 4]; [e endEncoding]; [c commit]; [c waitUntilCompleted]; return ((uint32_t *)b.contents)[N * N / 2 + N / 2]; } }
+static int descriptors(void) {
+    int count = 0;
+    for (int i = 0; i < 1024; i++) if (fcntl(i, F_GETFD) >= 0) count++;
+    return count;
+}
+static void check_libraries(void) {
+    /* Hold every function, just as hundreds of live pipelines do. */
+    id<MTLFunction> held[96] = {0};
+    int before = descriptors();
+    for (int i = 0; i < 96; i++) @autoreleasepool {
+        NSString *base = [g12sc stringByAppendingFormat:@"/stage%d", i];
+        assert([NSFileManager.defaultManager copyItemAtPath:@(lib) toPath:[base stringByAppendingString:@".metallib"] error:nil]);
+        assert([@"{\"EntryPoint\":\"ps_r\"}" writeToFile:[base stringByAppendingString:@".json"] atomically:YES encoding:4 error:nil]);
+        assert(load12(base, &held[i]) && held[i]);
+    }
+    assert(descriptors() <= before + 4);
+    for (int i = 0; i < 96; i++) [held[i] release];
+}
 static void often(t12 *p, uint32_t want) { for (int i = 0; i < 5; i++) assert(frame(p) == want); }
 static void soon(t12 *p, uint32_t want) { double t = CACurrentMediaTime(); while (frame(p) != want) { assert(CACurrentMediaTime() - t < 20); usleep(1000); } }
 static void waits(const char *ps, int how, uint32_t want) {    /* its pipeline takes a while: the draw is there all the same */
@@ -61,6 +79,7 @@ int main(int c, char **v) { @autoreleasepool {
     uint8_t bd[56] = {0}; uint32_t up[5] = {2}; uint64_t bn = 4096; bd[0] = 1; memcpy(bd + 16, &bn, 8); bd[24] = bd[28] = bd[30] = bd[36] = 1; bd[44] = 1; assert(!w_ID3D12Device_CreateCommittedResource(0, up, 0, bd, 0, 0, 0, &vb) && vb->buf);
     seen = [g_dev newBufferWithLength:4096 options:0];
     for (int i = 0; i < 3; i++) { float q[4] = {i == 2 ? 3 : -1, i == 1 ? 3 : -1, .5, 1}; memcpy((char *)vb->buf.contents + 32 * i, q, 16); }
+    if (!again) check_libraries();
     t12 *red = pipeline("ps_r", 0);
     if (again) {     /* the next launch: the stride of the first one is made with the pipeline, before any draw */
         often(red, RED); t12 *p = pipeline("ps_v", INPUT); for (int i = 0; i < 20000 && (p->P->st != P12_DONE || !p->P->var.count); i++) usleep(1000); usleep(100000); stride = 32; g12left = 0; gate("ps_v", 0); assert(frame(p) == GREEN && !g12left); puts("again ok"); return 0; }

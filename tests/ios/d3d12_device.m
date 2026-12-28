@@ -189,11 +189,49 @@ static void check_roots(void) {
     t_release(blob);
     t_release(b);
 }
+/* Present a small bright cursor, then move it on a reused buffer without
+   repainting the background. Check both the display copy and the source. */
+static void check_reuse(uint32_t effect, int discard) {
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                               width:16 height:16 mipmapped:NO];
+    d.usage = MTLTextureUsageRenderTarget;
+    d.hazardTrackingMode = MTLHazardTrackingModeUntracked;
+    d.storageMode = MTLStorageModeShared;
+    id<MTLTexture> tex = [g_dev newTextureWithDescriptor:d];
+    id<MTLFence> fence = [g_dev newFence];
+    uint32_t pixels[256] = {0}, cursor = 0xff00aaff;
+    [tex replaceRegion:MTLRegionMake2D(0,0,16,16) mipmapLevel:0 withBytes:pixels bytesPerRow:64];
+    for (unsigned i = 0; i < 2; i++) {
+        [tex replaceRegion:MTLRegionMake2D(2+i,0,1,1) mipmapLevel:0 withBytes:&cursor bytesPerRow:4];
+        id<MTLCommandBuffer> cb = [g12q[0] commandBuffer];
+        id<MTLBuffer> display = [g_dev newBufferWithLength:1024 options:MTLResourceStorageModeShared];
+        id<MTLBlitCommandEncoder> copy = [cb blitCommandEncoder];
+        [copy copyFromTexture:tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                   sourceSize:MTLSizeMake(16,16,1) toBuffer:display destinationOffset:0
+        destinationBytesPerRow:64 destinationBytesPerImage:1024];
+        [copy updateFence:fence];
+        [copy endEncoding];
+        discard_presented12(cb, tex, fence, effect);
+        [cb commit];
+        [cb waitUntilCompleted];
+        assert(cb.status == MTLCommandBufferStatusCompleted);
+        uint32_t *shown = display.contents;
+        assert(shown[2+i] == cursor);
+        if (i) assert(shown[2] == (discard ? 0 : cursor));
+        [display release];
+    }
+    [tex release];
+    [fence release];
+}
 int main(void) { @autoreleasepool {
     check_roots();
     g_dev = MTLCreateSystemDefaultDevice();
     assert(g_dev);
     g12q[0] = [g_dev newCommandQueue];
+    check_reuse(0, 1);
+    check_reuse(4, 1);
+    check_reuse(1, 0);
+    check_reuse(3, 0);
     check_features();
     check_texture(1);
     check_texture(2);
