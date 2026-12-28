@@ -43,7 +43,8 @@ CS = {      # name: (profile, threads, body). i is the thread, l the thread in i
         uint64_t q = (uint64_t)z * 0x100000003ull + (uint)k; os[i + 416] = uint4(f32tof16(f * 40000), f32tof16(f * 1e-7), f32tof16(f * 1.0007), f32tof16(1 / (f - f))); os[i + 384] = uint4((uint)q, (uint)(q >> 32), (uint)(q / 7), (uint)(q % 1000));"""),
     "half": ("6_2", "32,1,1", """float16_t a = (float16_t)cf[i].x; half b = (half)cf[i].y; uint16_t q = (uint16_t)ty[i]; int16_t r = (int16_t)(q - 20); os[i] = uint4(asuint((float)(a * b + a)), (uint)(q * q), (uint)(int)(r * r - r), asuint((float)max(a, b)));
         o.Store<float16_t>(2 * i, a); o.Store(256 + 4 * i, asuint((float)raw.Load<float16_t>(40000 + 2 * i)));"""),
-    "counters": ("6_0", "1,1,1", """uint a = ot[4], b = ot[5 + ci[0].x]; float c = ow[uint2(1, 2)].x; ot[4] = 7; ot[5] = 1; ow[uint2(1, 2)] = 8; AllMemoryBarrier(); o.Store4(16, ot[4]); o.Store3(0, uint3(a, b, asuint(c)));"""),
+    "counters": ("6_0", "1,1,1", """if (i) return;       // two groups run at once, and only one may use these
+        uint a = ot[4], b = ot[5 + ci[0].x]; float c = ow[uint2(1, 2)].x; ot[4] = 7; ot[5] = 1; ow[uint2(1, 2)] = 8; AllMemoryBarrier(); o.Store4(16, ot[4]); o.Store3(0, uint3(a, b, asuint(c)));"""),
     "loops": ("6_0", "16,1,1", """uint a = 0; float4 t[6]; for (uint j = 0; j < 6; j++) t[j] = cf[(i + j) % 32]; [loop] for (uint j = 0; j < ty[i]; j++) { if ((j ^ i) % 5 == 3) continue; if (a > 200) break; a += raw.Load(4 * (j + i)); grp[j % 64] = a; }
         switch (a % 4) { case 0: a += 7; break; case 1: a *= 3; case 2: a ^= 0x55; break; default: a = ~a; } os[i] = uint4(a, asuint(t[a % 6].xyz));"""),
 }
