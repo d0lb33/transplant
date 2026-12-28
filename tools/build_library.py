@@ -40,8 +40,27 @@ ENDING = ".transplant"
 IMAGES = "-img1"        # behind the version of a package with a modules.img. ios/Library.m has it too
 
 
+VERSION = HERE / "runtime/library_version.json"
+
+
+def abi_record():
+    """What a person wrote down about the headers as they are now: the version of the packages that fit them, and the older
+    versions that still do. None: the headers changed since, so nobody knows whether older packages fit."""
+    record = json.loads(VERSION.read_text())
+    return record if record["headers"] == rebuild_ios.digest(*SHARED)[:16] else None
+
+
 def abi():
-    return rebuild_ios.digest(*SHARED)[:16]
+    """The version of a package. An edit of the headers that games do not notice, such as a new function of the app, keeps it
+    when runtime/library_version.json says so. Without that the headers' own sum is the version: a new one for every edit."""
+    record = abi_record()
+    return record["version"] if record else rebuild_ios.digest(*SHARED)[:16]
+
+
+def abi_defines():
+    record = abi_record()
+    fits = [abi(), *(record["fits"] if record else [])]
+    return [f"DAISY_ABI=0x{fits[0]}ull", "DAISY_ABI_FITS=" + ",".join(f"0x{v}ull" for v in fits)]
 
 
 def apple_issuers(dest):
@@ -133,7 +152,7 @@ def build_app(args):
         "color-space": "srgb", "components": {"red": "0.035", "green": "0.035", "blue": "0.047", "alpha": "1.000"}}}]}))
     ios = HERE / "ios"
     sources = build_ios.host32(False) + [(str(ios / f), "-O2") for f in ("Library.m", "LibraryUI.m", "GameMove.m", "Saves.m", "MacFiles.m", "GameSign.m", "Nearby.m", "NearbyOut.m", "SaveSync.m", "SyncLink.m")]
-    defines = ["DAISY_LIBRARY_HOST=1", f"DAISY_ABI=0x{abi()}ull"]
+    defines = ["DAISY_LIBRARY_HOST=1", *abi_defines()]
     resources = apple_issuers(out / "AppleIssuers.der") + build_ios.extra_resources(None, catalog)
     maker = []
     if args.device_shaders and args.sdk != "maccatalyst":

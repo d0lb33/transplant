@@ -3,7 +3,7 @@
 #undef NDEBUG
 #include <assert.h>
 id<MTLFence> pe2_present_fence; uint64_t w64_memory_limit(void) { return 0; }
-static void unused(void) {}
+static void unused(void) {} void *a64_cb(void *f) { return f; }   /* the methods here are our own code */
 void *w64_native_fn(const char *dll, const char *name) { return !strcmp(name, "AddRef") ? (void *)c_addref : !strcmp(name, "Release") ? (void *)c_release : unused; }
 void *w64_trace_method(const char *i, const char *m, void *f) { return f; }
 /* an object of the program's, which counts */

@@ -142,6 +142,10 @@ int main(void) {
     int err = _initterm_e(checks, checks + 3);
     snprintf(b, sizeof b, "%d calls, error %d, %lu faults", initializers, err, t_fault_calls - f0);
     arm("CRT skips null entries and stops at the first error", initializers == 2 && err == 17 && t_fault_calls == f0, b);
+    /* more functions than there are entry points: what is called once takes none, so it still needs no fault when all are in use */
+    unsigned used = 0; for (uint64_t a = CB_BASE; a < CB_BASE + 192; a++) used += (uint64_t)(uintptr_t)a64_once((void *)(CB_BASE + 192), a, 0, 0) == 17;
+    snprintf(b, sizeof b, "%u of 192 calls", used);
+    arm("a call that is made once returns what the function does", used == 192, b);
     void *e0 = a64_cbm((void *)(uintptr_t)F0, MASK0), *e1 = a64_cbm((void *)(uintptr_t)F1, MASK1), *e2 = a64_cbm((void *)(uintptr_t)F2, MASK2);
     double r0 = call0(e0); int64_t r1 = call1(e1); double r2 = call2(e2);
     arm("typed entry: double f(int 3, double 2.5, int 7, double 0.25) = 14.25", r0 == 14.25, fmt("%.17g", r0));
@@ -164,6 +168,11 @@ int main(void) {
 
     void *z0 = a64_cbm((void *)(uintptr_t)F0, 0);
     double c0 = call0(z0);
+    unsigned given = 0; for (uint64_t a = CB_BASE + 256; a < CB_BASE + CB_SIZE && given < A64_CBN; a++, given++) if (a64_cb((void *)a) == (void *)a) break;
+    void *last = (void *)(CB_BASE + CB_SIZE - 1); unsigned long f2 = t_fault_calls; initializers = 0;
+    _initterm(ctors, ctors + 3); err = _initterm_e(checks, checks + 3);
+    snprintf(b, sizeof b, "%u entries more, %d calls, error %d, %lu faults", given, initializers, err, t_fault_calls - f2);
+    arm("with every entry point in use the CRT's calls still take no fault", a64_cb(last) == last && initializers == 2 && err == 17 && t_fault_calls == f2, b);
     snprintf(b, sizeof b, "%.17g (a separate entry: %s)", c0, z0 != e0 ? "yes" : "no");
     arm("control: the integer-only entry of the same function comes out wrong", c0 != 14.25 && z0 != e0, b);
     printf(fails ? "FAIL %d\n" : "PASS\n", fails);

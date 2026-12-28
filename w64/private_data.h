@@ -10,7 +10,7 @@ struct kept_data { struct kept_data *next; uint8_t guid[16]; uint32_t size; int 
 static pthread_mutex_t kept_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *kept_object(const struct kept_data *k) { void *o; memcpy(&o, k->bytes, sizeof o); return o; }
 /* the program's own methods run here, so never inside the lock */
-static void kept_count(void *o, int slot) { ((WINAPI64 uint32_t (*)(void *))(*(void ***)o)[slot])(o); }
+static void kept_count(void *o, int slot) { ((WINAPI64 uint32_t (*)(void *))A64_FN((*(void ***)o)[slot]))(o); }
 static void kept_free(struct kept_data *k) { while (k) { struct kept_data *n = k->next; if (k->counted) kept_count(kept_object(k), 2); free(k); k = n; } }
 static uint32_t kept_set(struct kept_data **at, const void *guid, uint32_t size, const void *data, int counted) {
     if (!guid) return 0x80070057u;

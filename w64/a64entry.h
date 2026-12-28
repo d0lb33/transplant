@@ -43,6 +43,8 @@ static __thread unsigned long t_fault_calls;          /* how many calls came in 
 uint64_t a64_fault_call(uint64_t fn, const uint64_t *x, const uint64_t *d) {
     uint64_t a[8]; a64_cb_args(a64_sig_fp(fn), x, d, a);
     t_fault_calls++;
+    static uint32_t said; if (__atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 16)
+        fprintf(stderr, "w64: our code called the program's function at %#llx directly; an iPhone or iPad ends the app for that\n", (unsigned long long)fn);
     return run(fn, 8, a, a64_end);
 }
 double a64_fault_x0(void) { return t_x0.g[0]; }       /* d0 on return: a double result, or a float in its low half */
@@ -68,7 +70,8 @@ static int a64_entry_fault(siginfo_t *si, ucontext_t *uc) {
    address and makes the same call the fault handler would, without the fault. A signal costs microseconds and qsort
    calls its comparator once per comparison. The slots are fixed code (no executable memory is made at run time) and
    are never reused: a program has few distinct callbacks. When they run out the pointer stays as it was and the call
-   takes the fault path. */
+   takes the fault path, which only a Mac has: iOS ends an app that jumps to a page without code ("Invalid Page").
+   So what is called once goes through a64_once, which needs no slot. */
 __asm__(".text\n.p2align 2\n.globl _a64_cbslots\n_a64_cbslots:\n"
         ".set a64cbn, 0\n.rept 4096\n movz x16, #a64cbn\n b La64cb\n.set a64cbn, a64cbn + 1\n.endr\n"
         "La64cb:\n b _a64_slot_tramp\n");
@@ -87,6 +90,10 @@ __asm__(".text\n.p2align 2\n_a64_slot_tramp:\n"
         " mov x0, x16\n mov x1, sp\n add x2, sp, #64\n bl _a64_slot_call\n str x0, [sp]\n bl _a64_fault_x0\n ldr x0, [sp]\n"
         " add sp, sp, #128\n ldp x29, x30, [sp], #16\n ret\n");
 void *a64_cb(void *p) { return a64_cbm(p, 0); }
+uint64_t a64_once(void *p, uint64_t a, uint64_t b, uint64_t c) {
+    uint64_t v[3] = {a, b, c}, f = (uint64_t)(uintptr_t)p;
+    return a64_prog(f) ? run(f, 3, v, a64_end) : ((uint64_t (*)(uint64_t, uint64_t, uint64_t))p)(a, b, c);
+}
 /* the slot for (p, mask), made on first use. One address can have two slots when it is called as two types (a typed
    parameter with floating point arguments, and an integer A64_FN): each keeps its own mask */
 void *a64_cbm(void *p, unsigned mask) {
@@ -109,7 +116,7 @@ void *a64_cbm(void *p, unsigned mask) {
             a64_cbtgt[used] = a; a64_cbmask[used] = m; val[k] = (uint16_t)used;
             __atomic_store_n(&key[k], a, __ATOMIC_RELEASE);  /* published after its slot is filled */
             r = (char *)a64_cbslots + 8 * used++;
-        }
+        } else { static int said; if (!said++) fprintf(stderr, "w64: all %d entry points for the program's functions are in use\n", A64_CBN); }
         break;
     }
     pthread_mutex_unlock(&mu);

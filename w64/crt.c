@@ -192,7 +192,7 @@ C(__set_app_type, void, int t) {}
 C(__setusermatherr, void, void *f) {}
 C(_amsg_exit, void, int n) { fprintf(stderr, "w64: runtime error %d\n", n); exit(255); }
 static WINAPI64 void (*g_ax[16384])(void); static int g_nax;
-static void run_ax(void) { while (g_nax) A64_FN(g_ax[--g_nax])(); }
+static void run_ax(void) { while (g_nax) { void *f = g_ax[--g_nax]; A64_ONCE(f, 0, 0, 0); } }
 C(atexit, int, WINAPI64 void (*f)(void)) { if (g_nax == 64) return -1; g_ax[g_nax++] = f; return 0; }
 C(_cexit, void, void) { run_ax(); fflush(0); }
 C(exit, void, int c) { run_ax(); exit(c); }
@@ -411,15 +411,15 @@ W64(libgcc_s_seh_1, __emutls_get_address, void *, uint64_t *c) { static pthread_
 
 /* ---- the newer C runtime (ucrt) */
 C(_set_app_type, void, int t) {}
-C(_initterm_e, int, WINAPI64 int (**a)(void), WINAPI64 int (**e)(void)) { for (; a < e; a++) if (*a) { int r = A64_FN(*a)(); if (r) return r; } return 0; }
+C(_initterm_e, int, WINAPI64 int (**a)(void), WINAPI64 int (**e)(void)) { for (; a < e; a++) if (*a) { int r = (int)A64_ONCE(*a, 0, 0, 0); if (r) return r; } return 0; }
 static void *g_atx[1 << 18]; static int g_natx; static pthread_mutex_t g_atm = PTHREAD_MUTEX_INITIALIZER;
-static void run_atx(void) { for (;;) { pthread_mutex_lock(&g_atm); void *f = g_natx ? g_atx[--g_natx] : 0; pthread_mutex_unlock(&g_atm); if (!f) break; ((WINAPI64 void (*)(void))A64_FN(f))(); } }
+static void run_atx(void) { for (;;) { pthread_mutex_lock(&g_atm); void *f = g_natx ? g_atx[--g_natx] : 0; pthread_mutex_unlock(&g_atm); if (!f) break; A64_ONCE(f, 0, 0, 0); } }
 static int addatx(void *f) { pthread_mutex_lock(&g_atm); int ok = g_natx < 1 << 18; if (ok) g_atx[g_natx++] = f; pthread_mutex_unlock(&g_atm); return ok ? 0 : -1; }
 C(_crt_atexit, int, void *f) { return addatx(f); }
 C(_crt_at_quick_exit, int, void *f) { return 0; }
 C(_initialize_onexit_table, int, void **t) { t[0] = t[1] = t[2] = 0; return 0; }
 C(_register_onexit_function, int, void ***t, void *f) { size_t n = t[0] ? t[1] - t[0] : 0; t[0] = realloc(t[0], (n + 1) * 8); t[0][n] = f; t[1] = t[2] = t[0] + n + 1; return 0; }
-C(_execute_onexit_table, int, void ***t) { while (t[0] && t[1] > t[0]) { void *f = *--t[1]; if (f) ((WINAPI64 void (*)(void))A64_FN(f))(); } free(t[0]); t[0] = t[1] = 0; return 0; }
+C(_execute_onexit_table, int, void ***t) { while (t[0] && t[1] > t[0]) { void *f = *--t[1]; if (f) A64_ONCE(f, 0, 0, 0); } free(t[0]); t[0] = t[1] = 0; return 0; }
 C(_initialize_narrow_environment, int, void) { return 0; }
 C(_initialize_wide_environment, int, void) { return 0; }
 C(_configure_narrow_argv, int, int m) { return 0; }
@@ -743,7 +743,7 @@ C(__DestructExceptionObject, void, const uint64_t *rec) {
     if (!rec || (uint32_t)rec[0] != 0xe06d7363) return; const uint64_t *info = rec + 4;   /* code, flags | next, address | count, info[] */
     if (((uint32_t *)rec)[6] < 4 || !info[1] || !info[2]) return;
     uint32_t un = ((const uint32_t *)info[2])[1]; if (!un) return;
-    ((WINAPI64 void (*)(void *))A64_FN((void *)(info[3] + un)))((void *)info[1]); }
+    A64_ONCE(info[3] + un, info[1], 0, 0); }
 
 /* ---------------- more of the C library that Qt 6 programs (Audacity, Flameshot) and OBS import */
 /* the Visual C++ library's report of a bad argument: Windows ends the process here, so does this */

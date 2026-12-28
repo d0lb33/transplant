@@ -222,7 +222,7 @@ W64(msvcrt, _mbspbrk, char *, const char *s, const char *a) { return strpbrk(s, 
 #define DBH(n) FAIL(dbghelp, n, 50)
 DBH(SymGetModuleInfoW64) DBH(SymGetModuleInfo64) DBH(SymGetOptions) DBH(SymSetSearchPathW) DBH(SymCleanup) DBH(SymUnloadModule64) DBH(SymLoadModuleExW) DBH(MiniDumpWriteDump)
 #ifndef DAISY_W32   /* walks 64-bit interface tables */
-static H uint32_t qisearch(void *o, const int *t, const uint32_t *iid, void **out) { *out = 0; for (; ; t += 4) { const uint32_t *g; memcpy(&g, t, 8); if (!g) return 0x80004002u; if (!memcmp(g, iid, 16)) { *out = (char *)o + t[2]; void **vt = *(void ***)*out; ((H uint32_t (*)(void *))vt[1])(*out); return 0; } } }
+static H uint32_t qisearch(void *o, const int *t, const uint32_t *iid, void **out) { *out = 0; for (; ; t += 4) { const uint32_t *g; memcpy(&g, t, 8); if (!g) return 0x80004002u; if (!memcmp(g, iid, 16)) { *out = (char *)o + t[2]; void **vt = *(void ***)*out; ((H uint32_t (*)(void *))A64_FN(vt[1]))(*out); return 0; } } }
 __attribute__((used, section("__DATA,w64nat"))) static const w64_native r_qis = {"shlwapi.dll", "#219", (void *)qisearch}; __attribute__((used, section("__DATA,w64nat"))) static const w64_native r_qis2 = {"shlwapi.dll", "QISearch", (void *)qisearch};
 #endif
 W64(d3d12, D3D12SerializeRootSignature, uint32_t, void *a, uint32_t v, void **o, void **e) { *o = 0; return 0x80004001u; }

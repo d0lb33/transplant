@@ -39,6 +39,10 @@ static inline uint64_t a64_slot(cpu_t *c, int k) {
 /* a native entry point that calls the program's function at p (p itself when it is not the program's) */
 void *a64_cb(void *p);
 void *a64_cbm(void *p, unsigned fp_mask);           /* bit k: the callback's argument k is floating point */
+/* a call into the program from a place that calls each function once or so: start-up and exit functions, DllMain. It takes none of the entry
+   points behind a64_cb, which are never used again and which a program with 100,000 start-up functions would use up. Integer arguments. */
+uint64_t a64_once(void *p, uint64_t a, uint64_t b, uint64_t c);
+#define A64_ONCE(p, a, b, c) a64_once((void *)(p), (uint64_t)(uintptr_t)(a), (uint64_t)(b), (uint64_t)(uintptr_t)(c))
 #define A64_CB_SIG 0x100u                            /* fp_mask unknown here: use what the lifter read from the function */
 #define A64_FN(p) ((__typeof__(p))a64_cb((void *)(p)))  /* a stored pointer of the program, before our code calls it */
 /* the Windows positions of a callback's first 8 arguments from arm64's registers: integer arguments come from x0-x7

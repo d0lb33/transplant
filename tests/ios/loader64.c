@@ -112,6 +112,7 @@ void *a64_cb(void *p) {
     return p;
 }
 
+uint64_t a64_once(void *p, uint64_t a, uint64_t b, uint64_t c) { return (uint32_t)((int (*)(void *, uint32_t, void *))a64_cb(p))((void *)a, (uint32_t)b, (void *)c); }
 static void image(int i, const char *dependency, int delay) {
     unsigned char *b = mem[i];
     w64_mod *m = (void *)images[i];

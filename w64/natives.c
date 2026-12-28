@@ -45,7 +45,7 @@ static pthread_mutex_t g_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
 W64(msvcrt, _lock, void, int n) { pthread_mutex_lock(&g_lock); }
 W64(msvcrt, _unlock, void, int n) { pthread_mutex_unlock(&g_lock); }
 /* The table holds guest addresses. Enter their translated callbacks just as for DllMain. */
-W64(msvcrt, _initterm, void, WINAPI64 void (**a)(void), WINAPI64 void (**e)(void)) { for (; a < e; a++) if (*a) A64_FN(*a)(); }
+W64(msvcrt, _initterm, void, WINAPI64 void (**a)(void), WINAPI64 void (**e)(void)) { for (; a < e; a++) if (*a) A64_ONCE(*a, 0, 0, 0); }
 W64(msvcrt, _errno, int *, void) { return &errno; }
 /* zeroed, like memory fresh from a Windows heap: programs read fields they never set (ScummVM's graphics manager read a
    recycled dirty-rect count and drew before its window existed, 1 start in 3). macOS malloc hands back freed memory. */

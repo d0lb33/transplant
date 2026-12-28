@@ -1255,7 +1255,7 @@ static int io_begin(void **o, int check, void **c) {
         pthread_mutex_lock(&g_iom); while (__atomic_load_n((uint64_t *)o, __ATOMIC_ACQUIRE) == 1) pthread_cond_wait(&g_ioc, &g_iom); pthread_mutex_unlock(&g_iom); } }
 K(InitOnceExecuteOnce, int, void **o, WINAPI64 int (*f)(void *, void *, void **), void *p, void **c) {
     int b = io_begin(o, 0, c); if (b == 1) return 1;
-    void *x = 0; int ok = A64_FN(f)(o, p, &x); io_set(o, ok ? (((uint64_t)x & ~3ull) | 2) : 0);
+    void *x = 0; int ok = (int)A64_ONCE(f, o, (uintptr_t)p, &x); io_set(o, ok ? (((uint64_t)x & ~3ull) | 2) : 0);
     if (ok && c) *c = (void *)((uint64_t)x & ~3ull); return ok; }
 K(InitOnceBeginInitialize, int, void **o, uint32_t f, int *p, void **c) { int b = io_begin(o, f & 1, c); if (b < 0) { err(31); return 0; } *p = b == 0; return 1; }
 K(InitOnceComplete, int, void **o, uint32_t f, void *c) { io_set(o, f & 4 ? 0 : (((uint64_t)c & ~3ull) | 2)); return 1; }

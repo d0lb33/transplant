@@ -552,9 +552,9 @@ static int bind_module(const w64_mod *m, module_load *load) {
 static int attach_module(const w64_mod *m, const module_load *load) {
     uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t), tls = nt[(24 + 112 + 72) / 4];
     uint64_t *td = tls ? AT(m, tls, uint64_t) : 0;
-    if (td) for (uint64_t *cb = (uint64_t *)td[3]; cb && *cb; cb++) ((WINAPI64 void (*)(void *, uint32_t, void *))A64_FN((void *)*cb))((void *)m->base, 1, 0);
+    if (td) for (uint64_t *cb = (uint64_t *)td[3]; cb && *cb; cb++) A64_ONCE(*cb, m->base, 1, 0);
     int dll = (nt[22 / 4] >> 16) & 0x2000, ok = 1;
-    if (dll && m->entry) ok = ((WINAPI64 int (*)(void *, uint32_t, void *))A64_FN((void *)(m->base + m->entry)))((void *)m->base, 1, 0);
+    if (dll && m->entry) ok = (int)A64_ONCE(m->base + m->entry, m->base, 1, 0);
     fprintf(stderr, "w64: %s at %#llx, %u imports (%u missing), DllMain %s\n", m->name, m->base, load->imports, load->missing, ok ? "ok" : "FAILED");
     if (ok) {
         attached[nattached] = m;
@@ -574,8 +574,8 @@ static void w64_thread_notify(uint32_t reason) {
         /* A thread without callbacks need not wait for another thread's DLL initialization. */
         if (!entry && !(cb && *cb)) continue;
         if (!locked) { loader_enter(); locked = 1; }
-        for (; cb && *cb; cb++) ((WINAPI64 void (*)(void *, uint32_t, void *))A64_FN((void *)*cb))((void *)m->base, reason, 0);
-        if (entry) ((WINAPI64 int (*)(void *, uint32_t, void *))A64_FN((void *)(m->base + m->entry)))((void *)m->base, reason, 0);
+        for (; cb && *cb; cb++) A64_ONCE(*cb, m->base, reason, 0);
+        if (entry) A64_ONCE(m->base + m->entry, m->base, reason, 0);
     }
     if (locked) loader_leave();
 }

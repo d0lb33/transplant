@@ -131,9 +131,20 @@ static BOOL signAll(NSURL *game, NSString *ident, NSError **error) {
 
 static NSDictionary *infoOf(NSURL *game) { return [NSDictionary dictionaryWithContentsOfURL:[game URLByAppendingPathComponent:@"Info.plist"]]; }
 static NSString *text(NSDictionary *info, NSString *key) { return [info[key] isKindOfClass:NSString.class] ? info[key] : nil; }
+/* The versions of packages that fit this app: its own and older ones that differ in nothing a game notices (runtime/library_version.json). */
+#ifndef DAISY_ABI_FITS
+#define DAISY_ABI_FITS DAISY_ABI
+#endif
+static BOOL fits(uint64_t abi) {
+    static const uint64_t known[] = {DAISY_ABI_FITS};
+    for (size_t i = 0; i < sizeof known / sizeof *known; i++) if (known[i] == abi) return YES;
+    return NO;
+}
 BOOL daisy_library_accepts(NSString *abi) {
-    NSString *mine = [NSString stringWithFormat:@"%016llx", (unsigned long long)DAISY_ABI];
-    return [abi isEqual:mine] || [abi isEqual:[mine stringByAppendingString:@"-mac2"]] || [abi isEqual:[mine stringByAppendingString:@"-img1"]];
+    NSString *kind = abi.length > 16 ? [abi substringFromIndex:16] : @"";
+    if (abi.length < 16 || !([kind isEqual:@""] || [kind isEqual:@"-mac2"] || [kind isEqual:@"-img1"])) return NO;
+    NSString *number = [abi substringToIndex:16]; uint64_t v = strtoull(number.UTF8String, NULL, 16);
+    return [number isEqual:[NSString stringWithFormat:@"%016llx", (unsigned long long)v]] && fits(v);
 }
 /* nil, or why this version of Transplant can not run the game. */
 static NSString *mismatch(NSDictionary *info) {
@@ -837,7 +848,7 @@ BOOL daisy_game_load(DaisyGame *game, NSError **error) {
     daisy_game_entry_fn entry = (daisy_game_entry_fn)dlsym(image, DAISY_GAME_ENTRY);
     daisy_game64_entry_fn entry64 = (daisy_game64_entry_fn)dlsym(image, DAISY_GAME64_ENTRY);
     const daisy_game64 *w = entry64 ? entry64(&daisy_engine64.calls, sizeof engine) : NULL;
-    if (w && w->magic == DAISY_GAME64_MAGIC && (w->size == sizeof *w || w->size == sizeof(daisy_variant64)) && w->abi == DAISY_ABI) {
+    if (w && w->magic == DAISY_GAME64_MAGIC && (w->size == sizeof *w || w->size == sizeof(daisy_variant64)) && fits(w->abi)) {
         if (!daisy_engine64.images(imagesApart(infoOf(game.folder)) ? imagesOf(game.folder).fileSystemRepresentation : NULL)) { *error = fail(@"%@ is incomplete. Add its package again.", game.name); return NO; }
         daisy_engine64.use(w);
         daisy_app_name_at = w->app_name;
@@ -847,7 +858,7 @@ BOOL daisy_game_load(DaisyGame *game, NSError **error) {
         return chosen(game, start);
     }
     const daisy_game *g = entry ? entry(&engine, sizeof engine) : NULL;
-    if (!g || g->magic != DAISY_GAME_MAGIC || g->size != sizeof *g || g->abi != DAISY_ABI) { *error = fail(@"%@ was made for another version of Transplant.", game.name); return NO; }
+    if (!g || g->magic != DAISY_GAME_MAGIC || g->size != sizeof *g || !fits(g->abi)) { *error = fail(@"%@ was made for another version of Transplant.", game.name); return NO; }
     daisy_modules_at = g->modules;
     daisy_api_args_at = g->api_args;
     daisy_napi_args_at = g->napi_args;
