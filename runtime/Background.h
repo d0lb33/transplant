@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 void daisy_background_start(void);               // once, at launch: the sound session and the notifications
-int daisy_wait_front(void);                      // waits while the app is in the background or held; 1 if it had to
+int daisy_wait_front(void);                      // waits while the app is in the background or held, but not for ever where the app runs on; 1 if it had to
 void daisy_hold(int on);                         // the same stop while the app is in front, for the library of games; main thread
 OSStatus daisy_queue_start(AudioQueueRef q);
 OSStatus daisy_queue_pause(AudioQueueRef q);

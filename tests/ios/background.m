@@ -50,8 +50,15 @@ int main(void) { @autoreleasepool {
     CHECK(!plays(&playing) && !plays(&ended) && !draws());
     CHECK(!AudioQueueStart(late.q, NULL) && !plays(&late));      // started while away: heard on return
     CHECK(!AudioQueueDispose(ended.q, true));                    // ended while away: gone
+    int was = frames;                                            // away for long: a frame now and then, so that no program takes itself for hung
+    usleep(5000000);
+    CHECK(frames - was >= 2 && frames - was <= 3 && !plays(&playing));
+    int seen = waits;
     post(UIApplicationWillEnterForegroundNotification, nil);
-    CHECK(plays(&playing) && plays(&late) && !plays(&paused) && draws() && waits == 1);
+    CHECK(plays(&playing) && plays(&late) && !plays(&paused) && draws() && waits == seen + 1);
+    usleep(2500000);
+    CHECK(waits == seen + 1);                                    // in front nothing waits
+    daisy_hold(1); was = frames; usleep(2500000); CHECK(frames - was == 1 || frames - was == 2); daisy_hold(0); usleep(400000); CHECK(draws());   // the same behind the library
 
     // iOS takes the sound away and gives it back
     post(AVAudioSessionInterruptionNotification, @{AVAudioSessionInterruptionTypeKey: @(AVAudioSessionInterruptionTypeBegan)});

@@ -18,7 +18,7 @@ class BackgroundTest(unittest.TestCase):
             subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-target", "arm64-apple-ios18.0-macabi",
                             "-isystem", sdk + "/System/iOSSupport/usr/include",
                             "-iframework", sdk + "/System/iOSSupport/System/Library/Frameworks",
-                            "-fobjc-arc", "-Wall", "-Werror", "-DDAISY_TOUCH_CONTROLLER=1",
+                            "-fobjc-arc", "-Wall", "-Werror", "-DDAISY_TOUCH_CONTROLLER=1", "-DAWAY_FRAME=2",
                             "-framework", "UIKit", "-framework", "Foundation", "-framework", "AVFoundation",
                             "-framework", "AudioToolbox", "-framework", "QuartzCore",
                             HERE / "background.m", HERE.parents[1] / "ios" / "Background.m", "-o", exe], check=True)

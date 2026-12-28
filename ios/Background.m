@@ -5,6 +5,7 @@
 // start it again by itself. So the program stops at its next frame, its sound is paused, and both go on together.
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #define DAISY_BACKGROUND_PLAIN
@@ -23,14 +24,35 @@ static double lastFrame;
 static dispatch_queue_t session;                                 // changing the session can take a while: never on the main thread
 
 /* ---- frames */
+// A program that gets no answer for long can take itself for hung and end: Unreal Engine does after 120 seconds. So where
+// its threads run on, on a Mac or while the library shows, a frame goes through now and then. iOS suspends an app that is
+// away, and refuses its GPU work until then.
+#ifndef AWAY_FRAME
+#define AWAY_FRAME 10                                            // seconds
+#endif
+static int runs_on(void) {
+#if TARGET_OS_MACCATALYST
+    return 1;
+#else
+    return !(away & Gone);
+#endif
+}
 int daisy_wait_front(void) {
     int waited = 0;
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += AWAY_FRAME;
     pthread_mutex_lock(&gate);
     while (away) {
         waited = 1; waiting++;
         pthread_cond_broadcast(&moved);
-        pthread_cond_wait(&moved, &gate);
+        int late = pthread_cond_timedwait(&moved, &gate, &until) == ETIMEDOUT;
         waiting--;
+        if (late && runs_on()) break;
+        if (late) {                                              // came back from a long time away, or still there
+            clock_gettime(CLOCK_REALTIME, &until);
+            until.tv_sec += AWAY_FRAME;
+        }
     }
     lastFrame = CACurrentMediaTime();
     pthread_mutex_unlock(&gate);

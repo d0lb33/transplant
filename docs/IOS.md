@@ -843,6 +843,10 @@ can suspend it and other apps can play. Both go on when it is back. Sound that a
 call or another app interrupted starts again when the interruption ends, or when
 the app is next in front. The log has a `sound:` line for each of these.
 
+On a Mac, and while the library shows, the program's threads run on. There one
+frame goes through every ten seconds, without sound. An Unreal Engine game that
+gets none for 120 seconds takes itself for hung and closes.
+
 A new sound output has to include `runtime/Background.h`, which stands in for the
 Audio Queue calls. A new renderer has to call `daisy_wait_front` before it
 presents. `tests/ios/test_background.py` checks both kinds of return.
