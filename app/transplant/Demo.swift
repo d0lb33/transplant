@@ -19,8 +19,8 @@ import SwiftUI
     static func build(_ port: Port) async {
         for i in 0...50 where port.building {
             port.fraction = Double(i) / 50
-            port.step = i < 40 ? nil : Step(done: Int64(i - 40) * 420_000_000, total: 4_200_000_000, left: i < 43 ? nil : (50 - i) * 20)
-            port.words = i >= 40 && i < 50 ? "Compressing the game files" : i < 12 ? "Translated engine\(i).dll" : i < 40 ? "Compiled \(i * 9) of 360 parts" : "Building the app"
+            port.step = i < 12 ? nil : i < 40 ? Step(done: Int64(i * 9), total: 360, left: i < 15 ? nil : (40 - i) * 10, unit: "count") : Step(done: Int64(i - 40) * 420_000_000, total: 4_200_000_000, left: i < 43 ? nil : (50 - i) * 20)
+            port.words = i >= 40 && i < 50 ? "Compressing the game files" : i < 12 ? "Translated engine\(i).dll" : i < 40 ? "Compiling and reusing game code" : "Building the app"
             port.log.append("[\(i)] \(port.words)")
             try? await Task.sleep(for: .milliseconds(120))
         }

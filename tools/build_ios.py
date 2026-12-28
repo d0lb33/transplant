@@ -253,6 +253,31 @@ def _checkers(tasks):
     return max(1, min(tasks, manual[1] if manual else (os.cpu_count() or 4) - 2))
 
 
+_told = [0.0, ""]
+
+
+def tell_step(stage, done, total, *work):
+    """For tools/port_setup.py, which keeps these lines out of the log. At most one a second, but for the first and last of a stage."""
+    if os.environ.get("DAISY_STEPS") and (stage != _told[1] or done in (0, total) or time.monotonic() - _told[0] >= 1):
+        _told[:] = time.monotonic(), stage
+        print("@S", stage, done, total, *work, flush=True)
+
+
+def told_each(stage, results, total):
+    """The results of a pool as they come, and how many there are so far."""
+    tell_step(stage, 0, total)
+    for n, result in enumerate(results, 1):
+        yield result
+        tell_step(stage, n, total)
+
+
+def tell_modules(sizes, n, workers):
+    """n of the programs, with these sizes, are translated. One is the work of one process, so a large one holds up the end
+    however many others there are: what is left is then as much as all of them would do in that time."""
+    rest = sizes[n:]
+    tell_step("modules", sum(sizes[:n]), sum(sizes), max(sum(rest), max(rest) * min(workers, len(rest))) if rest else 0)
+
+
 def _name_earlier(job):
     seen, src, commands, dev_dir, folders = job
     return buildcache.name_earlier(seen, src, commands, env=_ios_env(dev_dir), folders=folders)
@@ -280,7 +305,7 @@ def share_earlier(sdk_name, min_ios, dev_dir):
         return
     print(f"Checking {len(jobs)} compiled parts of earlier builds, once, for all builds to use…", flush=True)
     with ProcessPoolExecutor(max_workers=_checkers(len(jobs))) as ex:
-        named = sum(ex.map(_name_earlier, jobs, chunksize=4))
+        named = sum(told_each("saved", ex.map(_name_earlier, jobs, chunksize=4), len(jobs)))
     print(f"{named} of them can be used", flush=True)
 
 
@@ -307,8 +332,11 @@ def lift_and_compile_all_32(jobs):
         share_earlier(sdk_name, *jobs[0][5:])
     to_compile = {}
     started = time.monotonic()
-    with ProcessPoolExecutor(max_workers=build_jobs.start("translate", len(jobs), sdk_name)) as ex:
-        for job, shards, msg, count in ex.map(_lift32, jobs):
+    sizes, workers = [os.path.getsize(job[0]) for job in jobs], build_jobs.start("translate", len(jobs), sdk_name)
+    tell_modules(sizes, 0, workers)
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        for n, (job, shards, msg, count) in enumerate(ex.map(_lift32, jobs), 1):
+            tell_modules(sizes, n, workers)
             buildcache.stats.module(msg)
             if shards is None:
                 buildcache.stats.counts["c_reused"] += count
@@ -1204,8 +1232,11 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         jobs = [(files[f], pfx, b, d) for f, pfx, b in zip(order, regs, place)]
         lifted_cs, asm_files, said = [], [], []
         started = time.monotonic()
-        with ProcessPoolExecutor(max_workers=build_jobs.start("translate", len(jobs), targets)) as ex:
-            for pfx, msg, cs, asm_path in ex.map(_lift64, jobs):
+        sizes, workers = [os.path.getsize(job[0]) for job in jobs], build_jobs.start("translate", len(jobs), targets)
+        tell_modules(sizes, 0, workers)
+        with ProcessPoolExecutor(max_workers=workers) as ex:
+            for n, (pfx, msg, cs, asm_path) in enumerate(ex.map(_lift64, jobs), 1):
+                tell_modules(sizes, n, workers)
                 print(msg, flush=True)
                 said.append(msg)
                 lifted_cs += cs
@@ -1231,7 +1262,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
             sdk = shared, xcode_env(shared)[1]
             jobs = [(c, sdk, args.min_ios, dev_dir) for c in cs]
             with ProcessPoolExecutor(max_workers=_checkers(len(jobs))) as ex:
-                return sum(ex.map(_missing_part64, jobs, chunksize=4))
+                return sum(told_each("saved", ex.map(_missing_part64, jobs, chunksize=4), len(jobs)))
 
         places[shared], why = layout64(shared, ready or order, regs, moves, [p.size for p, m in zip(parsed, moves) if m], kept64,
                                        *((once, missing) if args.sdk != "both" else ()))
@@ -1671,14 +1702,8 @@ def game_resources(args, gamedir, outdir, app_name, code):
                                            [c.replace(os.sep, "/") for c in code])
     print(f"Game files stay out of the app: {count} files, {size} bytes listed in {manifest}", flush=True)
     if args.game_zip and not args.game_zip.exists():   # --sdk both comes here twice for PE32
-        last = [0.0, ""]
-
-        def told(stage, done, total):       # for tools/port_setup.py, which keeps these lines out of the log
-            if os.environ.get("DAISY_STEPS") and (stage != last[1] or time.monotonic() - last[0] >= 1):
-                last[:] = time.monotonic(), stage
-                print(f"@S {stage} {done} {total}", flush=True)
         sums = {f["path"]: f["sha256"] for f in plistlib.loads(Path(manifest).read_bytes())["files"]}
-        game_data.write_zip(gamedir, args.game_zip, not args.plain_zip, told, args.last_game_zip, sums)
+        game_data.write_zip(gamedir, args.game_zip, not args.plain_zip, tell_step, args.last_game_zip, sums)
         print(f"Game zip for the app's first launch: {args.game_zip}", flush=True)
     return [(manifest, False)]
 

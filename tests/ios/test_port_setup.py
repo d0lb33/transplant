@@ -605,11 +605,11 @@ class BuildTest(Case):
                 (Path(args[1]) / "shaders.json").write_text("{}")
             return mock.Mock(wait=lambda: int(name in fails), stdout=io.StringIO("500/900 compiled\n"))
         library = self.tmp / "shaders11"
-        with mock.patch.object(port_setup.subprocess, "Popen", tool), mock.patch.object(port_setup, "say") as say:
+        with mock.patch.object(port_setup.subprocess, "Popen", tool), mock.patch.object(port_setup, "say"), mock.patch.object(port_setup, "draw") as draw:
             fails.append("build_dx11lib.py")
             port_setup.game_shaders(self.tmp, port)             # a failure does not end the build, and is tried again
             self.assertFalse(library.exists())
-            self.assertEqual(say.call_args.args[2], "Prepared 500 of 900 shaders")
+            self.assertEqual(draw.call_args.args[1:4], ("Preparing the shaders", 500, 900))
             fails.clear()
             for _ in range(2):
                 port_setup.game_shaders(self.tmp, port)
@@ -662,7 +662,7 @@ class BuildTest(Case):
                 Path(args[1]).write_text(args[3])
             return mock.Mock(wait=lambda: len(fails), stdout=io.StringIO("2000 of 9000 Direct3D 12 shaders converted\n"))
         mac, phone = self.tmp / "shaders11-mac", self.tmp / "shaders11"
-        with mock.patch.object(port_setup.subprocess, "Popen", tool), mock.patch.object(port_setup, "say") as say, \
+        with mock.patch.object(port_setup.subprocess, "Popen", tool), mock.patch.object(port_setup, "say"), mock.patch.object(port_setup, "draw") as draw, \
                 mock.patch.object(port_setup.unreal_archives, "unpacker", lambda: None):
             port_setup.library_12(self.tmp, port, phone, "iphoneos")            # no archives: nothing to do
             self.assertEqual(ran, [])
@@ -674,7 +674,7 @@ class BuildTest(Case):
                 port_setup.library_12(self.tmp, port, phone, "iphoneos")
                 port_setup.library_12(self.tmp, port, mac, "maccatalyst")
             self.assertEqual(ran, ["iphoneos", "iphoneos", "maccatalyst"])
-            self.assertEqual(say.call_args.args[2], "Prepared 2000 of 9000 Direct3D 12 shaders")
+            self.assertEqual(draw.call_args.args[1:4], ("Preparing the Direct3D 12 shaders", 2000, 9000))
             port_setup.library_12(self.tmp, port, phone, "iphonesimulator")     # never one of another system
             self.assertEqual((phone / "sc/dx12.own").read_text(), "iphonesimulator")
             (self.game / "a.utoc").write_bytes(b"22")
@@ -754,7 +754,8 @@ class ProgressTest(Case):
         """Its builder names every stage in other words, and keeps its objects in another folder."""
         said, out = [], self.tmp / "out"
         (out / "obj64_iphoneos").mkdir(parents=True)
-        with mock.patch.object(port_setup, "say", lambda *a: said.append(a)):
+        with mock.patch.object(port_setup, "say", lambda *a: said.append(a)), \
+             mock.patch.object(port_setup, "draw", lambda f, words, done, total, left, unit: said.append((f"{done} of {total}", f, words))):
             p = port_setup.Progress(out, 2, "blocks")
             self.addCleanup(p.stop.set)
             for text in ("Detected 64-bit Windows executable (PE32+ / w64).", "64-bit modules: engine.dll game.exe other.dll",
@@ -765,21 +766,84 @@ class ProgressTest(Case):
             self.assertAlmostEqual(said[-1][1], 0.02 + 0.28 * 2 / 3)
             p.line("other.dll: reused translation")
             self.assertAlmostEqual(said[-1][1], 0.30)
-            self.assertEqual(said[-1][2], "Reused 1 of 3 translations")
+            self.assertEqual(said[-1][::2], ("3 of 3", "Reusing the translations"))
             for n in range(3):
                 (out / "obj64_iphoneos" / f"lift_{n}.o").touch()
             os.utime(out / "obj64_iphoneos" / "lift_2.o", (1, 1))          # of an earlier build
             p.line("Compiling 4 parts of the 64-bit guest code (iphoneos)...")
             for _ in range(100):
-                if said[-1][2].startswith("Checked "):
+                if said[-1][0] != "compile":
                     break
                 time.sleep(0.1)
-            self.assertEqual(said[-1], ("compile", 0.55, "Checked 2 of 4 parts"))
+            self.assertEqual(said[-1], ("2 of 4", 0.55, "Compiling and reusing game code"))
             p.line("Archived 64-bit guest code (iphoneos): /x/libGame.a")
             self.assertTrue(p.stop.is_set())
             self.assertEqual(said[-1][2], "Compressing the game files")
             p.line("Generated 64-bit Xcode project: /x/Game.xcodeproj")
             self.assertEqual(said[-1][2], "Building the app")
+
+    def test_time_left(self):
+        pace = port_setup.Pace()
+        self.assertEqual([pace.left("a", *a) for a in ((0, 1000, None, 0), (50, 1000, None, 5), (100, 1000, None, 10), (1000, 1000, None, 20))], [None, None, 90, None])
+        self.assertIsNone(pace.left("a", 0, 500, None, 30))                          # again, for something else
+        self.assertEqual(pace.left("a", 100, 500, None, 40), 40)
+        pace = port_setup.Pace()                                                    # kept parts first, and then ones to make
+        for t in range(0, 11):
+            pace.left("b", 100 * t, 2000, None, t)
+        for t in range(20, 80, 10):
+            left = pace.left("b", 1000 + t, 2000, None, t)
+        self.assertGreater(left, 700)
+        self.assertGreater(pace.left("b", 1080, 2000, None, 500), 900)              # it stood still for longer than it looks back
+        self.assertEqual(pace.left("c", 0, 100, 300, 0), None)
+        self.assertEqual(pace.left("c", 50, 100, 300, 10), 60)                      # a large one is still to come
+
+    def test_saved_parts_and_programs_have_a_bar(self):
+        said = []
+        with mock.patch.object(port_setup, "say", lambda *a: said.append(a[2])), mock.patch.object(port_setup, "draw", lambda *a: said.append(a[1:])), \
+             mock.patch.object(port_setup, "PACE", port_setup.Pace()) as pace:
+            pace.ticking = True
+            p = port_setup.Progress(self.tmp, 2, "blocks")
+            p.line("64-bit modules: a.dll b.dll game.exe")
+            p.line("Checking 4990 compiled parts of earlier builds, once, for all builds to use…")
+            for now, text in ((0, "saved 0 4990"), (30, "saved 300 4990"), (60, "saved 4990 4990")):
+                p.step("@S " + text, now)
+            p.line("4990 of them can be used")
+            for now, text, line in ((100, "modules 0 9000 9000", ""), (130, "modules 1000 9000 32000", "a.dll: base 0x7178000000, lifted 24 insns in 5 blocks"),
+                                    (140, "modules 9000 9000 0", "game.exe: reused translation")):
+                p.step("@S " + text, now)
+                p.line(line)
+        saved = "Checking the saved parts"
+        self.assertEqual(said, ["Translating the game", (saved, 0, 4990, None, "count"), (saved, 300, 4990, 469, "count"), (saved, 4990, 4990, None, "count"),
+                                "Translating the game", ("Translated a.dll", 1, 3, 960, "count"), ("Reusing the translations", 2, 3, None, "count")])
+
+    def test_the_time_left_counts_down_by_itself(self):
+        said, clock = [], [1000.0]
+
+        class Over(Exception):
+            pass
+
+        def sleep(seconds):
+            clock[0] += seconds
+            if clock[0] > 1200:
+                raise Over
+        with mock.patch.object(port_setup, "draw", lambda *a: said.append(a)), mock.patch.object(port_setup, "PACE", port_setup.Pace()) as pace, \
+             mock.patch.object(port_setup.time, "monotonic", lambda: clock[0]), mock.patch.object(port_setup.time, "sleep", sleep), mock.patch("sys.stdout", io.StringIO()):
+            pace.ticking = True
+            port_setup.bar(0.1, "Translated a.dll", 1, 3, "programs", left=150)
+            with self.assertRaises(Over):
+                pace.tick()
+            self.assertEqual(said, [(0.1, "Translated a.dll", 1, 3, left, "count") for left in (150, 145, 85, 55, 25, None)])
+            port_setup.bar(0.1, "Translated b.dll", 2, 3, "programs", left=150)
+            port_setup.say("app", 0.9, "Packing the game")                          # the next step ends it
+            self.assertIsNone(pace.shown)
+
+    def test_a_share_is_told_in_percent(self):
+        status = port_setup.Status(self.tmp / "progress.json", "library")
+        with mock.patch.object(port_setup.Status, "now", status), mock.patch("sys.stdout", io.StringIO()) as out:
+            port_setup.bar(0.02, "Copying the game files", 0.435, 1, "data", "percent")
+        step = {"done": 43, "total": 100, "left": None, "unit": "percent"}
+        self.assertEqual(json.loads(status.path.read_text())["step"], step)
+        self.assertEqual(json.loads(out.getvalue()[3:]), {"fraction": 0.02, "words": "Copying the game files", **step})
 
     def test_a_long_step_has_its_own_progress(self):
         said = []
@@ -897,7 +961,7 @@ class ProgressTest(Case):
     def test_stops_and_is_not_built_twice(self):
         p = self.start(FAKE_WAIT="20")
         for text in p.stdout:
-            if text.startswith("@P translate"):
+            if "Translated " in text and text.startswith("@S "):
                 break
         now = self.read()
         self.assertEqual((now["pid"], now["words"]), (p.pid, "Translated loader-test.exe"))

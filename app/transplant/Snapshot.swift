@@ -84,6 +84,9 @@ import Network
             await port.changeSet("use", port.customSets[0]); await port.changeSet("delete"); now("deleted", !port.customized && port.customSets.isEmpty)
             port.phase = .building; port.fraction = 0.84; port.words = "Compressing the game files"
             port.step = Step(done: 24_400_000_000, total: 40_400_000_000, left: 170); await shot("a-step")
+            port.fraction = 0.02; port.words = "Checking the saved parts"
+            port.step = Step(done: 2270, total: 4990, left: 324, unit: "count"); now("a count", port.step?.words == "2,270 of 4,990, about 5 min left"); await shot("a-count")
+            now("a share", Step(done: 43, total: 100, left: 9000, unit: "percent").words == "43%, about 2.5 hours left")
             exit(good ? 0 : 1)
         }
         if env["SNAPSHOT_CONFIG"] != nil {

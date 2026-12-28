@@ -95,9 +95,9 @@ class CompilerInput(unittest.TestCase):
             self.assertTrue(buildcache.get("guest-obj", "key", {"o": out}))
             self.assertEqual(cached.stat().st_mtime, 1)
             with mock.patch.object(progress.stop, "wait", side_effect=[False, True]), \
-                    mock.patch.object(port_setup, "say") as say:
+                    mock.patch.object(port_setup, "bar") as bar:
                 progress.count()
-            say.assert_called_once_with("compile", 0.8, "Checked 1 of 1 parts")
+            bar.assert_called_once_with(0.8, "Compiling and reusing game code", 1, 1, "compile")
 
     def test_mac_and_ios_reuse_a_part(self):
         """The same function for both. A second build compiles nothing; one with another used header compiles that part."""

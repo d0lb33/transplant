@@ -16,7 +16,7 @@
   port_setup.py settle <port folder>                    finishes or undoes what was cut off, and says where the files are
 
 The game folder is only read. The .args files are the ones tools/build_ios.py takes, so a port can move between the app
-and a terminal. Lines that start with "@P " (stage, fraction, words) and "@DONE " (JSON) are for the app."""
+and a terminal. Lines that start with "@P " (stage, fraction, words), "@S " (JSON: a step with a bar of its own) and "@DONE " (JSON) are for the app."""
 import argparse
 import contextlib
 import fcntl
@@ -662,14 +662,74 @@ def cover_of(dest):
 
 
 def say(stage, fraction, words):
+    PACE.shown = None                                # what counted down to now is over
     if status := Status.now:                         # one variable: a thread of Progress can still be here as the build ends
         status.set(fraction=max(fraction, status.values["fraction"]), words=words, step=None)
     print(f"@P {stage} {fraction:.3f} {words}", flush=True)
 
 
-def tell_step(fraction, words, done, total, left=None):
-    """How far one long part of the build is, beside the whole build. left: seconds, once they can be told."""
-    step = {"done": done, "total": total, "left": left}
+class Pace:
+    """How long the rest of a step takes, from how fast it went in the last minute. What was kept from an earlier build goes
+    many times faster than what has to be made, so the speed since the start would say little."""
+
+    def __init__(self):
+        self.seen, self.shown, self.ticking = {}, None, False
+
+    def left(self, step, done, total, work=None, now=None):
+        """Seconds, or None while that cannot be told. work: what is left, if that is more than what is not done yet."""
+        now, seen = time.monotonic() if now is None else now, self.seen.get(step, [])
+        if seen and done < seen[-1][1]:              # the same step of something else
+            seen = []
+        old = [s for s in seen if now - s[0] >= 60]  # the last of them stays: a step can stand still for longer than that
+        seen = self.seen[step] = old[-1:] + seen[len(old):] + [(now, done)]
+        spent, went = now - seen[0][0], done - seen[0][1]
+        return round((total - done if work is None else work) * spent / went) if spent >= 10 and went > 0 and done < total else None
+
+    def show(self, *step):
+        """step: fraction, words, done, total, left, unit"""
+        self.shown = step, time.monotonic() + step[4]
+        if not self.ticking:
+            self.ticking = True
+            threading.Thread(target=self.tick, daemon=True).start()
+
+    def tick(self):
+        """Counts down while nothing new comes, such as when one large program is translated last."""
+        while True:
+            time.sleep(5)
+            if shown := self.shown:
+                (*step, said, unit), until = shown
+                left = round(until - time.monotonic())
+                if left <= 0:                        # it takes longer than that
+                    left = None
+                elif (left + 30) // 60 == (said + 30) // 60 and (left < 60) == (said < 60):
+                    continue                         # the same in the app's words
+                if self.shown is shown:
+                    self.shown = ((*step, left, unit), until) if left else None
+                    draw(*step, left, unit)
+
+
+PACE = Pace()
+
+
+def bar(fraction, words, done, total, step, unit="count", left=...):
+    """A step that can be counted, with its own bar and the time that is left once that can be told. step: its name, which Pace
+    goes by. unit: "count", or "percent" for a share from 0 to 1. left: seconds or None, if the count says nothing about the time."""
+    left = PACE.left(step, done, total) if left is ... else left
+    if unit == "percent":
+        done, total = int(100 * done / total), 100
+    tell_step(fraction, words, done, total, left, unit)
+    if left is not None:
+        PACE.show(fraction, words, done, total, left, unit)
+
+
+def tell_step(fraction, words, done, total, left=None, unit=None):
+    """How far one long part of the build is, beside the whole build. left: seconds, once they can be told. unit: see bar, else bytes."""
+    PACE.shown = None
+    draw(fraction, words, done, total, left, unit)
+
+
+def draw(fraction, words, done, total, left, unit):
+    step = {"done": done, "total": total, "left": left, **({"unit": unit} if unit else {})}
     if status := Status.now:
         status.set(fraction=max(fraction, status.values["fraction"]), words=words, step=step)
     print("@S " + json.dumps({"fraction": fraction, "words": words, **step}), flush=True)
@@ -773,7 +833,7 @@ def videos_for(dest, port):
         return [], 0
 
     def told(done, count):
-        say("start", 0.0, f"Converting the game's videos: {done} of {count} done")
+        bar(0.0, "Converting the game's videos", done, count, "videos")
     copies, failed = movies.convert(found, dest / "videos", told)
     if failed and not movies.ffmpeg():
         print(movies.WITHOUT.format(n=len(failed)), flush=True)
@@ -923,11 +983,19 @@ class Progress:
         self.began = time.time()
         self.stop = threading.Event()
         self.seen, self.stage = [], ""
+        self.left = None                    # seconds for the translation
 
     def step(self, text, now=None):
-        """A line of tools/build_ios.py about the game zip: "@S <reuse, small, large or check> <bytes done> <bytes in all>"."""
-        stage, done, total = text.split()[1:]
+        """A line of tools/build_ios.py about the game zip: "@S <reuse, small, large or check> <bytes done> <bytes in all>".
+        Or about the parts of earlier builds ("saved", how many), or the programs to translate ("modules", their bytes and what is left)."""
+        stage, done, total, *work = text.split()[1:]
         done, total, now = int(done), int(total), time.monotonic() if now is None else now
+        if stage == "saved":
+            bar(0.02, "Checking the saved parts", done, total, stage, left=PACE.left(stage, done, total, now=now))
+            return
+        if stage == "modules":              # the line about the program follows
+            self.left = PACE.left(stage, done, total, int(work[0]), now)
+            return
         if stage != self.stage:
             self.stage, self.seen = stage, []
         self.seen = [s for s in self.seen if now - s[0] <= 30] + [(now, done)]
@@ -947,19 +1015,22 @@ class Progress:
             name = text.rsplit("/", 1)[-1].split(":")[0]
             if ": reused translation" in text or ": up to date" in text:
                 self.reused += 1
-                words = f"Reused {self.reused} of {self.modules} translations"
+                words = "Reusing the translations"
             else:
                 words = f"Translated {name}"
-            say("translate", 0.02 + 0.28 * min(1, self.lifted / self.modules), words)
+            done = min(self.lifted, self.modules)
+            bar(0.02 + 0.28 * done / self.modules, words, done, self.modules, "programs", left=self.left)
+        elif re.match(r"\d+ of them can be used", text):
+            say("translate", 0.02, "Translating the game")
         elif m := re.match(r"Compiling (\d+) (?:lifted C files|parts of the 64-bit guest code)", text):
             self.total = int(m[1])
-            say("compile", 0.30, "Checking compiled game code")
+            say("compile", 0.30, "Compiling and reusing game code")
             threading.Thread(target=self.count, daemon=True).start()
         elif re.match("Archived (64-bit )?guest code", text):
             self.stop.set()
             say("app", 0.82, {"blocks": "Compressing the game files", "plain": "Writing the game zip"}.get(self.zipping, "Building the app"))
         elif m := re.match(r"(\d+)/(\d+) processed", text):
-            say("app", 0.82 + 0.06 * int(m[1]) / int(m[2]), f"Prepared {m[1]} of {m[2]} shaders")
+            bar(0.82 + 0.06 * int(m[1]) / int(m[2]), "Preparing the shaders", int(m[1]), int(m[2]), "shaders9")
         elif re.match("Generated (64-bit )?Xcode project", text):
             self.stop.set()
             say("app", 0.88, "Building the app")
@@ -975,7 +1046,8 @@ class Progress:
                 except OSError:
                     pass
             done = min(done, self.total)
-            say("compile", 0.30 + 0.50 * done / self.total, f"Checked {done} of {self.total} parts")
+            if not self.stop.is_set():
+                bar(0.30 + 0.50 * done / self.total, "Compiling and reusing game code", done, self.total, "compile")
 
 
 ERRORS = (
@@ -1134,7 +1206,7 @@ def build(dest, target):
                 if choice or game_place.state(dest, folder)[0] == "zip":
                     Status.now = Status(dest / "progress.json", "mac" if target == "desktop" else target)
                     after.enter_context(stoppable())
-                real = after.enter_context(game_kept.at_hand(dest, folder, lambda v, words: say("start", 0.0, words)))
+                real = after.enter_context(game_kept.at_hand(dest, folder, lambda v, words: bar(0.0, words, v, 1, "unzip", "percent")))
                 if choice:
                     if target != "desktop" and choice["steam"] == "bridge":
                         raise Problem("The Steam client bridge needs the desktop Mac builder (--for desktop)")
@@ -1209,7 +1281,7 @@ def game_shaders(dest, port, started=lambda p: None, target="iphone"):
             for text in p.stdout:
                 print(text, end="", flush=True)
                 if m := re.match(r"(\d+)/(\d+) compiled", text):
-                    say("start", 0.015, f"Prepared {m[1]} of {m[2]} shaders")
+                    bar(0.015, "Preparing the shaders", int(m[1]), int(m[2]), "shaders")
                 elif m := re.match(r"(\d+) of (\d+) shaders are ready", text):
                     say("start", 0.015, f"{m[1]} of {m[2]} shaders kept from an earlier build")
         return p.wait() == 0
@@ -1250,7 +1322,7 @@ def library_12(dest, port, library, sdk, started=lambda p: None):
         with p.stdout:
             for text in p.stdout:
                 if m := re.match(r"(\d+) of (\d+) Direct3D 12 shaders converted", text):
-                    say("start", 0.017, f"Prepared {m[1]} of {m[2]} Direct3D 12 shaders")
+                    bar(0.017, "Preparing the Direct3D 12 shaders", int(m[1]), int(m[2]), "shaders12")
                 else:
                     failed |= "could not be made" in text
                     print(text, end="", flush=True)
@@ -1392,11 +1464,11 @@ def build_port_mac64(dest, port, settings, started, plan=None):
             if m := re.match(r"@P (data|rewrite|compile) ([0-9.]+)$", text):
                 stage, v = m.group(1), float(m.group(2))
                 if stage == "data":
-                    say("data", 0.01 + 0.04 * v, "Copying the game files")
+                    bar(0.01 + 0.04 * v, "Copying the game files", v, 1, "data", "percent")
                 elif stage == "rewrite":
-                    say("translate", 0.05 + 0.20 * v, f"Reused {reused} of {total_modules} translations" if reused else "Translating the game")
+                    bar(0.05 + 0.20 * v, f"Reused {reused} of {total_modules} translations" if reused else "Translating the game", v, 1, "translate", "percent")
                 else:
-                    say("compile", 0.25 + 0.70 * v, "Checking compiled game code")
+                    bar(0.25 + 0.70 * v, "Compiling and reusing game code", v, 1, "compile", "percent")
     failed = child.wait()
     record.update(ended=now(), result="failed: " + explain(tail) if failed else "finished")
     note.write_text(json.dumps(record, indent=1, ensure_ascii=False))
@@ -1575,9 +1647,14 @@ def build_port(dest, target, folder=None, plan=None):
         except OSError as e:
             print(f"Could not keep the Mac's Direct3D 12 shaders: {e}", flush=True)
         shader_sdk = "iphoneos" if target == "mac" else sdk or "iphoneos"     # the Mac app loads these too
+
+        def told(line):
+            if m := re.search(r" (\d+)–\d+ of (\d+)$", line):       # one group after another
+                bar(0.018, "Preparing the Direct3D 12 shaders", int(m[1]) - 1, int(m[2]), "groups12")
+            else:
+                say("start", 0.018, line)
         try:
-            dx12_shaders.prepare(Path(folder) / port["exe"], kept, library.parent, shader_sdk,
-                                 lambda line: say("start", 0.018, line))
+            dx12_shaders.prepare(Path(folder) / port["exe"], kept, library.parent, shader_sdk, told)
             dx12_merged.prepare(kept, library.parent, shader_sdk, lambda line: say("start", 0.018, line))
         except OSError as e:
             print(f"Could not prepare Direct3D 12 shaders: {e}", flush=True)

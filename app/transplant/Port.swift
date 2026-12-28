@@ -146,13 +146,18 @@ enum Tool {
     }
 }
 
-/// One long part of a build, such as compressing the game's files.
+/// One long part of a build, such as compressing the game's files. unit: "count" or "percent", else bytes.
 struct Step: Decodable, Equatable {
-    var done: Int64, total: Int64, left: Int?
+    var done: Int64, total: Int64, left: Int?, unit: String? = nil
     var fraction: Double { total > 0 ? min(1, Double(done) / Double(total)) : 0 }
     var words: String {
-        let size = "\(done.formatted(.byteCount(style: .file))) of \(total.formatted(.byteCount(style: .file)))"
+        let size = switch unit {
+        case "count": "\(done.formatted()) of \(total.formatted())"
+        case "percent": "\(Int(fraction * 100))%"
+        default: "\(done.formatted(.byteCount(style: .file))) of \(total.formatted(.byteCount(style: .file)))"
+        }
         guard let left else { return size }
+        if left >= 7200 { return size + ", about \((Double(left) / 3600).formatted(.number.precision(.fractionLength(0...1)))) hours left" }
         return size + (left < 60 ? ", less than a minute left" : ", about \((left + 30) / 60) min left")
     }
 }
