@@ -225,12 +225,14 @@ static void time_present(void) {
 #define NEXT_DRAWABLE(l) daisy_next_drawable(l)
 #define WAIT_FRONT() daisy_wait_front()
 #define FRAME_SHOWN() daisy_frame_shown()
+#define FRAME_PIPELINES(s, n) daisy_frame_detail(&(daisy_frame_parts){.pipelines = s, .new_pipelines = n})   /* what a hitch in the log is put down to */
 #define SHOW(c, d) daisy_show(c, d)
 #define GPU_TIME(c) [c addCompletedHandler:^(id<MTLCommandBuffer> done) { daisy_gpu_ran(done.GPUStartTime, done.GPUEndTime); }]
 #else
 #define NEXT_DRAWABLE(l) [l nextDrawable]
 #define WAIT_FRONT() (void)0
 #define FRAME_SHOWN() (void)0
+#define FRAME_PIPELINES(s, n) (void)(made + slept)
 #define SHOW(c, d) [c presentDrawable:d]
 #define GPU_TIME(c) (void)0
 #endif

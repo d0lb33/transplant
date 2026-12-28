@@ -34,14 +34,14 @@ class Later(unittest.TestCase):
                     self.skipTest("no GPU")
                 return r
             r = run()
-            self.assertEqual((r.returncode, r.stdout), (0, "first ok\nlater ok\nkept ok\nown ok\nstride ok\nfull ok\n"), r.stderr[-3000:])
-            self.assertRegex(r.stderr, r"the program waited \d+ ms for the pipeline vs_")
+            self.assertEqual((r.returncode, r.stdout), (0, "first ok\nlater ok\nkept ok\nown ok\nturns ok\nstride ok\nonce ok\nfull ok\n"), r.stderr[-3000:])
+            self.assertRegex(r.stderr, r"the program waited \d+ ms for the pipeline vs_\S+ ps_\S+ rs_\S+ \(no depth test\)")
             kept = tmp / "strides12.cache"
             whole = kept.read_bytes()
-            self.assertEqual(len(whole), 152)
+            self.assertEqual(len(whole), 3 * 152)
             r = run("again")
             self.assertEqual((r.returncode, r.stdout), (0, "again ok\n"), r.stderr[-3000:])
-            self.assertIn("1 vertex strides known", r.stderr)
+            self.assertIn("3 vertex strides known", r.stderr)
             kept.write_bytes(whole + whole[:40] + b"\0" * 112 + whole[:-9])     # one damaged, one cut short
             self.assertEqual(run("again").returncode, 0)
             self.assertEqual(kept.read_bytes(), whole)

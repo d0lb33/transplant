@@ -38,6 +38,8 @@ static t12 *tex(uint32_t fmt, uint32_t flags) { uint8_t d[56] = {0}; uint32_t he
 
 static t12 *list, *queue, *color, *vb; static slot rtv, dsv; static uint32_t stride; static int counting; static id<MTLBuffer> seen;
 static void targets(void) { color = tex(RGBA, 1); memset(&rtv, 0, sizeof rtv); memset(&dsv, 0, sizeof dsv); w_ID3D12Device_CreateRenderTargetView(0, color, 0, &rtv); w_ID3D12Device_CreateDepthStencilView(0, tex(DEPTH, 2), 0, &dsv); }
+static t12 *place(t12 *h, uint64_t off, uint32_t fmt, uint32_t flags) { t12 *like = tex(fmt, flags), *o = 0; assert(!w_ID3D12Device_CreatePlacedResource(0, h, off, like->desc, 0, 0, 0, &o) && o); t_release(like); return o; }
+static void placed(t12 *h) { color = place(h, 0, RGBA, 1); memset(&rtv, 0, sizeof rtv); memset(&dsv, 0, sizeof dsv); w_ID3D12Device_CreateRenderTargetView(0, color, 0, &rtv); w_ID3D12Device_CreateDepthStencilView(0, place(h, 1 << 20, DEPTH, 2), 0, &dsv); }
 static uint32_t frame(t12 *p) { @autoreleasepool {
     float black[4] = {0, 0, 0, 1}, vp[6] = {0, 0, N, N, 0, 1}; int32_t sc[4] = {0, 0, N, N}; slot *rt = &rtv, *ds = &dsv; w_ID3D12GraphicsCommandList_Reset(list, 0, p); w_ID3D12GraphicsCommandList_SetGraphicsRootSignature(list, rs);
     w_ID3D12GraphicsCommandList_RSSetViewports(list, 1, vp); w_ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, sc); w_ID3D12GraphicsCommandList_IASetPrimitiveTopology(list, 4);
@@ -82,7 +84,7 @@ int main(int c, char **v) { @autoreleasepool {
     if (!again) check_libraries();
     t12 *red = pipeline("ps_r", 0);
     if (again) {     /* the next launch: the stride of the first one is made with the pipeline, before any draw */
-        often(red, RED); t12 *p = pipeline("ps_v", INPUT); for (int i = 0; i < 20000 && (p->P->st != P12_DONE || !p->P->var.count); i++) usleep(1000); usleep(100000); stride = 32; g12left = 0; gate("ps_v", 0); assert(frame(p) == GREEN && !g12left); puts("again ok"); return 0; }
+        often(red, RED); t12 *p = pipeline("ps_v", INPUT); for (int i = 0; i < 20000 && p->P->st != P12_DONE; i++) usleep(1000); stride = 32; int n = made; g12left = 0; gate("ps_v", 0); assert(frame(p) == GREEN && !g12left && made == n && p->P->stride0[0] == 32); puts("again ok"); return 0; }
 
     /* nothing is known about targets drawn for the first time: wait */
     waits("ps_a", 0, RED); often(red, RED); puts("first ok");
@@ -96,12 +98,24 @@ int main(int c, char **v) { @autoreleasepool {
     w_ID3D12GraphicsCommandList_Reset(list, 0, cs); w_ID3D12GraphicsCommandList_SetComputeRootSignature(list, rs); w_ID3D12GraphicsCommandList_Dispatch(list, 1, 1, 1); assert(CACurrentMediaTime() - t > .1 && list->L->ndisp == 1); w_ID3D12GraphicsCommandList_Close(list); puts("kept ok");
 
     /* every maker is busy: a draw that has to wait makes its own pipeline and not after theirs */
-    t12 *busy[4]; const char *bn4[4] = {"ps_1", "ps_2", "ps_3", "ps_4"}; for (int i = 0; i < 4; i++) { gate(bn4[i], 0); busy[i] = pipeline(bn4[i], 0); } while (stuck < 3) usleep(1000);
-    t12 *mine = pipeline("ps_5", ALWAYS); assert(frame(mine) == RED); for (int i = 0; i < 4; i++) assert(!t_release(busy[i])); for (int i = 0; i < 4; i++) gate(bn4[i], 1);     /* and one released while it is made is let go after that */
+    t12 *busy[65]; int many = makers12(0); assert(many >= 3 && many < 64); gate("ps_1", 0); for (int i = 0; i <= many; i++) busy[i] = pipeline("ps_1", 0); while (stuck < many) usleep(1000);
+    t12 *mine = pipeline("ps_5", ALWAYS); assert(frame(mine) == RED); for (int i = 0; i <= many; i++) assert(!t_release(busy[i])); gate("ps_1", 1);     /* and one released while it is made is let go after that */
     puts("own ok");
+
+    /* targets that take turns in a heap: a new one like those of the frames before is drawn anew as well, so the draw may be left out */
+    { uint8_t hd[48] = {0}; uint64_t size = 4 << 20; uint32_t kind = 1; memcpy(hd, &size, 8); memcpy(hd + 8, &kind, 4); t12 *h = 0; assert(!w_ID3D12Device_CreateHeap(0, hd, 0, &h));
+    t12 *late = pipeline("ps_4", 0); gate("ps_4", 0); g12frame += 10; placed(h); waits("ps_a", 0, RED); for (int i = 0; i < 14; i++) assert(frame(red) == RED);
+    placed(h); assert(turns12(color)); gate("ps_4", 0); t_release(late); late = pipeline("ps_4", 0); g12left = 0; assert(frame(late) == BLACK && g12left == 1);
+    targets(); waits("ps_c", 0, RED);      /* one with memory of its own can keep what is drawn into it */
+    g12frame += 10; placed(h); waits("ps_a", 0, RED); gate("ps_4", 1); soon(late, RED); targets(); puts("turns ok"); }
 
     /* a stride other than the packed one is another pipeline */
     often(red, RED); t12 *p = pipeline("ps_v", INPUT); await12(p); stride = 32; gate("ps_v", 0); g12left = 0; often(p, BLACK); assert(g12left == 5); gate("ps_v", 1); soon(p, GREEN); int n = made; often(p, GREEN); assert(made == n); puts("stride ok");
+
+    /* the next one with that layout is made with that stride at once, and a draw that waits makes only what it needs */
+    n = made; p = pipeline("ps_2", INPUT); await12(p); assert(p->P->stride0[0] == 32); often(p, RED); assert(made == n + 1);
+    while (g12queued) usleep(1000); gate("ps_1", 0); for (int i = 0; i < many; i++) busy[i] = pipeline("ps_1", 0); while (stuck < many) usleep(1000);
+    n = made; stride = 64; p = pipeline("ps_3", INPUT | ALWAYS); frame(p); assert(made == n + 1 && p->P->stride0[0] == 64); stride = 32; gate("ps_1", 1); while (g12queued) usleep(1000); puts("once ok");
 
     /* a program that loads thousands makes the ones past the limit itself, so they do not pile up */
     stride = 0; g12queued += P12_AHEAD; t12 *full = pipeline("ps_6", 0); assert(full->P->st == P12_DONE); g12queued -= P12_AHEAD; puts("full ok"); return 0; } }

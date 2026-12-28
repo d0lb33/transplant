@@ -254,18 +254,18 @@ The third step is for geometry and tessellation stages, which are merged into on
 
 ### Direct3D 12 pipelines
 
-A Direct3D 12 game describes a whole pipeline and asks for it at once, often in the middle of play. `Create*PipelineState` copies the description and returns, and up to five threads make the Metal pipelines (`w64/d3d12_pipes.h`). A draw that comes before its pipeline is ready is left out until it is, by the same rule as Direct3D 11: only depth-tested draws into targets drawn every frame. These wait instead:
+A Direct3D 12 game describes a whole pipeline and asks for it at once, often in the middle of play. `Create*PipelineState` copies the description and returns, and other threads make the Metal pipelines (`w64/d3d12_pipes.h`): as many at once as half of the processors, and a third more for those that a draw already asked for. A draw that comes before its pipeline is ready is left out until it is, by the same rule as Direct3D 11: only depth-tested draws into targets drawn every frame. These wait instead:
 
 - a compute pass
-- a draw without a depth test, or into a target drawn for the first time or not for a while
+- a draw without a depth test, or into a target drawn for the first time or not for a while. A target whose memory in a heap other textures use too cannot keep its picture, so a new one counts as drawn every frame when those of its size and format were in the last ten
 - a draw whose shader also writes to a buffer or texture, or takes its resources straight from the descriptor heap, which does not say if it writes
 - a draw counted by an occlusion query
 
 A draw that waits makes the pipeline itself if no thread has started on it. While a game loads, at most 256 pipelines are queued and its own threads make the rest, so they do not pile up behind the first scene.
 
-Direct3D 12 gives the vertex strides with the draw. A stride other than the packed one needs another Metal pipeline, also made in the background. The strides used are kept in the app's Caches folder (the learn folder in the desktop Mac app), and the next launch makes those pipelines before their first draw.
+Direct3D 12 gives the vertex strides with the draw. A stride other than the packed one needs another Metal pipeline, also made in the background. To make each only once, a pipeline starts with the strides of the draw that waits for it, of an earlier run, or of the last draw with the same vertex layout. The strides used are kept in the app's Caches folder (the learn folder in the desktop Mac app), and the next launch makes those pipelines before their first draw.
 
-The log says how long the program waited (`d3d12: the program waited 140 ms for the pipeline …`) and how many draws were left out. `W64_WAIT_SHADERS=1` waits for every pipeline, to compare. Direct3D 12 shaders themselves have to be built in, or the build needs the [translator](#direct3d-12-shaders-made-on-the-device).
+The log says how long the program waited and why (`d3d12: the program waited 140 ms for the pipeline … (no depth test)`), names the target when that is the reason, adds the waits up by reason every 300 frames, and says how many draws were left out. The line of a hitch counts them under `pipelines`; several threads can wait at once, so that can be more than the frame took. `W64_WAIT_SHADERS=1` waits for every pipeline, to compare. Direct3D 12 shaders themselves have to be built in, or the build needs the [translator](#direct3d-12-shaders-made-on-the-device).
 
 ### Steam in 64-bit programs
 
