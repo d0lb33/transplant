@@ -1,4 +1,5 @@
-"""ReadFileEx and WriteFileEx: the program's routine runs on the same thread, in its next wait that allows it."""
+"""ReadFileEx and WriteFileEx: the program's routine runs on the same thread, in its next wait that allows it.
+ReOpenFile: a second handle to the same file, or INVALID_HANDLE_VALUE."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -36,6 +37,23 @@ int main(int c, char **v) {
     a[2] = 6; assert(!ReadFileEx(h, t, 8, a, done) && last == 38); assert(!ReadFileEx(h, t, 8, a, 0) && last == 87); assert(!ReadFileEx(0x100 + 900, t, 8, b, done) && last == 6 && !alerted(1));
     assert(ReadFileEx(h, t, 2, b, again) && alerted(1) && calls == 4); puts("passed"); }   /* a routine that starts the next read */
 '''
+REOPEN = r'''
+#include <limits.h>
+#include <strings.h>
+#include <sys/stat.h>
+static char *g_doc[0x10000 - 0x100]; static uint64_t pipe_open(const char *n) { return 0; } static void keeplog_open(int d, int w) {}
+static int hpath(const char *w, char *o, int n) { return snprintf(o, n, "%s", w) < n; } static void herrp(const char *p) { last = 2; }
+'''
+REOPEN_MAIN = r'''
+int main(int c, char **v) {
+    char t[4] = {0}; const uint32_t R = 0x80000000, W = 0x40000000; uint64_t bad = ~0ull;
+    uint64_t h = cfile(v[1], R | W, 2, 3); assert(h != bad && write(FD(h), "header", 6) == 6);
+    uint64_t r = ReOpenFile(h, R, 3, 0); assert(r != bad && r != h);
+    assert(read(FD(r), t, 3) == 3 && !strcmp(t, "hea") && lseek(FD(h), 0, 1) == 6 && write(FD(r), "x", 1) < 0);   /* its own position and rights */
+    share_close(FD(h)); close(FD(h)); assert(read(FD(r), t, 3) == 3 && !strcmp(t, "der"));                         /* it outlives the first */
+    assert(ReOpenFile(r, W, 2, 0) == bad && last == 32); assert(ReOpenFile(0, R, 1, 0) == bad && last == 6);
+    assert(ReOpenFile(h, R, 1, 0) == bad && last == 6); puts("passed"); }
+'''
 
 
 class FileCalls(unittest.TestCase):
@@ -50,6 +68,18 @@ class FileCalls(unittest.TestCase):
             Path(tmp, "f.c").write_text(HEAD + body + TAIL)
             subprocess.run(["clang", "-w", "-fsanitize=address,undefined", f"{tmp}/f.c", "-o", f"{tmp}/f"], check=True)
             run = subprocess.run([f"{tmp}/f", f"{tmp}/data"], capture_output=True, text=True, timeout=30)
+            self.assertEqual((run.returncode, run.stdout), (0, "passed\n"), run.stderr[-2000:])
+
+    def test_a_file_opened_again(self):
+        source = (ROOT / "w64/k32.c").read_text()
+        start = source.index("static struct { dev_t dev;")
+        body = source[start:source.index("K(CreateFileA,", start)]
+        start = source.index("K(ReOpenFile,")
+        body += source[start:source.index("\nK(", start)]
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "f.c").write_text(HEAD + REOPEN + body + REOPEN_MAIN)
+            subprocess.run(["clang", "-w", "-fsanitize=address,undefined", f"{tmp}/f.c", "-o", f"{tmp}/f"], check=True)
+            run = subprocess.run([f"{tmp}/f", f"{tmp}/save"], capture_output=True, text=True, timeout=30)
             self.assertEqual((run.returncode, run.stdout), (0, "passed\n"), run.stderr[-2000:])
 
 

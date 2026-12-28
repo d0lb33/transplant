@@ -392,13 +392,16 @@ static int share_open(int fd, uint32_t acc, uint32_t sh) {
     g_share[fd].dev = st.st_dev; g_share[fd].ino = st.st_ino; g_share[fd].does = does; g_share[fd].lets = lets; g_share[fd].on = 1;
     pthread_mutex_unlock(&g_shm); return 1; }
 static void share_close(int fd) { if (fd >= 0 && fd < 0x10000 - 0x100) { pthread_mutex_lock(&g_shm); g_share[fd].on = 0; pthread_mutex_unlock(&g_shm); } }
-static uint64_t cfile(const char *w, uint32_t acc, uint32_t disp, uint32_t sh) {
-    if (!strncasecmp(w, "\\\\.\\pipe\\", 9) || !strncasecmp(w, "//./pipe/", 9)) return pipe_open(w + 9);
-    char p[1024]; if (!hpath(w, p, 1024)) return ~0ull; int fl = (acc & 0x40000000) || (acc & 2) ? ((acc & 0x80000000) || (acc & 1) ? O_RDWR : O_WRONLY) : O_RDONLY;
-    if (acc & 0x10000000) fl = O_RDWR;
+/* the open flags for a Windows access mask */
+static int access_flags(uint32_t acc) {
     /* FILE_APPEND_DATA without FILE_WRITE_DATA: every write goes to the end (a log opened for appending only was
        opened read-only and its writes failed) */
-    if ((acc & 4) && !(acc & 2) && !(acc & 0x50000000)) fl = ((acc & 0x80000001u) ? O_RDWR : O_WRONLY) | O_APPEND;
+    if ((acc & 4) && !(acc & 2) && !(acc & 0x50000000)) return ((acc & 0x80000001u) ? O_RDWR : O_WRONLY) | O_APPEND;
+    if (acc & 0x10000000) return O_RDWR;
+    return (acc & 0x40000002) ? ((acc & 0x80000001u) ? O_RDWR : O_WRONLY) : O_RDONLY; }
+static uint64_t cfile(const char *w, uint32_t acc, uint32_t disp, uint32_t sh) {
+    if (!strncasecmp(w, "\\\\.\\pipe\\", 9) || !strncasecmp(w, "//./pipe/", 9)) return pipe_open(w + 9);
+    char p[1024]; if (!hpath(w, p, 1024)) return ~0ull; int fl = access_flags(acc);
     int had = access(p, F_OK) == 0; if (disp == 1) fl |= O_CREAT | O_EXCL; else if (disp == 2) fl |= O_CREAT | O_TRUNC; else if (disp == 4) fl |= O_CREAT; else if (disp == 5) fl |= O_TRUNC;
     int d = open(p, fl, 0644); if (d < 0) { herrp(p); return ~0ull; }
     if (!share_open(d, acc, sh)) { close(d); err(32); return ~0ull; }
@@ -413,6 +416,15 @@ K(CreateFileW, uint64_t, const uint16_t *n, uint32_t acc, uint32_t sh, void *sa,
    it then sets the OVERLAPPED's event and, for a handle tied to a completion port, queues its completion there
    (w64_io_done). Before, the event was never set: a program waiting on it waited forever. */
 int w64_io_done(uint64_t h, uint64_t *ov, uint32_t n, uint32_t status);
+/* A second handle to an open file, with a position of its own. It fails with INVALID_HANDLE_VALUE: Unreal closes the first
+   handle for any other answer, so a 0 left it without the save it was reading, and it stopped. */
+K(ReOpenFile, uint64_t, uint64_t h, uint32_t acc, uint32_t sh, uint32_t fl) {
+    char p[PATH_MAX]; if (h < 0x100 || h >= 0x10000 || fcntl(FD(h), F_GETPATH, p) < 0) { err(6); return ~0ull; }
+    int d = open(p, access_flags(acc)); if (d < 0) { herrp(p); return ~0ull; }
+    if (!share_open(d, acc, sh)) { close(d); err(32); return ~0ull; }
+    keeplog_open(d, (access_flags(acc) & O_ACCMODE) != O_RDONLY);
+    if (fl & 0x04000000) { free(g_doc[d]); g_doc[d] = strdup(p); }
+    return 0x100 + d; }
 K(ReadFile, int, uint64_t h, void *b, uint32_t n, uint32_t *got, uint64_t *ov) { if (ov && h >= 0x100 && h < 0x10000 && pipe_is(FD(h))) return pipe_rw(FD(h), b, n, got, ov, 0); ssize_t r = ov ? pread(FD(h), b, n, ov[2]) : read(FD(h), b, n); if (got) *got = r < 0 ? 0 : (uint32_t)r; if (r < 0) { herr(); return 0; } if (ov) { if (!r && n) { ov[0] = 38; ov[1] = 0; err(38); return 0; } return w64_io_done(h, ov, (uint32_t)r, 0); } return 1; }
 K(WriteFile, int, uint64_t h, const void *b, uint32_t n, uint32_t *got, uint64_t *ov) { if (ov && h >= 0x100 && h < 0x10000 && pipe_is(FD(h))) return pipe_rw(FD(h), (void *)b, n, got, ov, 1); ssize_t r = ov ? pwrite(FD(h), b, n, ov[2]) : write(FD(h), b, n); if (r > 0) keeplog_write(FD(h), b, (size_t)r); if (got) *got = r < 0 ? 0 : (uint32_t)r; if (r < 0) { herr(); return 0; } if (ov) return w64_io_done(h, ov, (uint32_t)r, 0); return 1; }
 /* a read or write that ends in a call to the program: Windows makes that call on the same thread, when it next waits in a

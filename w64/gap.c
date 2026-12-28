@@ -100,7 +100,7 @@ K(InterlockedFlushSList, uint64_t, uint64_t *h) { pthread_mutex_lock(&g_sl); uin
 K(QueryDepthSList, uint16_t, const uint64_t *h) { return __atomic_load_n(h, __ATOMIC_SEQ_CST); }
 K(CreateWaitableTimerW, void *, void *s, int man, const void *n) { H void *(*f)(void *, const void *, uint32_t, uint32_t) = w64_native_fn("KERNEL32.dll", "CreateWaitableTimerExW"); return f(s, n, man ? 1 : 0, 0x1f0003); }
         
-FAIL(KERNEL32, InitializeProcThreadAttributeList, 50) FAIL(KERNEL32, UpdateProcThreadAttribute, 50) RET(KERNEL32, DeleteProcThreadAttributeList, 0) FAIL(KERNEL32, ReOpenFile, 5) FAIL(KERNEL32, ReadConsoleA, 6) FAIL(KERNEL32, SetConsoleScreenBufferSize, 6) FAIL(KERNEL32, SetConsoleWindowInfo, 6) FAIL(KERNEL32, GetDllDirectoryW, 0)
+FAIL(KERNEL32, InitializeProcThreadAttributeList, 50) FAIL(KERNEL32, UpdateProcThreadAttribute, 50) RET(KERNEL32, DeleteProcThreadAttributeList, 0) FAIL(KERNEL32, ReadConsoleA, 6) FAIL(KERNEL32, SetConsoleScreenBufferSize, 6) FAIL(KERNEL32, SetConsoleWindowInfo, 6) FAIL(KERNEL32, GetDllDirectoryW, 0)
  RET(KERNEL32, RegisterApplicationRestart, 0) RET(KERNEL32, UnregisterApplicationRestart, 0) RET(KERNEL32, GetApplicationRestartSettings, 0x80070490) FAIL(KERNEL32, ReadDirectoryChangesW, 50)
 /* the program first, then its libraries. psapi.dll has these functions without the K32 (loader.c) */
 K(K32EnumProcessModules, int, void *p, uint64_t *o, uint32_t n, uint32_t *need) { extern const w64_mod *w64_main; const w64_mod *w64_mod_nth(int); uint32_t k = 0; if (!need || (n && !o)) { err(87); return 0; }
