@@ -14,6 +14,7 @@ int w64_plugin_mode;
 void w64_seh_init(void) {}
 void w64_seh_thread(void) {}
 void w64_k32_thread_end(void) {}
+void a64_thread_done(void) {}
 const char *w64_exedir(void) { return "C:\\Game"; }
 const char *w64_mod_realcase(const char *s) { return s; }
 int w64_fullpath(const char *s, char *out, int n) { return snprintf(out, n, "%s", s); }

@@ -53,7 +53,7 @@ int main(void) { at(1024, 768, 512, 384); at(1376, 960, 688, 480); at(1376, 960,
     def test_typed_characters_come_once(self):
         """The keyboard posts a key's character itself, so TranslateMessage adds none; Return and Ctrl+C still get theirs."""
         user = (SOURCE / "w64/user32.m").read_text()
-        translate = re.search(r"^U\(TranslateMessage, int.*$", user, re.M)[0]
+        translate = re.search(r"^static uint16_t typed_with.*\nU\(TranslateMessage, int.*$", user, re.M)[0]
         with tempfile.TemporaryDirectory() as tmp:
             r = build(tmp, """#include <stdint.h>
 #include <stdio.h>

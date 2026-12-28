@@ -39,6 +39,7 @@ class GameMove(unittest.TestCase):
         for rel, body in self.files.items():
             (self.game / rel).parent.mkdir(parents=True, exist_ok=True)
             (self.game / rel).write_bytes(body)
+            os.utime(self.game / rel, (1.6e9, 1.6e9))      # a zip's times are 2 s apart: what is played now must not look as old
         self.manifest = self.tmp / "GameFiles.plist"
         game_data.write_manifest(self.game, self.manifest, "Paddle", ["Paddle.exe"])
         self.zip = self.docs / "Paddle-files.zip"
