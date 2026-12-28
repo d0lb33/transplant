@@ -49,6 +49,8 @@ A successful port should be reproducible from a clean checkout, a private game d
 | One app that holds many games, packages, signing on the device | `docs/IOS.md` (Many games in one app), `tools/build_library.py`, `runtime/game_library.h`, `runtime/arm64/game_library.c`, `runtime/arm64/game_library64.c`, `ios/Engine64.h`, `ios/Library.m`, `ios/GameSign.m`, `tests/ios/library.sh`, `tests/ios/certificate.sh` |
 | A launcher that starts the game | `runtime/process.inc`, `runtime/guest_launch.h`, `ios/GuestHost.h`, `ios/GuestLauncher.m`, `tests/ios/launcher.sh` |
 | Direct3D 11 pipelines kept for the next launch, and draws left out until theirs is ready | `w64/d3d11_pipes.h`, `w64/d3d11.m` (`may_skip`, `wait_a_little`), `tests/ios/test_pipes64.py`, `tests/ios/test_later64.py` |
+| Direct3D 12 shaders that a Mac app converts while the game runs | `docs/IOS.md` (Direct3D 12 shaders), `w64/d3d12_convert.h`, `tools/build_ios.py` (`shader_converter`), `tests/ios/test_live_shaders12.py` |
+| The processor's time stamp counter in 64-bit programs, and threads that the C runtime starts | `runtime/tsc.h`, `w64/crt.c`, `tests/ios/test_crt_threads64.py` |
 | Direct3D 12 pipelines made on other threads, draws left out until theirs is ready, and vertex strides kept for the next launch | `w64/d3d12_pipes.h`, `w64/d3d12.h` (`gfx12`, `draw12`), `tests/ios/test_later12.py` |
 | Depth that a shader reads while it is attached | `w64/d3d11.m` (`depth_state`), `tests/ios/test_read_only_depth64.py` |
 | Windows functions that large 64-bit engines ask for, file calls that end in a routine, and PCM conversion | `w64/engines.c`, `w64/gap.c`, `w64/k32.c` (`file_ex`), `w64/acm.c`, `tests/ios/test_engines64.py`, `tests/ios/test_file_calls64.py` |

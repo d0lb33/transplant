@@ -429,24 +429,7 @@ static NSDictionary *load12(NSString *b, id<MTLFunction> *fn) {
     *fn = function;
     return info;
 }
-/* A shader the app was not built with is converted the moment the program creates it, by the converter the app carries
-   (Contents/Helpers/conv12, put there by convert.sh): its request alone goes to a temporary folder, the result to
-   <learn>/out, where the next start finds it. A program that loads thousands of pipelines pays once, on its first run. */
-static int conv12_now(const char *dir, const char *k, uint64_t h0, uint64_t rh, int emu) {
-    static char tool[1024]; if (!tool[0]) snprintf(tool, sizeof tool, "%s/Contents/Helpers/conv12", [NSBundle mainBundle].bundlePath.fileSystemRepresentation);
-    if (access(tool, X_OK)) return 0;
-    char t[1200], a[1300], d[1300], q[1300], r[1300], out[1200]; snprintf(t, sizeof t, "%s/live-XXXXXX", dir); if (!mkdtemp(t)) return 0;
-    snprintf(out, sizeof out, "%s/out", dir); mkdir(out, 0755);
-    snprintf(a, sizeof a, "%s/%016llx.dxc", dir, h0); snprintf(d, sizeof d, "%s/%016llx.dxc", t, h0); int ok = !link(a, d);
-    snprintf(a, sizeof a, "%s/%016llx.rts", dir, rh); snprintf(r, sizeof r, "%s/%016llx.rts", t, rh); ok = ok && !link(a, r);
-    snprintf(q, sizeof q, "%s/%s_%016llx_%016llx.%s", t, k, h0, rh, emu ? "reqg" : "req"); int fd = ok ? open(q, O_CREAT | O_WRONLY, 0644) : -1; ok = fd >= 0; if (fd >= 0) close(fd);
-    pid_t pid; char *argv[] = {tool, t, out, 0};
-    if (ok && !posix_spawn(&pid, tool, 0, 0, argv, environ)) {   /* bounded: 30 s, then the shader stays missing (and recorded) */
-        int st = 0, done = 0; for (int i = 0; i < 600 && !done; i++) { if (waitpid(pid, &st, WNOHANG) == pid) done = 1; else usleep(50000); }
-        if (!done) { kill(pid, SIGKILL); waitpid(pid, &st, 0); fprintf(stderr, "d3d12: the shader converter took over 30 s on %s\n", q); }
-        ok = done && WIFEXITED(st) && !WEXITSTATUS(st);
-    } else ok = 0;
-    unlink(d); unlink(r); unlink(q); rmdir(t); return ok; }
+#include "d3d12_convert.h"
 static NSDictionary *lib12(const char *k, const void *code, uint64_t n, t12 *rs, int emu, id<MTLFunction> *fn) { /* converted function and what the converter said about it */
     uint64_t h0 = fnv(code, n), h = g12fold ? g12fold : h0; char nm[96]; snprintf(nm, 96, "%s_%016llx_%016llx%s", k, h, rs->hash, emu ? "_g" : ""); NSString *N = [NSString stringWithUTF8String:nm];
     NSDictionary *r0 = load12([g12sc stringByAppendingPathComponent:N], fn); if (r0) return r0;
@@ -459,11 +442,10 @@ static NSDictionary *lib12(const char *k, const void *code, uint64_t n, t12 *rs,
     }
     /* A folded vertex shader is optional. Report a miss only if the general
        merged form also fails, but record both choices for the converter. */
-    static _Atomic unsigned said; if ((!g12fold || g12x) && said++ < 20) fprintf(stderr, "d3d12: MISSING SHADER %s (%.4s, %llu bytes)\n%s", nm, (char *)code, n, g12x ? g12xt : "");
     if (dir && g12fold && !g12x) { char p[1200]; FILE *f; uint64_t gh = fnv(g12gs, g12gsn); snprintf(p, 1200, "%s/%016llx.dxc", dir, gh); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(g12gs, 1, g12gsn, f); fclose(f); } snprintf(p, 1200, "%s/%016llx_%016llx_%016llx_%016llx.reqm", dir, h, h0, gh, rs->hash); if ((f = fopen(p, "wb"))) fclose(f); }
     if (dir) { char p[1200]; FILE *f; snprintf(p, 1200, "%s/%016llx.dxc", dir, h0); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(code, 1, n, f); fclose(f); } snprintf(p, 1200, "%s/%016llx.rts", dir, rs->hash); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(rs->blob, 1, rs->blobn, f); fclose(f); } if (!g12fold || g12x) { if (g12x) snprintf(p, 1200, "%s/%016llx_%016llx.reqx", dir, g12fold, rs->hash); else snprintf(p, 1200, "%s/%s_%016llx_%016llx.%s", dir, k, h, rs->hash, emu ? "reqg" : "req"); if ((f = fopen(p, "wb"))) { if (g12x) fputs(g12xt, f); fclose(f); } } }
-    if (dir && !g12fold && !g12x && conv12_now(dir, k, h0, rs->hash, emu) && (r0 = load12([lo stringByAppendingPathComponent:N], fn))) {
-        static int conv; if (conv++ < 20) fprintf(stderr, "d3d12: converted %s now\n", nm); return r0; }
+    if (dir && !g12fold && !g12x && conv12_now(dir, k, h0, rs->hash, emu) && (r0 = load12([lo stringByAppendingPathComponent:N], fn))) return r0;
+    if (!g12fold || g12x) missing12(nm, code, n, g12x ? g12xt : "");
     return nil; }
 typedef struct { t12 *rs; const void *c[8]; uint64_t n[8]; const uint32_t *blend; uint32_t mask; const uint32_t *rast, *ds; const uint8_t *il; uint32_t nil_, topo, nrt; const uint32_t *fmts; uint32_t dsv, samples; const uint32_t *so; int gsmesh; } pdesc; /* VS PS DS HS GS CS */
 #include "d3d12_pipes.h"

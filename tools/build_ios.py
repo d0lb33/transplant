@@ -11,6 +11,7 @@ import glob
 import gzip
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import plistlib
@@ -463,7 +464,7 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
                     sources, resources, guest_lib, runtime_dir, ios_dir,
                     extra_frameworks=None, extra_header_paths=None, preproc_defs=None,
                     other_ldflags=None, supported_platforms="iphoneos", sdk_guest_libs=None,
-                    sdkroot="iphoneos", build_number=1, app_version="1.0", embedded=(), build_settings=None):
+                    sdkroot="iphoneos", build_number=1, app_version="1.0", embedded=(), build_settings=None, helpers=()):
     proj_dir = os.path.join(outdir, f"{app_name}.xcodeproj")
     os.makedirs(proj_dir, exist_ok=True)
 
@@ -529,6 +530,15 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
     for lib in embedded:            # copied to Frameworks and signed with the app
         add_file(os.path.relpath(lib, outdir), "compiled.mach-o.dylib", fw_ref_ids, emb_bf_ids,
                  extra_settings="ATTRIBUTES = (CodeSignOnCopy, ); ")
+
+    # Programs that a Mac app starts, and their libraries, signed before (shader_converter). None of it is linked.
+    help_phases = []
+    for place in sorted({p for _, p in helpers}):
+        ids = []
+        for path in (h for h, p in helpers if p == place):
+            add_file(os.path.relpath(path, outdir), "compiled.mach-o.dylib" if path.endswith(".dylib") else "compiled.mach-o.executable",
+                     fw_ref_ids, ids, extra_settings="ATTRIBUTES = (CodeSignOnCopy, ); ")
+        help_phases.append((_uid("phase:" + place), place, ids))
 
     rt_rel = os.path.relpath(runtime_dir, outdir)
     rt_a64_rel = os.path.relpath(os.path.join(runtime_dir, "arm64"), outdir)
@@ -613,12 +623,15 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
         out.append(f"\t\t{bid} /* {name} */ = {{isa = PBXBuildFile; fileRef = {fid} /* {name} */;{sett} }};")
     out.append("/* End PBXBuildFile section */")
 
-    if emb_bf_ids:
+    copies = ([(emb_phase, "Embed Libraries", "", 10, emb_bf_ids)] if emb_bf_ids else []) + [
+        (phase, "Copy " + place, "Contents/" + place, 1, ids) for phase, place, ids in help_phases]
+    if copies:
         out.append("/* Begin PBXCopyFilesBuildPhase section */")
-        out.append(f"\t\t{emb_phase} /* Embed Libraries */ = {{\n\t\t\tisa = PBXCopyFilesBuildPhase;\n\t\t\tbuildActionMask = 2147483647;\n"
-                   f"\t\t\tdstPath = \"\";\n\t\t\tdstSubfolderSpec = 10;\n\t\t\tfiles = (\n"
-                   + "".join(f"\t\t\t\t{x},\n" for x in emb_bf_ids)
-                   + "\t\t\t);\n\t\t\tname = \"Embed Libraries\";\n\t\t\trunOnlyForDeploymentPostprocessing = 0;\n\t\t};")
+        for phase, title, path, place, ids in copies:
+            out.append(f"\t\t{phase} /* {title} */ = {{\n\t\t\tisa = PBXCopyFilesBuildPhase;\n\t\t\tbuildActionMask = 2147483647;\n"
+                       f"\t\t\tdstPath = \"{path}\";\n\t\t\tdstSubfolderSpec = {place};\n\t\t\tfiles = (\n"
+                       + "".join(f"\t\t\t\t{x},\n" for x in ids)
+                       + f"\t\t\t);\n\t\t\tname = \"{title}\";\n\t\t\trunOnlyForDeploymentPostprocessing = 0;\n\t\t}};")
         out.append("/* End PBXCopyFilesBuildPhase section */")
 
     out.append("/* Begin PBXFileReference section */")
@@ -651,7 +664,7 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
         f"\t\t\tisa = PBXNativeTarget;\n"
         f"\t\t\tbuildConfigurationList = {tgt_cfg_list};\n"
         f"\t\t\tbuildPhases = (\n\t\t\t\t{src_phase},\n\t\t\t\t{fw_phase},\n\t\t\t\t{res_phase},\n"
-        + (f"\t\t\t\t{emb_phase},\n" if emb_bf_ids else "") + f"\t\t\t);\n"
+        + "".join(f"\t\t\t\t{c[0]},\n" for c in copies) + f"\t\t\t);\n"
         f"\t\t\tbuildRules = ();\n\t\t\tdependencies = ();\n"
         f"\t\t\tname = {_pbx_str(app_name)};\n"
         f"\t\t\tproductName = {_pbx_str(app_name)};\n"
@@ -1249,10 +1262,51 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         supported_platforms=supported,
         sdk_guest_libs=(sdk_guest_libs if len(sdk_guest_libs) > 1 else None),
         sdkroot=sdkroot, build_number=args.build_number, app_version=args.app_version,
+        helpers=shader_converter(outdir, [files[f] for f in order], args.sdk),
     )
     print(f"Generated 64-bit Xcode project: {proj_dir}")
     if not args.build and not args.ipa:
         print(f"Next: open {proj_dir} in Xcode and choose a supported destination.")
+
+
+SHADER_KIT = Path("/Applications/DAISY.app/Contents/Resources/kit/sc")
+
+
+def shader_converter(outdir, files, sdk, kit=SHADER_KIT):
+    """[(file, folder in Contents)] that has a Mac app convert the Direct3D 12 shaders it meets (w64/d3d12_convert.h).
+
+    Empty for iOS, which starts no other programs, and for a game that has no use for it."""
+    if sdk != "maccatalyst":
+        return []
+    for path in files:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            if re.search(rb"d3d12\.dll", data, re.I):
+                break
+    else:
+        return []
+    tool, lib = kit / "bin" / "conv12", kit / "lib" / "libmetalirconverter.dylib"
+    if not tool.is_file() or not lib.is_file():
+        warn("the Direct3D 12 shader converter is missing from the DAISY app. Shaders that are not prepared will not be drawn")
+        return []
+    dest = Path(outdir) / "converter"
+    shutil.rmtree(dest, ignore_errors=True)
+    dest.mkdir(parents=True)
+    out = [dest / "conv12", dest / lib.name, dest / "libdaisytarget.dylib"]
+    shutil.copyfile(tool, out[0])
+    out[0].chmod(0o755)
+    arch = subprocess.run(["lipo", "-archs", tool], check=True, capture_output=True, text=True).stdout.split()
+    have = subprocess.run(["lipo", "-archs", lib], check=True, capture_output=True, text=True).stdout.split()
+    if set(have) > set(arch):       # half of its 60 MB is for the other processor
+        subprocess.run(["lipo", lib, *(x for a in arch for x in ("-extract", a)), "-output", out[1]], check=True)
+    else:
+        shutil.copyfile(lib, out[1])
+    subprocess.run(["clang", *(x for a in arch for x in ("-arch", a)), "-mmacosx-version-min=13.0", "-dynamiclib", "-undefined", "dynamic_lookup",
+                    "-install_name", "@rpath/" + out[2].name, "-o", out[2], Path(HERE) / "tools" / "msc12" / "target_os.c"], check=True)
+    subprocess.run(["install_name_tool", "-add_rpath", "@executable_path/../Frameworks", out[0]], check=True, stderr=subprocess.DEVNULL)
+    for path in out:            # it needs no rights of its own: what a sandboxed app starts is in that app's sandbox
+        subprocess.run(["codesign", "-s", "-", "-f", path], check=True, capture_output=True)
+    print("Direct3D 12 shaders that are not prepared are converted while the game runs", flush=True)
+    return [(str(out[0]), "Helpers"), (str(out[1]), "Frameworks"), (str(out[2]), "Frameworks")]
 
 
 def uses_guest_api(steam_appid, regs):

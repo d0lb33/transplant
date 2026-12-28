@@ -188,7 +188,7 @@ Three things are not made on the device:
 
 - Hull and domain shaders, and geometry shaders that do more than choose a layer. They have to be built in (the third step below). One that is missing draws nothing and is named in the log.
 - Shaders that the game compiles from HLSL text while it runs (`D3DCompile`), unless `d3dcompiler_47.dll` is in the build. The app has no such compiler of its own. Halo: Reach crashes without it. The Transplant app includes the copy that came with the game when one of its modules imports it or names it. `tools/build_ios.py --auto` finds only an import, so a game that opens it by name needs it in the list of DLLs.
-- Direct3D 12 shaders.
+- Direct3D 12 shaders. A [Mac app](#direct3d-12-shaders) can convert them, an iPhone or iPad cannot.
 
 Shaders built into the app avoid the waits of the first run. `tools/port_setup.py`, and so the Transplant app, does this in every 64-bit build: `tools/find_d3d11_shaders.py` searches the game's files, and what it finds goes in as `shaders11` in the port folder. It searches again when the game folder changes. It finds bytecode that is stored as it is, in a ZIP file, in a zlib or LZMA stream or in Unity's files. It does not find it in encrypted files or in ones packed another way (Oodle, LZX), and it leaves a game with more than 25,000 shaders to the device. Name a `--d3d11-shaders` folder in the port's `options.args` to use your own instead. Each compiled shader stays in `shaders11-compiled` in the port folder (`shaders11-mac-compiled` for a Mac), by its Metal source, compiler and options. A build that was stopped goes on from there, and a change in the converter compiles only the shaders it changes.
 
@@ -199,6 +199,8 @@ With **Precompiled shaders** on, the first 64-bit build searches the same game f
 If the scan finds more than 25,000 distinct DXIL stages, Transplant reports it and prepares only the executable's shaders and recorded pairs. The Mac Catalyst build records missing shader and root signature pairs in `learn/d3d12` beside the writable data folder. Build again after playing on the Mac to include those pairs in the Mac or device app. With precompiled shaders on, Transplant keeps the complete pairs in `shaders12` in the private port folder. This lets later builds use them even after a change of app name or a fresh scan of the game's files. The converter in the installed DAISY kit prepares the Metal libraries in `sc/` for the destination SDK.
 
 For geometry and tessellation, `tools/dx12_merged.py` keeps the stage bytecode, root signature and recorded vertex layout together. The converter tries to fold a simple geometry shader into the vertex shader (`.reqm`). For more complex stages it uses the layout (`.reqx`) to make a vertex shader with its own vertex fetch instructions. That version also needs its `.pull` file. A failed combination is reported separately and can be retried on the next build.
+
+A Mac app of a game that uses Direct3D 12 also carries Apple's converter and converts the vertex, pixel and compute shaders that were not prepared while the game runs (`w64/d3d12_convert.h`). `shader_converter` in `tools/build_ios.py` puts `Contents/Helpers/conv12` and its library from the installed DAISY kit in the app. It runs in the app's sandbox and needs Rosetta. One shader takes about 25 ms, and the first after a build a few seconds, on the threads that make the pipelines. The results stay in `learn/d3d12/out` for the next start, and the requests still go into the next build, for an iPhone or iPad too. The log names the first 20 converted (`d3d12: converted …`) and the first 20 that stay missing, then says how many are missing each time the number doubles. New combinations with a geometry or tessellation stage still need a build. iOS does not let an app start another program, so there every shader has to be built in.
 
 The runtime reads each stage library into memory so that keeping a Metal function alive does not keep its file open. If the log reports `d3d12: cannot load`, check the accompanying error before collecting more shaders. A shader can already be in the app and fail to load.
 
@@ -238,7 +240,7 @@ A draw that waits makes the pipeline itself if no thread has started on it. Whil
 
 Direct3D 12 gives the vertex strides with the draw. A stride other than the packed one needs another Metal pipeline, also made in the background. The strides used are kept in the app's Caches folder (the learn folder in the desktop Mac app), and the next launch makes those pipelines before their first draw.
 
-The log says how long the program waited (`d3d12: the program waited 140 ms for the pipeline …`) and how many draws were left out. `W64_WAIT_SHADERS=1` waits for every pipeline, to compare. Direct3D 12 shaders themselves are not made on the device: they have to be built in.
+The log says how long the program waited (`d3d12: the program waited 140 ms for the pipeline …`) and how many draws were left out. `W64_WAIT_SHADERS=1` waits for every pipeline, to compare. Direct3D 12 shaders themselves are not made on an iPhone or iPad: they have to be built in.
 
 ### Steam in 64-bit programs
 
