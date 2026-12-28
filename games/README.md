@@ -1,6 +1,6 @@
 # Games
 
-Build presets and test results for [Transplant](../README.md). The nine Windows games in the first table have started and run on an iPhone (A20 Pro). [One more](#on-a-mac) has only run on a Mac. Each entry identifies where it ran. Bring your own installed game files and build on a Mac with Xcode.
+Build presets and test results for [Transplant](../README.md). The ten Windows games in the first table have started and run on an iPhone (A20 Pro). [One more](#on-a-mac) has only run on a Mac. Each entry identifies where it ran. Bring your own installed game files and build on a Mac with Xcode.
 
 | Game | Settings | On a device | Known limits |
 |---|---|---|---|
@@ -13,12 +13,13 @@ Build presets and test results for [Transplant](../README.md). The nine Windows 
 | Left 4 Dead 2 (32-bit, Source, Direct3D 9) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Plays on iPhone (A20 Pro), from the library of the Transplant app. The Mac Catalyst build plays a level. See [Left 4 Dead 2](#left-4-dead-2) | Frame rate not measured. Later levels, saves and online play are untested |
 | Farming Simulator 19 (64-bit, GIANTS Engine, Direct3D 11) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Plays on iPhone (A20 Pro) and in the Mac Catalyst build. See [Farming Simulator 19](#farming-simulator-19) | Frame rate not measured. An early iPhone build drew water in blocks; newer builds have a fix that has not been confirmed on a phone. Shadows can jump back and forth when time runs fast in the game |
 | Farming Simulator 22 (64-bit, GIANTS Engine, Direct3D 12) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Starts on iPhone (A20 Pro) and shows its main menu at 60 fps, with a modified copy. The first Direct3D 12 game to run on a device. See [Farming Simulator 22](#farming-simulator-22) | An unmodified Steam copy is untested. No frame rate from a farm yet |
+| Satisfactory (64-bit, Unreal Engine 5.6, Direct3D 12) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Plays on iPhone (A20 Pro), with a modified copy of version 1.2.3.1. One session held 59 fps on average for five minutes in the world, others an even 30 with more to draw, at 1152x810 to 1310x900. Also plays in the Mac Catalyst build. See [Satisfactory](#satisfactory) | Above the Low video quality, distant objects can turn black on the iPhone. An unmodified Steam copy, version 1.2.4.1 and online play are untested |
 
 ## On a Mac
 
 | Game | Settings | On a Mac | Known limits |
 |---|---|---|---|
-| Halo: The Master Chief Collection, with Halo: Reach (64-bit, Unreal Engine 4 and Reach's own engine, Direct3D 11) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | The Mac Catalyst build plays Reach's first mission at about 60 fps on an M5 Max. See [Halo: Reach](#halo-reach) | Untested on an iPhone or iPad. No online play that needs Easy Anti-Cheat. The other games of the collection are untested |
+| Halo: The Master Chief Collection, with Halo: Reach (64-bit, Unreal Engine 4 and Reach's own engine, Direct3D 11) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | The Mac Catalyst build plays Reach at 60 fps on an M5 Max, measured over 25 minutes. See [Halo: Reach](#halo-reach) | Untested on an iPhone or iPad. No online play that needs Easy Anti-Cheat. The other games of the collection are untested |
 
 ## Mac games
 
@@ -119,13 +120,31 @@ Its program is `x64/FarmingSimulator2022Game.exe`. The game draws with Direct3D 
 
 That build used a modified copy with its own Steam library, which is not part of these instructions. The game with Transplant's Steam support is untested.
 
+### Satisfactory
+
+Its program is `Engine/Binaries/Win64/FactoryGameSteam-Win64-Shipping.exe`. Transplant finds the launch option that the game's own starter gives it. The game draws with Direct3D 12, so leave **Precompiled shaders** on. It is a large game, with about 450 libraries, and its first build can take hours. Later ones reuse its code, for the Mac and the iPhone alike, until the game is updated.
+
+On an iPhone Duo (A20 Pro) it reaches its menu at 60 fps, loads the world in 7 to 10 seconds and plays. These are the measured sessions, all with version 1.2.3.1 on 28 December 2026:
+
+| In the world | Frame rate | Memory |
+|---|---|---|
+| Over 5 minutes, at 1152x810 to 1280x900 | 59 fps on average, 58 to 60 for most of it | 2.2 GB |
+| Over 4 minutes, at 1310x900 | 30 fps on average, held at 30 for most of it, 20 at its lowest | 2.4 GB |
+| 80 seconds, while the video quality was changed | 26 fps on average, with one stop of 5 seconds | 2.9 GB |
+
+The game was not in the same place or at the same settings in each, so they do not compare settings. The phone got slightly warm at most.
+
+**Known problems:** at Medium video quality and above, objects far away can turn into black shapes on the iPhone. Low does not show them, and neither does a Mac. The cause is not known yet. Changing the video quality in the game could end it for lack of addresses. Newer builds have a fix that kept enough free on the phone.
+
+On an M5 Max Mac it plays too, with Direct3D 12. The frame rate there has not been measured. Its Direct3D 11 mode (`-dx11`) showed only a black screen. That build used a modified copy with its own Steam library, which is not part of these instructions. The game with a Steam account, online play, saves and longer play are untested.
+
 ### Halo: Reach
 
 Set up the Steam copy of the collection in the Transplant app with `MCC/Binaries/Win64/MCC-Win64-Shipping.exe` as its program and **Transplant's Steam**, with Steam open and signed in on the Mac. That program is the game's own start without Easy Anti-Cheat, so matchmaking is not available. Only Halo: Reach was installed for the test.
 
 The game asks for a Microsoft account. Sign in yourself on Microsoft's page, which opens in the app. The sign-in is kept for the next start.
 
-On an M5 Max Mac it plays its videos, reaches the menu, loads the first campaign mission and plays with keyboard and mouse at about 60 fps. While a mission loads, the picture stops twice for about a second. Rocks and other objects flashed in earlier builds. That has not been seen in the latest one, which was played only briefly.
+On an M5 Max Mac it plays its videos, reaches the menu, loads the first campaign mission and plays with keyboard and mouse. In a session of 25 minutes it averaged 59.7 fps, with a limit of 60 and at up to 1200x900. Only two readings of five seconds, both in the first two minutes, were below 50, and the game used up to 2 GB of memory. While a mission loads, the picture stops twice for about a second. Rocks and other objects flashed in earlier builds. That has not been seen in newer builds so far.
 
 **Memory:** the first mission stayed under 1.9 GB, also while it loaded, with `W64_PARK_TEXTURES=1` set. That keeps textures that nothing uses in files. It is off on a Mac unless you set it, and the game then takes about 3 GB. On a device it turns on by itself when memory gets short ([how](../docs/IOS.md)), which has not been tried with this game.
 
