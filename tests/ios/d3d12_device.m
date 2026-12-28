@@ -104,7 +104,8 @@ static void check_features(void) {
         t12 *heap = NULL;
         assert(!w_ID3D12Device_CreateDescriptorHeap(NULL, heap_desc, NULL, &heap));
         assert(heap && heap->nslots == count && heap->buf.length >= 24 * count);
-        assert(heap->slots[count - 1].gpu == (uint64_t *)heap->buf.contents + 3 * (count - 1));
+        assert(place_slot(heap->slots + count - 1) == (uint64_t *)heap->buf.contents + 3 * (count - 1) && heap->slots[count - 1].gva == heap->buf.gpuAddress + 24 * (count - 1));
+        assert(place_slot(heap->slots) == heap->buf.contents && !heap->slots[1].gpu); // each only once it is used
         assert(!t_release(heap));
     }
     memcpy(data, before, sizeof data);

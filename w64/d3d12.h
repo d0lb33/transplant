@@ -45,7 +45,7 @@ static void bury(id x, int res) { if (!x) return; pthread_mutex_lock(&g12dmu); N
 static void exhume(void) { pthread_mutex_lock(&g12dmu); g12age = (g12age + 1) % 5; NSMutableArray *a = g12dead[g12age]; g12dead[g12age] = nil; NSMutableArray *r = [NSMutableArray array]; for (id x in a) if ([g12deadres containsObject:x]) { [r addObject:x]; [g12deadres removeObject:x]; } pthread_mutex_unlock(&g12dmu); for (id x in r) resident(x, 0); [a release]; }
 static pthread_mutex_t g12pmu = PTHREAD_MUTEX_INITIALIZER; static t12 **g12pl; static int g12npl, g12cpl; /* textures placed in heaps, to find a compressed texture and the plain one that writes its blocks */
 static void unplace(t12 *o) { pthread_mutex_lock(&g12pmu); for (int i = 0; i < g12npl; i++) if (g12pl[i] == o) { g12pl[i] = g12pl[--g12npl]; break; } if (o->twin) { if (o->twin->twin == o) o->twin->twin = 0; o->twin = 0; } pthread_mutex_unlock(&g12pmu); }
-static void use12(uint32_t i); static void let12(uint32_t i); static void gone12(t12 *o); static void drop_held12(lst *L); static void before12(int k); static void setcommit(void); static uint32_t g12npk; static void let_part(uint32_t i); static void parts_gone(t12 *r);
+static void use12(uint32_t i); static void let12(uint32_t i); static void gone12(t12 *o); static void drop_held12(lst *L); static void before12(int k); static void setcommit(void); static uint32_t g12npk; static void let_part(uint32_t i); static void parts_gone(t12 *r); static void heap_seen(t12 *h, int is);
 static void leave12(t12 *o); static void heap_gone12(t12 *h);
 static void drop12(t12 *o); static void free12(t12 *o); static void pdfree(void *d);
 static WINAPI64 uint32_t t_release(t12 *o) { uint32_t r = __sync_sub_and_fetch(&o->ref, 1); if (r || o->kind == T_DEV) return r; if (o->P) drop12(o); else free12(o); return 0; }
@@ -53,6 +53,7 @@ static void free12(t12 *o) {
     @autoreleasepool { if (o->kind == T_RES) { leave12(o); uncounted12(o); gone12(o); if (o->buf) { vadel(o->va); parts_gone(o); } if (o->pheap) unplace(o); }
     if (o->kind == T_HEAP) heap_gone12(o);
     if (o->kind == T_LIST) { endl(o); [o->cb release]; drop_held12(o->L); free(o->L); }
+    if (o->kind == T_DHEAP && o->buf) heap_seen(o, 0);
     if (o->kind == T_DHEAP) for (uint32_t i = 0; i <= o->nslots; i++) { uint32_t k = o->slots[i].pk; if (k >> 31) let_part(k); else if (k && o->buf) let12(k); }
     if (o->P) { [o->P->cps release]; [o->P->rps release]; [o->P->rd release]; [o->P->var release]; [o->P->dss release]; [o->P->vs release]; [o->P->ps release]; [o->P->ms release]; if (o->P->rs) t_release(o->P->rs); for (int i = 0; i < 4; i++) if (o->P->pull[i]) t_release(o->P->pull[i]); pdfree(o->P->src); free(o->P); }
     bury(o->buf, o->kind == T_RES || o->kind == T_DHEAP); bury(o->tex, o->kind == T_RES && !o->mh); bury(o->mh, o->kind == T_HEAP); bury(o->views, 0); [o->ev release]; [o->samp release]; free(o->blob); free(o->slots); struct kept_data *data = o->data; free(o); kept_free(data); } }
@@ -355,14 +356,22 @@ M(ID3D12Resource, WriteToSubresource, uint32_t, t12 *t, uint32_t s, const uint32
 M(ID3D12Resource, ReadFromSubresource, uint32_t, t12 *t, void *p, uint32_t r, uint32_t d, uint32_t s, const uint32_t *b) { return subres12(t, s, b, p, r, d, 0); }
 M(ID3D12Resource1, GetProtectedResourceSession, uint32_t, t12 *t, const void *i, void **o) { *o = 0; return 0x887a0002u; }
 /* ---- descriptors */
+/* Where a descriptor of a heap that shaders see lies for the GPU. A program may ask for a million of them and fill few (Unreal does), so each finds
+   out when it is first used: writing it into all of them took 80 MB. gpu is 0 until then, and SLOT_CPU in a heap that shaders do not see. */
+#define SLOT_CPU ((uint64_t *)8)
+static t12 **g12seen; static uint32_t g12nseen, g12cseen; static pthread_rwlock_t g12seenmu = PTHREAD_RWLOCK_INITIALIZER;
+static void heap_seen(t12 *h, int is) { pthread_rwlock_wrlock(&g12seenmu); if (is) { if (g12nseen == g12cseen && !(g12seen = realloc(g12seen, sizeof *g12seen * (g12cseen = g12cseen ? 2 * g12cseen : 16)))) abort(); g12seen[g12nseen++] = h; }
+    else for (uint32_t i = 0; i < g12nseen; i++) if (g12seen[i] == h) { g12seen[i] = g12seen[--g12nseen]; break; } pthread_rwlock_unlock(&g12seenmu); }
+static uint64_t *place_slot(slot *s) { uint64_t *g = __atomic_load_n(&s->gpu, __ATOMIC_ACQUIRE), a = 0; if (g) return g; g = SLOT_CPU; pthread_rwlock_rdlock(&g12seenmu); for (uint32_t i = 0; i < g12nseen; i++) { t12 *h = g12seen[i]; if (s >= h->slots && s <= h->slots + h->nslots) { uint64_t k = s - h->slots; g = (uint64_t *)h->buf.contents + 3 * k; a = h->buf.gpuAddress + 24 * k; break; } }
+    pthread_rwlock_unlock(&g12seenmu); s->gva = a; __atomic_store_n(&s->gpu, g, __ATOMIC_RELEASE); return g; }   /* threads that meet here write the same */
 M(ID3D12Device, CreateDescriptorHeap, uint32_t, t12 *t, const uint32_t *d, const void *iid, t12 **out) { @autoreleasepool { t12 *o = mk12(T_DHEAP, "ID3D12DescriptorHeap", "ID3D12Object ID3D12DeviceChild ID3D12Pageable"); o->htype = d[0]; o->nslots = d[1]; o->hflags = d[2]; o->slots = calloc(d[1] + 1, sizeof(slot));
-    if (d[0] < 2 && d[2] & 1) { o->buf = [g_dev newBufferWithLength:24 * (NSUInteger)(d[1] + 1) options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked]; memset(o->buf.contents, 0, o->buf.length); resident(o->buf, 1); for (uint32_t i = 0; i <= d[1]; i++) { o->slots[i].gpu = (uint64_t *)o->buf.contents + 3 * i; o->slots[i].gva = o->buf.gpuAddress + 24 * i; } }
+    if (d[0] < 2 && d[2] & 1) { o->buf = [g_dev newBufferWithLength:24 * (NSUInteger)(d[1] + 1) options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked]; memset(o->buf.contents, 0, o->buf.length); resident(o->buf, 1); heap_seen(o, 1); }
     *out = o; return 0; } }
 M(ID3D12DescriptorHeap, GetDesc, uint32_t *, t12 *t, uint32_t *r) { uint32_t v[4] = {t->htype, t->nslots, t->hflags, 1}; memcpy(r, v, 16); return r; }
 M(ID3D12DescriptorHeap, GetCPUDescriptorHandleForHeapStart, void *, t12 *t, slot **r) { *r = t->slots; return r; }
 M(ID3D12DescriptorHeap, GetGPUDescriptorHandleForHeapStart, void *, t12 *t, slot **r) { *r = t->slots; return r; }
-static void setslot(slot *s, const slot *v) { uint64_t *g = s->gpu, a = s->gva; uint32_t was = s->pk, is = v->pk; if (is >> 31 ? !part_known(is) : is >= g12npk) is = 0;   /* a table that is gone may hold anything */
-    if (was != is) { if (is >> 31) use_part(is); else if (g) use12(is); } *s = *v; s->pk = is; s->gpu = g; s->gva = a; if (g) memcpy(g, v->e, 24); if (was != is) { if (was >> 31) let_part(was); else if (g) let12(was); } }
+static void setslot(slot *s, const slot *v) { uint64_t *g = place_slot(s); int seen = g != SLOT_CPU; uint32_t was = s->pk, is = v->pk; if (is >> 31 ? !part_known(is) : is >= g12npk) is = 0;   /* a table that is gone may hold anything */
+    if (was != is) { if (is >> 31) use_part(is); else if (seen) use12(is); } memcpy(s->e, v->e, 24); memcpy(&s->tex, &v->tex, offsetof(slot, pk) - offsetof(slot, tex)); s->pk = is; if (seen) memcpy(g, v->e, 24); if (was != is) { if (was >> 31) let_part(was); else if (seen) let12(was); } }
 /* a descriptor that was just made, with the use that bufview gave it */
 static void newslot(slot *s, const slot *v) { setslot(s, v); if (v->pk >> 31) let_part(v->pk); }
 static void cpslots(slot *d, const slot *s, uint32_t n) { for (uint32_t i = 0; i < n; i++) setslot(d + i, s + i); }
@@ -678,7 +687,7 @@ M(ID3D12GraphicsCommandList4, BuildRaytracingAccelerationStructure, void, t12 *l
 static void setrs(t12 *l, int k, t12 *r) { lst *L = l->L; if (L->rs[k] == r) return; L->rs[k] = r; L->rdirty[k] = 1; memset(L->root[k], 0, sizeof L->root[k]); if (r && r->samp) { uint64_t a = r->samp.gpuAddress; memcpy(L->root[k] + r->sampoff, &a, 8); } }
 G(SetGraphicsRootSignature, void, t12 *r) { setrs(l, 0, r); } G(SetComputeRootSignature, void, t12 *r) { setrs(l, 1, r); }
 static void put(t12 *l, int k, uint32_t i, uint32_t off, const void *p, uint32_t n) { lst *L = l->L; if (!L->rs[k] || i >= (uint32_t)L->rs[k]->nrp) return; uint32_t o = L->rs[k]->rp[i].off + off; if (o + n <= 768) { memcpy(L->root[k] + o, p, n); L->rdirty[k] = 1; } }
-static void ptab(t12 *l, int k, uint32_t i, const slot *s) { uint64_t a = s ? s->gva : 0; put(l, k, i, 0, &a, 8); }
+static void ptab(t12 *l, int k, uint32_t i, const slot *s) { uint64_t a = s ? (place_slot((slot *)s), s->gva) : 0; put(l, k, i, 0, &a, 8); }
 G(SetGraphicsRootDescriptorTable, void, uint32_t i, const slot *s) { ptab(l, 0, i, s); } G(SetComputeRootDescriptorTable, void, uint32_t i, const slot *s) { ptab(l, 1, i, s); }
 G(SetGraphicsRoot32BitConstant, void, uint32_t i, uint32_t v, uint32_t o) { put(l, 0, i, 4 * o, &v, 4); } G(SetComputeRoot32BitConstant, void, uint32_t i, uint32_t v, uint32_t o) { put(l, 1, i, 4 * o, &v, 4); }
 G(SetGraphicsRoot32BitConstants, void, uint32_t i, uint32_t n, const void *p, uint32_t o) { put(l, 0, i, 4 * o, p, 4 * n); } G(SetComputeRoot32BitConstants, void, uint32_t i, uint32_t n, const void *p, uint32_t o) { put(l, 1, i, 4 * o, p, 4 * n); }
