@@ -252,6 +252,8 @@ static int sheet_up(void) { return w64_ios_root_vc().presentedViewController != 
 int w64_ios_wants_lock(void) { return g_mouse_lock && !daisy_covered() && !sheet_up(); }
 #if TARGET_OS_MACCATALYST
 static int views_pressed(int let_go);
+static UIView *game_view(CGPoint *at);
+static void views_forget(void);
 #include "mac_pointer.h"
 static void pointer_apply(void) { mac_start(); mac_hold(); for (UIView *v in w64_ios_host_view().subviews) for (id<UIInteraction> i in v.interactions) if ([i isKindOfClass:UIPointerInteraction.class]) [(UIPointerInteraction *)i invalidate]; }
 #else
@@ -319,6 +321,7 @@ static void pointer_apply(void) {   /* main thread */
 - (void)onHover:(UIHoverGestureRecognizer *)gr {
     if (!w || pointer_locked()) return;
     CGPoint p = [self mapPoint:[gr locationInView:self]];
+    if (gr.state == UIGestureRecognizerStateBegan) hasLast = 0;   /* it was elsewhere: that way is no movement in the game */
     int dx = hasLast ? (int)(p.x - lastPt.x) : 0, dy = hasLast ? (int)(p.y - lastPt.y) : 0;
     [self put:p];
     if (dx || dy) { rawpush(0, dx, dy, 0, 0, 0, 0, 0); if (w64_input_tap) w64_input_tap(2, dx, dy); }
@@ -419,6 +422,15 @@ static W64View *deck_view(void) {
     w64win *w = input_window(); if (!w) return nil;
     for (UIView *v in w64_ios_host_view().subviews.reverseObjectEnumerator) if ([v isKindOfClass:W64View.class] && ((W64View *)v)->w == w) return (W64View *)v;
     return nil; }
+#if TARGET_OS_MACCATALYST
+/* The view of the window that has the input, and the program's pointer in its points: mapPoint the other way */
+static UIView *game_view(CGPoint *at) {
+    W64View *v = deck_view(); if (!v || !at) return v;
+    CGSize b = v.bounds.size; CGPoint o = CGPointMake(b.width / 2, b.height / 2), m = [v mapPoint:o], n = [v mapPoint:CGPointMake(o.x + 8, o.y + 8)];
+    double x = g_mx + g_ox - v->w->rx, y = g_my + g_oy - v->w->ry; if (n.x <= m.x || n.y <= m.y) return nil;
+    *at = CGPointMake(o.x + (x - m.x) * 8 / (n.x - m.x), o.y + (y - m.y) * 8 / (n.y - m.y)); return v; }
+static void views_forget(void) { for (UIView *v in w64_ios_host_view().subviews) if ([v isKindOfClass:W64View.class]) ((W64View *)v)->hasLast = 0; }
+#endif
 static void deck_place(w64win *w) {                /* a pointer that never was anywhere starts in the middle, not under the corner of the glass */
     static int placed; if (placed) return; placed = 1;
     if (!g_mx && !g_my && !pointer_held()) { g_ox = w->rx; g_oy = w->ry; g_mx = w->rw / 2; g_my = w->rh / 2; } }
@@ -720,8 +732,12 @@ U(GetKeyState, int16_t, int k) { uint8_t v = keyst(k); return (int16_t)((v & 0x8
 U(GetKeyboardState, int, uint8_t *o) { for (int i = 0; i < 256; i++) o[i] = keyst(i); return 1; }
 #if TARGET_OS_IOS
 U(GetCursorPos, int, int32_t *p) { if (g_tcur_on) { p[0] = g_tcur[0]; p[1] = g_tcur[1]; return 1; } p[0] = (int32_t)g_mx + g_ox; p[1] = (int32_t)g_my + g_oy; return 1; }
-U(SetCursorPos, int, int x, int y) { if (g_tcur_on) { g_tcur[0] = x; g_tcur[1] = y; return 1; } g_mx = x - g_ox; g_my = y - g_oy;
-    pthread_mutex_lock(&g_seen_lock); pointer_set(&g_seen, x, y, CACurrentMediaTime()); pthread_mutex_unlock(&g_seen_lock); pointer_update(); return 1; }
+U(SetCursorPos, int, int x, int y) { if (g_tcur_on) { g_tcur[0] = x; g_tcur[1] = y; return 1; } double nx = x - g_ox, ny = y - g_oy; int moves = fabs(nx - g_mx) >= 1 || fabs(ny - g_my) >= 1; g_mx = nx; g_my = ny;
+    pthread_mutex_lock(&g_seen_lock); pointer_set(&g_seen, x, y, CACurrentMediaTime()); pthread_mutex_unlock(&g_seen_lock); pointer_update();
+#if TARGET_OS_MACCATALYST
+    if (moves) mac_set(nx, ny);   /* a program that sets the place it was told moves nothing */
+#endif
+    (void)moves; return 1; }
 #else
 U(GetCursorPos, int, int32_t *p) { if (g_tcur_on) { p[0] = g_tcur[0]; p[1] = g_tcur[1]; return 1; } NSPoint m = w64_guest_point([NSEvent mouseLocation]); p[0] = m.x; p[1] = w64_screen().height - m.y; return 1; }
 U(SetCursorPos, int, int x, int y) { if (g_tcur_on) { g_tcur[0] = x; g_tcur[1] = y; return 1; } { static int n; if ((getenv("W64_TRACE") || getenv("PE2_INPUTLOG")) && n++ < 8) fprintf(stderr, "w64: SetCursorPos %d,%d owned %d\n", x, y, g_owned); } if (free_mouse() || confine_mouse() || !g_owned) return 1; CGWarpMouseCursorPosition(w64_cg_point(x, y)); return 1; }

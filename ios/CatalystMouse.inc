@@ -1,15 +1,19 @@
 /* All UIKit and GameController callbacks here are on the main queue. */
 #import <GameController/GameController.h>
 #import <objc/message.h>
+#if TARGET_OS_MACCATALYST
+#include "../w64/mac_place.h"
+#endif
 #ifdef DAISY_TOUCH_CONTROLLER
 extern int daisy_covered(void);
 #endif
-static BOOL mouseActive, mouseLock, mouseHidden, mouseFreed, middleIsDown, mouseHeld, mouseMoves, justWarped, gcLeft, gcRight;
+static BOOL mouseActive, mouseLock, mouseHidden, mouseFreed, middleIsDown, mouseHeld, mouseMoves, gcLeft, gcRight;
 static uint32_t focusWindow;
 static CFTimeInterval lastGameMotion;
 static unsigned mouseGeneration;
 extern UIView *pe2_hwnd_view(uint32_t h);
 static bool pointerLocked(void);
+static BOOL mouseReaches(void);
 /* On a Mac UIKit can call the app active while another app is in front. */
 static BOOL appInFront(void) {
 #if TARGET_OS_MACCATALYST
@@ -30,26 +34,38 @@ static bool relativeMouse(void) {
     return pe2_mouse_captured || locked;
 }
 BOOL pe2_ios_wants_mouse_lock(void) { return mouseLock; }
-/* macOS does not lock the pointer for an app in a window. There the app holds it itself: in the middle of its window, so
-   that clicks still reach the game, and apart from the mouse, whose movement watchMac reads. Until there is some the pointer
+#if TARGET_OS_MACCATALYST
+/* the Mac's pointer goes where the program has its own (w64/mac_place.h) */
+static void pointerBack(void) {
+    if (!appInFront() || !g_root_view.window.isKeyWindow || !mouseReaches()) return;
+    pthread_mutex_lock(&g_qlock);
+    CGPoint p=CGPointMake(g_cursor_x,g_cursor_y);
+    pthread_mutex_unlock(&g_qlock);
+    UIView *v=pe2_hwnd_view(pointerWindow);
+    if (v) mac_put(v,p);
+}
+/* SetCursorPos, from any thread. While the mouse is held the place counts once it is let go. */
+static void pointerSet(int32_t x,int32_t y) {
+    static _Atomic int last;
+    int n=++last;
+    dispatch_async(dispatch_get_main_queue(),^{
+        if (n!=last || mouseHeld) return;
+        pthread_mutex_lock(&g_qlock);
+        g_cursor_x=x; g_cursor_y=y;
+        pthread_mutex_unlock(&g_qlock);
+        pointerBack();
+    });
+}
+#endif
+/* macOS does not lock the pointer for an app in a window. There the app holds it itself: still, over the game, so
+   that clicks still reach it, and apart from the mouse, whose movement watchMac reads. Until there is some the pointer
    stays free. macOS frees it when the app ends. */
 static void holdMouse(void) {
 #if TARGET_OS_MACCATALYST
     BOOL want=mouseLock && mouseMoves && appInFront() && !mouseIsLocked();
     if (want==mouseHeld) return;
-    if (want) {
-        NSArray *windows=CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
-        CGRect mine=CGRectZero;
-        for (NSDictionary *w in windows) {
-            CGRect r;
-            if ([w[(id)kCGWindowOwnerPID] intValue]!=getpid() || [w[(id)kCGWindowLayer] intValue]!=0 ||
-                !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds],&r)) continue;
-            if (r.size.width*r.size.height>mine.size.width*mine.size.height) mine=r;
-        }
-        if (CGRectIsEmpty(mine)) return;
-        justWarped=YES;
-        CGWarpMouseCursorPosition(CGPointMake(CGRectGetMidX(mine),CGRectGetMidY(mine)));
-    }
+    if (want && !mac_take(pe2_hwnd_view(pointerWindow))) return;
+    if (!want) pointerBack();
     mouseHeld=want;
     CGAssociateMouseAndMouseCursorPosition(!want);
     /* No pointer interaction is asked for its style while the pointer stands still. AppKit counts these, so one for one. */
@@ -212,8 +228,7 @@ static void watchMac(void) {
             unsigned phase=[[e valueForKey:@"phase"] unsignedIntValue];
             if (![[e valueForKey:@"hasPreciseScrollingDeltas"] boolValue]) wheelClicked(y);
             else if (![[e valueForKey:@"momentumPhase"] unsignedIntValue]) scrolled(y,phase&1,phase&8);   /* not what follows after the fingers left */
-        } else if (justWarped) justWarped=NO;
-        else gameMoved([[e valueForKey:@"deltaX"] doubleValue],[[e valueForKey:@"deltaY"] doubleValue]);
+        } else if (!mac_first([[e valueForKey:@"timestamp"] doubleValue])) gameMoved([[e valueForKey:@"deltaX"] doubleValue],[[e valueForKey:@"deltaY"] doubleValue]);
         return e;
     };
     unsigned long long moves=1ull<<5|1ull<<6|1ull<<7|1ull<<27|       /* moved, or dragged with the left, right or another button */

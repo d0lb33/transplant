@@ -4,7 +4,8 @@
 typedef struct { int n; } w64win; static w64win g_w; static int g_gcdown, g_mouse_lock = 1, g_hide, g_nocurs, g_raw, down[3], sent, pressed, view_down;
 static w64win *input_window(void) { return &g_w; } static void pointer_turn(double x, double y) {} static void pointer_apply(void);
 static void pointer_button(w64win *w, int b, int d, int twice) { assert(down[b] != d); down[b] = d; sent++; }
-static UIView *w64_ios_host_view(void) { return nil; } static int w64_ios_wants_lock(void) { return 1; } static int views_pressed(int let_go) { int n = view_down; if (let_go) view_down = 0; return n; }
+static UIView *w64_ios_host_view(void) { return nil; } static int w64_ios_wants_lock(void) { return 1; } static double g_mx, g_my; static int daisy_covered(void) { return 0; } static int sheet_up(void) { return 0; } static UIView *game_view(CGPoint *at) { return nil; } static void views_forget(void) {}
+static int views_pressed(int let_go) { int n = view_down; if (let_go) view_down = 0; return n; }
 #import <objc/runtime.h>
 static unsigned long now_pressed(id c, SEL n) { return pressed; }
 UP

@@ -1267,11 +1267,16 @@ NATIVE(user32, GetCursorPos, 1) {
 }
 NATIVE(user32, SetCursorPos, 2) {
     pthread_mutex_lock(&g_qlock);
+    bool moves = g_cursor_x != (int32_t)a[0] || g_cursor_y != (int32_t)a[1];
     g_cursor_x = (int32_t)a[0]; g_cursor_y = (int32_t)a[1];
     bool wasRecentering=g_seen.count>=4;
     pointer_set(&g_seen, g_cursor_x, g_cursor_y, CACurrentMediaTime());
     if (wasRecentering!=(g_seen.count>=4)) requestMouseMode();
     pthread_mutex_unlock(&g_qlock);
+#if TARGET_OS_MACCATALYST
+    if (moves) pointerSet((int32_t)a[0], (int32_t)a[1]);     // a program that sets the place it was told moves nothing
+#endif
+    (void)moves;
     return 1;
 }
 NATIVE(user32, GetInputState, 0) {
