@@ -3,6 +3,9 @@
 import Foundation
 import Network
 
+/// Stands in for Places.swift, which asks the tools inside the app. The scripts give a place for everything instead.
+enum Places { static let now = (support: "/nowhere", logs: "/nowhere") }
+
 @main struct Main {
     @MainActor static func main() async {
         let a = CommandLine.arguments, to = NWEndpoint.hostPort(host: "127.0.0.1", port: NWEndpoint.Port(a[2])!)

@@ -4,6 +4,7 @@
 # KEEP=folder keeps the builds there.
 set -euo pipefail
 . "$(cd "$(dirname "$0")" && pwd)/sandbox.sh"
+unset TRANSPLANT_CONTAINERS       # the Mac app is started, and has a real container with the test's own ID
 cd "$(dirname "$0")/../.."
 py="${PYTHON:-/Applications/DAISY.app/Contents/Resources/py/arm64/bin/python3}"
 if [ -n "${KEEP:-}" ]; then tmp="$KEEP"; mkdir -p "$tmp"; else tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT; fi
