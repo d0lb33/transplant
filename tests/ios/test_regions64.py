@@ -52,7 +52,7 @@ class Regions(unittest.TestCase):
 #include <stdint.h>
 #include <sys/mman.h>
 #include <unistd.h>
-struct vae { uint64_t a, n, only; };
+struct vae { uint64_t a, n, only, top, full; };
 """ + body + """
 static int used(uint64_t a) { vm_address_t p = a; vm_size_t n; natural_t d = 0; struct vm_region_submap_info_64 i; mach_msg_type_number_t c = VM_REGION_SUBMAP_INFO_COUNT_64;
     return vm_region_recurse_64(mach_task_self(), &p, &n, &d, (void *)&i, &c) == 0 && p <= a; }

@@ -66,7 +66,8 @@ static inline size_t vmf_use_text(char *s, size_t cap, const vmf_use *u) {
         int b = -1; for (int i = 0; i < 257; i++) if ((u->kinds[i] < under || (u->kinds[i] == under && i > before)) && (b < 0 || u->kinds[i] > u->kinds[b])) b = i;
         if (b < 0 || u->kinds[b] < 16 << 20) break;
         under = u->kinds[b]; before = b;
-        k += b == 256 ? (size_t)snprintf(s + k, cap - k, "%s files %llu MB", n ? "," : ":", under >> 20) : (size_t)snprintf(s + k, cap - k, "%s kind %d %llu MB", n ? "," : ":", b, under >> 20);
+        const char *name = b == 256 ? "files" : b == 240 ? "the program's reservations" : b == 241 ? "its threads' stacks" : 0;
+        k += name ? (size_t)snprintf(s + k, cap - k, "%s %s %llu MB", n ? "," : ":", name, under >> 20) : (size_t)snprintf(s + k, cap - k, "%s kind %d %llu MB", n ? "," : ":", b, under >> 20);
     }
     return k < cap ? k : cap;
 }

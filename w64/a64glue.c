@@ -323,7 +323,7 @@ cpu_t *a64_cpu(void) {
     has *h = HAS; if (h->cpu) return t_cpu = h->cpu;
     cpu_t *c; if (posix_memalign((void **)&c, 64, sizeof *c)) abort(); memset(c, 0, sizeof *c);
     uint64_t n = t_want ? t_want : STACK_USUAL;
-    uint8_t *s = mmap(0, n + STACK_END, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    uint8_t *s = mmap(0, n + STACK_END, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, VM_MAKE_TAG(241), 0);
     if (s == MAP_FAILED) { w64_refused("a thread's stack", n); _exit(1); }
     h->stack = s; h->size = n + STACK_END; h->cpu = c; mprotect(s, STACK_END, PROT_NONE); s += STACK_END;   /* what runs past its end stops there */
     uint8_t *teb = w64_teb();
