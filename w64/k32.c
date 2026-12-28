@@ -25,7 +25,11 @@ extern const w64_mod *w64_main;
 void *w64_module(const char *), *w64_proc(void *, const char *);
 #define K(nm, ret, ...) W64(KERNEL32, nm, ret, __VA_ARGS__)
 static void err(uint32_t e) { *(uint32_t *)(w64_teb() + 0x68) = e; }
-/* handles: 0x100+fd = file; pointers below are objects */
+/* Files use 0x100+fd. Event IDs fit a signed LONG and leave the low bits free
+   for flags such as OVERLAPPED.hEvent's completion-port opt-out. Other
+   waitable objects, including timers and completion ports, use pointers. */
+static int event_id(uint64_t h) { return h >= 0x40000000 && h < 0x80000000; }
+static int close_event(uint64_t h);
 typedef struct { int kind; pthread_t t; int done; uint32_t code; int susp, nsusp; uint32_t tid; pthread_mutex_t m; pthread_cond_t c; void *f, *arg; int fd; uint64_t size;
 #if W64_LIFTED
     cpu_t *guest_cpu;
@@ -76,7 +80,7 @@ static int pipe_rw(int fd, void *b, uint32_t n, uint32_t *got, uint64_t *ov, int
 #define keeplog_dup(from, to) (void)0
 #define keeplog_write(fd, b, n) (void)0
 #endif
-K(CloseHandle, int, uint64_t h) { if (h > 0x10000) w64_unname(h); w64_timer_close((void *)h);
+K(CloseHandle, int, uint64_t h) { if (event_id(h)) return close_event(h); if (h > 0x10000) w64_unname(h); w64_timer_close((void *)h);
     if (h >= 0x100 && h < 0x10000 && keeplog_close((int)h - 0x100)) return 1;
     if (h >= 0x100 && h < 0x10000) { pipe_close((int)h - 0x100); share_close((int)h - 0x100); void w64_iocp_forget(uint64_t); w64_iocp_forget(h); int r = !close((int)h - 0x100); char *d = g_doc[h - 0x100]; if (d) { g_doc[h - 0x100] = 0; unlink(d); free(d); } return r; }
     return 1; }
@@ -439,17 +443,109 @@ K(FlushViewOfFile, int, void *p, uint64_t n) { return !msync(p, n, MS_SYNC); }
 /* events, semaphores, mutexes and waiting on any mix of them: one lock, one condition */
 typedef struct sobj { int kind, manual, sig, max; pthread_t owner; int depth, abandoned; struct sobj *nextm;
     pthread_cond_t ready;
-    uint32_t sleepers;
+    uint32_t sleepers, handles, pins;
+    int named_event;
 } sobj;
-/* named objects: one name is one object inside this program; the second creation says ERROR_ALREADY_EXISTS */
-static struct { char n[260]; int kind, refs; uint64_t h; } g_nm[256]; static pthread_mutex_t g_nmm = PTHREAD_MUTEX_INITIALIZER;
-static const char *nmkey(const void *n, int wide, char *b) { if (!n) return 0; int i = 0; if (wide) for (const uint16_t *s = n; s[i] && i < 259; i++) b[i] = (char)(s[i] > 126 ? '?' : s[i]); else for (const char *s = n; s[i] && i < 259; i++) b[i] = s[i]; b[i] = 0; if (!strncmp(b, "Local\\", 6)) return b + 6; if (!strncmp(b, "Global\\", 7)) return b + 7; return i ? b : 0; }
-static uint64_t named(int kind, const void *n, int wide, uint64_t (^make)(void)) { char b[260]; const char *k = nmkey(n, wide, b); if (!k) { uint64_t h = make ? make() : 0; err(h ? 0 : 2); return h; }
-    pthread_mutex_lock(&g_nmm); int fr = -1; uint64_t h = 0; for (int i = 0; i < 256; i++) { if (!g_nm[i].refs) { if (fr < 0) fr = i; continue; } if (strcmp(g_nm[i].n, k)) continue; if (g_nm[i].kind != kind) { pthread_mutex_unlock(&g_nmm); err(6); return 0; } g_nm[i].refs++; h = g_nm[i].h; pthread_mutex_unlock(&g_nmm); err(make ? 183 : 0); return h; }
-    if (make) { h = make(); if (fr >= 0 && h) { snprintf(g_nm[fr].n, 260, "%s", k); g_nm[fr].kind = kind; g_nm[fr].refs = 1; g_nm[fr].h = h; } err(0); } else err(2); pthread_mutex_unlock(&g_nmm); return h; }
-void w64_unname(uint64_t h) { pthread_mutex_lock(&g_nmm); for (int i = 0; i < 256; i++) if (g_nm[i].refs && g_nm[i].h == h) { g_nm[i].refs--; break; } pthread_mutex_unlock(&g_nmm); }
 static pthread_mutex_t g_sm = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_sc = PTHREAD_COND_INITIALIZER;
 #define EV 10
+/* g_sm protects names, handles and wait state together. A named event has
+   one name until its last handle closes. Each open or duplicate has its own
+   ID. Advance past closed IDs so a late signal won't hit the next event. */
+static struct { char n[260]; int kind, refs; uint64_t h; } g_nm[256];
+typedef struct event_ref { uint32_t id; sobj *event; struct event_ref *next; } event_ref;
+#define EVENT_BUCKETS 4096
+static event_ref *g_events[EVENT_BUCKETS];
+static uint32_t g_next_event = 0x40000000;
+static event_ref **event_slot(uint32_t id) {
+    event_ref **r = &g_events[(id >> 2) % EVENT_BUCKETS];
+    while (*r && (*r)->id != id) r = &(*r)->next;
+    return r;
+}
+static uint64_t add_event(sobj *o) {
+    event_ref *r = malloc(sizeof *r);
+    if (!r) return 0;
+    uint32_t id, start = g_next_event;
+    event_ref **slot;
+    do {
+        id = g_next_event;
+        g_next_event += 4;
+        if (g_next_event == 0x80000000) g_next_event = 0x40000000;
+        slot = event_slot(id);
+    } while (*slot && g_next_event != start);
+    if (*slot) { free(r); return 0; }
+    *r = (event_ref){id, o, NULL};
+    *slot = r;
+    ++o->handles;
+    return id;
+}
+static void release_event(sobj *o) {
+    if (!o->handles && !o->pins) { pthread_cond_destroy(&o->ready); free(o); }
+}
+static void unname_locked(uint64_t h) {
+    for (int i = 0; i < 256; i++) if (g_nm[i].refs && g_nm[i].h == h) { g_nm[i].refs--; break; }
+}
+void w64_unname(uint64_t h) { pthread_mutex_lock(&g_sm); unname_locked(h); pthread_mutex_unlock(&g_sm); }
+static void drop_event(event_ref **slot) {
+    event_ref *r = *slot;
+    sobj *o = r->event;
+    *slot = r->next;
+    free(r);
+    if (!--o->handles && o->named_event) unname_locked((uint64_t)o);
+    release_event(o);
+}
+static int close_event(uint64_t h) {
+    pthread_mutex_lock(&g_sm);
+    event_ref **slot = event_slot(h);
+    int ok = *slot != NULL;
+    if (ok) drop_event(slot);
+    pthread_mutex_unlock(&g_sm);
+    if (!ok) err(6);
+    return ok;
+}
+static int duplicate_event(uint64_t h, uint64_t *out, int close_source) {
+    pthread_mutex_lock(&g_sm);
+    event_ref **slot = event_slot(h);
+    if (!*slot) { pthread_mutex_unlock(&g_sm); err(6); return 0; }
+    uint64_t copy = add_event((*slot)->event);
+    if (close_source) drop_event(slot);
+    pthread_mutex_unlock(&g_sm);
+    if (!copy) { err(8); return 0; }
+    if (out) *out = copy;
+    return 1;
+}
+static const char *nmkey(const void *n, int wide, char *b) { if (!n) return 0; int i = 0; if (wide) for (const uint16_t *s = n; s[i] && i < 259; i++) b[i] = (char)(s[i] > 126 ? '?' : s[i]); else for (const char *s = n; s[i] && i < 259; i++) b[i] = s[i]; b[i] = 0; if (!strncmp(b, "Local\\", 6)) return b + 6; if (!strncmp(b, "Global\\", 7)) return b + 7; return i ? b : 0; }
+static uint64_t named(int kind, const void *n, int wide, uint64_t (^make)(void)) {
+    char b[260];
+    const char *k = nmkey(n, wide, b);
+    int fr = -1;
+    uint32_t error = 0;
+    uint64_t h = 0;
+    pthread_mutex_lock(&g_sm);
+    if (k) for (int i = 0; i < 256; i++) {
+        if (!g_nm[i].refs) { if (fr < 0) fr = i; continue; }
+        if (strcmp(g_nm[i].n, k)) continue;
+        if (g_nm[i].kind != kind) { error = 6; goto done; }
+        if (kind == 1) h = add_event((sobj *)g_nm[i].h);
+        else { ++g_nm[i].refs; h = g_nm[i].h; }
+        error = !h ? 8 : make ? 183 : 0;
+        goto done;
+    }
+    if (!make) { error = 2; goto done; }
+    if (kind == 1 && k && fr < 0) { error = 8; goto done; }
+    uint64_t object = make();
+    if (!object) { error = 8; goto done; }
+    h = kind == 1 ? add_event((sobj *)object) : object;
+    if (!h) { release_event((sobj *)object); error = 8; goto done; }
+    if (k && fr >= 0) {
+        if (kind == 1) ((sobj *)object)->named_event = 1;
+        snprintf(g_nm[fr].n, 260, "%s", k);
+        g_nm[fr].kind = kind; g_nm[fr].refs = 1; g_nm[fr].h = object;
+    }
+done:
+    pthread_mutex_unlock(&g_sm);
+    err(error);
+    return h;
+}
 /* Hold g_sm across checking the handle and parking the thread. A game may
    have dozens of unrelated job queues. Only waits involving several handles
    or a thread handle need the shared condition. */
@@ -461,13 +557,24 @@ static void signal_object(sobj *s, int count) {
     }
     if (g_shared_waiters) pthread_cond_broadcast(&g_sc);
 }
-static uint64_t mkev(int man, int init) { sobj *o = calloc(1, sizeof *o); pthread_cond_init(&o->ready, NULL); o->kind = EV; o->manual = man; o->sig = init; err(0); return (uint64_t)o; }
-static int known(void *h) { uint64_t v = (uint64_t)h; return v > 0x10000 && v != ~0ull; }
+static uint64_t mkev(int man, int init) {
+    sobj *o = calloc(1, sizeof *o);
+    if (!o || pthread_cond_init(&o->ready, NULL)) { free(o); err(8); return 0; }
+    o->kind = EV; o->manual = man; o->sig = init;
+    err(0);
+    return (uint64_t)o;
+}
+static void *wait_object(void *h) {
+    if (event_id((uint64_t)h)) {
+        event_ref *r = *event_slot((uint64_t)h);
+        return r ? r->event : NULL;
+    }
+    return (intptr_t)h > UINT32_MAX ? h : NULL;
+}
 static int tryw(void *h) { sobj *s = h; if (s->kind == 1) return ((obj *)h)->done; if (s->kind == EV) { if (!s->sig) return 0; if (!s->manual) s->sig = 0; return 1; } if (s->kind == EV + 1) { if (!s->sig) return 0; s->sig--; return 1; } if (s->kind == EV + 2) { if (s->depth && !pthread_equal(s->owner, pthread_self())) return 0; s->owner = pthread_self(); s->depth++; if (s->abandoned) { s->abandoned = 0; return 2; } return 1; } return 0; }
 static int peekw(void *h) { sobj *s = h; if (s->kind == 1) return ((obj *)h)->done; if (s->kind == EV + 2) return !s->depth || pthread_equal(s->owner, pthread_self()); return s->sig > 0; }
-static uint32_t waitn(uint32_t n, void **h, int all, uint32_t ms) {
-    for (uint32_t i = 0; i < n; i++) if (!known(h[i])) { err(6); return ~0u; }
-    uint64_t end = ms == ~0u ? ~0ull : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ull; pthread_mutex_lock(&g_sm);
+static uint32_t wait_locked(uint32_t n, void **h, int all, uint32_t ms) {
+    uint64_t end = ms == ~0u ? ~0ull : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ull;
     /* the Mac main thread also runs its run loop while it waits (2 ms at a time): a program thread asking Cocoa for
        something (dispatch_sync to the main queue) while the main thread waits on that thread would otherwise wait
        forever. A mutex whose owner ended without releasing it is WAIT_ABANDONED (0x80 + index) for its next owner. */
@@ -476,12 +583,41 @@ static uint32_t waitn(uint32_t n, void **h, int all, uint32_t ms) {
     if (one && (one->kind < EV || one->kind > EV + 2)) one = NULL;
     pthread_cond_t *cv = one ? &one->ready : &g_sc;
     unsigned *sleepers = one ? &one->sleepers : &g_shared_waiters;
-    for (;;) { if (all) { uint32_t i = 0; while (i < n && peekw(h[i])) i++; if (i == n) { int ab = 0; for (i = 0; i < n; i++) ab |= tryw(h[i]) == 2; pthread_mutex_unlock(&g_sm); return ab ? 0x80 : 0; } } else for (uint32_t i = 0; i < n; i++) { int t = tryw(h[i]); if (t) { pthread_mutex_unlock(&g_sm); return t == 2 ? 0x80 + i : i; } }
-        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now >= end) { pthread_mutex_unlock(&g_sm); return 258; } uint64_t d = end - now; if (d > 100000000) d = 100000000; if (main_ && d > 2000000) d = 2000000; struct timespec ts = {0, (long)d};
+    for (;;) { if (all) { uint32_t i = 0; while (i < n && peekw(h[i])) i++; if (i == n) { int ab = 0; for (i = 0; i < n; i++) ab |= tryw(h[i]) == 2; return ab ? 0x80 : 0; } } else for (uint32_t i = 0; i < n; i++) { int t = tryw(h[i]); if (t) { return t == 2 ? 0x80 + i : i; } }
+        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now >= end) { return 258; } uint64_t d = end - now; if (d > 100000000) d = 100000000; if (main_ && d > 2000000) d = 2000000; struct timespec ts = {0, (long)d};
         ++*sleepers;
         pthread_cond_timedwait_relative_np(cv, &g_sm, &ts);
         --*sleepers;
         if (main_) { int w64_main_service(void); pthread_mutex_unlock(&g_sm); w64_main_service(); pthread_mutex_lock(&g_sm); } } }
+static uint32_t waitn(uint32_t n, void **h, int all, uint32_t ms) {
+    if (!n || n > 64 || !h) { err(87); return ~0u; }
+    void *objects[64];
+    sobj *pinned[64];
+    unsigned count = 0;
+    uint32_t result = ~0u;
+    pthread_mutex_lock(&g_sm);
+    /* The wait drops g_sm while asleep or servicing the main loop. Keep
+       the original events alive even if another thread closes a handle. */
+    for (uint32_t i = 0; i < n; i++) {
+        void *handle = h[i];
+        objects[i] = wait_object(handle);
+        if (!objects[i]) { err(6); goto done; }
+        if (event_id((uint64_t)handle)) {
+            sobj *o = objects[i];
+            ++o->pins;
+            pinned[count++] = o;
+        }
+    }
+    result = wait_locked(n, objects, all, ms);
+done:
+    while (count) {
+        sobj *o = pinned[--count];
+        --o->pins;
+        release_event(o);
+    }
+    pthread_mutex_unlock(&g_sm);
+    return result;
+}
 void w64_wake(void) { pthread_mutex_lock(&g_sm); pthread_cond_broadcast(&g_sc); pthread_mutex_unlock(&g_sm); }
 uint32_t w64_wait1(void *h, uint32_t ms) { prio_self(); return waitn(1, &h, 0, ms); }
 K(WaitForMultipleObjects, uint32_t, uint32_t n, void **h, int all, uint32_t ms) { return waitn(n, h, all, ms); }
@@ -489,8 +625,20 @@ K(WaitForSingleObjectEx, uint32_t, void *h, uint32_t ms, int al) { return alerte
 K(WaitForMultipleObjectsEx, uint32_t, uint32_t n, void **h, int all, uint32_t ms, int al) { return alerted(al) ? 0xc0 : waitn(n, h, all, ms); }
 K(CreateEventA, uint64_t, void *s, int m, int i, const void *n) { return named(1, n, 0, ^{ return mkev(m, i); }); }
 K(CreateEventW, uint64_t, void *s, int m, int i, const void *n) { return named(1, n, 1, ^{ return mkev(m, i); }); }
-K(SetEvent, int, sobj *o) { pthread_mutex_lock(&g_sm); o->sig = 1; signal_object(o, o->manual ? -1 : 1); pthread_mutex_unlock(&g_sm); return 1; }
-K(ResetEvent, int, sobj *o) { pthread_mutex_lock(&g_sm); o->sig = 0; pthread_mutex_unlock(&g_sm); return 1; }
+static int change_event(void *h, int set) {
+    pthread_mutex_lock(&g_sm);
+    sobj *o = wait_object(h);
+    int ok = o && o->kind == EV;
+    if (ok) {
+        o->sig = set;
+        if (set) signal_object(o, o->manual ? -1 : 1);
+    }
+    pthread_mutex_unlock(&g_sm);
+    if (!ok) err(6);
+    return ok;
+}
+K(SetEvent, int, void *h) { return change_event(h, 1); }
+K(ResetEvent, int, void *h) { return change_event(h, 0); }
 /* ---- named pipes. \\.\pipe\<name> is a Unix socket in /tmp named by a hash of the (case-blind) pipe name, so
    separate processes find each other. A server instance's handle starts on /dev/null and the accepted connection is
    put on the same descriptor, so the handle the program holds never changes. Overlapped connect and read finish on a
@@ -639,14 +787,14 @@ K(CancelIo, int, uint64_t h) { return w_KERNEL32_CancelIoEx(h, 0); }
 static uint64_t mksem(int i, int m) { sobj *o = calloc(1, sizeof *o); pthread_cond_init(&o->ready, NULL); o->kind = EV + 1; o->sig = i; o->max = m; err(0); return (uint64_t)o; }
 K(CreateSemaphoreA, uint64_t, void *s, int i, int m, const void *n) { return named(2, n, 0, ^{ return mksem(i, m); }); }
 K(CreateSemaphoreW, uint64_t, void *s, int i, int m, const void *n) { return named(2, n, 1, ^{ return mksem(i, m); }); }
-K(ReleaseSemaphore, int, sobj *o, int n, int32_t *p) { pthread_mutex_lock(&g_sm); int ok = o->sig + n <= o->max; if (p) *p = o->sig; if (ok) { o->sig += n; signal_object(o, n); } pthread_mutex_unlock(&g_sm); if (!ok) err(298); return ok; }
+K(ReleaseSemaphore, int, sobj *o, int n, int32_t *p) { if (event_id((uint64_t)o)) { err(6); return 0; } pthread_mutex_lock(&g_sm); int ok = o->sig + n <= o->max; if (p) *p = o->sig; if (ok) { o->sig += n; signal_object(o, n); } pthread_mutex_unlock(&g_sm); if (!ok) err(298); return ok; }
 static sobj *g_mtxs;   /* every mutex, for the ones a thread leaves behind when it ends */
-static uint64_t mkmtx(int own) { sobj *o = calloc(1, sizeof *o); pthread_cond_init(&o->ready, NULL); o->kind = EV + 2; if (own) { o->owner = pthread_self(); o->depth = 1; } pthread_mutex_lock(&g_sm); o->nextm = g_mtxs; g_mtxs = o; pthread_mutex_unlock(&g_sm); err(0); return (uint64_t)o; }
+static uint64_t mkmtx(int own) { sobj *o = calloc(1, sizeof *o); pthread_cond_init(&o->ready, NULL); o->kind = EV + 2; if (own) { o->owner = pthread_self(); o->depth = 1; } o->nextm = g_mtxs; g_mtxs = o; err(0); return (uint64_t)o; }
 /* a thread that ends owning mutexes abandons them: each is free again and says so to its next owner */
 static void mutex_abandon(void) { pthread_t me = pthread_self(); pthread_mutex_lock(&g_sm); for (sobj *o = g_mtxs; o; o = o->nextm) if (o->depth && pthread_equal(o->owner, me)) { o->depth = 0; o->abandoned = 1; signal_object(o, 1); } pthread_mutex_unlock(&g_sm); }
 K(CreateMutexA, uint64_t, void *s, int own, const void *n) { return named(3, n, 0, ^{ return mkmtx(own); }); }
 K(CreateMutexW, uint64_t, void *s, int own, const void *n) { return named(3, n, 1, ^{ return mkmtx(own); }); }
-K(ReleaseMutex, int, sobj *o) { pthread_mutex_lock(&g_sm); int ok = o->depth && pthread_equal(o->owner, pthread_self()); if (ok && !--o->depth) signal_object(o, 1); pthread_mutex_unlock(&g_sm); if (!ok) err(288); return ok; }
+K(ReleaseMutex, int, sobj *o) { if (event_id((uint64_t)o)) { err(6); return 0; } pthread_mutex_lock(&g_sm); int ok = o->depth && pthread_equal(o->owner, pthread_self()); if (ok && !--o->depth) signal_object(o, 1); pthread_mutex_unlock(&g_sm); if (!ok) err(288); return ok; }
 K(InitializeCriticalSectionEx, int, pthread_mutex_t **c, uint32_t n, uint32_t f) { return w_KERNEL32_InitializeCriticalSectionAndSpinCount(c, n); }
 K(TryEnterCriticalSection, int, pthread_mutex_t **c) { return !pthread_mutex_trylock(*c); }
 /* slim locks: the program's 8 bytes hold a pointer, made on first use */
@@ -815,7 +963,7 @@ K(GlobalAlloc, void *, uint32_t f, uint64_t n) { return w64_zslack(w64_alloc(n, 
 K(GlobalLock, void *, void *p) { return p; }
 K(GlobalUnlock, int, void *p) { return 1; }
 K(GlobalFree, void *, void *p) { free(p); return 0; }
-K(GetExitCodeThread, int, obj *o, uint32_t *c) { *c = o->done ? o->code : 259; return 1; }
+K(GetExitCodeThread, int, obj *h, uint32_t *c) { obj *o = tobj(h); if (!o) { err(6); return 0; } *c = o->done ? o->code : 259; return 1; }
 void w64_sleep_ms(uint32_t); K(SleepEx, uint32_t, uint32_t ms, int a) { if (alerted(a)) return 0xc0; w64_sleep_ms(ms); return 0; }
 K(EnumResourceNamesW, int, void *m, void *t, void *f, int64_t l) { err(1813); return 0; }
 K(SetEnvironmentVariableA, int, const char *n, const char *v) { int r = v ? !setenv(n, v, 1) : !unsetenv(n); w64_penv_changed(); return r; }
@@ -830,8 +978,8 @@ K(CreateWaitableTimerA, uint64_t, void *s, int m, const void *n) { return mkev(m
 #include <dispatch/dispatch.h>
 static struct { void *h; dispatch_source_t t; } g_wt[256]; static pthread_mutex_t g_wtm = PTHREAD_MUTEX_INITIALIZER;
 static void wtstop(void *h) { for (int i = 0; i < 256; i++) if (g_wt[i].h == h) { dispatch_source_cancel(g_wt[i].t); dispatch_release(g_wt[i].t); g_wt[i].h = 0; } }
-K(SetWaitableTimer, int, void *h, const int64_t *d, int p, void *f, void *a, int r) { pthread_mutex_lock(&g_wtm); wtstop(h); int i = 0; while (i < 256 && g_wt[i].h) i++; if (i == 256) { pthread_mutex_unlock(&g_wtm); err(8); return 0; }
-    int64_t ns; if (*d <= 0) ns = -*d * 100; else { uint64_t now; w_KERNEL32_GetSystemTimeAsFileTime(&now); ns = (*d - (int64_t)now) * 100; if (ns < 0) ns = 0; } ((sobj *)h)->sig = 0; dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0)); dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, ns), p > 0 ? (uint64_t)p * 1000000 : DISPATCH_TIME_FOREVER, 100000); dispatch_source_set_event_handler(t, ^{ w_KERNEL32_SetEvent(h); }); g_wt[i].h = h; g_wt[i].t = t; dispatch_resume(t); pthread_mutex_unlock(&g_wtm); return 1; }
+K(SetWaitableTimer, int, void *h, const int64_t *d, int p, void *f, void *a, int r) { if (event_id((uint64_t)h)) { err(6); return 0; } pthread_mutex_lock(&g_wtm); wtstop(h); int i = 0; while (i < 256 && g_wt[i].h) i++; if (i == 256) { pthread_mutex_unlock(&g_wtm); err(8); return 0; }
+    int64_t ns; if (*d <= 0) ns = -*d * 100; else { uint64_t now; w_KERNEL32_GetSystemTimeAsFileTime(&now); ns = (*d - (int64_t)now) * 100; if (ns < 0) ns = 0; } if (!w_KERNEL32_ResetEvent(h)) { pthread_mutex_unlock(&g_wtm); return 0; } dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0)); dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, ns), p > 0 ? (uint64_t)p * 1000000 : DISPATCH_TIME_FOREVER, 100000); dispatch_source_set_event_handler(t, ^{ w_KERNEL32_SetEvent(h); }); g_wt[i].h = h; g_wt[i].t = t; dispatch_resume(t); pthread_mutex_unlock(&g_wtm); return 1; }
 void w64_timer_close(void *h) { if ((uint64_t)h > 0x10000) { pthread_mutex_lock(&g_wtm); wtstop(h); pthread_mutex_unlock(&g_wtm); } }
 K(CancelWaitableTimer, int, void *h) { pthread_mutex_lock(&g_wtm); wtstop(h); pthread_mutex_unlock(&g_wtm); return 1; }
 K(SetWaitableTimerEx, int, void *h, const int64_t *d, int p, void *f, void *a, void *c, uint32_t tol) { return w_KERNEL32_SetWaitableTimer(h, d, p, f, a, 0); }
@@ -855,13 +1003,13 @@ void w64_iocp_forget(uint64_t h) { if (h >= 0x100 && h < 0x10000) { pthread_mute
 static ioassoc assoc_of(uint64_t h) { ioassoc a = {0}; if (h >= 0x100 && h < 0x10000) { pthread_mutex_lock(&g_ioam); a = g_ioa[h - 0x100]; pthread_mutex_unlock(&g_ioam); } return a; }
 /* an operation finished later (a pipe or socket thread): the OVERLAPPED is already filled in */
 void w64_io_signal(uint64_t h, uint64_t *ov) {
-    uint64_t ev = ov[3]; if (ev & ~1ull) w_KERNEL32_SetEvent((sobj *)(ev & ~1ull));
+    uint64_t ev = ov[3]; if (ev & ~1ull) w_KERNEL32_SetEvent((void *)(ev & ~1ull));
     ioassoc a = assoc_of(h); if (a.port && !(ev & 1)) cq_push(a.port, (uint32_t)ov[1], a.key, ov); }
 /* an operation of handle h on OVERLAPPED ov finished now with n bytes and status (0 or a Win32 error): the answer the
    call itself gives (1 = success) */
 int w64_io_done(uint64_t h, uint64_t *ov, uint32_t n, uint32_t status) {
     ov[1] = n; __atomic_store_n(&ov[0], (uint64_t)status, __ATOMIC_RELEASE);
-    uint64_t ev = ov[3]; if (ev & ~1ull) w_KERNEL32_SetEvent((sobj *)(ev & ~1ull));
+    uint64_t ev = ov[3]; if (ev & ~1ull) w_KERNEL32_SetEvent((void *)(ev & ~1ull));
     ioassoc a = assoc_of(h); if (a.port && !(ev & 1) && !(a.skip && !status)) cq_push(a.port, n, a.key, ov);
     if (status) { err(status); return 0; } return 1; }
 K(CreateIoCompletionPort, uint64_t, uint64_t f, uint64_t p, uint64_t k, uint32_t n) {
@@ -987,7 +1135,7 @@ K(SetThreadAffinityMask, uint64_t, void *t, uint64_t m) { return 1; }
 K(GetThreadPriority, int, void *t) { obj *o = tobj(t); return o ? o->prio : 0; }
 #include <mach/mach.h>
 static obj *cur(void) { if (!g_self) { obj *o = calloc(1, sizeof *o); o->kind = 1; o->t = pthread_self(); pthread_mutex_init(&o->m, 0); pthread_cond_init(&o->c, 0); g_self = o; reg(o); } return g_self; }
-static obj *tobj(obj *o) { return (uint64_t)o == (uint64_t)-2 ? cur() : (uint64_t)o > 0x10000 && (int64_t)o > 0 && o->kind == 1 ? o : 0; }
+static obj *tobj(obj *o) { return (uint64_t)o == (uint64_t)-2 ? cur() : (intptr_t)o > UINT32_MAX && o->kind == 1 ? o : 0; }
 K(ResumeThread, uint32_t, obj *h) { obj *o = tobj(h); if (!o) { if (getenv("W64_NTRACE")) fprintf(stderr, "w64: ResumeThread(%p): not a thread handle\n", (void *)h); err(6); return ~0u; } pthread_mutex_lock(&o->m); int s = o->susp; if (s) { o->susp = 0; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); return 1; } pthread_mutex_unlock(&o->m); if (o->done) return ~0u; int p = o->nsusp; if (p) { o->nsusp--; thread_resume(pthread_mach_thread_np(o->t)); } return p; }
 K(SuspendThread, uint32_t, obj *h) { obj *o = tobj(h); if (!o || o->done) { err(6); return ~0u; } int p = o->nsusp; if (thread_suspend(pthread_mach_thread_np(o->t))) { err(5); return ~0u; } o->nsusp++; return p; }
 #ifdef __aarch64__
@@ -1013,10 +1161,11 @@ K(SetThreadContext, int, obj *h, const uint8_t *c) { obj *o = tobj(h); if (!o ||
 #endif
 K(OpenThread, void *, uint32_t a, int i, uint32_t t) { obj *r = 0; if (t == *(uint32_t *)(w64_teb() + 0x48)) return cur(); pthread_mutex_lock(&g_thm); for (int k = 0; k < 1024; k++) if (g_th[k] && !g_th[k]->done && g_th[k]->tid == t) r = g_th[k]; pthread_mutex_unlock(&g_thm); if (!r) err(87); return r; }
 /* DUPLICATE_CLOSE_SOURCE (1): the source handle is closed, in every case (also when the copy fails, as on Windows).
-   An object handle is the object itself: a copy takes one more reference on its name, so closing one of the two
-   does not let the name go while the other is open, and a copy that closes its source keeps the count as it was. */
-static void nmref(uint64_t h) { pthread_mutex_lock(&g_nmm); for (int i = 0; i < 256; i++) if (g_nm[i].refs && g_nm[i].h == h) { g_nm[i].refs++; break; } pthread_mutex_unlock(&g_nmm); }
+   Events have separate IDs. Mutexes and semaphores share a pointer, so
+   each copy takes another reference on the name unless moving the handle. */
+static void nmref(uint64_t h) { pthread_mutex_lock(&g_sm); for (int i = 0; i < 256; i++) if (g_nm[i].refs && g_nm[i].h == h) { g_nm[i].refs++; break; } pthread_mutex_unlock(&g_sm); }
 K(DuplicateHandle, int, void *a, uint64_t h, void *b, uint64_t *o, uint32_t x, int i, uint32_t f) {
+    if (event_id(h)) return duplicate_event(h, o, f & 1);
     if (h >= 0x100 && h < 0x10000) { int d = dup(FD(h)); keeplog_dup(FD(h), d); if (f & 1) w_KERNEL32_CloseHandle(h); if (d < 0) { herr(); return 0; } if (o) *o = 0x100 + d; return 1; }
     if (h == (uint64_t)-2) { if (o) *o = (uint64_t)cur(); return 1; }
     if (o) *o = h; if (!(f & 1) && h > 0x10000) nmref(h); return 1; }
@@ -1085,8 +1234,16 @@ K(OpenMutexA, uint64_t, uint32_t a, int i, const void *n) { return named(3, n, 0
 K(OpenMutexW, uint64_t, uint32_t a, int i, const void *n) { return named(3, n, 1, 0); }
 K(CreateSemaphoreExW, uint64_t, void *s, int i, int m, const void *n, uint32_t f, uint32_t a) { return named(2, n, 1, ^{ return mksem(i, m); }); }
 K(CreateWaitableTimerExW, uint64_t, void *s, const void *n, uint32_t f, uint32_t a) { return mkev(f & 1, 0); }
-K(SignalObjectAndWait, uint32_t, sobj *a, void *b, uint32_t ms, int al) { w_KERNEL32_SetEvent(a); return alerted(al) ? 0xc0 : waitn(1, &b, 0, ms); }
-K(GetThreadId, uint32_t, obj *o) { uint64_t t = 0; if (o->kind == 1) pthread_threadid_np(o->t, &t); return (uint32_t)t; }
+static int signal_waitable(void *h) {
+    if ((intptr_t)h > UINT32_MAX) {
+        sobj *o = h;
+        if (o->kind == EV + 1) return w_KERNEL32_ReleaseSemaphore(o, 1, NULL);
+        if (o->kind == EV + 2) return w_KERNEL32_ReleaseMutex(o);
+    }
+    return w_KERNEL32_SetEvent(h);
+}
+K(SignalObjectAndWait, uint32_t, void *a, void *b, uint32_t ms, int al) { if (!signal_waitable(a)) return ~0u; return alerted(al) ? 0xc0 : waitn(1, &b, 0, ms); }
+K(GetThreadId, uint32_t, obj *h) { obj *o = tobj(h); if (!o) { err(6); return 0; } uint64_t t = 0; pthread_threadid_np(o->t, &t); return (uint32_t)t; }
 K(GetCurrentProcessorNumber, uint32_t, void) { return 0; }
 /* Both Windows queries describe the same cores and caches. The older one has
    fixed 32-byte entries. The extended one has a header and group-relative masks. */

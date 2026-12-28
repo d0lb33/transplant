@@ -257,6 +257,7 @@ For a game package, update the Transplant library app as well. The host supplies
 
 Unreal, Halo's own engine and the libraries around them ask for more of Windows than a small game does. These parts answer on Mac Catalyst, iPhone and iPad alike.
 
+- **Windows events** (`w64/k32.c`). A 64-bit program can store an event handle in a signed 32-bit field and recover it unchanged, as Crashpad checks during startup. Opening or duplicating an event gives the caller a separate handle to the same event. The last close releases the name. A pending wait keeps the event alive until the wait ends.
 - **Processor groups** (`w64/k32.c`). `GetLogicalProcessorInformationEx` reports one group with up to 64 logical processors, one package and one NUMA node. It shares core masks and cache records with `GetLogicalProcessorInformation`. If the host cannot report its CPU count, the game sees one processor. The host still schedules threads.
 - **Web requests** (`w64/winhttp.m`): `winhttp.dll` on the system's own HTTPS. Certificates are always checked, and a program cannot turn that off. Plain `http` is refused by the system except on the local network. A build with `--offline` reaches nothing. `W64_NTRACE=1` logs the method, host, path and answer of each request, never its query, headers or body.
 - **Keys** (`w64/keys.c`): `bcrypt.dll` signs and checks with ECDSA (P-256, P-384, P-521) and RSA, and encrypts with AES in CBC and ECB. GCM is not there.

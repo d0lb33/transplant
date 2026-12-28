@@ -15,6 +15,7 @@ for spec in ole32:CoGetContextToken d3d11:D3D11CreateDevice user32:ClipCursor ke
     printf 'LIBRARY %s.dll\nEXPORTS\n%s\n' "$dll" "${spec#*:}" > "$temp/$dll.def"
     if [[ "$dll" == user32 ]]; then echo GetClipCursor >> "$temp/$dll.def"; fi
     if [[ "$dll" == kernel32 ]]; then
+        printf '%s\n' CreateEventExA OpenEventA DuplicateHandle CloseHandle GetLastError >> "$temp/$dll.def"
         printf '%s\n' CreateThread SuspendThread ResumeThread GetThreadContext Sleep CreateEventW SetEvent ResetEvent CreateSemaphoreW ReleaseSemaphore CreateMutexW ReleaseMutex WaitForSingleObject WaitForMultipleObjects >> "$temp/$dll.def"
     fi
     "$llvm/llvm-dlltool" -m i386:x86-64 -d "$temp/$dll.def" -l "$temp/$dll.lib"

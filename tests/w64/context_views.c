@@ -34,6 +34,11 @@ static void check_clip(void) {
 }
 
 __declspec(dllimport) void *CreateEventW(void *, int, int, void *);
+__declspec(dllimport) void *CreateEventExA(void *, const char *, U, U);
+__declspec(dllimport) void *OpenEventA(U, int, const char *);
+__declspec(dllimport) int DuplicateHandle(void *, void *, void *, void **, U, int, U);
+__declspec(dllimport) int CloseHandle(void *);
+__declspec(dllimport) U GetLastError(void);
 __declspec(dllimport) void *CreateSemaphoreW(void *, int, int, void *);
 __declspec(dllimport) void *CreateMutexW(void *, int, void *);
 __declspec(dllimport) int SetEvent(void *);
@@ -42,6 +47,34 @@ __declspec(dllimport) int ReleaseMutex(void *);
 __declspec(dllimport) int ReleaseSemaphore(void *, int, int *);
 __declspec(dllimport) U WaitForSingleObject(void *, U);
 __declspec(dllimport) U WaitForMultipleObjects(U, void **, int, U);
+
+/* Crashpad passes event handles through signed 32-bit fields. */
+static void check_event(void *h) {
+    if (!h || (Token)h != (Token)(int)(Token)h || ((Token)h & 3)) ExitProcess(81);
+}
+static void check_event_handles(void) {
+    void *self = (void *)-1, *copy = 0, *moved = 0;
+    void *h = CreateEventW(0, 0, 0, 0);
+    check_event(h);
+    if (!DuplicateHandle(self, h, self, &copy, 0, 1, 2)) ExitProcess(82);
+    check_event(copy);
+    if (copy == h || !SetEvent(h) || !CloseHandle(h) || WaitForSingleObject(copy, 0)) ExitProcess(83);
+    if (SetEvent(h) || GetLastError() != 6 || WaitForSingleObject(copy, 0) != 258) ExitProcess(84);
+    if (!DuplicateHandle(self, copy, self, &moved, 0, 0, 3)) ExitProcess(85);
+    check_event(moved);
+    if (WaitForSingleObject(copy, 0) != ~0u || !SetEvent(moved) || !CloseHandle(moved)) ExitProcess(86);
+
+    const char *name = "Local\\event-test";
+    h = CreateEventExA(0, name, 3, 0x1f0003);
+    check_event(h);
+    copy = OpenEventA(0x1f0003, 0, name);
+    check_event(copy);
+    if (h == copy || WaitForSingleObject(h, 0) || WaitForSingleObject(copy, 0)) ExitProcess(87);
+    if (!ResetEvent(copy) || WaitForSingleObject(h, 0) != 258 || !CloseHandle(h)) ExitProcess(88);
+    moved = CreateEventExA(0, name, 0, 0x1f0003);
+    if (!moved || GetLastError() != 183 || !SetEvent(moved) || WaitForSingleObject(copy, 0)) ExitProcess(89);
+    if (!CloseHandle(moved) || !CloseHandle(copy) || OpenEventA(0x1f0003, 0, name)) ExitProcess(90);
+}
 
 static void *queue, *start, *ready, *finished;
 static U wait_worker(void *unused) {
@@ -80,6 +113,7 @@ static void check_waits(void) {
 }
 
 void entry(void) {
+    check_event_handles();
     check_waits();
     check_clip();
     volatile Token in = 0x123456789abcdef0ULL, out = 0;
