@@ -100,16 +100,16 @@ import SwiftUI
         if ticks % 15 == 0 { sync.look() }
     }
 
-    /// The game's Mac app, where it keeps its files, and the list of those that came with it if they are not in the app.
-    private nonisolated static func place(_ app: URL) -> (bundle: String, root: URL, manifest: URL?)? {
+    /// The game's Mac app, where it keeps its files (under the app's name, not the one that is shown: gameRoot in ios/AppHost.m and AppHost64.m), and the list of those that came with it if they are not in the app.
+    nonisolated static func place(_ app: URL) -> (bundle: String, root: URL, manifest: URL?)? {
         guard let info = NSDictionary(contentsOf: app.appending(path: "Contents/Info.plist")), let bundle = info["CFBundleIdentifier"] as? String,
-              let name = info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String else { return nil }
+              let name = info["CFBundleName"] as? String else { return nil }
         let inside = app.appending(path: "Contents/Resources"), list = inside.appending(path: "GameFiles.plist"), disk = FileManager.default
         let apart = disk.fileExists(atPath: list.path) && !disk.fileExists(atPath: inside.appending(path: "data").path)
         return (bundle, containers.appending(path: bundle + "/Data/Library/Application Support/" + name, directoryHint: .isDirectory), apart ? list : nil)
     }
     /// macOS asks the person here, the first time.
-    private nonisolated static func look(_ root: URL, apart: Bool) -> Folder {
+    nonisolated static func look(_ root: URL, apart: Bool) -> Folder {
         guard let d = opendir(root.path) else { return errno == ENOENT ? .notOpened : .refused }
         closedir(d)
         return FileManager.default.fileExists(atPath: root.appending(path: apart ? ".daisy-import.plist" : "data").path) ? .ready : .notOpened

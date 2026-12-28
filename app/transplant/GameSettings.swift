@@ -45,6 +45,7 @@ struct EverydaySettings: View {
                     }
                 }
             }
+            PlaySection(port: port)
             PartsSection(port: port)
             SteamSection(port: port)
             AddedFilesSection(port: port)
@@ -105,14 +106,9 @@ struct AdvancedSettings: View {
                 if port.settings.launcher != nil {
                     Toggle(isOn: Binding { port.settings.skipLauncher == true } set: { skip in Task { await port.look(skip: skip) } }) {
                         Text("Skip the launcher")
-                        Text(port.launcher.isEmpty ? "The game starts directly, with the launch options below."
+                        Text(port.launcher.isEmpty ? "The game starts directly, with the launch options under Settings."
                              : "The launcher runs first, and the game starts when it closes. Turn this on if the launcher does not draw its window or does not start the game.")
                     }
-                }
-                TextField(text: $port.settings.launch, prompt: Text("None")) {
-                    Text("Launch options")
-                    if !port.launcher.isEmpty { Text("The game gets these after the ones its launcher gives it") }
-                    if let first = port.scan.starterOptions, !first.isEmpty { Text("The game’s starter always adds \(first.joined(separator: " ")) in front") }
                 }
                 LabeledContent(port.zipOnly ? "Folder, only in the zip" : "Folder") {
                     HStack {

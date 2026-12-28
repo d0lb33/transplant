@@ -9,6 +9,7 @@
 //   TRANSPLANT_GAMES=<folder with a made-up game> SNAPSHOT_MOVE=<folder>: moves its files there and back
 //   TRANSPLANT_GAMES=<folder> TRANSPLANT_DEVICES=<file> TRANSPLANT_SYNC=<folder> TRANSPLANT_CONTAINERS=<folder> SNAPSHOT_SYNC=<file>
 //       with made-up games: does what each new line of the file says, and says what syncing shows for the first game
+//   TRANSPLANT_CONTAINERS=<folder> SNAPSHOT_MODS=<app with a made-up game> SNAPSHOT_DIR=<folder with a.zip, b.zip and other.zip>: its mods, as the sheet has them
 import AppKit
 import SwiftUI
 import Network
@@ -17,6 +18,7 @@ import Network
     static func run(_ library: Library) async {
         let env = ProcessInfo.processInfo.environment
         if let dir = env["SNAPSHOT_DIR"], env["SNAPSHOT_TOUR"] != nil, Demo.on { await tour(library, dir) }
+        if let app = env["SNAPSHOT_MODS"], let dir = env["SNAPSHOT_DIR"] { await mods(URL(fileURLWithPath: app), dir) }
         if let to = env["SNAPSHOT_MOVE"] { await move(library, to) }
         if let file = env["SNAPSHOT_SYNC"] { await sync(library, file) }
         guard let dir = env["SNAPSHOT_DIR"], let game = env["SNAPSHOT_GAME"] ?? env["SNAPSHOT_OUTSIDE"] else { return }
@@ -236,6 +238,23 @@ import Network
         exit(0)
     }
 
+    private static func mods(_ app: URL, _ dir: String) async -> Never {
+        let list = ModList(app)
+        func file(_ n: String) -> URL { URL(fileURLWithPath: dir + "/" + n) }
+        func say(_ what: String) { print("\(what): on \(list.shown.mods.filter(\.on).map(\.name)), off \(list.shown.mods.filter { !$0.on }.map { $0.name + ($0.blocked.isEmpty ? "" : " blocked") }), clashes \(list.shown.mods.map(\.clashes)), \(list.shown.profile) of \(list.shown.profiles)\(list.problem.isEmpty ? "" : ", a problem")") }
+        func mod(_ n: String) -> ModList.Mod { list.shown.mods.first { $0.name == n }! }
+        await list.change(); say(list.state == .notOpened ? "not opened" : "first")
+        if list.state == .notOpened { exit(0) }
+        await list.add([file("a.zip"), file("b.zip"), file("other.zip")]); say("added")
+        await list.set(mod("A"), true); await list.set(mod("B"), true); say("on")
+        await list.move(mod("B"), by: -1); say("moved")
+        await list.make("Second"); await list.set(mod("A"), false); say("a profile")
+        await list.use("Default"); say("back")
+        await list.add([file("nothing.zip")]); say("no file")
+        await list.remove(mod("B")); await list.deleteProfile(); say("removed")
+        exit(0)
+    }
+
     /// The first game, which is made up, to this folder and back, as the page's buttons do it. Then one that is canceled.
     private static func move(_ library: Library, _ to: String) async -> Never {
         let port = library.ports[0], mover = Mover.shared, disk = FileManager.default
@@ -384,7 +403,13 @@ import Network
                     print("rename: \(all.map(\.title))"); all.first { $0.title == "Use Original Name" }?.performClick(nil)
                     try? await Task.sleep(for: .milliseconds(600)); print("original name: \(old.title), over: \(library.renaming == nil)")
                 }
-                library.renaming = nil; library.rename(old, ""); try? await Task.sleep(for: .milliseconds(600))
+                library.renaming = nil
+                let odd = NSWindow(contentViewController: NSHostingController(rootView: ModsSheet(port: old, list: ModList(shown: .init(mods: [
+                    .init(id: "1", name: "Winter Harbour", version: "1.2", about: "Snow on every roof", blocked: "", files: 40, on: true, clashes: 2, clash: "art/roof.dds"),
+                    .init(id: "2", name: "Sharper Signs", version: "", about: "", blocked: "", files: 12, on: true, clashes: 2, clash: "art/roof.dds"),
+                    .init(id: "3", name: "Night Radio", version: "0.9", about: "Other music", blocked: "native code, plugins or launcher packages", files: 3, on: false, clashes: 0, clash: "")], profile: "Default", profiles: ["Default", "Winter"])))))
+                odd.orderFront(nil); try? await Task.sleep(for: .seconds(1)); try? drawn(odd)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/mods" + end + ".png")); odd.close()
+                library.rename(old, ""); try? await Task.sleep(for: .milliseconds(600))
                 let far = game("Copper Canyon"); library.selected = far; Mover.shared.add([far, game("Harbor Lights")], to: URL(fileURLWithPath: "/Volumes/Game Drive")); try? await Task.sleep(for: .seconds(1)); await shot("moving" + end)
                 library.selected = nil; library.locating = true; await shot("location" + end); library.locating = false; Mover.shared.stop(); try? await Task.sleep(for: .milliseconds(600)); far.moveEnded = .init(good: true, title: "The game's files were moved", text: "They are in /Volumes/Game Drive/Copper Canyon now."); library.selected = far; await shot("moved" + end); far.moveEnded = nil
                 far.chooseKeepZip(); while Mover.shared.busy { try? await Task.sleep(for: .milliseconds(200)) }; await shot("zip-only" + end)

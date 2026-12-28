@@ -638,13 +638,14 @@ struct Progress: Decodable {
     var asking = false
     private var watch: Task<Void, Never>?
 
-    func open() async {
+    /// The game takes its launch options from here (ios/LaunchOptions.h), so changing them needs no new build. mods: false leaves them out once.
+    func open(mods: Bool = true) async {
         guard let app = macApp, !playing else { return }
         guard await SaveSync.shared.ready(self) else { return }
         ending = nil; closed = false; problem = ""
         if Demo.on { playing = true; try? await Task.sleep(for: .seconds(3)); playing = false; closed = true; return }
         do {
-            let game = try await NSWorkspace.shared.openApplication(at: app, configuration: .init())
+            let game = try await NSWorkspace.shared.openApplication(at: app, configuration: opening(mods))
             let id = game.processIdentifier      // -1 once it has ended
             watch?.cancel()
             playing = true
@@ -658,6 +659,13 @@ struct Progress: Decodable {
                 if let self { SaveSync.shared.closed(self) }
             }
         } catch { SaveSync.shared.closed(self); problem = "The game could not be opened: \(error.localizedDescription)" }
+    }
+
+    private func opening(_ mods: Bool) -> NSWorkspace.OpenConfiguration {
+        let how = NSWorkspace.OpenConfiguration()
+        how.environment = ["DAISY_OPTIONS": settings.launch]
+        if !mods { how.environment["DAISY_NO_MODS"] = "1" }
+        return how
     }
 
     /// Reads the game's log. macOS can ask first, since that is another app's data, so this waits for the person's click.
@@ -919,7 +927,7 @@ struct Progress: Decodable {
             }
         }
     }
-    struct Sheet: Identifiable { enum Kind { case log, send }; var kind: Kind, port: Port; var id: String { "\(kind)" } }
+    struct Sheet: Identifiable { enum Kind { case log, send, mods }; var kind: Kind, port: Port; var id: String { "\(kind)" } }
 
     var ports = [Port]()
     var selected: Port? { didSet { device = nil } }      // the game whose page is open, or nil for the library

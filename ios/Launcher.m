@@ -4,6 +4,9 @@
  * the zip, and ios/zip_stream.m reads from it while the game runs. A zip in the app's Documents folder is offered by name
  * (Finder, Files or devicectl can put one there), which also works where the system picker does not.
  *
+ * On a Mac it is there only when the game still needs its files or its zip. The Transplant app opens the game and has its launch
+ * options and mods, so a game that is ready starts at once.
+ *
  * The app with many games does all of this in its library (ios/LibraryUI.m) and takes only the drawing helpers from here, and
  * what happens when a drive goes away while a game runs. */
 #import "Launcher.h"
@@ -140,7 +143,7 @@ typedef NS_ENUM(NSInteger, State) { Checking, Working, Empty, Ready, Away };
     DaisyPadHints *_hints;
     UIColor *_field, *_ink;
     NSArray<NSLayoutConstraint *> *_wide, *_tall;
-    BOOL _isIcon, _pickingToStream;
+    BOOL _isIcon, _pickingToStream, _asked;               // asked: for files, so the player is at this screen
     State _state;
     NSUInteger _missing;
     NSError *_error, *_failure;                           // what the sentence says; why the last change did not happen
@@ -221,6 +224,7 @@ static void retitle(UIButton *b, NSString *title, NSString *icon) {
     gear.accessibilityLabel = @"Settings";
     [gear.widthAnchor constraintEqualToConstant:44].active = YES;
     [gear.heightAnchor constraintEqualToConstant:44].active = YES;
+    gear.hidden = TARGET_OS_MACCATALYST;                  // Command and comma opens the settings in the game
     UIStackView *top = [[UIStackView alloc] initWithArrangedSubviews:@[logo, brand, gear]];
     top.spacing = 8;
     top.alignment = UIStackViewAlignmentCenter;
@@ -343,7 +347,7 @@ static void retitle(UIButton *b, NSString *title, NSString *icon) {
     if (press == PressA && can) [self mainPressed];
     else if (press == PressX && !_second.hidden) [self secondPressed];
     else if (press == PressY && !_mods.hidden) [self manageMods];
-    else if (press == PressMenu) [self settings];
+    else if (press == PressMenu && !TARGET_OS_MACCATALYST) [self settings];
     else if (press == PressB && _state == Working) [self secondPressed];
 }
 
@@ -369,14 +373,13 @@ static void retitle(UIButton *b, NSString *title, NSString *icon) {
     if (state == Working) { retitle(_second, @"Cancel", nil); _bar.progress = 0; }
     if (state == Ready) {
         retitle(_main, @"Play", @"play.fill");
-        if (getenv("DAISY_START_AGAIN")) {      // on a Mac: the game started itself again (w64/k32.c)
-            unsetenv("DAISY_START_AGAIN");
+        if (TARGET_OS_MACCATALYST && !_asked) {
             dispatch_async(dispatch_get_main_queue(), ^{ [self start]; });
         }
         _say.text = !slim ? @"Ready to play." : streamed ? [NSString stringWithFormat:@"Ready to play from %@.", _source.place ?: @"the zip"] : @"Ready to play.";
         _zipNote.text = streamed ? [NSString stringWithFormat:@"%@ on %@. %@ stays inside it, so keep it there.", zip, place, sizeText(_files.streamedBytes)]
                                  : [NSString stringWithFormat:@"Off. The game is installed on %@ and uses %@.", thisDevice(), sizeText(_files.totalBytes)];
-#ifdef DAISY_MODS
+#if defined(DAISY_MODS) && !TARGET_OS_MACCATALYST
         NSError *e = nil;
         DaisyMods *mods = [[DaisyMods alloc] initWithRoot:_root];
         NSURL *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
@@ -400,6 +403,7 @@ static void retitle(UIButton *b, NSString *title, NSString *icon) {
         _poll = [NSTimer scheduledTimerWithTimeInterval:1.5 target:self selector:@selector(lookForDrive) userInfo:nil repeats:YES];
     }
     if (state == Empty) {
+        _asked = YES;
         [self findZip];
         retitle(_main, _found ? [NSString stringWithFormat:@"Use %@", _found.lastPathComponent] : @"Choose zip", nil);
         retitle(_second, _found ? @"Choose another" : @"Choose folder", nil);
@@ -712,6 +716,20 @@ void daisy_launch(UIViewController *host, NSURL *root, dispatch_block_t start) {
     [daisy_game_defaults() registerDefaults:@{streamKey: @YES}];
     [NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:nil];
     UIWindow *game = host.view.window;
+#if TARGET_OS_MACCATALYST
+    BOOL plain = daisy_from_transplant();
+#ifdef DAISY_MODS
+    if (plain) daisy_mod_skip_once();
+#else
+    (void)plain;
+#endif
+    if (!daisy_external_data()) {                            // the app has the game's files, so there is nothing to ask
+        playingIn = game.windowScene;
+        [host becomeFirstResponder];
+        start();
+        return;
+    }
+#endif
     DaisyLauncher *c = [DaisyLauncher new];
     c.root = root;
     c.turns = host.supportedInterfaceOrientations;

@@ -23,6 +23,8 @@
 - (BOOL)mount:(NSError **)error;
 @end
 
+/* The bundle ID of the app whose mods these are, where that is not this one: the Transplant app of the Mac. */
+void daisy_mods_of(NSString *bundle);
 /* The UI edits a separate copy of the saved preferences from the running game. */
 void daisy_mod_skip_once(void);
 void daisy_mod_start(NSURL *root);

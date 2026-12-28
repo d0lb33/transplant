@@ -1538,9 +1538,9 @@ int w64_start_again(const char *app, const char *cmd, void *pi) {
     const char *b = w; for (const char *p = w; *p; p++) if (*p == '\\' || *p == '/') b = p + 1;
     if (!w64_main || strcasecmp(b, w64_main->name) || _NSGetExecutablePath(me, &size)) return 0;
     args[n++] = me; while (s && n < 63 && (s = cmd_word(s, w, sizeof w))) args[n++] = strdup(w); args[n] = 0;
-#if TARGET_OS_MACCATALYST       /* the options go as the app host takes them (ios/AppHost64.m), and the launcher plays at once */
+#if TARGET_OS_MACCATALYST       /* the options go as the app host takes them (ios/AppHost64.m) */
     char all[4096] = ""; for (int i = 1; i < n; i++) { if (i > 1) strlcat(all, ",", sizeof all); strlcat(all, args[i], sizeof all); }
-    setenv("W64_ARGS", all, 1); setenv("DAISY_START_AGAIN", "1", 1);
+    setenv("W64_ARGS", all, 1);
 #endif
     pid_t pid = 0; int e = posix_spawn(&pid, me, 0, 0, args, environ); for (int i = 1; i < n; i++) free(args[i]);
     fprintf(stderr, "w64: the program starts itself again: %s\n", e ? strerror(e) : "done"); if (e) return 0;

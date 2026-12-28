@@ -8,14 +8,14 @@ here="$(cd "$(dirname "$0")" && pwd)"; root="$(cd "$here/../.." && pwd)"
 made=(); test=(); if [ "${1:-}" = --test ]; then shift; test=("$here/Snapshot.swift" -D SNAPSHOT); fi
 out="${1:-$root/build}"; app="$out/Transplant.app"
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-# The code that keeps saves the same, which is the device's own
+# The code that keeps saves the same, and mods, which is the device's own
 parts="$(mktemp -d)"; trap 'rm -r "$parts"' EXIT
-for f in SyncLink.m SaveSync.m Saves.m game_import.m zip_stream.m zip_blocks.c; do
-    xcrun --sdk macosx clang -O2 -fobjc-arc -fmodules -Wall -Wextra -Werror -target arm64-apple-macos14.0 -I "$root/ios" -I "$root/runtime" -c "$root/ios/$f" -o "$parts/$f.o" & made+=($!)
+for f in SyncLink.m SaveSync.m Saves.m Mods.m ModPackage.m game_import.m zip_stream.m zip_blocks.c; do
+    xcrun --sdk macosx clang -O2 -fobjc-arc -fmodules -DDAISY_MODS=1 -Wall -Wextra -Werror -target arm64-apple-macos14.0 -I "$root/ios" -I "$root/runtime" -c "$root/ios/$f" -o "$parts/$f.o" & made+=($!)
 done
 for p in "${made[@]}"; do wait "$p"; done
 xcrun --sdk macosx swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macos14.0 \
-    "$here"/{App,LibraryView,GamePage,SendSheet,Nearby,Devices,GameSettings,Libraries,FileSets,Cover,Port,PhoneApp,ThisMac,Setup,SaveSync,Place,Demo}.swift ${test[@]+"${test[@]}"} \
+    "$here"/{App,LibraryView,GamePage,SendSheet,Nearby,Devices,GameSettings,Libraries,FileSets,Cover,Port,PhoneApp,ThisMac,Setup,SaveSync,Place,Mods,Demo}.swift ${test[@]+"${test[@]}"} \
     -import-objc-header "$here/Engine.h" "$parts"/*.o -lz -lcompression -o "$app/Contents/MacOS/Transplant"
 plist="$app/Contents/Info.plist"
 plutil -create xml1 "$plist"

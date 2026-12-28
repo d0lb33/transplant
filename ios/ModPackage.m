@@ -1,5 +1,7 @@
 /* Package adapters produce data only. Neither importer interprets guest code. */
 #import "Mods.h"
+static NSString *owner;
+void daisy_mods_of(NSString *bundle) { owner = bundle.copy; }
 
 static NSDictionary *reject(NSError **error, NSString *why) {
     *error = [NSError errorWithDomain:@"DaisyMods" code:2 userInfo:@{NSLocalizedDescriptionKey:why}];
@@ -82,7 +84,7 @@ NSDictionary *daisy_mod_package(NSURL *folder, NSError **error) {
         if (info[field] && (![info[field] isKindOfClass:NSString.class] || [info[field] length] > 2048))
             return reject(error, @"Mod metadata must be short text.");
     if (!trim(info[@"name"]).length) return reject(error, @"A mod needs a name or Meta.ini Title.");
-    if (info[@"bundleID"] && ![info[@"bundleID"] isEqual:NSBundle.mainBundle.bundleIdentifier])
+    if (info[@"bundleID"] && ![info[@"bundleID"] isEqual:owner ?: NSBundle.mainBundle.bundleIdentifier])
         [issues addObject:@"a different app is required"];
     NSMutableDictionary *map = [NSMutableDictionary dictionary];
     NSSet *native = [NSSet setWithArray:@[@"exe",@"dll",@"asi",@"dylib",@"so",@"sys",@"ocx",@"com",@"bat",@"cmd",@"lmlm",@"scr"]];

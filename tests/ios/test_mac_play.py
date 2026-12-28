@@ -1,0 +1,28 @@
+"""A game on a Mac: its launch options come from the Transplant app (ios/LaunchOptions.h), and a mod can name the game it is for although
+the Transplant app adds it (ios/ModPackage.m). The app's list of mods is checked with mac_mods.sh."""
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class MacPlay(unittest.TestCase):
+    def run_probe(self, source, *more):
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / f"mac_play_{Path(source).stem}"
+            subprocess.run(["clang", "-fobjc-arc", "-Wall", "-Wno-unused-function", "-DDAISY_MODS=1", f"-I{ROOT / 'ios'}", f"-I{ROOT / 'runtime'}",
+                            Path(__file__).with_name(source), *(ROOT / m for m in more), "-framework", "Foundation", "-lz", "-lcompression", "-o", probe], check=True)
+            run = subprocess.run([probe, tmp], capture_output=True, text=True, timeout=30)
+            self.assertEqual((run.returncode, run.stdout), (0, "ok\n"), run.stderr[-2000:])
+
+    def test_options(self):
+        self.run_probe("mac_play.m")
+
+    def test_mod_of_a_game(self):
+        self.run_probe("mod_owner.m", "ios/ModPackage.m", "ios/game_import.m", "ios/zip_stream.m", "ios/zip_blocks.c")
+
+
+if __name__ == "__main__":
+    unittest.main()

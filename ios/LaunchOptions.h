@@ -73,6 +73,13 @@ static inline NSArray<NSString *> *daisy_with_starter(NSArray<NSString *> *first
     for (NSUInteger i = 0; there && i < first.count; i++) there = [own[i] caseInsensitiveCompare:first[i]] == NSOrderedSame;
     return there ? own : [first arrayByAddingObjectsFromArray:own];
 }
+// The Transplant app of the Mac starts the game with the options that are on its page there (Port.open in app/transplant). They are kept, so
+// that the game has them too when it is opened from the Finder. true: this start leaves the mods out.
+static inline BOOL daisy_from_transplant(void) {
+    const char *line = getenv("DAISY_OPTIONS");
+    if (line) daisy_keep_options(@(line));
+    return getenv("DAISY_NO_MODS") != NULL;
+}
 // Fills av with at most max options for a program that starts now, and says in the log which. They stay in memory.
 static inline int daisy_start_options(char **av, int max) {
     NSString *own = daisy_own_options();

@@ -61,6 +61,7 @@ struct Main: View {
             switch sheet.kind {
             case .log: LogSheet(port: sheet.port)
             case .send: SendSheet(port: sheet.port)
+            case .mods: ModsSheet(port: sheet.port)
             }
         }
         .modifier(RenameAlert(library: library))

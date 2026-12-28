@@ -1178,7 +1178,7 @@ static const CGFloat smallest = .6, largest = 1.6;
         }
         [groups addObject:@[@"Locked while playing", rows, @"The game read these when it started. To change them, go back to the library, open this game’s page and close the game."]];
     }
-#elif defined(DAISY_MODS)
+#elif defined(DAISY_MODS) && !TARGET_OS_MACCATALYST       // the Transplant app has them on a Mac
     if (daisy_mod_root()) {
         list.mods = [UITableViewCell new];
         UIListContentConfiguration *item = list.mods.defaultContentConfiguration;
