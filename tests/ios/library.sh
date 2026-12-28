@@ -73,6 +73,11 @@ if [ "$sdk" = iphonesimulator ]; then
     grep -q "d3d11: .*, 2 shaders" "$log" || { echo "FAILED: the shaders of the package were not found"; cut -c1-300 "$log"; exit 1; }
     # iOS would start the app again without the limit, and mostly does not after a process that holds that much
     if [ -n "${FEW:-}" ]; then sim uninstall "$id"; echo "library: passed on $where with few addresses"; exit 0; fi
+    for page in welcome steps empty firstgame; do      # the first run: each page opens and stays
+        rm -f "$log"; pid=$(SIMCTL_CHILD_PE2_ONBOARD=$page sim launch "$id"); pid=${pid##* }; sleep 4
+        if ! kill -0 "$pid" 2>/dev/null || grep -q "uncaught" "$log"; then echo "FAILED: the page $page closed the app"; grep -m 3 "uncaught" "$log" || true; exit 1; fi
+        sim terminate "$id"
+    done
     # from this game to the one beside it with a controller: the app has to come back by itself, in the other game
     press() { for b in "$@"; do echo "$b" > "$d/pad"; sleep .15; echo 0 > "$d/pad"; sleep .5; done; }
     rm -f "$log"

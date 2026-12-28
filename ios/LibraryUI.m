@@ -845,7 +845,7 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
     DaisyRow *sync = [DaisyRow named:@"Sync Saves" detail:nil symbol:@"arrow.triangle.2.circlepath" does:^{ [s setOn:!s.on animated:YES]; [s sendActionsForControlEvents:UIControlEventValueChanged]; }];
     sync.control = s;
     NSMutableArray *groups = [NSMutableArray arrayWithArray:@[
-        @[@"", @[[DaisyRow named:near ? @"Nearby" : @"Not nearby" detail:mac ? @"Mac" : _peer[@"model"] symbol:deviceMark(_peer[@"model"]) does:nil]], near ? @"" : [NSString stringWithFormat:@"Open Transplant’s library on %@, with Wi-Fi on. The two do not need a network.", name]],
+        @[@"", @[[DaisyRow named:near ? @"Nearby" : @"Not nearby" detail:mac ? @"Mac" : _peer[@"model"] symbol:deviceMark(_peer[@"model"]) does:nil]], near ? @"" : [NSString stringWithFormat:@"Open Transplant’s library on %@, with Wi‑Fi on. The two do not need a network.", name]],
         @[@"", @[sync], @"Saves and launch options of the games that both have. Saves of a game go over once it is closed. Frame rate, resolution and controls stay each device’s own, except what a game keeps among its saves."]]];
     if (!mac) {
         NSMutableArray *games = [NSMutableArray array];
@@ -970,7 +970,7 @@ static void openSettings(void) { [UIApplication.sharedApplication openURL:[NSURL
         [found addObject:r];
     }
     [found addObject:[DaisyRow named:[NSString stringWithFormat:@"This %@: %@", device(), n.name] detail:n.meeting ? @"Pairing…" : @"Visible now" symbol:deviceMark(device()) does:nil]];
-    [groups addObject:@[@"Pair a device", found, @"With a Mac: open the Transplant app there, press + next to Devices, then Pair next to this name.\nWith an iPhone or iPad: open this same page there, and it appears here.\n\nBoth then show the same number, so you know it is the right one. Keep them near each other with Wi-Fi on."]];
+    [groups addObject:@[@"Pair a device", found, @"With a Mac: open the Transplant app there, press + next to Devices, then Pair next to this name.\nWith an iPhone or iPad: open this same page there, and it appears here.\n\nBoth then show the same number, so you know it is the right one. Keep them near each other with Wi‑Fi on."]];
     if (macs) {
         UISwitch *s = [UISwitch new];
         s.on = n.logs;
@@ -1071,7 +1071,7 @@ static void openSettings(void) { [UIApplication.sharedApplication openURL:[NSURL
     DaisyRow *mac = [DaisyRow named:@"Get from Another Device" detail:nil symbol:@"macbook.and.iphone" does:^{ [weak.navigationController pushViewController:[DaisyFromMac new] animated:YES]; }];
     mac.more = YES;
     [groups addObject:@[here.count ? @"Somewhere else" : @"", @[mac, file],
-        @"The Transplant app on your Mac makes a game file from a game you own, and can send it here over Wi-Fi. You can also put the file, which ends in .transplant, into Transplant’s folder in the Files app. It then shows up here."]];
+        @"The Transplant app on your Mac makes a game file from a game you own, and can send it here over Wi‑Fi. You can also put the file, which ends in .transplant, into Transplant’s folder in the Files app. It then shows up here."]];
     if (unsignedApp()) {
         DaisyRow *key = [DaisyRow named:@"Add Signing Certificate" detail:nil symbol:@"key.fill" does:^{ if (weak) askCertificate(weak, weak.from, ^{ [weak look]; if (weak.added) weak.added(nil); }); }];
         key.more = YES;
@@ -1725,7 +1725,6 @@ static CGFloat tall(UIView *v, CGFloat width) { return ceil([v systemLayoutSizeF
         i.contentMode = UIViewContentModeScaleAspectFill;
         i.clipsToBounds = YES;
         i.layer.cornerCurve = kCACornerCurveContinuous;
-        i.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [v addSubview:i];
         [all addObject:v];
     }
@@ -1747,6 +1746,7 @@ static CGFloat tall(UIView *v, CGFloat width) { return ceil([v systemLayoutSizeF
         v.bounds = CGRectMake(0, 0, w, h);
         v.center = CGPointMake(s.width / 2 + k * w * .62, s.height * .49 + k * k * h * .035);
         v.transform = [self place:k up:_up];
+        v.subviews.firstObject.frame = v.bounds;            // an image view is as large as its picture until it is told
         v.subviews.firstObject.layer.cornerRadius = w * .08;
         v.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:v.bounds cornerRadius:w * .08].CGPath;
     }
@@ -1856,7 +1856,9 @@ static CGFloat tall(UIView *v, CGFloat width) { return ceil([v systemLayoutSizeF
     [self paint];
 }
 - (void)acts:(NSArray<NSArray *> *)acts {
-    NSString *now = [[acts valueForKey:@"firstObject"] componentsJoinedByString:@"\n"];
+    NSMutableArray *titles = [NSMutableArray array];
+    for (NSArray *a in acts) [titles addObject:a[0]];
+    NSString *now = [titles componentsJoinedByString:@"\n"];
     if (_buttons.hidden != !acts.count) _buttons.hidden = !acts.count;
     if ([now isEqual:_shown]) return;                       // one that a finger is on stays the same
     _shown = now;
@@ -1995,11 +1997,11 @@ static CGFloat tall(UIView *v, CGFloat width) { return ceil([v systemLayoutSizeF
     for (int i = 0; i < 3; i++) { DaisyStepCard *c = _cards[(NSUInteger)i]; c.done = stepDone((DaisyStep)i); c.open = _open == i; }
 
     DaisyNearby *n = nearby();
-    NSString *lost = n.unseen && demoDone < 0 ? n.problem : nil;                // the person said No to iOS, or Wi-Fi is off
+    NSString *lost = n.unseen && demoDone < 0 ? n.problem : nil;                // the person said No to iOS, or Wi‑Fi is off
     NSArray *settle = @[@"Open Settings", @"gear", ^(UIView *from) { (void)from; openSettings(); }];
     DaisyStepCard *c = _cards[StepPair];
     [c state:c.done ? [@"Paired with " stringByAppendingString:mac] : c.open ? nil : @"So it can send games here"
-         why:[NSString stringWithFormat:@"The Transplant app on your Mac turns a game you own into one that this %@ can run. Pairing lets it send games here over Wi-Fi.", here]
+         why:[NSString stringWithFormat:@"The Transplant app on your Mac turns a game you own into one that this %@ can run. Pairing lets it send games here over Wi‑Fi.", here]
          how:c.done ? @"Saves stay the same on both when Transplant is open on both." : lost ?: @"On your Mac, open Transplant and press + next to Devices. Then press Pair Now here." waits:nil];
     [c acts:!c.open || c.done ? @[] : lost ? @[settle, @[@"Pair Now", @"", pair]] : @[@[@"Pair Now", @"macbook.and.iphone", pair]]];
 
@@ -2015,7 +2017,7 @@ static CGFloat tall(UIView *v, CGFloat width) { return ceil([v systemLayoutSizeF
     BOOL comes = c.open && n.item && !c.done;
     c.extra = comes ? _arrival : nil;
     if (comes) [_arrival show];
-    [c state:c.done ? [game stringByAppendingString:@" is here"] : c.open ? nil : comes ? nil : @"From your Mac, over Wi-Fi"
+    [c state:c.done ? [game stringByAppendingString:@" is here"] : c.open ? nil : comes ? nil : @"From your Mac, over Wi‑Fi"
          why:c.done ? @"Send more games the same way, whenever Transplant is open here." : @"On your Mac, choose a game in Transplant and press Send to iPhone or iPad. It then shows up in your library."
          how:c.done || comes ? nil : lost ?: @"A game file, which ends in .transplant, works too." waits:c.done || comes || lost ? nil : mac ? [@"Waiting for a game from " stringByAppendingString:mac] : nil];
     [c acts:!c.open || c.done || comes ? @[] : lost ? @[settle, @[@"Add a Game File", @"", file]] : mac ? @[@[@"Add a Game File", @"folder", file]] : @[@[@"Pair with Your Mac", @"macbook.and.iphone", pair], @[@"Add a Game File", @"", file]]];
@@ -2147,7 +2149,10 @@ static void openGuide(UIViewController *over, BOOL steps) {
 - (NSArray<UIKeyCommand *> *)keyCommands { return daisy_pad_keys(); }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = UIColor.systemBackgroundColor;
+    // Its own two colors: iOS turns the system's background into glass in a sheet, and the words on it and on the button fade.
+    UIColor *paper = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) { return t.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:.11 alpha:1] : [UIColor colorWithWhite:.99 alpha:1]; }];
+    UIColor *print = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) { return [UIColor colorWithWhite:t.userInterfaceStyle == UIUserInterfaceStyleDark ? .98 : .06 alpha:1]; }];
+    self.view.backgroundColor = paper;
     UIColor *ink = UIColor.whiteColor, *field = _game ? daisy_field(_game.cover, &ink) : ownField();
     BOOL pad = daisy_pad_here();
     UILabel *title = words(scaled(heavy(28), UIFontTextStyleTitle1, 44), UIColor.labelColor);
@@ -2169,7 +2174,7 @@ static void openGuide(UIViewController *over, BOOL steps) {
         icon.layer.cornerRadius = 13;
         icon.layer.cornerCurve = kCACornerCurveContinuous;
         [NSLayoutConstraint activateConstraints:@[[icon.widthAnchor constraintEqualToConstant:46], [icon.heightAnchor constraintEqualToConstant:46]]];
-        UILabel *name = words([UIFont preferredFontForTextStyle:UIFontTextStyleHeadline], UIColor.labelColor), *what = words([UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline], UIColor.secondaryLabelColor);
+        UILabel *name = words([UIFont preferredFontForTextStyle:UIFontTextStyleHeadline], UIColor.labelColor), *what = words([UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline], [print colorWithAlphaComponent:.72]);
         name.text = r[1];
         what.text = r[2];
         UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[name, what]];
@@ -2185,7 +2190,7 @@ static void openGuide(UIViewController *over, BOOL steps) {
     [_scroll addSubview:_list];
     [self.view addSubview:_scroll];
     _go = button(self, @selector(go));
-    _go.configuration = solid(_game ? @"Play" : @"Done", _game ? @"play.fill" : nil, UIColor.systemBackgroundColor, UIColor.labelColor);
+    _go.configuration = solid(_game ? @"Play" : @"Done", _game ? @"play.fill" : nil, paper, print);
     [self.view addSubview:_go];
 }
 - (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; [self becomeFirstResponder]; }
@@ -2247,6 +2252,7 @@ static BOOL canReopen(void) {
 static void reopen(DaisyGame *next) {
     if (next) {
         [prefs() setObject:next.ident forKey:nextKey];
+        [prefs() setBool:YES forKey:firstKey];              // whoever changes games knows how to play: nothing comes before the next one
         [prefs() setObject:next.ident forKey:chosenKey];
     }
     [prefs() synchronize];
@@ -2742,14 +2748,6 @@ static UIWindow *window;                                    // the library's, wh
 }
 @end
 
-/* The mark, large and faint, where a game's picture would be. */
-static UIImage *nothingYet(UIColor *ink) {
-    return [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(600, 600)] imageWithActions:^(UIGraphicsImageRendererContext *x) {
-        (void)x;
-        [daisy_mark(300, [ink colorWithAlphaComponent:.13]) drawAtPoint:CGPointMake(170, 150)];
-    }];
-}
-
 @implementation DaisyShelf {
     NSArray<DaisyGame *> *_games;
     NSInteger _at;                              // in _games, or its count for the tile that adds one
@@ -2929,7 +2927,7 @@ static UIImage *nothingYet(UIColor *ink) {
     void (^paint)(void) = ^{
         self.view.backgroundColor = self->_field;
         [self->_wash picture:g.backdrop field:self->_field];
-        self->_art.image = g ? g.backdrop : nothingYet(self->_ink);
+        self->_art.image = g ? g.backdrop : daisy_drawn_cover(@"Night Harbor", NO);      // as in the guide
     };
     if (moved && !UIAccessibilityIsReduceMotionEnabled()) [UIView transitionWithView:self.view duration:.28 options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction animations:paint completion:nil];
     else paint();
@@ -2944,7 +2942,7 @@ static UIImage *nothingYet(UIColor *ink) {
         NSString *mac = macName();
         BOOL unseen = nearby().unseen && demoDone < 0;
         _title.text = @[@"Pair your Mac", @"Sign your games", @"Send a game"][(NSUInteger)_step];
-        say = unseen ? nearby().problem : _step == StepPair ? @"The Transplant app on your Mac prepares games you own and sends them here over Wi-Fi." :
+        say = unseen ? nearby().problem : _step == StepPair ? @"The Transplant app on your Mac prepares games you own and sends them here over Wi‑Fi." :
             _step == StepSign ? @"Apple lets a game run only when it is signed. Your certificate is that signature. You add it once." :
             mac ? [NSString stringWithFormat:@"Waiting for a game from %@. In Transplant there, choose a game and press Send to iPhone or iPad.", mac] : say;
         main = unseen ? @"Open Settings" : @[@"Pair Now", @"Add Certificate", @"Add a Game File"][(NSUInteger)_step];
