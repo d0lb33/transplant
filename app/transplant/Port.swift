@@ -45,10 +45,11 @@ struct Scan: Codable {
     var programs: [Program], groups: [FileGroup], stop: String, notes: [String], preset: String
     var steam: Steam, suggested: Suggested, port: String
     var launcher: String?, launcherFiles: [GameFile]?   // what this scan looked at as the launcher, and its libraries
+    var starterOptions: [String]?   // what an Unreal game's starter gives it (tools/unreal_starter.py)
     var libraries: Libraries?   // of a 64-bit game (Libraries.swift). Not in a scan.json from before they were looked for
     enum CodingKeys: String, CodingKey {
         case folder, title, bits, engine, bytes, count, exe, programs, groups, stop, notes, preset, steam, suggested, port, launcher
-        case launcherFiles = "launcher_files", runtime, libraries, macProfile = "mac_profile", macArch = "mac_arch"
+        case launcherFiles = "launcher_files", starterOptions = "starter_options", runtime, libraries, macProfile = "mac_profile", macArch = "mac_arch"
     }
 }
 

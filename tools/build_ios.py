@@ -49,6 +49,7 @@ import buildcache  # noqa: E402
 import build_jobs  # noqa: E402
 import dxil_kit  # noqa: E402
 import steamstub  # noqa: E402
+import unreal_starter  # noqa: E402
 import variants64  # noqa: E402
 
 
@@ -444,7 +445,7 @@ def write_manifest(outdir, app_name, bundle_id, exe_name, regs, jobs, steam_appi
 
 def write_info_plist(outdir, app_name, bundle_id, steam_appid, display_name=None, build_number=1,
                      app_version="1.0", touch_input="xinput", menu_escape=False, catalyst=False, tap_pointer=0,
-                     program="", controls=""):
+                     program="", controls="", starter=()):
     plist = {
         "CFBundleDevelopmentRegion": "$(DEVELOPMENT_LANGUAGE)",
         "CFBundleDisplayName": display_name or app_name,
@@ -505,6 +506,8 @@ def write_info_plist(outdir, app_name, bundle_id, steam_appid, display_name=None
         plist["DaisyProgram"] = os.path.basename(program)       # ios/ControlProfiles.m knows some games by it
     if controls:
         plist["DaisyControlsStart"] = controls
+    if starter:
+        plist["DaisyStarterOptions"] = list(starter)            # before the player's own (ios/LaunchOptions.h)
     if tap_pointer:
         plist["DaisyTapPointer"] = float(tap_pointer)
     if steam_appid:
@@ -1379,7 +1382,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         print(f"Archived 64-bit guest code ({sdk_name}): {guest_lib}", flush=True)
 
     write_info_plist(outdir, app_name, bundle_id, 0, args.display_name, args.build_number, args.app_version,
-                     program=exe_path, controls=args.controls)
+                     program=exe_path, controls=args.controls, starter=args.starter)
 
     code_paths = own_modules((original_files[f] for f in order), gamedir)
     resources = game_resources(args, gamedir, outdir, app_name, code_paths)
@@ -1881,6 +1884,9 @@ def main():
     modes = ["iphoneos", "iphonesimulator"] if args.sdk == "both" else [args.sdk]
 
     exe_path = find_exe(gamedir, args.exe)
+    args.starter = [] if args.launcher else unreal_starter.options(gamedir, exe_path)       # a launcher gives the game its own
+    if args.starter:
+        print(f"The game's starter gives it these launch options: {' '.join(args.starter)}", flush=True)
     if args.late_dll and not is_pe64(exe_path):
         p.error("--late-dll requires a PE32+ program")
     if args.providers64 and (not is_pe64(exe_path) or args.d3d8to9 or args.dlls or args.auto or args.late_dll):
@@ -2089,7 +2095,8 @@ def build_ios_32(args, gamedir, outdir, app_name, bundle_id, env, sdk, exe_path)
     manifest_c = write_manifest(outdir, app_name, bundle_id, exe_basename, regs, jobs, steam_appid, movies_dir_name, args.args)
     write_info_plist(outdir, app_name, bundle_id, steam_appid, args.display_name, args.build_number, args.app_version,
                      touch_input=args.touch_input, menu_escape=args.touch_menu_escape,
-                     catalyst=target == "maccatalyst", tap_pointer=args.tap_pointer, program=exe_basename, controls=args.controls)
+                     catalyst=target == "maccatalyst", tap_pointer=args.tap_pointer, program=exe_basename, controls=args.controls,
+                     starter=args.starter)
 
     embedded = []
     if args.launcher:

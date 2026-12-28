@@ -55,13 +55,31 @@ static inline void daisy_keep_options_in(NSUserDefaults *settings, NSArray<NSStr
     else [settings setObject:line forKey:daisyOptionsKey];
 }
 static inline void daisy_keep_options(NSString *line) { daisy_keep_options_in(daisy_game_defaults(), daisy_built_list(), line); }
+// What a small program that only starts the game gives it (tools/unreal_starter.py). An Unreal game can need them to find its files, so
+// they are there whatever the player writes. info: of the app, or of the game's package in the library.
+static inline NSArray<NSString *> *daisy_starter_options(NSDictionary *info) {
+    NSArray *all = info[@"DaisyStarterOptions"];
+    if (![all isKindOfClass:NSArray.class]) return @[];
+    for (id one in all) if (![one isKindOfClass:NSString.class]) return @[];
+    return all;
+}
+static inline NSString *daisy_starter_note(NSDictionary *info) {
+    NSArray *first = daisy_starter_options(info);
+    return first.count ? [NSString stringWithFormat:@" The game’s starter always adds %@ in front.", daisy_options_line(first)] : @"";
+}
+// Those first. A player who wrote them too gets them once.
+static inline NSArray<NSString *> *daisy_with_starter(NSArray<NSString *> *first, NSArray<NSString *> *own) {
+    BOOL there = own.count >= first.count;
+    for (NSUInteger i = 0; there && i < first.count; i++) there = [own[i] caseInsensitiveCompare:first[i]] == NSOrderedSame;
+    return there ? own : [first arrayByAddingObjectsFromArray:own];
+}
 // Fills av with at most max options for a program that starts now, and says in the log which. They stay in memory.
 static inline int daisy_start_options(char **av, int max) {
     NSString *own = daisy_own_options();
     if (own.length > daisyOptionsLongest) own = [own substringToIndex:daisyOptionsLongest];
-    NSArray<NSString *> *all = own ? daisy_split_options(own) : daisy_built_list();
+    NSArray<NSString *> *first = daisy_starter_options(NSBundle.mainBundle.infoDictionary), *all = daisy_with_starter(first, own ? daisy_split_options(own) : daisy_built_list());
     int n = 0;
     for (NSString *one in all) if (n < max && one.UTF8String) av[n++] = strdup(one.UTF8String);
-    if (own || n) fprintf(stderr, "DAISY launch options%s: %s\n", own ? ", changed in the app" : "", n ? daisy_options_line(all).UTF8String : "none");
+    if (own || n) fprintf(stderr, "DAISY launch options%s%s: %s\n", own ? ", changed in the app" : "", first.count ? ", after the starter's" : "", n ? daisy_options_line(all).UTF8String : "none");
     return n;
 }

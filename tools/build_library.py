@@ -35,7 +35,7 @@ LIBRARY_ID = "local.transplant.library"
 # what the app and a game's libraries have to agree on
 SHARED = [*rebuild_ios.ABI32, *(HERE / f for f in ("runtime/game_library.h", "w64/w64.h", "ios/GuestHost.h", "runtime/guest_launch.h"))]
 KEYS = ("CFBundleIdentifier", "CFBundleDisplayName", "CFBundleShortVersionString", "CFBundleVersion", "CFBundleName",
-        "DaisyTouchInput", "DaisyMenuEscape", "DaisyTapPointer", "DaisyControlsStart")
+        "DaisyTouchInput", "DaisyMenuEscape", "DaisyTapPointer", "DaisyControlsStart", "DaisyStarterOptions")
 ENDING = ".transplant"
 IMAGES = "-img1"        # behind the version of a package with a modules.img. ios/Library.m has it too
 

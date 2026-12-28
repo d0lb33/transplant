@@ -112,6 +112,7 @@ struct AdvancedSettings: View {
                 TextField(text: $port.settings.launch, prompt: Text("None")) {
                     Text("Launch options")
                     if !port.launcher.isEmpty { Text("The game gets these after the ones its launcher gives it") }
+                    if let first = port.scan.starterOptions, !first.isEmpty { Text("The game’s starter always adds \(first.joined(separator: " ")) in front") }
                 }
                 LabeledContent(port.zipOnly ? "Folder, only in the zip" : "Folder") {
                     HStack {

@@ -50,6 +50,7 @@ import game_data  # noqa: E402
 import dx12_merged  # noqa: E402
 import dx12_shaders  # noqa: E402
 import unreal_archives  # noqa: E402
+import unreal_starter  # noqa: E402
 import game_kept  # noqa: E402
 import game_place  # noqa: E402
 import libraries64  # noqa: E402
@@ -371,7 +372,7 @@ def scan(folder, exe=None, launcher="", dest=None):
         "folder": str(folder), "title": name, "bits": bits, "engine": "Source engine" if source else "",
         "bytes": size, "count": count, "exe": exe, "programs": rows, "groups": groups,
         "stop": stop, "notes": notes, "preset": known[0] if known else "",
-        "launcher": launcher, "launcher_files": extra,
+        "launcher": launcher, "launcher_files": extra, "starter_options": [] if launcher else unreal_starter.options(folder, exe),
         **({"libraries": libraries} if bits == 64 else {}),
         "runtime": {"needs": [{k: v for k, v in n.items() if k != "path"} for n in needs],
                     "missing": [{"product": "", "source": "", **n} for n in missing], "absent": [n["name"] for n in absent if n["name"] != "d3d8.dll"]},
@@ -1423,9 +1424,10 @@ def build_port_mac64(dest, port, settings, started, plan=None):
                str(exe.parent), exe.name, name, "--arch", "arm64", "--top", str(folder)]
     if plan:
         command += ["--providers64", str(out / "selection.json")]
-    launch = launch_args(port["launch"])
+    first = [a for a in unreal_starter.options(folder, port["exe"]) if "," not in a]
+    launch = unreal_starter.with_starter(first, launch_args(port["launch"]))
     if launch:
-        command.append("--args=" + ",".join(launch))
+        command += ["--args", ",".join(launch)]         # daisy64.py does not read --args=
     if (own := dest / "mac.args").is_file():        # options of daisy64.py for this game, one on a line, as in options.args
         command += [line.strip() for line in own.read_text().splitlines() if line.strip()]
     env = dict(os.environ, DAISY_ARCH="arm64", DAISY_OUT=str(out))

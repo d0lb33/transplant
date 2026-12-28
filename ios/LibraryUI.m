@@ -1172,8 +1172,9 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
     BOOL own = [_game.settings stringForKey:daisyOptionsKey] != nil;
     DaisyRow *reset = [DaisyRow named:@"Reset" detail:own ? nil : @"Not changed" symbol:@"arrow.uturn.backward" does:own ? ^{ [weak reset]; } : nil];
     NSString *line = self.builtLine;
-    self.groups = @[@[@"", @[field, reset], [@"Used the next time you press Play, and on your other devices. Put quotes around an option with spaces. " stringByAppendingString:!self.built ?
-        @"Transplant shows the game’s own options here once it has opened the game. What you write is used in place of them." : line.length ? [@"Reset goes back to the game’s own: " stringByAppendingString:line] : @"The game has none of its own."]]];
+    NSDictionary *info = _game.folder ? [NSDictionary dictionaryWithContentsOfURL:[_game.folder URLByAppendingPathComponent:@"Info.plist"] error:nil] : nil;
+    self.groups = @[@[@"", @[field, reset], [[@"Used the next time you press Play, and on your other devices. Put quotes around an option with spaces. " stringByAppendingString:!self.built ?
+        @"Transplant shows the game’s own options here once it has opened the game. What you write is used in place of them." : line.length ? [@"Reset goes back to the game’s own: " stringByAppendingString:line] : @"The game has none of its own."] stringByAppendingString:daisy_starter_note(info)]]];
 }
 - (void)typed { daisy_keep_options_in(_game.settings, self.built ? daisy_split_built(self.built) : nil, _line.text); }
 - (void)reset { [_line resignFirstResponder]; daisy_keep_options_in(_game.settings, nil, nil); _line.text = self.builtLine; [self look]; }

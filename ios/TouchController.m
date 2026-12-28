@@ -906,9 +906,9 @@ static const CGFloat smallest = .6, largest = 1.6;
     list.restore = ^{ [weak resetOptions]; };
     [self showReset];
     NSString *built = daisy_options_line(daisy_built_list());
-    return @[@"Launch Options", @[line, list.reset], [NSString stringWithFormat:
+    return @[@"Launch Options", @[line, list.reset], [[NSString stringWithFormat:
         @"Used the next time you press Play. Put quotes around an option with spaces. %@", built.length ?
-        [@"Reset goes back to the build’s own: " stringByAppendingString:built] : @"The build has none of its own."]];
+        [@"Reset goes back to the build’s own: " stringByAppendingString:built] : @"The build has none of its own."] stringByAppendingString:daisy_starter_note(NSBundle.mainBundle.infoDictionary)]];
 }
 - (void)showReset {
     UITableViewCell *cell = _reset;
