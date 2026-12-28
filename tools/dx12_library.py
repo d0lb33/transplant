@@ -157,7 +157,7 @@ def loose(job):
 
 def search(game, report):
     """[(archive, [(group, size, packed size)])], the libraries read, and why something was left out."""
-    jobs, libraries, why = [], 0, []
+    jobs, libraries, why, failed = [], 0, [], ""
     for toc in sorted(Path(game).rglob("*.utoc")):
         try:
             box = unreal.Container(toc)
@@ -166,8 +166,14 @@ def search(game, report):
             continue
         chunks = box.of_type(unreal.LIBRARY)
         program = unreal.unpacker()
+        if chunks and "oodle" in box.methods and not program and not failed:
+            try:
+                report("Making the program that unpacks the game's archives")
+                program = unreal.make_unpacker()
+            except (OSError, unreal.Unreadable) as e:
+                failed = str(e)
         if chunks and "oodle" in box.methods and not program:
-            why.append(f"{toc.name} is packed with Oodle. Set DAISY_OODLE to a program that unpacks it")
+            why.append(f"{toc.name} is packed with Oodle. {failed}")
             box.close()
             continue
         oodle = unreal.Oodle(program) if program else None

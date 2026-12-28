@@ -230,4 +230,6 @@ The translator, the Windows runtime and the Mac app come from DAISY, up to versi
 
 Transplant has the same license as DAISY, [PolyForm Noncommercial 1.0.0](LICENSE): free for any noncommercial use.
 
+A few builds fetch small parts of other projects, which keep their own licenses: the [Direct3D 12 shader translator](docs/IOS.md#direct3d-12-shaders-made-on-the-device) and the [Oodle unpacker](tools/oodle/README.md).
+
 No game files are included. Use games you own, and don't share the apps you build, because they contain the game's code. Transplant is an independent project, not affiliated with NullMoth, Apple, Microsoft or any game publisher. Game names and cover art belong to their owners and are shown only to identify the games.

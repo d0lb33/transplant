@@ -1,0 +1,8 @@
+[package]
+name = "unpack-oodle"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+oozextract = { git = "https://github.com/lvlvllvlvllvlvl/oozextract", rev = "f78768845bde41a7c528815e57660d5c5ceec369" }
+[profile.release]
+panic = "unwind"

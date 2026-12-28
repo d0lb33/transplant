@@ -1,11 +1,15 @@
 """Read files of an Unreal Engine game's archives (.utoc/.ucas and .pak). Only what is stored openly: an encrypted archive is left alone."""
+import hashlib
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
+import tempfile
 import threading
 import zlib
 
+OODLE = Path(__file__).resolve().parent / "oodle"
 LIBRARY, CODE = 8, 9        # EIoChunkType: a shader library, and the code of a group of shaders
 
 
@@ -13,10 +17,38 @@ class Unreadable(Exception):
     pass
 
 
+def cache():
+    """Where the unpacker of tools/oodle is kept, by what it is made from."""
+    mark = hashlib.sha256(b"".join((OODLE / n).read_bytes() for n in ("Cargo.toml", "Cargo.lock", "src/main.rs"))).hexdigest()[:16]
+    return Path(os.environ.get("DAISY_OODLE_CACHE") or Path.home() / "Library/Caches/DAISY/oodle") / mark / "unpack-oodle"
+
+
 def unpacker():
-    """A program that unpacks Oodle, which Unreal uses for most games. Transplant has none of its own (docs/WINDOWS-GAME-PORTING.md)."""
-    places = [os.environ.get("DAISY_OODLE"), Path.home() / "Library/Application Support/Transplant/unpack-oodle", *(p / "private/tools/oodle/target/release/unpack-oodle" for p in Path(__file__).resolve().parents)]
+    """The program that unpacks Oodle, which Unreal uses for most games, or None when it was not made yet (make_unpacker)."""
+    places = [os.environ.get("DAISY_OODLE"), Path.home() / "Library/Application Support/Transplant/unpack-oodle", cache()]
     return next((Path(p) for p in places if p and Path(p).is_file()), None)
+
+
+def cargo():
+    """Rust's builder. An app that was started from the Dock does not have its folder in PATH."""
+    places = [shutil.which("cargo"), Path.home() / ".cargo/bin/cargo", "/opt/homebrew/bin/cargo", "/usr/local/bin/cargo"]
+    return next((Path(p) for p in places if p and Path(p).is_file()), None)
+
+
+def make_unpacker():
+    """Make it from tools/oodle. Cargo fetches the library it uses, at the versions in Cargo.lock."""
+    tool, out = cargo(), cache()
+    if not tool:
+        raise Unreadable("Unpacking it needs Rust: install it from https://rustup.rs and build again")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+        r = subprocess.run([tool, "build", "--release", "--locked", "--manifest-path", OODLE / "Cargo.toml", "--target-dir", tmp],
+                           env={**os.environ, "PATH": f"{tool.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}"}, capture_output=True, text=True, errors="replace")
+        if r.returncode:
+            said = [line for line in r.stderr.splitlines() if line.startswith("error")] or r.stderr.splitlines()[-1:] or ["no reason given"]
+            raise Unreadable(f"The program that unpacks it could not be made: {said[0]}")
+        os.replace(Path(tmp) / "release/unpack-oodle", out)
+    return out
 
 
 class Oodle:

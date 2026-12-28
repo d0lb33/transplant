@@ -1217,12 +1217,12 @@ def library_12(dest, port, library, sdk, started=lambda p: None):
     on a Mac or a phone. Made once, and again when the game, the tools or the system it is for change."""
     tools, out, note = HERE / "tools", library / "sc" / "dx12.own", library / "dx12.json"
     used = [tools / f for f in ("dx12_library.py", "dx12_own.py", "unreal_archives.py", "convert_learned_stages.py", "msc12/target_os.c")]
-    program = unreal_archives.unpacker()
+    unpacks = bool(unreal_archives.unpacker() or unreal_archives.cargo())
     loose = sorted(p.stem for p in (library / "dxil").glob("own_*.dxc"))
     if not loose and not any(Path(port["folder"]).rglob("*.utoc")):
         out.unlink(missing_ok=True)
         return
-    mark = [fingerprint(port["folder"]), hashlib.sha256(b"".join(f.read_bytes() for f in used) + repr((sdk, bool(program), loose)).encode()).hexdigest()]
+    mark, failed = [fingerprint(port["folder"]), hashlib.sha256(b"".join(f.read_bytes() for f in used) + repr((sdk, unpacks, loose)).encode()).hexdigest()], False
     try:
         if json.loads(note.read_text()) in [[m, mark[1]] for m in game_place.marks(port["folder"])]:
             return
@@ -1240,10 +1240,12 @@ def library_12(dest, port, library, sdk, started=lambda p: None):
                 if m := re.match(r"(\d+) of (\d+) Direct3D 12 shaders converted", text):
                     say("start", 0.017, f"Prepared {m[1]} of {m[2]} Direct3D 12 shaders")
                 else:
+                    failed |= "could not be made" in text
                     print(text, end="", flush=True)
         if p.wait() == 0:
             library.mkdir(parents=True, exist_ok=True)
-            note.write_text(json.dumps(mark))
+            if not failed:              # without the network the unpacker cannot be made: the next build tries again
+                note.write_text(json.dumps(mark))
         else:
             print("The Direct3D 12 shaders in the game's files could not be prepared. The next build will try again", flush=True)
     finally:

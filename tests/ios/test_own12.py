@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -97,6 +98,28 @@ class Archives(unittest.TestCase):
             self.assertIn("encrypted", why[0])
             self.assertEqual([len(j[1]) for j in jobs], [3])
             self.assertEqual(list(library.groups(*jobs[0])), groups)
+
+    @unittest.skipUnless(unreal.unpacker() or unreal.cargo(), "needs Rust")
+    def test_the_unpacker_is_made_from_the_repository(self):
+        with mock.patch.dict(os.environ, DAISY_OODLE=""):
+            program = unreal.cache()
+            if not program.is_file():
+                self.assertEqual(unreal.make_unpacker(), program)
+        oodle = unreal.Oodle(program)
+        try:        # blocks that Oodle stores as they are, and one that is damaged between them
+            self.assertEqual(oodle([(b"\xcc\x06hello world 1234", 16), (b"\xffrubbish", 9), (b"\xcc\x06again...", 8)]), [b"hello world 1234", None, b"again..."])
+        finally:
+            oodle.close()
+
+    def test_without_rust_the_reason_is_said(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, DAISY_OODLE_CACHE=tmp), mock.patch.object(unreal, "cargo", return_value=None):
+            with self.assertRaisesRegex(unreal.Unreadable, "needs Rust"):
+                unreal.make_unpacker()
+        fails = [Path("/usr/bin/false")]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, DAISY_OODLE_CACHE=tmp), mock.patch.object(unreal, "cargo", side_effect=lambda: fails[0]):
+            with self.assertRaisesRegex(unreal.Unreadable, "could not be made"):
+                unreal.make_unpacker()
+            self.assertFalse(unreal.cache().exists())
 
     def test_a_damaged_shader_has_no_places(self):
         self.assertIsNone(own.places(b"DXBC" + bytes(100)))
