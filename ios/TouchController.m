@@ -712,7 +712,7 @@ static const int modifierKeys[] = {0x11, 0x10, 0x12};
 #endif
 @interface DaisySettings : DaisyPadTable
 @property NSArray<NSArray *> *groups;
-@property UITableViewCell *share, *mods, *layout, *reset, *home, *resume, *profile, *own, *quick;
+@property UITableViewCell *share, *record, *mods, *layout, *reset, *home, *resume, *profile, *own, *quick;
 @property(copy) void (^edit)(void), (^pair)(void), (^restore)(void), (^leave)(BOOL home), (^separate)(void), (^again)(DaisySettings *list);
 @end
 @implementation DaisySettings
@@ -738,6 +738,12 @@ static const int modifierKeys[] = {0x11, 0x10, 0x12};
     if ([table cellForRowAtIndexPath:path] == self.mods && daisy_mod_root())
         [self.navigationController pushViewController:daisy_mod_controller(daisy_mod_root()) animated:YES];
 #endif
+    if (cell && cell == self.record) {      // w64/d3d12_record.h and d3d11_record.h look for it
+        NSString *logs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject stringByAppendingPathComponent:@"DAISY Logs"];
+        BOOL asked = [@"1\n" writeToFile:[logs stringByAppendingPathComponent:@"record"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        UIListContentConfiguration *text = (UIListContentConfiguration *)cell.contentConfiguration;
+        text.text = asked ? @"Recording a Frame…" : @"Could Not Record"; cell.contentConfiguration = text;
+    }
 #ifdef DAISY_IOS_DIAGNOSTICS
     if ([table cellForRowAtIndexPath:path] == self.share) daisy_logs_share(self.share,self);
 #endif
@@ -1218,6 +1224,18 @@ static const CGFloat smallest = .6, largest = 1.6;
     if (rests.count) [groups addObject:@[@"Cooling", rests,
         @"Resting lets the processor cool down while the game waits. Turn one off if the game feels less smooth."]];
     NSMutableArray *logs = [NSMutableArray arrayWithObject:[self row:@"Input Log" with:_debug]];
+    list.record = nil;
+    if (getenv("W64_ROOT")) {               // a 64-bit game
+        UITableViewCell *record = [self row:@"Record a Frame" with:nil];
+        UIListContentConfiguration *words = (UIListContentConfiguration *)record.contentConfiguration;
+        words.textProperties.color = UIColor.tintColor;
+        words.image = [UIImage systemImageNamed:@"record.circle"];
+        record.contentConfiguration = words;
+        record.selectionStyle = UITableViewCellSelectionStyleDefault;
+        record.accessibilityTraits = UIAccessibilityTraitButton;
+        [logs addObject:record];
+        list.record = record;
+    }
 #ifdef DAISY_IOS_DIAGNOSTICS
     UITableViewCell *share = [self row:@"Share Logs…" with:nil];
     UIListContentConfiguration *text = (UIListContentConfiguration *)share.contentConfiguration;
