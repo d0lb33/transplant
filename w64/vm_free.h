@@ -9,12 +9,12 @@
 typedef struct { uint64_t a, e; } vmf_range;
 typedef struct { vmf_range r[VMF_MAX]; int n; uint64_t top; } vmf_map;
 
-static uint64_t vmf_top(uint64_t *lo) {
+static inline uint64_t vmf_top(uint64_t *lo) {
     task_vm_info_data_t t; mach_msg_type_number_t c = TASK_VM_INFO_COUNT;
     return task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&t, &c) == KERN_SUCCESS && c >= TASK_VM_INFO_REV1_COUNT ? (*lo < t.min_address ? *lo = t.min_address : 0, t.max_address) : 0;
 }
 /* The free ranges of at least `least` bytes from `lo` up. log: also name what takes 64 MB or more. */
-static void vmf_scan(vmf_map *m, uint64_t lo, uint64_t least, FILE *log) {
+static inline void vmf_scan(vmf_map *m, uint64_t lo, uint64_t least, FILE *log) {
     m->n = 0; m->top = vmf_top(&lo);
     uint64_t at = lo, big = 0, bige = 0; unsigned bigtag = 0;
     for (;;) {
@@ -33,21 +33,21 @@ static void vmf_scan(vmf_map *m, uint64_t lo, uint64_t least, FILE *log) {
     }
 }
 /* What is free in both. */
-static void vmf_both(vmf_map *out, const vmf_map *x, const vmf_map *y, uint64_t least) {
+static inline void vmf_both(vmf_map *out, const vmf_map *x, const vmf_map *y, uint64_t least) {
     out->n = 0; out->top = y->top;
     for (int i = 0; i < x->n; i++) for (int j = 0; j < y->n; j++) {
         uint64_t a = x->r[i].a > y->r[j].a ? x->r[i].a : y->r[j].a, e = x->r[i].e < y->r[j].e ? x->r[i].e : y->r[j].e;
         if (e > a && e - a >= least && out->n < VMF_MAX) out->r[out->n++] = (vmf_range){a, e};
     }
 }
-static size_t vmf_text(char *s, size_t cap, const vmf_map *m, const char *sep) {
+static inline size_t vmf_text(char *s, size_t cap, const vmf_map *m, const char *sep) {
     size_t k = 0; if (cap) *s = 0;
     for (int i = 0; i < m->n && k < cap; i++) k += (size_t)snprintf(s + k, cap - k, "%#llx-%#llx (%llu MB)%s", m->r[i].a, m->r[i].e, (m->r[i].e - m->r[i].a) >> 20, sep);
     return k < cap ? k : cap;
 }
 /* What is free as a whole and in one part, and what the rest is used for: the kinds of memory that hold the most (mach/vm_statistics.h). */
 typedef struct { uint64_t free, most, kinds[257]; unsigned parts; } vmf_use;   /* 256: files */
-static void vmf_count(vmf_use *u) {
+static inline void vmf_count(vmf_use *u) {
     uint64_t lo = 0x100000000ull, top = vmf_top(&lo), at = lo; *u = (vmf_use){0};
     for (;;) {
         vm_address_t a = (vm_address_t)at; vm_size_t n = 0; natural_t depth = 0;
@@ -60,7 +60,7 @@ static void vmf_count(vmf_use *u) {
         u->parts++; at = (uint64_t)a + n;
     }
 }
-static size_t vmf_use_text(char *s, size_t cap, const vmf_use *u) {
+static inline size_t vmf_use_text(char *s, size_t cap, const vmf_use *u) {
     size_t k = (size_t)snprintf(s, cap, "addresses: %llu MB free, %llu MB of it in one part; used in %u parts", u->free >> 20, u->most >> 20, u->parts); uint64_t under = ~0ull; int before = -1;
     for (int n = 0; n < 8 && k < cap; n++) {
         int b = -1; for (int i = 0; i < 257; i++) if ((u->kinds[i] < under || (u->kinds[i] == under && i > before)) && (b < 0 || u->kinds[i] > u->kinds[b])) b = i;
