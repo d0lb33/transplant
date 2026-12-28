@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <malloc/malloc.h>
 id<MTLFence> pe2_present_fence; uint64_t w64_memory_limit(void) { return 6000ull << 20; }
+static uint64_t spare = 64ull << 30; void w64_memory_now(uint64_t *total, uint64_t *left, uint64_t *mine) { if (left) *left = spare; }
 static void unused(void) {}
 void *w64_native_fn(const char *dll, const char *name) { return unused; }
 void *w64_trace_method(const char *i, const char *m, void *f) { return f; }
@@ -20,4 +21,11 @@ int main(void) { @autoreleasepool {
     for (uint32_t s = 0; s < 90 * 7; s++) { assert(!w_ID3D11DeviceContext_Map(0, t, s, 3, 0, m)); uint8_t *p = (uint8_t *)m[0]; if (!s) first = p; if (s && p <= before) { printf("level %u lies on another\n", s); break; } assert(p >= first && p < first + t->stg.length); before = p; }
     c_release(t); c_release(l); c_release(h); c_release(q); c_release(b); reap();
     uint64_t v[4], d[40]; assert(!w_IDXGIAdapter3_QueryVideoMemoryInfo(0, 0, 0, v)); a_desc(0, (uint8_t *)d); assert(v[0] == d[34]); if (v[0] > 3000ull << 20) printf("a game that may use 6000 MB is told of %llu MB for graphics\n", v[0] >> 20);
+    /* the budget falls when others leave less */
+    spare = 1000ull << 20; assert(!w_IDXGIAdapter3_QueryVideoMemoryInfo(0, 0, 0, v)); assert(v[0] < d[34] && v[0] == v[1] + spare);
+    /* what Direct3D 12 resources take is counted by kind while they live */
+    struct { uint32_t heap, dim, w, h, fmt, flags; int kind; } r[] = {{1, 1, 1 << 20, 1, 0, 0, 0}, {2, 1, 1 << 20, 1, 0, 0, 1}, {3, 1, 1 << 20, 1, 0, 0, 2}, {1, 3, 512, 512, 28, 1, 3}, {1, 3, 512, 512, 28, 0, 4}, {1, 3, 4, 4, 28, 0, 4}};
+    t12 *made[6]; for (int i = 0; i < 6; i++) { uint8_t e[56] = {0}; uint64_t w = r[i].w; e[0] = r[i].dim; memcpy(e + 16, &w, 8); memcpy(e + 24, &r[i].h, 4); e[28] = e[30] = e[36] = 1; e[32] = r[i].fmt; e[44] = r[i].dim == 1; e[48] = r[i].flags;
+        int64_t n = g12mem[r[i].kind].n, b = g12mem[r[i].kind].b; assert(!mkres(r[i].heap, 0, e, &made[i])); assert(g12mem[r[i].kind].n == n + 1 && g12mem[r[i].kind].b - b == made[i]->mem && made[i]->mem >= (i == 5 ? 64 : 1 << 20)); }
+    assert(g12mem[5].n == 1); memlog12(); for (int i = 0; i < 6; i++) t_release(made[i]); for (int i = 0; i < 6; i++) assert(!g12mem[i].n && !g12mem[i].b);
     puts("ok"); return 0; } }

@@ -215,8 +215,8 @@ K(GetModuleFileNameW, uint32_t, void *h, uint16_t *b, uint32_t n) { const char *
 K(GetSystemInfo, void, uint32_t *s) { memset(s, 0, 48); s[0] = 9; s[1] = 4096; ((uint64_t *)s)[1] = 0x10000; ((uint64_t *)s)[2] = 0x7ffffffeffffull; int n = ncpu(); ((uint64_t *)s)[3] = processor_mask(n); s[8] = n; s[9] = 8664; s[10] = 0x10000; ((uint16_t *)s)[22] = 6; }
 /* what the system lets this app use before it stops it, or 0 where only the machine is the limit. A program that asks how
    much memory there is chooses what to load by the answer. */
-#if TARGET_OS_IOS
 #include <mach/mach.h>
+#if TARGET_OS_IOS
 #include <os/proc.h>
 #endif
 uint64_t w64_memory_limit(void) {
@@ -226,7 +226,23 @@ uint64_t w64_memory_limit(void) {
     if (!l) { task_vm_info_data_t v = {0}; mach_msg_type_number_t n = TASK_VM_INFO_COUNT; task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&v, &n); uint64_t left = os_proc_available_memory(); if (left) l = left + v.phys_footprint; }
 #endif
     known = l ? l : 1; return l; }
-K(GlobalMemoryStatusEx, int, uint32_t *s) { uint64_t m = 0, l = w64_memory_limit(); size_t z = 8; sysctlbyname("hw.memsize", &m, &z, 0, 0); if (l && l < m) m = l; uint64_t *q = (uint64_t *)s; s[1] = 50; q[1] = m; q[2] = m / 2; q[3] = m * 2; q[4] = m; q[5] = 0x7ffffffe0000ull; q[6] = q[5] / 2; return 1; }
+/* the memory there is, what a program could still get of it, and what this one holds. A program chooses what to load, and what to let
+   go of, by these. Available is what the system can hand out without swapping: free pages and those it can drop. */
+void w64_memory_now(uint64_t *total, uint64_t *left, uint64_t *mine) {
+    uint64_t m = 0, l = w64_memory_limit(), a = 0; size_t z = 8; sysctlbyname("hw.memsize", &m, &z, 0, 0);
+    task_vm_info_data_t v = {0}; mach_msg_type_number_t n = TASK_VM_INFO_COUNT; task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&v, &n);
+    static _Atomic unsigned host; if (!host) host = mach_host_self();
+    vm_statistics64_data_t h = {0}; n = HOST_VM_INFO64_COUNT;
+    if (!host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&h, &n)) a = ((uint64_t)h.free_count + h.external_page_count + h.purgeable_count) * vm_kernel_page_size;   /* free includes what was read ahead */
+    else a = m / 2;
+    if (a > m) a = m;
+    if (l && l < m) { m = l; a = l > v.phys_footprint ? l - v.phys_footprint : 0; }   /* the limit is this app's alone */
+    if (total) *total = m; if (left) *left = a; if (mine) *mine = v.phys_footprint; }
+K(GlobalMemoryStatusEx, int, uint32_t *s) {
+    uint64_t m, a, sw = 0, su = 0, *q = (uint64_t *)s; w64_memory_now(&m, &a, 0);
+    struct xsw_usage w; size_t z = sizeof w; if (!sysctlbyname("vm.swapusage", &w, &z, 0, 0)) su = w.xsu_used;
+    sw = m > su ? m : su;   /* the system makes swap files as it needs them, and large blocks are files where an app has a limit (disk_memory.c) */
+    s[1] = (uint32_t)((m - a) * 100 / m); q[1] = m; q[2] = a; q[3] = m + sw; q[4] = a + sw - su; q[5] = 0x7ffffffe0000ull; q[6] = q[5] / 2; return 1; }
 K(GetCPInfo, int, uint32_t cp, uint32_t *i) { memset(i, 0, 20); i[0] = 1; ((uint8_t *)i)[4] = '?'; return 1; }
 K(GetConsoleMode, int, void *h, uint32_t *m) { err(6); return 0; }
 K(GetFileType, uint32_t, uint64_t h) { struct stat s; if (h < 0x100 || fstat((int)h - 0x100, &s)) return 0; return S_ISREG(s.st_mode) ? 1 : S_ISCHR(s.st_mode) ? 2 : 3; }

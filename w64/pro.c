@@ -14,6 +14,7 @@
 #include <pthread.h>
 #include "processors.h"
 #include <mach/mach.h>
+#include <sys/resource.h>
 void *w64_native_fn(const char *, const char *); int w64_wide(const uint16_t *, char *, int); int w64_hpath(const char *, char *, int);
 static void err(uint32_t e) { *(uint32_t *)(w64_teb() + 0x68) = e; }
 #define K(n, r, ...) W64(KERNEL32, n, r, __VA_ARGS__)
@@ -96,7 +97,12 @@ K(QueryThreadCycleTime, int, void *h, uint64_t *o) { *o = clock_gettime_nsec_np(
 #else
 K(QueryThreadCycleTime, int, void *h, uint64_t *o) { *o = __builtin_ia32_rdtsc(); return 1; }
 #endif
-K(K32GetProcessMemoryInfo, int, void *h, uint8_t *o, uint32_t n) { struct mach_task_basic_info i; mach_msg_type_number_t c = MACH_TASK_BASIC_INFO_COUNT; task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (void *)&i, &c); memset(o, 0, n); if (n < 72) return 0; *(uint32_t *)o = n; ((uint64_t *)o)[1] = i.resident_size_max; ((uint64_t *)o)[2] = i.resident_size; ((uint64_t *)o)[7] = i.resident_size; ((uint64_t *)o)[8] = i.resident_size_max; return 1; }
+void w64_memory_now(uint64_t *, uint64_t *, uint64_t *);
+K(K32GetProcessMemoryInfo, int, void *h, uint8_t *o, uint32_t n) {   /* what the program holds is its footprint: graphics count, clean pages of files do not */
+    if (n < 72) { err(122); return 0; }
+    uint64_t v[10] = {0}, m = 0; w64_memory_now(0, 0, &m); static _Atomic uint64_t top; uint64_t t = top; while (m > t && !__c11_atomic_compare_exchange_weak(&top, &t, m, 5, 5)) {} if (m > t) t = m;
+    struct rusage r; if (!getrusage(RUSAGE_SELF, &r)) *(uint32_t *)((uint8_t *)v + 4) = (uint32_t)(r.ru_minflt + r.ru_majflt);
+    v[1] = t; v[2] = m; v[7] = m; v[8] = t; v[9] = m; n = n < 80 ? 72 : 80; *(uint32_t *)v = n; memcpy(o, v, n); return 1; }
 K(QueryFullProcessImageNameW, int, void *h, uint32_t f, uint16_t *o, uint32_t *n) { uint32_t k = ((WINAPI64 uint32_t (*)(void *, uint16_t *, uint32_t))w64_native_fn("KERNEL32.dll", "GetModuleFileNameW"))(0, o, *n); if (!k || k >= *n) { err(122); return 0; } *n = k; return 1; }
 K(GetLongPathNameW, uint32_t, const uint16_t *a, uint16_t *o, uint32_t n) { uint32_t k = 0; while (a[k]) k++; if (o && n > k) { memmove(o, a, k * 2 + 2); return k; } return k + 1; }
 K(GetShortPathNameW, uint32_t, const uint16_t *a, uint16_t *o, uint32_t n) { return w_KERNEL32_GetLongPathNameW(a, o, n); }

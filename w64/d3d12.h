@@ -17,7 +17,7 @@ typedef struct t12 { void **vt; int ref, kind; const char *iface, *also; struct 
     /* fence */ id<MTLSharedEvent> ev; uint64_t val; struct { uint64_t v; void *h; } wait[64]; int nwait; pthread_cond_t cv;
     /* root signature */ rparam rp[64]; int nrp; uint32_t rsize, sampoff; id<MTLBuffer> samp; uint64_t hash; void *blob; uint64_t blobn;
     /* pipeline */ struct pso12 *P; /* bundle */ NSMutableData *blog;
-    /* signature */ uint32_t stride, nargs, argt[16][4]; } t12;
+    /* signature */ uint32_t stride, nargs, argt[16][4]; /* a resource's memory, and what it counts as */ uint64_t mem; int memk; } t12;
 typedef struct pso12 { int compute; uint32_t tg[3]; id<MTLComputePipelineState> cps; id<MTLRenderPipelineState> rps; MTLRenderPipelineDescriptor *rd; NSMutableDictionary *var; id<MTLDepthStencilState> dss;
     struct { int slot; uint32_t off, fmt, cls, step, attr; } el[32]; int nel; uint32_t slots, rast[11], topo; uint32_t stride0[32]; t12 *rs; id<MTLFunction> vs, ps; int ok; int vx, np, nv, vpp, vout, voff; uint8_t vsl[16]; char nm[160]; void *src; struct t12 *pull[4]; int mesh; uint32_t otg[3]; id<MTLFunction> ms; int gsm, inst;
     /* made on another thread (d3d12_pipes.h) */ _Atomic int st, hot; int hold, tested, writes; void *want; uint64_t key; } pso12;
@@ -32,6 +32,7 @@ static int qidx(uint32_t t) { return t == 2 ? 1 : t == 3 ? 2 : 0; }
 static void **vtfor(const char *iface);
 static t12 *mk12(int kind, const char *iface, const char *also) { t12 *o = calloc(1, sizeof *o); o->ref = 1; o->kind = kind; o->iface = iface; o->also = also; o->vt = vtfor(iface); pthread_mutex_init(&o->mu, 0); return o; }
 static void once12(const char *what) { static const char *seen[128]; static int n; for (int i = 0; i < n; i++) if (seen[i] == what) return; if (n < 128) seen[n++] = what; fprintf(stderr, "d3d12: %s\n", what); }
+static void uncounted12(t12 *o);
 static WINAPI64 uint32_t t_addref(t12 *o) { return __sync_add_and_fetch(&o->ref, 1); }
 static void resident(id a, int on) { if (!g12set || !a) return; pthread_mutex_lock(&g12mu); if (@available(macOS 15, *)) { if (on) [g12set addAllocation:a]; else [g12set removeAllocation:a]; g12setdirty = 1; } pthread_mutex_unlock(&g12mu); }
 static void vaadd(id<MTLBuffer> b, uint64_t a, uint64_t n) { pthread_rwlock_wrlock(&g12vl); if (g12nva == g12cva) { g12cva = g12cva ? 2 * g12cva : 1024; g12va = realloc(g12va, g12cva * sizeof *g12va); } int lo = 0, hi = g12nva; while (lo < hi) { int m = (lo + hi) / 2; if (g12va[m].a < a) lo = m + 1; else hi = m; } memmove(g12va + lo + 1, g12va + lo, (g12nva - lo) * sizeof *g12va); g12va[lo].a = a; g12va[lo].b = a + n; g12va[lo].buf = b; g12nva++; pthread_rwlock_unlock(&g12vl); }
@@ -46,7 +47,7 @@ static void unplace(t12 *o) { pthread_mutex_lock(&g12pmu); for (int i = 0; i < g
 static void drop12(t12 *o); static void free12(t12 *o); static void pdfree(void *d);
 static WINAPI64 uint32_t t_release(t12 *o) { uint32_t r = __sync_sub_and_fetch(&o->ref, 1); if (r || o->kind == T_DEV) return r; if (o->P) drop12(o); else free12(o); return 0; }
 static void free12(t12 *o) {
-    @autoreleasepool { if (o->kind == T_RES) { if (o->buf) vadel(o->va); if (o->pheap) unplace(o); }
+    @autoreleasepool { if (o->kind == T_RES) { uncounted12(o); if (o->buf) vadel(o->va); if (o->pheap) unplace(o); }
     if (o->kind == T_LIST) { endl(o); [o->cb release]; free(o->L); }
     if (o->P) { [o->P->cps release]; [o->P->rps release]; [o->P->rd release]; [o->P->var release]; [o->P->dss release]; [o->P->vs release]; [o->P->ps release]; [o->P->ms release]; if (o->P->rs) t_release(o->P->rs); for (int i = 0; i < 4; i++) if (o->P->pull[i]) t_release(o->P->pull[i]); pdfree(o->P->src); free(o->P); }
     bury(o->buf, o->kind == T_RES || o->kind == T_DHEAP); bury(o->tex, o->kind == T_RES); bury(o->views, 0); [o->ev release]; [o->samp release]; free(o->blob); free(o->slots); struct kept_data *data = o->data; free(o); kept_free(data); } }
@@ -251,11 +252,21 @@ static MTLTextureDescriptor *tdesc(const uint8_t *d) { uint32_t dim = RD32(d, 0)
     if (dim == 4) { t.textureType = MTLTextureType3D; t.depth = dz; } else if (sm > 1) { t.textureType = dz > 1 ? MTLTextureType2DMultisampleArray : MTLTextureType2DMultisample; t.sampleCount = sm; t.arrayLength = dz; } else { t.textureType = dz > 1 ? MTLTextureType2DArray : MTLTextureType2D; t.arrayLength = dz; } return t; }
 /* a read just before a buffer (element -1) gives zero on Windows, so video memory buffers start 64 KB into their own heap */
 static id<MTLBuffer> guarded(uint64_t n) { MTLResourceOptions op = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked; MTLSizeAndAlign z = [g_dev heapBufferSizeAndAlignWithLength:n options:op]; uint64_t off = 65536 > z.align ? 65536 : z.align; MTLHeapDescriptor *d = [MTLHeapDescriptor new]; d.type = MTLHeapTypePlacement; d.storageMode = MTLStorageModePrivate; d.hazardTrackingMode = MTLHazardTrackingModeUntracked; d.size = off + z.size + 65536; id<MTLHeap> h = [g_dev newHeapWithDescriptor:d]; [d release]; id<MTLBuffer> b = [h newBufferWithLength:n options:op offset:off]; [h release]; return b ? b : [g_dev newBufferWithLength:n options:op]; }
+/* what the resources take, for the log: memory that nobody can name cannot be saved */
+static struct { _Atomic int64_t n, b; } g12mem[6];
+static void counted12(t12 *o) { uint32_t f = RD32(o->desc, 48); o->memk = o->buf ? (o->heap == 1 ? 0 : o->heap == 2 ? 1 : 2) : f & 7 ? 3 : 4; o->mem = o->buf ? (o->buf.heap ? o->buf.heap.currentAllocatedSize : o->buf.allocatedSize) : o->tex.allocatedSize; g12mem[o->memk].n++; g12mem[o->memk].b += (int64_t)o->mem; if (o->mem <= 65536) { g12mem[5].n++; g12mem[5].b += (int64_t)o->mem; } }
+static void uncounted12(t12 *o) { if (!o->mem) return; g12mem[o->memk].n--; g12mem[o->memk].b -= (int64_t)o->mem; if (o->mem <= 65536) { g12mem[5].n--; g12mem[5].b -= (int64_t)o->mem; } }
+static void memlog12(void) {
+    static uint64_t at; static int64_t was; uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (at && t - at < 5000000000ull) return;
+    int64_t all = 0; for (int i = 0; i < 5; i++) all += g12mem[i].b; int64_t d = all > was ? all - was : was - all; if (at && d < 128 << 20 && t - at < 60000000000ull) return; at = t; was = all;
+    static const char *nm[6] = {"buffers", "upload buffers", "readback buffers", "drawn textures", "other textures", "of all these 64 KB or less"}; char s[500]; int k = 0;
+    for (int i = 0; i < 6; i++) k += snprintf(s + k, sizeof s - k, "%s%s %lld MB in %lld", i ? ", " : "", nm[i], g12mem[i].b >> 20, g12mem[i].n);
+    fprintf(stderr, "d3d12: memory: %s; Metal counts %llu MB\n", s, (unsigned long long)g_dev.currentAllocatedSize >> 20); }
 static uint32_t mkres(uint32_t heap, uint32_t cpu, const uint8_t *d, t12 **out) { @autoreleasepool {
     t12 *o = mk12(T_RES, "ID3D12Resource2", "ID3D12Object ID3D12DeviceChild ID3D12Pageable ID3D12Resource ID3D12Resource1"); memcpy(o->desc, d, 52); if (RD16(d, 30) == 0 && RD32(d, 0) != 1) *(uint16_t *)(o->desc + 30) = mips12(d); o->heap = heap == 4 ? (cpu == 1 ? 1 : cpu == 2 ? 2 : 3) : heap;
     if (RD32(d, 0) == 1) { uint64_t n = (RD64(d, 16) + 65535) & ~65535ull; /* Windows hands out 64 KB steps, and programs read into the tail */ o->buf = o->heap == 1 ? guarded(n) : [g_dev newBufferWithLength:n options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked]; if (!o->buf) { free(o); return 0x8007000eu; } o->va = o->buf.gpuAddress; vaadd(o->buf, o->va, n); resident(o->buf, 1); }
     else { MTLTextureDescriptor *t = tdesc(d); if (!t) { fprintf(stderr, "d3d12: texture format %u not handled\n", RD32(d, 32)); free(o); return E_INVALIDARG; } o->tex = [g_dev newTextureWithDescriptor:t]; if (!o->tex) { free(o); return 0x8007000eu; } resident(o->tex, 1); o->views = [NSMutableDictionary new]; }
-    if (!out) { t_release(o); return 1; } *out = o; return 0; } }
+    counted12(o); if (!out) { t_release(o); return 1; } *out = o; return 0; } }
 M(ID3D12Device, CreateCommittedResource, uint32_t, t12 *t, const uint32_t *hp, uint32_t fl, const uint8_t *d, uint32_t st, const void *cv, const void *iid, t12 **o) { return mkres(hp[0], hp[1], d, o); }
 M(ID3D12Device4, CreateCommittedResource1, uint32_t, t12 *t, const uint32_t *hp, uint32_t fl, const uint8_t *d, uint32_t st, const void *cv, void *ps, const void *iid, t12 **o) { return mkres(hp[0], hp[1], d, o); }
 M(ID3D12Device8, CreateCommittedResource2, uint32_t, t12 *t, const uint32_t *hp, uint32_t fl, const uint8_t *d, uint32_t st, const void *cv, void *ps, const void *iid, t12 **o) { return mkres(hp[0], hp[1], d, o); }
@@ -771,7 +782,7 @@ static void discard_presented12(id<MTLCommandBuffer> cb, id<MTLTexture> texture,
     [clear updateFence:fence afterStages:MTLRenderStageFragment];
     [clear endEncoding];
 }
-static uint32_t present12(obj *s, uint32_t sync, uint32_t fl) { @autoreleasepool { if (fl & 1) return 0; exhume(); if (g12gpt && g12frame == g12gpt + 3) tsreport12(); if (!g12frame++) { if (getenv("W64_WATCH")) g12watch = atol(getenv("W64_WATCH")); if (getenv("W64_GPUTIME")) g12gpt = atol(getenv("W64_GPUTIME")); } if (g12frame % 300 == 0) { uint32_t n = atomic_exchange(&g12left, 0); if (n) fprintf(stderr, "d3d12: %u draws left out in the last 300 frames, until their pipelines were ready\n", n); } sw12 *w = s->priv; t12 *b = w->b[w->cur]; int qi = qidx(w->q->ltype); setcommit();
+static uint32_t present12(obj *s, uint32_t sync, uint32_t fl) { @autoreleasepool { if (fl & 1) return 0; exhume(); memlog12(); if (g12gpt && g12frame == g12gpt + 3) tsreport12(); if (!g12frame++) { if (getenv("W64_WATCH")) g12watch = atol(getenv("W64_WATCH")); if (getenv("W64_GPUTIME")) g12gpt = atol(getenv("W64_GPUTIME")); } if (g12frame % 300 == 0) { uint32_t n = atomic_exchange(&g12left, 0); if (n) fprintf(stderr, "d3d12: %u draws left out in the last 300 frames, until their pipelines were ready\n", n); } sw12 *w = s->priv; t12 *b = w->b[w->cur]; int qi = qidx(w->q->ltype); setcommit();
 #if !TARGET_OS_IOS
     s->layer.displaySyncEnabled = sync != 0;
 #endif
@@ -843,7 +854,7 @@ M(IDXGIFactory6, EnumAdapterByGpuPreference, uint32_t, obj *t, uint32_t i, uint3
 M(IDXGIFactory2, GetSharedResourceAdapterLuid, uint32_t, obj *t, void *h, uint64_t *l) { *l = 0; return 0; }
 M(IDXGIAdapter2, GetDesc2, uint32_t, obj *t, uint8_t *d) { a_desc1(t, d); memset(d + 312, 0, 8); return 0; }
 M(IDXGIAdapter4, GetDesc3, uint32_t, obj *t, uint8_t *d) { a_desc1(t, d); memset(d + 312, 0, 8); return 0; }
-M(IDXGIAdapter3, QueryVideoMemoryInfo, uint32_t, obj *t, uint32_t node, uint32_t seg, uint64_t *o) { uint64_t m = g_dev.recommendedMaxWorkingSetSize, l = w64_memory_limit(); if (l && m > l / 2) m = l / 2; /* as GetDesc says (a_desc) */ o[0] = seg ? 4ull << 30 : m; o[1] = seg ? 0 : g_dev.currentAllocatedSize; o[2] = o[0] / 2; o[3] = 0; return 0; }
+M(IDXGIAdapter3, QueryVideoMemoryInfo, uint32_t, obj *t, uint32_t node, uint32_t seg, uint64_t *o) { void w64_memory_now(uint64_t *, uint64_t *, uint64_t *); uint64_t d[40], left = 0, used = g_dev.currentAllocatedSize; a_desc(t, (uint8_t *)d); w64_memory_now(0, &left, 0); o[0] = seg ? 4ull << 30 : d[34]; if (!seg && o[0] > used + left) o[0] = used + left; /* as GetDesc says, less what others hold: Windows lowers the budget too when memory runs out */ o[1] = seg ? 0 : used; o[2] = o[0] / 2; o[3] = 0; return 0; }
 M(IDXGIAdapter3, SetVideoMemoryReservation, uint32_t, obj *t, uint32_t n, uint32_t s, uint64_t v) { return 0; }
 M(IDXGIAdapter3, RegisterVideoMemoryBudgetChangeNotificationEvent, uint32_t, obj *t, void *h, uint32_t *c) { *c = 1; return 0; } M(IDXGIAdapter3, UnregisterVideoMemoryBudgetChangeNotification, void, obj *t, uint32_t c) {}
 M(IDXGIAdapter3, RegisterHardwareContentProtectionTeardownStatusEvent, uint32_t, obj *t, void *h, uint32_t *c) { *c = 1; return 0; } M(IDXGIAdapter3, UnregisterHardwareContentProtectionTeardownStatus, void, obj *t, uint32_t c) {}

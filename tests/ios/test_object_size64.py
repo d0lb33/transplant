@@ -20,6 +20,7 @@ class ObjectSize(unittest.TestCase):
             if "no GPU" in run.stdout:
                 self.skipTest("no GPU")
             self.assertEqual((run.returncode, run.stdout), (0, "ok\n"), run.stderr[-2000:])
+            self.assertRegex(run.stderr, r"d3d12: memory: buffers \d+ MB in 1, upload buffers 1 MB in 1, readback buffers 1 MB in 1, drawn textures 1 MB in 1, other textures 1 MB in 2, of all these 64 KB or less 0 MB in 1; Metal counts \d+ MB")
 
 
 if __name__ == "__main__":
