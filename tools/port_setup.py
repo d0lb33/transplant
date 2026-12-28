@@ -45,6 +45,7 @@ sys.path.insert(0, str(HERE / "tools"))
 import build as daisy_build  # noqa: E402
 import build_ios  # noqa: E402
 import build_jobs  # noqa: E402
+import buildcache  # noqa: E402
 import game_data  # noqa: E402
 import dx12_merged  # noqa: E402
 import dx12_shaders  # noqa: E402
@@ -1167,14 +1168,15 @@ def build(dest, target):
 
 
 def library_place(dest, target):
-    """The Direct3D 11 library of a game's files, one for each system."""
-    return dest / ("shaders11-mac" if target == "mac" else "shaders11")
+    """The Direct3D 11 and 12 library of a game's files. One is made, for iOS, and Mac Catalyst loads that. A Mac library from
+    before there was one for both is used for as long as it fits the game's files (game_shaders)."""
+    return dest / ("shaders11-mac" if target == "mac" and (dest / "shaders-mac.json").exists() and (dest / "shaders11-mac").is_dir() else "shaders11")
 
 
 def game_shaders(dest, port, started=lambda p: None, target="iphone"):
     """The Direct3D 9, 11 and 12 shaders in the game's own files go in the build, so nobody has to play first. Searched once,
     and again when the game folder or the search changes. started: is given each program, so it can be stopped."""
-    tools, note = HERE / "tools", dest / ("shaders-mac.json" if target == "mac" and port["bits"] == 64 else "shaders.json")
+    tools, note = HERE / "tools", dest / "shaders.json"
     used = [tools / "find_d3d9_shaders.py"]
     if port["bits"] == 64:
         if own_library(dest):
@@ -1184,11 +1186,21 @@ def game_shaders(dest, port, started=lambda p: None, target="iphone"):
     mark = [fingerprint(port["folder"]), hashlib.sha256(b"".join(f.read_bytes() for f in used)).hexdigest()]
     if "overlay" in port:
         mark[1] += hashlib.sha256(json.dumps(port["overlay"], sort_keys=True).encode()).hexdigest()
-    try:
-        if json.loads(note.read_text()) in [[m, mark[1]] for m in game_place.marks(port["folder"])]:
+
+    def fits(note):
+        try:
+            return json.loads(note.read_text()) in [[m, mark[1]] for m in game_place.marks(port["folder"])]
+        except (OSError, ValueError):
+            return False
+    old = dest / "shaders-mac.json"
+    if fits(note):
+        if target == "mac":
+            old.unlink(missing_ok=True)         # the library for both takes over
+        return
+    if target == "mac" and port["bits"] == 64:
+        if fits(old):
             return
-    except (OSError, ValueError):
-        pass
+        old.unlink(missing_ok=True)
 
     def run(*command):
         p = subprocess.Popen([sys.executable, "-I", "-B", *map(str, command)], stdout=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
@@ -1271,7 +1283,7 @@ def library_11(dest, port, tools, run, target="iphone"):
         if count:
             say("start", 0.015, f"Preparing {count} shaders")
             jobs = max(1, min(8, (os.cpu_count() or 2) - 2))
-            if not run(tools / "build_dx11lib.py", part / "dxbc", part, "--sdk", "maccatalyst" if target == "mac" else "iphoneos", "--jobs", jobs,
+            if not run(tools / "build_dx11lib.py", part / "dxbc", part, "--sdk", "iphoneos", "--jobs", jobs,
                        "--cache", str(out) + "-compiled"):
                 # An unrelated D3D11 compiler failure must not discard the DXIL
                 # scan. Keep the previous library and retry on the next build.
@@ -1306,6 +1318,16 @@ def kept_shaders(dest, port):
     except OSError as e:      # macOS can refuse another app's data
         print(f"The shaders the Mac app has met cannot be read: {e}", flush=True)
     return len(list(kept.glob("*.recipe")))
+
+
+def other_airs(other, out):
+    """The Direct3D 9 shaders that the build for the other system compiled. Their names are hashes of all they were made from, and
+    tools/ios_shaderlib.py takes away what it does not use."""
+    for f in (other / "shaders-air").glob("*.air"):
+        kept = out / "shaders-air" / f.name
+        if not kept.exists():
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            buildcache._copy(f, kept)
 
 
 def build_cache(dest):
@@ -1523,7 +1545,9 @@ def build_port(dest, target, folder=None, plan=None):
         nonlocal child
         child = search
     prepared = port.get("prepared_shaders", True)
-    shader_home = out if plan and port["bits"] == 64 else dest       # one folder has all the shaders of a 32-bit game
+    shader_home = dest       # one folder has all the shaders of a 32-bit game
+    if plan and port["bits"] == 64:         # and one those of a file set, but for a set that had them beside each app
+        shader_home = out if any((out / n).exists() for n in ("shaders.json", "shaders-mac.json")) else dest / "builds64" / variant_id(plan["name"])
     if prepared:
         game_shaders(shader_home, port, started, target)
     else:       # what is prepared stays in the port folder, for when this is on again
@@ -1536,6 +1560,8 @@ def build_port(dest, target, folder=None, plan=None):
             print("The Transplant app makes shaders on the device only if it was made with that too: port_setup.py phone-app --device-shaders", flush=True)
     shaders = kept_shaders(dest, port) if prepared else 0
     if shaders:
+        if not plan:
+            other_airs(dest / ("iphone" if target == "mac" else "mac"), out)
         command += ["--shader-recipes", str(dest / "shaders")]
         print(f"Shaders from the game and from playing it on this Mac, ready in this app: {shaders}", flush=True)
     library = library_place(shader_home, target) / "shaders.metallib"
@@ -1548,7 +1574,7 @@ def build_port(dest, target, folder=None, plan=None):
             dx12_merged.keep(learned, kept)
         except OSError as e:
             print(f"Could not keep the Mac's Direct3D 12 shaders: {e}", flush=True)
-        shader_sdk = "maccatalyst" if target == "mac" else sdk or "iphoneos"
+        shader_sdk = "iphoneos" if target == "mac" else sdk or "iphoneos"     # the Mac app loads these too
         try:
             dx12_shaders.prepare(Path(folder) / port["exe"], kept, library.parent, shader_sdk,
                                  lambda line: say("start", 0.018, line))

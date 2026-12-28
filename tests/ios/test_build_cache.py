@@ -125,7 +125,7 @@ class CompilerInput(unittest.TestCase):
         ran, real = [], buildcache._preprocessed
         with mock.patch.dict(os.environ, DAISY_BUILD_CACHE=str(self.dir / "cache")), \
                 mock.patch.object(buildcache, "_preprocessed", lambda *a: ran.append(1) or real(*a)):
-            return buildcache._guest_input([*self.cc, *cc], str(self.dir / "p.c"), (), None), bool(ran)
+            return buildcache._guest_input([*self.cc, *cc], str(self.dir / "p.c"), (), None)[0], bool(ran)
 
     def test_the_second_look_needs_no_preprocessor(self):
         self.write("p.c", "#include <stdint.h>\n#include <math.h>\n#include <string.h>\n" + (self.dir / "p.c").read_text())

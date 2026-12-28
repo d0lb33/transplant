@@ -136,7 +136,7 @@ class ShaderPairs(unittest.TestCase):
                     (output / (req.stem + ".json")).write_text("{}")
 
             with patch.object(shaders, "convert", side_effect=convert) as job:
-                for target, sdk in (("mac", "maccatalyst"), ("library", "iphoneos")):
+                for target, sdk in (("mac", "iphoneos"), ("library", "iphoneos")):      # the Mac app loads the same
                     lib = port_setup.library_place(folder, target)
                     for _ in range(2):
                         port_setup.game_shaders(folder, port, target=target)
@@ -144,7 +144,7 @@ class ShaderPairs(unittest.TestCase):
                     self.assertEqual({f.stem: f.read_text() for f in (lib / "sc").glob("*.metallib")},
                                      dict.fromkeys(expected, sdk))
                     self.assertFalse((lib / "shaders.metallib").exists())
-                self.assertEqual(job.call_count, 2)
+                self.assertEqual(job.call_count, 1)
 
     def test_pairs_survive_a_new_mac_container_and_a_fresh_sdk_build(self):
         with tempfile.TemporaryDirectory() as tmp:

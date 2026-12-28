@@ -329,15 +329,32 @@ ipa="$work/$name-$number.ipa"
 | The same app on a Mac (new) | `--sdk maccatalyst --build --bundle-id <its own ID>` | [Mac Catalyst app](IOS.md#on-a-mac) in the sandbox, signed for this Mac only |
 | Both targets in one run | `--sdk both --build --ipa /new/path/Game.ipa` | Two Release apps and the device archive |
 
-For a **single SDK** the project lives directly in `$out`. For **both SDKs**, PE32 has independent projects at `$out/iphoneos` and `$out/iphonesimulator`. PE32+ has one project at `$out` with SDK-specific guest archives. Each product is at `<project directory>/Derived/Build/Products/Release-<sdk>/<name>.app`. The device and simulator use different Mach-O platforms even on the same ARM64 CPU. Build against the correct SDK. Relabeling device objects can conceal an ABI mismatch.
+For a **single SDK** the project lives directly in `$out`. For **both SDKs**, PE32 has independent projects at `$out/iphoneos` and `$out/iphonesimulator`. PE32+ has one project at `$out` with SDK-specific guest archives. Each product is at `<project directory>/Derived/Build/Products/Release-<sdk>/<name>.app`. The device and simulator use different Mach-O platforms even on the same ARM64 CPU. Build against the correct SDK. Relabeling device objects can conceal an ABI mismatch, so only `tools/buildcache.py` does it, for translated code, after it has compared all that the compiler gets.
 
 Store data, profiles, generated files and DerivedData separately for each title. After the first build, use [`tools/rebuild_ios.py`](IOS.md#building-a-game-again) on it for runtime changes. A new output directory avoids stale objects, helper credentials and resources. The generator rejects an output directory inside the game and a `data` link pointing at another game. Use `--shader-library /path/to/shaders.metallib` only with its matching single SDK. To rebuild a standalone library for Simulator, pass `--sdk iphonesimulator` to `tools/ios_shaderlib.py`.
 
 ### Incremental builds
 
-Build Again checks each 32-bit or 64-bit module before translating it. Unchanged modules can reuse generated source across targets when their addresses and translation options match. Each target checks the compiler, SDK, flags and preprocessed C separately. With a full cache, a runtime-only edit should give zero modules translated and zero translated C files compiled. Linking, packaging and signing still depend on the selected target. The first check of a part runs the compiler's preprocessor. After that the build remembers which files the part read, their hashes and where the compiler looked for headers, and runs the preprocessor again only when one of those changed.
+Build Again checks each 32-bit or 64-bit module before translating it. Unchanged modules can reuse generated source across targets when their addresses and translation options match. With a full cache, a runtime-only edit should give zero modules translated and zero translated C files compiled. Linking, packaging and signing still depend on the selected target. The first check of a part runs the compiler's preprocessor. After that the build remembers which files the part read, their hashes and where the compiler looked for headers, and runs the preprocessor again only when one of those changed.
 
 Look for `@CACHE` in the log or read `build-stats.json` in the output folder. Transplant also records these counts and times under `cache` in `built-<target>.json`. The C counts exclude runtime sources, assembly and link steps. A first build, an evicted entry or a failed checksum can require new translations. The app shares a private cache per game between Mac and device builds. `DAISY_BUILD_CACHE=off` disables reuse. `DAISY_BUILD_CACHE_GB` defaults to 12. Entries used by active builds stay available even if that temporarily exceeds the limit.
+
+### Switching between the Mac and an iPhone or iPad
+
+Build with `tools/port_setup.py build <port folder> --for mac`, `--for iphone` or `--for library`, in any order. Each uses what the others made. Only the runtime, linking, packaging and signing are done for each.
+
+| Part | Mac Catalyst and iOS |
+|---|---|
+| Translated C | The same. A 64-bit module's address is in it, so the Mac app has the modules where an iPhone has them |
+| Compiled guest code | One object for both. For the two, clang gets the same options but for the system's name and the SDK's folder, and the object differs in the number that names the system |
+| Direct3D 9, 11 and 12 shaders | One library, made for iOS |
+| Runtime, link, signature | Separate |
+
+A compiled part is taken from another build only if the compiler, its options, the target's version and the whole preprocessed text are the same, wherever the files are. So another checkout or file set can use it too. The Simulator and `--for desktop` have other compiler options and keep their own parts. `c_shared` in the `@CACHE` line counts the parts that came from another system or folder.
+
+A game that is already compiled for the Mac's own addresses, at 1 TB, stays there, so nothing is made again. It moves to the iPhone's addresses once a finished iPhone or iPad build has left no more to compile there. Modules go from the top of the iPhone's addresses down in their order, so a DLL that is added at the end moves no other. A game with iPhone code from before that keeps its addresses. The log says which one it is: `Addresses of the modules`. `--base64 0x10000000000` in a call of `tools/build_ios.py` sets the Mac's own by hand. Builds from before parts were shared are looked at once, at the start of the next build for another system. That takes some minutes for a large game.
+
+`tests/ios/switch.sh` (64-bit, Direct3D 11) and `tests/ios/switch32.sh` (32-bit, Direct3D 9) build a game for one, the other and again, and run the Mac app.
 
 ### Use the Transplant app instead
 

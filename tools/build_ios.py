@@ -108,10 +108,13 @@ IOS_FRAMEWORKS = [
 ]
 # Where 64-bit modules go. Measured on an iPhone with iOS 27.3 (w64/vm_free.h reports it when a module has no room):
 # addresses end at 0x7180000000, and from 0x7030f80000 up nothing is there. Lower down almost everything is taken, some of
-# it by reservations. The simulator is a Mac process, in which 1 TB is free.
+# it by reservations. The simulator is a Mac process, in which 1 TB is free. So is a Mac Catalyst app, but the addresses of
+# an iPhone are free there too: macOS 27 puts its own memory at 0x7180000000 and up (none lower in 1,560 launches). A
+# module's address is in its translated code, so with an iPhone's addresses both use the same code (layout64). They are near
+# the top because the app that holds many games keeps the rest for itself (w64/a64glue.c, LIBRARY_AT).
 DEVICE_TOP64 = 0x717f000000
 DEVICE_FLOOR64 = 0x7040000000
-MAC_BASE64 = 0x10000000000         # the simulator and Mac Catalyst
+MAC_BASE64 = 0x10000000000         # the simulator, and Mac Catalyst where layout64 says so
 # What a Mac Catalyst app may do: the Mac's sandbox, the files the player picks, and a network connection a game opens.
 CATALYST_ENTITLEMENTS = {
     "com.apple.security.app-sandbox": True,
@@ -231,12 +234,54 @@ def stamp_by_contents(note, folder=None):
         Path(note).write_text(head + colon + game_data.sha256(path))
 
 
-def _guest_cc32(folder, sdk, min_ios):
+def _guest_cc32(folder, sdk, min_ios, here=HERE):
     return _ios_cc(sdk, min_ios) + [
         *GUEST_CPU, "-O2", "-w", "-fno-strict-aliasing",
-        "-I", os.path.join(HERE, "runtime", "arm64"),
-        "-I", os.path.join(HERE, "runtime"), "-I", folder,
+        "-I", os.path.join(here, "runtime", "arm64"),
+        "-I", os.path.join(here, "runtime"), "-I", folder,
     ]
+
+
+def _guest_cc64(sdk, min_ios, here=HERE):
+    return ["xcrun", "--sdk", xcrun_sdk(sdk[0]), "clang", "-target", triple(sdk[0], min_ios), "-isysroot", sdk[1], "-w", *GUEST_CPU,
+            "-O2", "-fno-strict-aliasing", "-I", here, "-I", os.path.join(here, "w64"), "-I", os.path.join(here, "runtime", "arm64")]
+
+
+def _checkers(tasks):
+    """How many parts to look up at once. The preprocessor takes little memory, so only cores and a person's setting count."""
+    manual = build_jobs.setting("compile")
+    return max(1, min(tasks, manual[1] if manual else (os.cpu_count() or 4) - 2))
+
+
+def _name_earlier(job):
+    seen, src, commands, dev_dir, folders = job
+    return buildcache.name_earlier(seen, src, commands, env=_ios_env(dev_dir), folders=folders)
+
+
+def share_earlier(sdk_name, min_ios, dev_dir):
+    """Builds from before parts were shared (buildcache._same_input) left parts that only the same system, checkout and
+    folder to start in can find. Name those that this build could use. Each is looked at once, and what it was made with is checked, not assumed."""
+    if sdk_name not in ("iphoneos", "maccatalyst"):
+        return
+    here = {}
+    jobs = []
+    for seen, src, files in buildcache.unnamed():
+        root = next((p[:-len("/runtime/arm64/x86cpu.h")] for p in files if p.endswith("/runtime/arm64/x86cpu.h")), None)
+        folder = os.path.dirname(src)
+        if not root or not folder.endswith(("_a64", ".a64")):
+            continue
+        commands = []
+        for other in ("iphoneos", "maccatalyst"):
+            if other not in here:
+                here[other] = (other, xcode_env(other)[1])
+            commands.append(_guest_cc64(here[other], min_ios, root) if folder.endswith("_a64") else _guest_cc32(folder, here[other], min_ios, root))
+        jobs.append((seen, src, commands, dev_dir, (root, os.getcwd(), os.path.expanduser("~"))))
+    if not jobs:
+        return
+    print(f"Checking {len(jobs)} compiled parts of earlier builds, once, for all builds to use…", flush=True)
+    with ProcessPoolExecutor(max_workers=_checkers(len(jobs))) as ex:
+        named = sum(ex.map(_name_earlier, jobs, chunksize=4))
+    print(f"{named} of them can be used", flush=True)
 
 
 def _lift32(job):
@@ -258,6 +303,8 @@ def lift_and_compile_all_32(jobs):
     """Lift every 32-bit module, then compile all their C shards in one pool (a big .exe has hundreds of shards, so
     compiling per module left all but one core idle), then combine each module's shards into <out>.ios.o."""
     sdk_name = jobs[0][4][0] if jobs else ""
+    if jobs:
+        share_earlier(sdk_name, *jobs[0][5:])
     to_compile = {}
     started = time.monotonic()
     with ProcessPoolExecutor(max_workers=build_jobs.start("translate", len(jobs), sdk_name)) as ex:
@@ -858,8 +905,9 @@ def _gen_thunk64(job):
     return src, out, r.returncode, r.stdout.strip(), r.stderr.strip()
 
 
-def bases64(sizes, sdk, base=None):
-    """One base address for each module, in order."""
+def bases64(sizes, sdk, base=None, down=False):
+    """One base address for each module, in order. down: from the top of an iPhone's addresses, each below the one before. So
+    a module that is added at the end moves no other one, and their translated and compiled code stays good."""
     room = [(n + 0x2ffffff) & ~0xffffff for n in sizes]
     if base is None:
         # The usual 32 MiB of padding per image alone can exhaust the device
@@ -875,7 +923,46 @@ def bases64(sizes, sdk, base=None):
             base = DEVICE_TOP64 - sum(room)
             if base < DEVICE_FLOOR64:
                 raise SystemExit(f"The modules need {sum(room):#x} bytes of addresses, more than an iOS app has free")
+            if down:
+                return [DEVICE_TOP64 - sum(room[:i + 1]) for i in range(len(room))]
     return [base + sum(room[:i]) for i in range(len(room))]
+
+
+def layout64(sdk, files, regs, moves, sizes, kept64, lift=None, missing=None):
+    """Where a game's modules are: an iPhone's addresses also for a Mac Catalyst app, so that both use the same translated and
+    compiled code. A game that already has code for another layout, an earlier one of the iPhone or the Mac's own, stays there
+    while that leaves the least to compile. kept64: whether a translation is kept, lift: translates for a layout, missing: how
+    many parts of it have to be compiled. Returns (the address of each module or None, what to say)"""
+    def place(*how, **more):
+        at = iter(bases64(sizes, *how, **more))
+        return tuple(next(at) if m else None for m in moves)
+    ways = {}
+    try:
+        ways[place("iphoneos", down=True)] = ways[place("iphoneos")] = "the same for a Mac and an iPhone or iPad, so a build for one uses the other's code"
+    except SystemExit:
+        if sdk != "maccatalyst":
+            raise
+    if sdk == "maccatalyst":
+        ways.setdefault(place("maccatalyst"), "the Mac's own, for which this game is already compiled" if ways else
+                        "the Mac's own. An iPhone has no room for these modules")
+    kept = {at: sum(kept64(f, r, b) for f, r, b in zip(files, regs, at)) for at in ways} if len(ways) > 1 else {}
+    most = max(kept.values(), default=0)
+    # one that a stopped build left half done would have to be translated only to be counted
+    likely = sorted((at for at in ways if most and kept[at] * 10 >= most * 9), key=lambda at: -kept[at]) or list(ways)[:1]
+    best, least = likely[0], None
+    if len(likely) > 1 and lift:
+        for at in likely:
+            left = missing(lift(at))
+            if least is None or left < least:
+                best, least = at, left
+            if not left:
+                break
+    return best, ways[best]
+
+
+def _missing_part64(job):
+    src, sdk, min_ios, dev_dir = job
+    return not buildcache.ready(_guest_cc64(sdk, min_ios), src, env=_ios_env(dev_dir))
 
 
 def unbuilt64(gamedir, built):
@@ -1108,30 +1195,59 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
     parsed = [pe64.PE64(files[f]) for f in order]
     moves = [f != exe_base or p.base < 0x100000000 or p.dirs[5][1] > 0 for f, p in zip(order, parsed)]
     sdk_modes = ["iphoneos", "iphonesimulator"] if args.sdk == "both" else [args.sdk]
-    places = {}
-    for sdk_name in sdk_modes:
-        at = iter(bases64([p.size for p, m in zip(parsed, moves) if m], sdk_name, int(args.base64, 0) if args.base64 else None))
-        places[sdk_name] = tuple(next(at) if m else None for m in moves)
-
     # Modules lift independently: in parallel, capped by memory (a big DLL's lift takes gigabytes). The addresses are
     # in the code, so two SDKs with different ones need two lifts.
     regs = [f"m{i}" for i in range(len(order))]
-    lifted = {}
-    for n, place in enumerate(dict.fromkeys(places.values())):
-        d = src_dir if not n else os.path.join(src_dir, f"at{n}")
+
+    def lift(place, d=src_dir, targets=" and ".join(sdk_modes)):
         os.makedirs(d, exist_ok=True)
         jobs = [(files[f], pfx, b, d) for f, pfx, b in zip(order, regs, place)]
-        lifted_cs, asm_files = [], []
+        lifted_cs, asm_files, said = [], [], []
         started = time.monotonic()
-        targets = " and ".join(sdk for sdk, at in places.items() if at == place)
         with ProcessPoolExecutor(max_workers=build_jobs.start("translate", len(jobs), targets)) as ex:
             for pfx, msg, cs, asm_path in ex.map(_lift64, jobs):
                 print(msg, flush=True)
-                buildcache.stats.module(msg)
+                said.append(msg)
                 lifted_cs += cs
                 asm_files.append(asm_path)
         buildcache.stats.elapsed("translate", started)
-        lifted[place] = (lifted_cs, asm_files, d)
+        return lifted_cs, asm_files, d, said
+
+    share_earlier(args.sdk, args.min_ios, dev_dir)
+    places, lifted = {}, {}
+    shared = "iphoneos" if args.sdk == "both" else args.sdk
+    if shared in ("iphoneos", "maccatalyst") and not args.base64:
+        def once(place):
+            lifted.clear()                  # they share a folder, so the last one is there
+            lifted[place] = lift(place)
+            return lifted[place][0]
+
+        ready = [smaller_regions(files[f], src_dir)[0] for f in order] if buildcache.root() else []
+
+        def kept64(path, pfx, b):
+            return buildcache.has("lift64", lift_cache.translation_key(64, path, pfx, b)) if ready else False
+
+        def missing(cs):
+            sdk = shared, xcode_env(shared)[1]
+            jobs = [(c, sdk, args.min_ios, dev_dir) for c in cs]
+            with ProcessPoolExecutor(max_workers=_checkers(len(jobs))) as ex:
+                return sum(ex.map(_missing_part64, jobs, chunksize=4))
+
+        places[shared], why = layout64(shared, ready or order, regs, moves, [p.size for p, m in zip(parsed, moves) if m], kept64,
+                                       *((once, missing) if args.sdk != "both" else ()))
+        print(f"Addresses of the modules: {why}", flush=True)
+    for sdk_name in sdk_modes:
+        if sdk_name in places:
+            continue
+        at = iter(bases64([p.size for p, m in zip(parsed, moves) if m], sdk_name, int(args.base64, 0) if args.base64 else None))
+        places[sdk_name] = tuple(next(at) if m else None for m in moves)
+
+    for n, place in enumerate(dict.fromkeys(places.values())):
+        if place not in lifted:
+            lifted[place] = lift(place, src_dir if not n else os.path.join(src_dir, f"at{n}"),
+                                 " and ".join(sdk for sdk, at in places.items() if at == place))
+        for msg in lifted[place][3]:
+            buildcache.stats.module(msg)
 
     mods_c = os.path.join(src_dir, "mods.c")
     with open(mods_c, "w") as f:
@@ -1178,7 +1294,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
     # Compile lifted guest code + image embeds into static archive(s) per selected SDK.
     sdk_guest_libs = {}
     for sdk_name in sdk_modes:
-        lifted_cs, asm_files, lift_dir = lifted[places[sdk_name]]
+        lifted_cs, asm_files, lift_dir, _ = lifted[places[sdk_name]]
         s_env, s_path = xcode_env(sdk_name)
         target_triple, tool = triple(sdk_name, args.min_ios), ["xcrun", "--sdk", xcrun_sdk(sdk_name)]
         obj_dir = os.path.join(outdir, f"obj64_{sdk_name}")
@@ -1515,7 +1631,7 @@ def d3d11_resources(folder, sdk):
         with lib.open("rb") as f:
             head = f.read(12)
         want = {"iphoneos": 0x82, "iphonesimulator": 0x87, "maccatalyst": 0x86}[sdk]
-        if head[:4] != b"MTLB" or head[11] != want:
+        if head[:4] != b"MTLB" or head[11] not in (want, 0x82 if sdk == "maccatalyst" else want):       # as with the stages below
             raise SystemExit(f"{lib} was not built for {sdk} (tools/build_dx11lib.py --sdk {sdk})")
         out += [(str(lib), False), (str(names), False)]
     if stages.is_dir():
@@ -1959,7 +2075,8 @@ def build_ios_32(args, gamedir, outdir, app_name, bundle_id, env, sdk, exe_path)
     if args.shader_recipes:
         library = os.path.join(outdir, "shaders.metallib")
         subprocess.run([sys.executable, "-I", "-B", os.path.join(HERE, "tools", "ios_shaderlib.py"),
-                        args.shader_recipes, library, "--sdk", target, "--min-ios", args.min_ios],
+                        args.shader_recipes, library, "--sdk", "iphoneos" if target == "maccatalyst" else target,     # Catalyst loads those
+                        "--min-ios", args.min_ios],
                        check=True, env=env)
     resources += extra_resources(library, args.asset_catalog) + launcher_art(args.launcher_art, outdir)
     if args.movies_dir and os.path.isdir(args.movies_dir):

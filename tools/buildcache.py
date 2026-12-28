@@ -45,17 +45,22 @@ def key(*parts):
     return h.hexdigest()[:40]
 
 _driver = {}
-def _driver_of(cc, env):
-    """what the compiler's driver passes on for these options, with its version, or None"""
+_BEGAN = re.compile(rb'("-f(?:debug|coverage)-compilation-dir=)[^"]*')
+def _driver_of(cc, env, began='/'):
+    """what the compiler's driver passes on for these options, with its version, or None. It also names the folder that the
+    build was started in, for debugging data. A part without such data is the same from anywhere, so began stands there: the
+    Transplant app starts a build in /, and one from a terminal finds the same parts"""
     d = (*cc, (env or os.environ).get('DEVELOPER_DIR'))
     if d not in _driver:
         r = subprocess.run([*cc, '-###', '-c', '-x', 'c', '/dev/null', '-o', '/dev/null'], capture_output=True, env=env)
         _driver[d] = r.stdout + r.stderr if not r.returncode and b' version ' in r.stderr else None
-    return _driver[d]
+    said = _driver[d]
+    if said is None or b'"-debug-info-kind' in said: return said
+    return _BEGAN.sub(lambda m: m[1] + os.fsencode(began), said)
 
-def _preprocessed(cc, src, more, env):
+def _preprocessed(cc, src, more, env, began='/'):
     """(the key of compiler_input, the text it was made from), or None"""
-    driver = _driver_of(cc, env)
+    driver = _driver_of(cc, env, began)
     r = subprocess.run([*cc, '-E', src], capture_output=True, env=env)
     if driver is None or r.returncode or re.search(rb'\.incbin|#\s*embed|@import|#\s*pragma\s+clang\s+module', r.stdout): return None
     return key('input 1', driver, *cc, src, r.stdout, *more), r.stdout
@@ -114,10 +119,89 @@ def _what_it_read(driver, src, text, began):
     dirs = list(dict.fromkeys(dirs + [os.path.dirname(p) for p in files]))
     return dict(files=files, names=sorted(names), dirs=dirs, places=_places(sorted(names), dirs))
 
-def _guest_input(cc, src, more, env):
-    """compiler_input, without running the preprocessor when what it read the last time is the same"""
+# An iPhone and Mac Catalyst run the same ARM64 code: for both, clang gets the same options but for the system's name and
+# the folder of its SDK, and what it makes differs in one number that names the system. So a part made for one serves the
+# other, if those options and the whole text with its headers are the same but for where the files lie. That also finds
+# a part that another output folder or checkout made. The simulator has other options, so its parts stay apart by themselves.
+_SYSTEMS = {'': 2, '-macabi': 6}                     # PLATFORM_IOS and PLATFORM_MACCATALYST
+_TRIPLE = re.compile(r'(arm64-apple-ios[\d.]+)(-macabi)?')
+_LINE = re.compile(rb'^# \d+ "[^"\n]*".*\n', re.M)
+
+def _cc1(driver):
+    """(the compiler's own options without its folders, its target without the system, the system), or None"""
+    lines = driver.decode('utf-8', 'surrogateescape').splitlines()
+    run = [l for l in lines if '"-cc1"' in l]
+    if len(run) != 1: return None
+    try: words = shlex.split(run[0])
+    except ValueError: return None
+    after = dict(zip(words, words[1:]))
+    target, sdk = _TRIPLE.fullmatch(after.get('-triple', '')), after.get('-isysroot')
+    if not target or not sdk or any(w.startswith(('-debug-info-kind', '-include', '-fmodule')) or w in _ELSEWHERE for w in words): return None
+    kept, skip = [], False
+    for w in words:
+        if skip: skip = False
+        elif w in _DIRS: skip = True                 # the text has what was found there
+        elif not w.startswith(('-fdebug-compilation-dir', '-fcoverage-compilation-dir')):
+            kept.append(target[1] if w == target[0] else w.replace(sdk, '<SDK>'))
+    return [l for l in lines if ' version ' in l] + kept, target[2] or ''
+
+def _same_input(driver, src, text, more):
+    """a key that is the same for a part of an iPhone's build and of a Mac Catalyst build, wherever they are, or None"""
+    found = _cc1(driver)
+    return key('same 1', *found[0], os.path.basename(src), _LINE.sub(b'', text), *more) if found else None
+
+def _for_system(obj, system):
+    """names another system in a Mach-O object, or False if it is not an object as expected"""
+    with open(obj, 'r+b') as f:
+        head = f.read(32)
+        if len(head) < 32 or head[:4] != b'\xcf\xfa\xed\xfe' or int.from_bytes(head[4:8], 'little') != 0x100000c: return False
+        count, size = (int.from_bytes(head[k:k + 4], 'little') for k in (16, 20))
+        commands, at, found = f.read(size), 0, []
+        for _ in range(count):
+            if at + 8 > len(commands): return False
+            what, n = (int.from_bytes(commands[at + k:at + k + 4], 'little') for k in (0, 4))
+            if n < 8: return False
+            if what == 0x32: found.append(at)        # LC_BUILD_VERSION
+            at += n
+        if len(found) != 1 or int.from_bytes(commands[found[0] + 8:found[0] + 12], 'little') not in _SYSTEMS.values(): return False
+        f.seek(32 + found[0] + 8); f.write(_SYSTEMS[system].to_bytes(4, 'little'))
+    return True
+
+def has(kind, k):
+    r = root()
+    return bool(r and k) and os.path.isdir(os.path.join(r, kind, k))
+
+def _named(same):
+    """the object that is kept for a key of _same_input, or None"""
+    if not has('guest-same', same): return None
+    with tempfile.TemporaryDirectory() as t:
+        note = os.path.join(t, 'of')
+        if not get('guest-same', same, {'of': note}): return None
+        with open(note) as f: return f.read()
+
+def _name(same, k):
+    with tempfile.TemporaryDirectory() as t:
+        note = os.path.join(t, 'of')
+        with open(note, 'w') as f: f.write(k)
+        put('guest-same', same, {'of': note})
+
+def _from_other(cc, same, obj, env):
+    """takes the object that a build for the other system, or in another folder, made from the same"""
+    k = _named(same)
+    if not has('guest-obj', k): return False
+    parent = os.path.dirname(os.path.abspath(obj))
+    os.makedirs(parent, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=parent) as t:
+        new = os.path.join(t, 'o')
+        if not get('guest-obj', k, {'o': new}) or not _for_system(new, _cc1(_driver_of(cc, env))[1]): return False
+        os.replace(new, obj)
+    return True
+
+def _guest_input(cc, src, more, env, later=False):
+    """compiler_input, without running the preprocessor when what it read the last time is the same, and _same_input.
+    later: '' in place of the second, if it was not remembered with the first and the preprocessor would have to run for it"""
     driver = _driver_of(cc, env)
-    if driver is None: return None
+    if driver is None: return None, None
     seen = key('seen 1', driver, *cc, src, ('file', src), *more)
     with tempfile.TemporaryDirectory() as t:
         note = os.path.join(t, 'note')
@@ -125,30 +209,87 @@ def _guest_input(cc, src, more, env):
             try:
                 with open(note, 'rb') as f: was = json.loads(zlib.decompress(f.read()))
                 if all(file_hash(p) == h for p, h in was['files'].items()) and _places(was['names'], was['dirs']) == was['places']:
-                    return was['key']
+                    if 'same' in was or later: return was['key'], was.get('same', '')
+                    got = _preprocessed(cc, src, more, env)          # remembered before there was a second key
+                    same = _same_input(driver, src, got[1], more) if got and got[0] == was['key'] else None
+                    _remember(seen, dict(was, same=same), note)
+                    return was['key'], same
             except (OSError, ValueError, KeyError, TypeError, AttributeError, zlib.error): pass
         began = time.time_ns()
         got = _preprocessed(cc, src, more, env)
-        if not got: return None
+        if not got: return None, None
+        same = _same_input(driver, src, got[1], more)
         was = _what_it_read(driver, src, got[1], began)
-        if was:
-            with open(note + '.new', 'wb') as f: f.write(zlib.compress(json.dumps(dict(was, key=got[0])).encode(), 1))
-            put('guest-seen', seen, {'note': note + '.new'})
-        return got[0]
+        if was: _remember(seen, dict(was, key=got[0], same=same), note)
+        return got[0], same
+
+def _remember(seen, was, note):
+    with open(note + '.new', 'wb') as f: f.write(zlib.compress(json.dumps(was).encode(), 1))
+    put('guest-seen', seen, {'note': note + '.new'})
+
+def _after():
+    """what else a kept object depends on: the step after the compiler"""
+    import sign_masks
+    return (('file', sign_masks.__file__),)
 
 def compile_guest(cc, src, obj, env=None, wider=None):
     """compiles one C file of a translated program (tools/sign_masks.py), or takes the object of an earlier build that was
     made from exactly the same. For the Mac and for iOS alike: a change of what may be reused belongs here, not in a builder.
     wider: a key for a file whose text does not show all it uses. Returns the CompletedProcess"""
     import sign_masks
-    k = (_guest_input(cc, src, (('file', sign_masks.__file__),), env) or wider) if root() else None
-    if k and get('guest-obj', k, {'o': obj}):
+    k, same = _guest_input(cc, src, _after(), env, later=True) if root() else (None, None)
+    k = k or (wider if root() else None)
+    reused = bool(k) and get('guest-obj', k, {'o': obj})
+    if not reused:
+        if same == '': k, same = _guest_input(cc, src, _after(), env)
+        reused = 'shared' if same and _from_other(cc, same, obj, env) else False
+    if reused:
+        if same and reused is True and not has('guest-obj', _named(same)): _name(same, k)
         result = subprocess.CompletedProcess(cc, 0, '', '')
-        result.reused = True
+        result.reused = reused
         return result
     r = sign_masks.compile(cc, src, obj, env=env)
-    if k and r.returncode == 0: put('guest-obj', k, {'o': obj})
+    if k and r.returncode == 0:
+        put('guest-obj', k, {'o': obj})
+        if same: _name(same, k)
     return r
+
+def ready(cc, src, env=None):
+    """whether compile_guest would find this part"""
+    k, same = _guest_input(cc, src, _after(), env) if root() else (None, None)
+    return has('guest-obj', k) or has('guest-obj', _named(same))
+
+def unnamed():
+    """The parts of builds from before _same_input that are still kept, as [(entry, its C file, the files it read)]. A part
+    whose C file is gone or has changed since is left out: what it was made from cannot be checked any more"""
+    r, found = root(), []
+    folder = os.path.join(r or '', 'guest-seen')
+    for seen in os.listdir(folder) if r and os.path.isdir(folder) else ():
+        try:
+            with open(os.path.join(folder, seen, 'note'), 'rb') as f: was = json.loads(zlib.decompress(f.read()))
+            if 'same' in was or not has('guest-obj', was['key']): continue
+            src, = [p for p in was['files'] if p.endswith('.c')]
+            if os.path.isfile(src): found.append((seen, src, was['files']))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, zlib.error): pass
+    return found
+
+def name_earlier(seen, src, commands, env=None, folders=()):
+    """Makes one of those parts known to other builds. commands: how it can have been compiled, folders: where that build can
+    have been started, besides /. Its entry's name is a hash of the command, the compiler and the C file, so only the right one
+    is taken, and the text has to give the object's key again"""
+    with tempfile.TemporaryDirectory() as t:
+        note, same = os.path.join(t, 'note'), None
+        if not get('guest-seen', seen, {'note': note}): return False
+        with open(note, 'rb') as f: was = json.loads(zlib.decompress(f.read()))
+        for cc, began in ((cc, began) for cc in commands for began in dict.fromkeys(('/', *folders))):
+            driver = _driver_of(cc, env, began)
+            if driver is None or key('seen 1', driver, *cc, src, ('file', src), *_after()) != seen: continue
+            got = _preprocessed(cc, src, _after(), env, began)
+            if got and got[0] == was['key'] and has('guest-obj', got[0]): same = _same_input(driver, src, got[1], _after())
+            break
+        if same and not has('guest-obj', _named(same)): _name(same, was['key'])
+        _remember(seen, dict(was, same=same), note)          # also without one, so this is not looked at again
+        return bool(same)
 
 class BuildStats:
     """The parent collects worker results. Count translated C only, excluding runtime and assembly."""
@@ -156,7 +297,7 @@ class BuildStats:
         self.start = time.monotonic()
         self.output = None
         self.counts = dict(modules_checked=0, modules_reused=0, modules_translated=0,
-                           c_reused=0, c_compiled=0)
+                           c_reused=0, c_compiled=0, c_shared=0)
         self.seconds = dict(translate=0., compile=0., app=0.)
 
     def module(self, message):
@@ -166,6 +307,7 @@ class BuildStats:
 
     def part(self, reused):
         self.counts['c_reused' if reused else 'c_compiled'] += 1
+        self.counts['c_shared'] += reused == 'shared'
 
     def elapsed(self, stage, since):
         self.seconds[stage] += time.monotonic() - since
@@ -175,7 +317,7 @@ class BuildStats:
         self.seconds['total'] = time.monotonic() - self.start
         data = dict(self.counts, seconds={k: round(v, 3) for k, v in self.seconds.items()})
         print('Modules checked: {modules_checked}, reused: {modules_reused}, translated: {modules_translated}. '
-              'Translated C files reused: {c_reused}, compiled: {c_compiled}.'.format(**data), flush=True)
+              'Translated C files reused: {c_reused} ({c_shared} from a build for another system or folder), compiled: {c_compiled}.'.format(**data), flush=True)
         print('@CACHE ' + json.dumps(data), flush=True)
         path = os.path.join(self.output, 'build-stats.json')
         with open(path + '.new', 'w') as f:

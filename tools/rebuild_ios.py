@@ -245,7 +245,8 @@ def load_position(name, needs, order):
 def free_base(size, mods, sdk):
     """An address for one more module that moves none of the others."""
     room = (size + 0x2ffffff) & ~0xffffff
-    if sdk != "iphoneos":
+    # a Mac app is where layout64 put it: beside its own modules, wherever those are
+    if sdk != "iphoneos" and not any(build_ios.DEVICE_FLOOR64 <= b < build_ios.DEVICE_TOP64 for b, _ in mods):
         return max([build_ios.MAC_BASE64] + [(b + n + 0x2ffffff) & ~0xffffff for b, n in mods])
     floor = build_ios.DEVICE_FLOOR64
     base = (min([build_ios.DEVICE_TOP64] + [b for b, _ in mods if b >= floor]) - room) & ~0xffffff

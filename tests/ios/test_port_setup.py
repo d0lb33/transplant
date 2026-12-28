@@ -600,11 +600,11 @@ class BuildTest(Case):
                 for n in found:
                     (Path(args[1]) / f"{n}.dxbc").touch()
             else:
-                self.assertEqual(args[2:4], ["--sdk", sdk[0]])
+                self.assertEqual(args[2:4], ["--sdk", "iphoneos"])
                 (Path(args[1]) / "shaders.metallib").write_text(" ".join(found))
                 (Path(args[1]) / "shaders.json").write_text("{}")
             return mock.Mock(wait=lambda: int(name in fails), stdout=io.StringIO("500/900 compiled\n"))
-        library, sdk = self.tmp / "shaders11", ["iphoneos"]
+        library = self.tmp / "shaders11"
         with mock.patch.object(port_setup.subprocess, "Popen", tool), mock.patch.object(port_setup, "say") as say:
             fails.append("build_dx11lib.py")
             port_setup.game_shaders(self.tmp, port)             # a failure does not end the build, and is tried again
@@ -619,14 +619,27 @@ class BuildTest(Case):
             (self.game / "b.pak").write_bytes(b"2")
             port_setup.game_shaders(self.tmp, port)
             self.assertEqual((library / "shaders.metallib").read_text(), "ps_1 ps_2")
-            sdk[0] = "maccatalyst"                              # a Mac's library is its own, beside the iPhone's
-            for _ in range(2):
-                port_setup.game_shaders(self.tmp, port, target="mac")
-            self.assertEqual(ran[-2:], ["find_d3d11_shaders.py", "build_dx11lib.py"])
-            self.assertEqual(len(ran), 8)
-            self.assertTrue((self.tmp / "shaders11-mac" / "shaders.metallib").is_file())
-            self.assertTrue(library.exists())
-            sdk[0] = "iphoneos"
+            count, (own, note) = len(ran), (self.tmp / n for n in ("shaders11-mac", "shaders-mac.json"))
+            port_setup.game_shaders(self.tmp, port, target="mac")       # the Mac app loads the same library
+            self.assertEqual((len(ran), own.exists(), port_setup.library_place(self.tmp, "mac")), (count, False, library))
+            # A game whose Mac build is from before: its library stays in use, and nothing is made again,
+            own.mkdir()
+            note.write_text((self.tmp / "shaders.json").read_text())
+            (self.tmp / "shaders.json").rename(self.tmp / "away")
+            port_setup.game_shaders(self.tmp, port, target="mac")
+            self.assertEqual((len(ran), port_setup.library_place(self.tmp, "mac")), (count, own))
+            self.assertEqual(port_setup.library_place(self.tmp, "library"), library)
+            # until there is one for both,
+            (self.tmp / "away").rename(self.tmp / "shaders.json")
+            port_setup.game_shaders(self.tmp, port, target="mac")
+            self.assertEqual((len(ran), port_setup.library_place(self.tmp, "mac")), (count, library))
+            # or the game changes.
+            note.write_text("[]")
+            (self.tmp / "shaders.json").unlink()
+            port_setup.game_shaders(self.tmp, port, target="mac")
+            self.assertEqual((len(ran), port_setup.library_place(self.tmp, "mac")), (count + 2, library))
+            port_setup.game_shaders(self.tmp, port)
+            self.assertEqual(len(ran), count + 2)
             found.clear()
             (self.game / "b.pak").write_bytes(b"33")
             port_setup.game_shaders(self.tmp, port)
@@ -670,6 +683,18 @@ class BuildTest(Case):
             (self.game / "a.utoc").unlink()
             port_setup.library_12(self.tmp, port, mac, "maccatalyst")
             self.assertFalse((mac / "sc/dx12.own").exists())
+
+    def test_direct3d_9_shaders_of_the_other_build_are_taken(self):
+        phone, mac = self.tmp / "iphone", self.tmp / "mac"
+        port_setup.other_airs(phone, mac)                       # there was none
+        self.assertFalse(mac.exists())
+        (phone / "shaders-air").mkdir(parents=True)
+        for n in ("a-1.air", "b-2.air", "note.txt"):
+            (phone / "shaders-air" / n).write_text("phone")
+        (mac / "shaders-air").mkdir(parents=True)
+        (mac / "shaders-air/a-1.air").write_text("mac")
+        port_setup.other_airs(phone, mac)
+        self.assertEqual({f.name: f.read_text() for f in (mac / "shaders-air").iterdir()}, {"a-1.air": "mac", "b-2.air": "phone"})
 
     def test_ipa_numbers_go_up(self):
         dest = self.tmp / "title" / "work" / "app"

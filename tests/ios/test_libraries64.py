@@ -225,7 +225,8 @@ class Libraries(unittest.TestCase):
         def jobs():
             args, _ = self.built(libraries={})
             argv = ["build_ios.py", str(self.game), str(self.tmp / "plan"), *args]
-            with mock.patch.object(sys, "argv", argv), mock.patch.object(build_ios, "xcode_env", return_value=({}, "")), \
+            with mock.patch.object(sys, "argv", argv), mock.patch.dict(os.environ, DAISY_BUILD_CACHE="off"), \
+                    mock.patch.object(build_ios, "xcode_env", return_value=({}, "")), \
                     mock.patch.object(build_ios, "ProcessPoolExecutor") as pool, contextlib.redirect_stdout(io.StringIO()), \
                     contextlib.redirect_stderr(io.StringIO()), self.assertRaises(StopIteration):
                 lifting = pool.return_value.__enter__.return_value.map

@@ -137,8 +137,11 @@ class Resources(unittest.TestCase):
                              ["shaders.metallib", "shaders.json"])
             with self.assertRaises(SystemExit):
                 build_ios.d3d11_resources(root, "iphonesimulator")
+            self.assertEqual(len(build_ios.d3d11_resources(root, "maccatalyst")), 2)       # a Mac app loads an iPhone's
+            (root / "shaders.metallib").write_bytes(b"MTLB\x01\x80\x02\x00\x08\x00\x00\x86")
             with self.assertRaises(SystemExit):
-                build_ios.d3d11_resources(root, "maccatalyst")
+                build_ios.d3d11_resources(root, "iphoneos")                                # but not the other way
+            (root / "shaders.metallib").write_bytes(b"MTLB\x01\x00\x02\x00\x08\x00\x00\x82")
             (root / "sc").mkdir()
             (root / "sc" / "vx_1_2.metallib").write_bytes(b"MTLB..air64-apple-macosx14.0.0")
             with self.assertRaises(SystemExit):
