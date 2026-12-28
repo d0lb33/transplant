@@ -18,7 +18,7 @@ static void *fn(const char *n) { for (const w64_native *k = nat0; k < nat1; k++)
 #define F(ret, nm, ...) ((ret (*)(__VA_ARGS__))fn(#nm))
 static void **T; static handle cred, ctx; static int fd, piece; static uint8_t in[1 << 17]; static uint32_t have;
 static uint32_t acq(uint32_t flags, uint32_t protocols) { uint32_t c[20] = {4}; c[14] = protocols; c[18] = flags; uint64_t x; return ((uint32_t (*)(const char *, const char *, uint32_t, void *, void *, void *, void *, handle *, uint64_t *))T[3])(0, "Microsoft Unified Security Protocol Provider", 2, 0, c, 0, 0, &cred, &x); }
-static uint32_t isc(int first, const char *host, buffers *i, buffers *o) { uint32_t a = 0, q = 0x1c11c; uint64_t x; uint32_t r = ((uint32_t (*)(handle *, handle *, const char *, uint32_t, uint32_t, uint32_t, buffers *, uint32_t, handle *, buffers *, uint32_t *, uint64_t *))T[6])(&cred, first ? 0 : &ctx, host, q, 0, 0, i, 0, &ctx, o, &a, &x); assert((a & q) == q); return r; }
+static uint32_t isc(int first, const char *host, buffers *i, buffers *o) { uint32_t a = 0, q = 0x819c; uint64_t x; uint32_t r = ((uint32_t (*)(handle *, handle *, const char *, uint32_t, uint32_t, uint32_t, buffers *, uint32_t, handle *, buffers *, uint32_t *, uint64_t *))T[6])(&cred, first ? 0 : &ctx, host, q, 0, 0, i, 0, &ctx, o, &a, &x); assert(a == q); /* libcurl ends the connection otherwise */ return r; }
 static void all(const void *p, uint32_t n) { while (n) { ssize_t k = write(fd, p, n); if (k <= 0) return; p = (char *)p + k; n -= k; } }
 static int more(void) { ssize_t k = read(fd, in + have, piece ? piece : sizeof in - have); if (k <= 0) return 0; have += k; return 1; }
 static uint32_t hello(const char *host) {
