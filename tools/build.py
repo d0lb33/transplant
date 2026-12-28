@@ -4,13 +4,13 @@
 #   build.py <gamedir> <outdir> <plugin.dll> --auto --plugin   a VST 2 plug-in DLL: the helper a converted plug-in's
 #                                                              shim starts (runtime/plughost.c), with the window layer
 import os, re, subprocess, sys
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CC = ['clang', '-target', 'x86_64-apple-macos13']
 CC_A64 = ['clang', '-target', 'arm64-apple-macos13']
 sys.path.insert(0, os.path.join(HERE, 'tools'))
 
-import buildcache, functools, struct, lift_cache, time
+import build_jobs, buildcache, functools, struct, lift_cache, time
 
 
 @functools.lru_cache(maxsize=8)
@@ -45,56 +45,68 @@ def objpath(job):
     """the object a module job produces: <out>.o for x86-64, <out>.a64.o for arm64"""
     return job[3] + ('.a64.o' if len(job) > 4 and job[4] == 'arm64' else '.o')
 
-def one_a64(job, stats=None):
-    """The same translation and object validation as the iOS builder."""
-    path, pfx, base, out, _ = job
-    o, d = out + '.a64.o', out + '.a64'
-    cc = CC_A64 + ['-O2', '-w', '-fno-strict-aliasing', '-I', os.path.join(HERE, 'runtime', 'arm64'),
-                   '-I', os.path.join(HERE, 'runtime'), '-I', d]
-    started = time.monotonic()
-    cs, msg, count = lift_cache.lift32(path, pfx, base, d, o, d + '.base', cc, None)
-    if stats:
-        stats.module(msg)
-        stats.elapsed('translate', started)
-    if cs is None:
-        if stats: stats.counts['c_reused'] += count
-        return msg
-    started = time.monotonic()
-    def shard(c):
-        return buildcache.compile_guest(cc, c, c[:-2] + '.o')
-    with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as ex:
-        for c, k in zip(cs, ex.map(shard, cs)):
-            if stats: stats.part(getattr(k, 'reused', False))
-            if k.returncode: return f'COMPILE FAILED {c}\n{k.stderr[-3000:]}'
-    if stats: stats.elapsed('compile', started)
-    objs = [c[:-2] + '.o' for c in cs]
-    k = subprocess.run(CC_A64 + ['-r', '-nostdlib', '-o', o] + objs, capture_output=True, text=True)
+def guest_cc(folder):
+    return CC_A64 + ['-O2', '-w', '-fno-strict-aliasing', '-I', os.path.join(HERE, 'runtime', 'arm64'),
+                     '-I', os.path.join(HERE, 'runtime'), '-I', folder]
+
+
+def lift_a64(job):
+    """(job, C files to compile or None, message, how many there are): the same translation as the iOS builder"""
+    path, pfx, base, out = job[:4]
+    d = out + '.a64'
+    return job, *lift_cache.lift32(path, pfx, base, d, d + '.o', d + '.base', guest_cc(d), None)
+
+
+def compile_a64(c):
+    k = buildcache.compile_guest(guest_cc(os.path.dirname(c)), c, c[:-2] + '.o')
+    return c, k.returncode, k.stderr[-3000:], getattr(k, 'reused', False)
+
+
+def combine_a64(job, cs):
+    """one object of a module's parts; what went wrong, or None"""
+    path, pfx, base, out = job[:4]
+    d = out + '.a64'
+    k = subprocess.run(CC_A64 + ['-r', '-nostdlib', '-o', d + '.o'] + [c[:-2] + '.o' for c in cs], capture_output=True, text=True)
     if k.returncode:
         return f'COMBINE FAILED {path}\n{k.stderr[-3000:]}'
     with open(d + '.base', 'w') as f:
         f.write(hex(base) + os.environ.get('DAISY_A64_ORDER', ''))
-    lift_cache.combined32(path, pfx, base, d, o, cc, None, len(cs))
-    return msg
+    lift_cache.combined32(path, pfx, base, d, d + '.o', guest_cc(d), None, len(cs))
 
 
-def measured(job):
-    if job[4] != 'arm64':
-        return one(job), None
-    stats = buildcache.BuildStats()
-    return one_a64(job, stats), stats
-
-
-def report(result):
-    msg, stats = result
-    print(msg, flush=True)
-    if stats:
-        for k, n in stats.counts.items(): buildcache.stats.counts[k] += n
-        for k, n in stats.seconds.items(): buildcache.stats.seconds[k] += n
+def all_a64(jobs, most=None, progress=lambda part: None):
+    """Translate every module, then compile the parts of all of them in one pool, as tools/build_ios.py does. A pool for each
+    module inside a pool of modules started many times more compilers than the Mac has cores or memory for. A module that
+    failed has no object afterwards. most: the modules that fit in memory at once. progress is told how much is done."""
+    stats, to_compile = buildcache.stats, []
+    size = {j: os.path.getsize(j[0]) for j in jobs}
+    whole, done = sum(size.values()) or 1, 0
+    started = time.monotonic()
+    with ProcessPoolExecutor(build_jobs.start('translate', len(jobs), 'macosx', most)) as ex:
+        for job, cs, msg, count in ex.map(lift_a64, jobs):
+            print(msg, flush=True)
+            stats.module(msg)
+            if cs is None: stats.counts['c_reused'] += count
+            else: to_compile.append((job, cs))
+            done += size[job]; progress(done / whole / 2)
+    stats.elapsed('translate', started)
+    started = time.monotonic()
+    owner = {c: job for job, cs in to_compile for c in cs}
+    failed = set()
+    with ProcessPoolExecutor(build_jobs.start('compile', len(owner), 'macosx')) as ex:
+        for n, (c, rc, err, reused) in enumerate(ex.map(compile_a64, owner), 1):
+            stats.part(reused)
+            if rc and owner[c] not in failed:
+                failed.add(owner[c])
+                print(f'COMPILE FAILED {c}\n{err}', flush=True)
+            progress(0.5 + n / len(owner) / 2)
+    for job, cs in to_compile:
+        if job not in failed and (bad := combine_a64(job, cs)): print(bad, flush=True)
+    stats.elapsed('compile', started)
+    progress(1)
 
 
 def one(job):
-    if len(job) > 4 and job[4] == 'arm64':
-        return one_a64(job)
     path, pfx, base, out = job[:4]
     s = out + '.s'
     rw = os.path.join(HERE, 'pe2mac', 'rewrite.py')
@@ -349,6 +361,8 @@ def add_vc32(gamedir):
     return added
 
 def main():
+    try: build_jobs.check()
+    except ValueError as e: raise SystemExit(f'error: {e}')
     plugin = '--plugin' in sys.argv
     # --arch x86_64 (the default), arm64 (lifted to native Apple silicon code), or universal (both, in one binary)
     argv, arch = list(sys.argv), os.environ.get('DAISY_ARCH', 'x86_64')
@@ -405,16 +419,22 @@ def main():
         if workers and used + 400 * sz > budget: break
         used += 400 * sz; workers += 1
     workers = max(1, min(workers, os.cpu_count() or 6))
-    print(f'rewriting with {workers} at a time (memory {mem >> 30} GB, largest module {sizes[0] >> 20} MB)')
-    with ProcessPoolExecutor(max_workers=workers) as ex:
-        done = 0; tot = sum(os.path.getsize(j[0]) for j in jobs)
-        ajobs = [j + (a,) for a in archs for j in jobs]
-        for j, r in zip(ajobs, ex.map(measured, ajobs)):
-            report(r); done += os.path.getsize(j[0]) / len(archs); print('@P rewrite %.4f' % (done / tot), flush=True)
+    if 'x86_64' in archs: print(f'rewriting with {workers} at a time (memory {mem >> 30} GB, largest module {sizes[0] >> 20} MB)')
+    ajobs = [j + (a,) for a in archs for j in jobs]
+    intel, arm = [j for j in ajobs if j[4] != 'arm64'], [j for j in ajobs if j[4] == 'arm64']
+    def progress(part): print('@P rewrite %.4f' % part, flush=True)
+    if intel:
+        with ProcessPoolExecutor(max_workers=workers) as ex:
+            done = 0; tot = sum(os.path.getsize(j[0]) for j in jobs)
+            for j, r in zip(intel, ex.map(one, intel)):
+                print(r, flush=True); done += os.path.getsize(j[0]) / len(archs); progress(done / tot)
+    if arm: all_a64(arm, workers, lambda part: progress(1 - (1 - part) / len(archs)))
     # a rewrite the system killed among the parallel ones (Reactive Drop's 12 MB client.dll died with no message
     # beside nine others, and rewrote alone in 69 s) gets one more try by itself before it counts as failed
     for j in [j for j in ajobs if not os.path.exists(objpath(j))]:
-        print('retrying alone:', os.path.basename(j[0]), flush=True); report(measured(j))
+        print('retrying alone:', os.path.basename(j[0]), flush=True)
+        if j[4] == 'arm64': all_a64([j])
+        else: print(one(j), flush=True)
     bad = [j for j in jobs if not all(os.path.exists(objpath(j + (a,))) for a in archs)]
     if any(j[1] not in optional for j in bad): raise SystemExit('a needed module was not rewritten: ' + ' '.join(os.path.basename(j[0]) for j in bad if j[1] not in optional))
     for j in bad: print('left out (did not rewrite):', os.path.basename(j[0]))

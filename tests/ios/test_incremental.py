@@ -71,7 +71,8 @@ import sys
 sys.path.insert(0, "tools")
 import build
 job = (sys.argv[1], "m_loader_test_exe", 0x400000, "mac", "arm64")
-print(build.one_a64(job))
+if __name__ == "__main__":
+    build.all_a64([job])
 """
         for expected in ("reused translation", "up to date"):
             run = subprocess.run([PYTHON, "-I", "-B", "-c", script, ROOT / "tests/ipados/data/loader-test.exe"],
