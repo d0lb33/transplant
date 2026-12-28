@@ -106,7 +106,7 @@ class ShaderPairs(unittest.TestCase):
             (learn / "1_2.reqx").unlink()
             with patch.object(learned_stages.subprocess, "run") as run, self.assertRaisesRegex(SystemExit, "No Metal libraries"):
                 learned_stages.convert(learn, Path(tmp) / "out", kit)       # nothing else is asked for
-            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_count, 3)       # the settings, the compiler of root signatures, the converter
 
     def test_d3d11_build_failure_does_not_lose_dxil(self):
         with tempfile.TemporaryDirectory() as tmp:

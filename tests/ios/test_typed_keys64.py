@@ -1,4 +1,5 @@
 """Which character a key gives in a 64-bit game (w64/user32.m): Shift gives none, also after A was typed."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

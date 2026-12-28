@@ -1,4 +1,5 @@
 """Shaders store a number that is too large as the largest one of the format, also on iOS, which would make it infinite: Direct3D 12 (tools/msc12/target_os.c), 11 (tools/build_dx11lib.py) and 9 (tools/ios_shaderlib.py)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import re
 import subprocess
@@ -8,11 +9,11 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests/ios")]
-import build_ios  # noqa: E402
+import places  # noqa: E402
 import convert_learned_stages as stages  # noqa: E402
 import dx12_library as library  # noqa: E402
 
-KIT = build_ios.SHADER_KIT
+KIT = places.part("kit/sc")
 SHADERS = {"ps": "float4 main(float4 p : SV_Position) : SV_Target { return 1 / (p.x * 1e-9); }",
            "cs": "RWTexture2D<float4> O : register(u0); [numthreads(8, 8, 1)] void main(uint2 p : SV_DispatchThreadID) { O[p] = p.x * 1e9; }"}
 

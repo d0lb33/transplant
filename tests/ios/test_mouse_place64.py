@@ -1,5 +1,6 @@
 """A 64-bit game on a Mac takes the mouse and lets it go without the pointer jumping: it stays where it is, and goes where the
 program has its own."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import re
 import subprocess

@@ -1,4 +1,5 @@
 """Shaders from Apple's converter read a typed view of a buffer from where it starts, also between two multiples of 16 bytes (tools/msc12/target_os.c)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
 from pathlib import Path
 import subprocess
@@ -8,11 +9,11 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-import build_ios  # noqa: E402
+import places  # noqa: E402
 import convert_learned_stages as stages  # noqa: E402
 import dx12_library as library  # noqa: E402
 
-KIT = build_ios.SHADER_KIT
+KIT = places.part("kit/sc")
 HLSL = """Buffer<uint> A : register(t0); Buffer<uint> B : register(t1); Buffer<uint> C : register(t2); RWBuffer<uint> O : register(u0);
 [numthreads(8, 1, 1)] void main(uint i : SV_DispatchThreadID) { O[i] = A[i]; O[i + 8] = B[i]; O[i + 16] = C[i]; }"""
 
@@ -51,7 +52,7 @@ class Typed(unittest.TestCase):
             (tmp / f"pairs/{key}.dxc").write_bytes(code)
             (tmp / f"pairs/{mark}.rts").write_bytes(root)
             (tmp / f"pairs/cs_{key}_{mark}.req").touch()
-            stages.convert(tmp / "pairs", tmp / "sc", KIT.parent)
+            stages.convert(tmp / "pairs", tmp / "sc", KIT)
             subprocess.run([KIT / "bin/conv12", tmp / "pairs", tmp / "plain"], check=True, capture_output=True)
             (tmp / "loose").mkdir()
             (tmp / f"loose/own_{key}.dxc").write_bytes(code)

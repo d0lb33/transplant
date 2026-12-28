@@ -1,4 +1,5 @@
 """Shaders that an iPhone or iPad makes itself store what is too large as the largest number of a small format, as in Direct3D, and leave 32-bit ones alone (runtime/small_formats.h)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import struct
 import subprocess

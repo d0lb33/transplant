@@ -1,4 +1,5 @@
 """Threads that wait for events, semaphores, mutexes, addresses and each other: no wake is lost and none taken twice (runtime/parking.h, w64/k32.c)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile
