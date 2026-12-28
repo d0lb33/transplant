@@ -1508,6 +1508,11 @@ def d3d11_resources(folder, sdk):
             b = f.read_bytes()
             if b"air64-apple-ios" not in b or any((mark in b) != (kind == sdk) for kind, mark in kinds.items()):
                 raise SystemExit(f"{f} was not built for {sdk} (tools/convert_learned_stages.py --sdk {sdk})")
+        if (stages / "dx12.own").is_file():
+            with (stages / "dx12.own").open("rb") as f:
+                head = f.read(16)
+            if head[:8] != b"D12OWN1\0" or int.from_bytes(head[12:16], "little") != (3 if sdk == "iphonesimulator" else 1):
+                raise SystemExit(f"{stages / 'dx12.own'} was not built for {sdk} (tools/dx12_library.py --sdk {sdk})")
         out.append((str(stages), True))
     if not out:
         raise SystemExit(f"No Direct3D 11 shaders in {root}")

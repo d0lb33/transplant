@@ -48,6 +48,7 @@ import build_jobs  # noqa: E402
 import game_data  # noqa: E402
 import dx12_merged  # noqa: E402
 import dx12_shaders  # noqa: E402
+import unreal_archives  # noqa: E402
 import game_kept  # noqa: E402
 import game_place  # noqa: E402
 import libraries64  # noqa: E402
@@ -1209,6 +1210,44 @@ def game_shaders(dest, port, started=lambda p: None, target="iphone"):
         print("Some shaders could not be prepared. The next build will try again", flush=True)
 
 
+def library_12(dest, port, library, sdk, started=lambda p: None):
+    """Every Direct3D 12 shader in the game's files, ready for any root signature (tools/dx12_library.py): nobody has to play first,
+    on a Mac or a phone. Made once, and again when the game, the tools or the system it is for change."""
+    tools, out, note = HERE / "tools", library / "sc" / "dx12.own", library / "dx12.json"
+    used = [tools / f for f in ("dx12_library.py", "dx12_own.py", "unreal_archives.py", "convert_learned_stages.py", "msc12/target_os.c")]
+    program = unreal_archives.unpacker()
+    loose = sorted(p.stem for p in (library / "dxil").glob("own_*.dxc"))
+    if not loose and not any(Path(port["folder"]).rglob("*.utoc")):
+        out.unlink(missing_ok=True)
+        return
+    mark = [fingerprint(port["folder"]), hashlib.sha256(b"".join(f.read_bytes() for f in used) + repr((sdk, bool(program), loose)).encode()).hexdigest()]
+    try:
+        if json.loads(note.read_text()) in [[m, mark[1]] for m in game_place.marks(port["folder"])]:
+            return
+    except (OSError, ValueError):
+        pass
+    say("start", 0.017, "Looking for Direct3D 12 shaders in the game's archives")
+    out.unlink(missing_ok=True)             # one of another system or version is worse than none
+    note.unlink(missing_ok=True)
+    p = subprocess.Popen([sys.executable, "-I", "-B", *map(str, (tools / "dx12_library.py", port["folder"], out, "--sdk", sdk, "--loose", library / "dxil"))],
+                         stdout=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
+    started(p)
+    try:
+        with p.stdout:
+            for text in p.stdout:
+                if m := re.match(r"(\d+) of (\d+) Direct3D 12 shaders converted", text):
+                    say("start", 0.017, f"Prepared {m[1]} of {m[2]} Direct3D 12 shaders")
+                else:
+                    print(text, end="", flush=True)
+        if p.wait() == 0:
+            library.mkdir(parents=True, exist_ok=True)
+            note.write_text(json.dumps(mark))
+        else:
+            print("The Direct3D 12 shaders in the game's files could not be prepared. The next build will try again", flush=True)
+    finally:
+        started(None)
+
+
 def own_library(dest):
     """whether the port's options already name a Direct3D 11 library, made by hand"""
     try:
@@ -1508,11 +1547,15 @@ def build_port(dest, target, folder=None, plan=None):
             dx12_merged.prepare(kept, library.parent, shader_sdk, lambda line: say("start", 0.018, line))
         except OSError as e:
             print(f"Could not prepare Direct3D 12 shaders: {e}", flush=True)
+        try:
+            library_12(dest, port, library.parent, shader_sdk, started)
+        except OSError as e:
+            print(f"Could not prepare the Direct3D 12 shaders of the game's files: {e}", flush=True)
         if library.is_file() or (library.parent / "sc").is_dir():
             command += ["--d3d11-shaders", str(library.parent)]
             stages = len(list((library.parent / "sc").glob("*.metallib")))
             if stages:
-                print(f"Direct3D 12 shaders ready for {shader_sdk}: {stages}", flush=True)
+                print(f"Direct3D 12 shaders ready for {shader_sdk} with the game's own root signature: {stages}", flush=True)
             if library.is_file():
                 print(f"Shaders from the game's files, ready in this app: {len(json.loads((library.parent / 'shaders.json').read_text()))}", flush=True)
     ipa = zipped = package = None

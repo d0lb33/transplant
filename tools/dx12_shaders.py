@@ -8,10 +8,12 @@ import subprocess
 import tempfile
 
 from convert_learned_stages import convert, fnv
+import dx12_own as own
 
 
-def embedded(data):
-    """A DXIL program can carry its own root signature. Only then is its pairing known."""
+def embedded(data, others=False):
+    """A DXIL program can carry its own root signature. Only then is its pairing known.
+    others: also those that have none, as kind "own" (tools/dx12_library.py)."""
     pos = -1
     while (pos := data.find(b"DXBC", pos + 1)) >= 0:
         if pos + 36 > len(data):
@@ -28,7 +30,11 @@ def embedded(data):
                 break
             parts[tag] = (pos + off + 8, length)
         else:
-            if parts.get(b"RTS0", (0, 0))[1] < 24 or parts.get(b"DXIL", (0, 0))[1] < 24:
+            if parts.get(b"DXIL", (0, 0))[1] < 24:
+                continue
+            if parts.get(b"RTS0", (0, 0))[1] < 24:
+                if others and own.places(code := data[pos:pos+size]):
+                    yield "own", code
                 continue
             index = parts[b"DXIL"][0]
             kind = {0: "ps", 1: "vs", 5: "cs"}.get(struct.unpack_from("<H", data, index + 2)[0])

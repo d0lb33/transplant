@@ -36,7 +36,7 @@ static void let12(uint32_t i) { if (!i) return; pk12 *p = pk(i); p->seen = g_sec
 static void copies12(t12 *l, t12 *r) { if (!r || !r->pk) return; lst *L = l->L; for (uint32_t i = 0; i < L->nheld; i++) if (L->held[i] == r->pk) return;
     if (L->nheld == L->maxheld && !(L->held = realloc(L->held, 4 * (L->maxheld = L->maxheld ? 2 * L->maxheld : 16)))) abort(); L->held[L->nheld++] = r->pk; use12(r->pk); }
 static void letall12(uint32_t *h, uint32_t n) { for (uint32_t i = 0; i < n; i++) let12(h[i]); free(h); }
-static void drop_held12(lst *L) { if (L->held) letall12(L->held, L->nheld); L->held = 0; L->nheld = L->maxheld = 0; }
+static void drop_held12(lst *L) { bury(L->room, 1); L->room = nil; if (L->held) letall12(L->held, L->nheld); L->held = 0; L->nheld = L->maxheld = 0; }
 static void ran12(lst *L, id<MTLCommandBuffer> cb) { uint32_t *h = L->held, n = L->nheld; if (!h) return; L->held = 0; L->nheld = L->maxheld = 0; [cb addCompletedHandler:^(id<MTLCommandBuffer> b) { letall12(h, n); }]; }
 /* before a job is handed to queue k: what comes back is handed over first, and the queue waits for it */
 static void before12(int k) { if (!g_wakecb && g12waited[k] == g_wakeval) return; pthread_mutex_lock(&g_parkm); woken();

@@ -26,7 +26,7 @@ MOST = 25000                   # a build with more would take many minutes and h
 def programs(b, dxil):
     yield from unity.programs(b)
     if dxil:
-        for kind, code in dx12_shaders.embedded(b):
+        for kind, code in dx12_shaders.embedded(b, others=True):
             yield "dxil_" + kind, code
 
 
@@ -69,10 +69,12 @@ def main():
     if a.dxil:
         stages = sorted((k[5:], b) for k, b in found if k.startswith("dxil_"))
         found = [(k, b) for k, b in found if not k.startswith("dxil_")]
-        print(f"Direct3D 12 shaders found in the game's files: {len(stages)}", flush=True)
-        if len(stages) > MOST:
-            print("Too many Direct3D 12 shaders to prepare them all, using the executable and recorded pairs")
-        elif stages:
+        whole = [s for s in stages if s[0] != "own"]
+        print(f"Direct3D 12 shaders found in the game's files: {len(whole)} with a root signature, {len(stages) - len(whole)} without", flush=True)
+        if len(whole) > MOST:
+            print("Too many Direct3D 12 shaders with a root signature to prepare them all, using the executable and recorded pairs")
+            stages = [s for s in stages if s[0] == "own"]
+        if stages:
             write(stages, a.dxil, ".dxc")
     if len(found) > MOST:
         print(f"The game has {len(found)} Direct3D 11 shaders, too many to prepare them all")

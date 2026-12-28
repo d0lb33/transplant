@@ -637,6 +637,40 @@ class BuildTest(Case):
             port_setup.game_shaders(self.tmp, port)
             self.assertEqual(len(ran), count)
 
+    def test_direct3d_12_shaders_of_the_archives_are_prepared_once_for_each_system(self):
+        port, ran, fails = {"title": "My Game", "exe": "mygame.exe", "bits": 64, "folder": str(self.game)}, [], []
+
+        def tool(command, **_):
+            args = command[4:]
+            self.assertEqual((Path(command[3]).name, args[0], args[2]), ("dx12_library.py", str(self.game), "--sdk"))
+            ran.append(args[3])
+            if not fails:
+                Path(args[1]).parent.mkdir(parents=True, exist_ok=True)
+                Path(args[1]).write_text(args[3])
+            return mock.Mock(wait=lambda: len(fails), stdout=io.StringIO("2000 of 9000 Direct3D 12 shaders converted\n"))
+        mac, phone = self.tmp / "shaders11-mac", self.tmp / "shaders11"
+        with mock.patch.object(port_setup.subprocess, "Popen", tool), mock.patch.object(port_setup, "say") as say, \
+                mock.patch.object(port_setup.unreal_archives, "unpacker", lambda: None):
+            port_setup.library_12(self.tmp, port, phone, "iphoneos")            # no archives: nothing to do
+            self.assertEqual(ran, [])
+            (self.game / "a.utoc").write_bytes(b"1")
+            fails.append(1)
+            port_setup.library_12(self.tmp, port, phone, "iphoneos")            # a failure is tried again
+            fails.clear()
+            for _ in range(2):
+                port_setup.library_12(self.tmp, port, phone, "iphoneos")
+                port_setup.library_12(self.tmp, port, mac, "maccatalyst")
+            self.assertEqual(ran, ["iphoneos", "iphoneos", "maccatalyst"])
+            self.assertEqual(say.call_args.args[2], "Prepared 2000 of 9000 Direct3D 12 shaders")
+            port_setup.library_12(self.tmp, port, phone, "iphonesimulator")     # never one of another system
+            self.assertEqual((phone / "sc/dx12.own").read_text(), "iphonesimulator")
+            (self.game / "a.utoc").write_bytes(b"22")
+            port_setup.library_12(self.tmp, port, mac, "maccatalyst")
+            self.assertEqual(ran[3:], ["iphonesimulator", "maccatalyst"])
+            (self.game / "a.utoc").unlink()
+            port_setup.library_12(self.tmp, port, mac, "maccatalyst")
+            self.assertFalse((mac / "sc/dx12.own").exists())
+
     def test_ipa_numbers_go_up(self):
         dest = self.tmp / "title" / "work" / "app"
         (self.tmp / "title" / "ipas").mkdir(parents=True)
