@@ -310,7 +310,11 @@ def move_home(to, say=lambda fraction, words: None):
         rewrite(new, old, new)
         game_place.write(note, {"folder": str(new)})
     if old.exists():
-        game_kept.trash(old)
+        try:
+            game_kept.trash(old)
+        except OSError:                                 # the new one is whole and in use. The old one is the person's to delete
+            say(1, f"Moved. The old folder is still at {old}, because it could not go to the Trash")
+            return new
     say(1, "Done")
     return new
 

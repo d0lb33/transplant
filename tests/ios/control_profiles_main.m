@@ -9,7 +9,7 @@ static DaisyControls *start(void) { return [[DaisyControls alloc] initWithDefaul
 static void clear(void) { for (NSString *k in defaults.dictionaryRepresentation) [defaults removeObjectForKey:k]; }
 
 int main(void) { @autoreleasepool {
-    NSString *suite = [@"local.transplant.profiles." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSString *suite = [@"io.github.d0lb33.transplant.test.profiles." stringByAppendingString:NSUUID.UUID.UUIDString];
     defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
     deck = @{@"version": @1, @"items": @[@{@"kind": @"trackpad", @"x": @.7}]};
 
