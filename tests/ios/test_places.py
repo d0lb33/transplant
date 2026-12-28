@@ -186,5 +186,15 @@ class Bring(Own):
         self.assertRaises(places.Problem, bring.look_for_shared, self.tmp / "game.iso")
 
 
+class EveryTest(unittest.TestCase):
+    def test_each_script_loads_the_sandbox(self):
+        """One that forgets it writes to a person's own Transplant folder."""
+        here = Path(__file__).resolve().parent
+        for p in [*here.glob("*.py"), *here.glob("*.sh")]:
+            text = p.read_text()
+            if p.stem != "sandbox" and (p.suffix == ".sh" or "tools" in text):
+                self.assertRegex(text, r"(?m)^(import sandbox|\. .*sandbox\.sh)", p.name)
+
+
 if __name__ == "__main__":
     unittest.main()

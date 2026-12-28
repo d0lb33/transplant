@@ -1,4 +1,5 @@
 """Run with the build interpreter and a booted simulator UDID. No personal games or network peers."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
 from pathlib import Path
 import subprocess
