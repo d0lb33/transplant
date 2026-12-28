@@ -4,6 +4,7 @@
 #import <UIKit/UIKit.h>
 #import <os/lock.h>
 #import "PerfMonitor.h"
+#include "../w64/vm_free.h"
 #ifdef DAISY_IOS_DIAGNOSTICS
 #import "Diagnostics.h"
 #endif
@@ -461,6 +462,15 @@ static void memoryKinds(void) {
     if (!device) device = MTLCreateSystemDefaultDevice();
     fprintf(stderr, "perf: memory: %llu MB graphics (%llu MB of it Metal resources), %llu MB everything else, %llu MB of that compressed\n", vm.ledger_tag_graphics_footprint >> 20,
             (uint64_t)device.currentAllocatedSize >> 20, (vm.phys_footprint - MIN(vm.phys_footprint, (uint64_t)vm.ledger_tag_graphics_footprint)) >> 20, vm.compressed >> 20);
+#if !TARGET_OS_MACCATALYST
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{      // a call for each of some 9,000 parts
+        char line[1000];
+        vmf_use use;
+        vmf_count(&use);
+        vmf_use_text(line, sizeof line, &use);
+        fprintf(stderr, "perf: %s\n", line);
+    });
+#endif
 }
 static void memoryNow(uint32_t *used, uint32_t *left) {
     task_vm_info_data_t vm = {0};

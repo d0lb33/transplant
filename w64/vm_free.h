@@ -45,3 +45,36 @@ static size_t vmf_text(char *s, size_t cap, const vmf_map *m, const char *sep) {
     for (int i = 0; i < m->n && k < cap; i++) k += (size_t)snprintf(s + k, cap - k, "%#llx-%#llx (%llu MB)%s", m->r[i].a, m->r[i].e, (m->r[i].e - m->r[i].a) >> 20, sep);
     return k < cap ? k : cap;
 }
+/* What is free as a whole and in one part, and what the rest is used for: the kinds of memory that hold the most (mach/vm_statistics.h). */
+typedef struct { uint64_t free, most, kinds[257]; unsigned parts; } vmf_use;   /* 256: files */
+static void vmf_count(vmf_use *u) {
+    uint64_t lo = 0x100000000ull, top = vmf_top(&lo), at = lo; *u = (vmf_use){0};
+    for (;;) {
+        vm_address_t a = (vm_address_t)at; vm_size_t n = 0; natural_t depth = 0;
+        struct vm_region_submap_info_64 i; mach_msg_type_number_t c = VM_REGION_SUBMAP_INFO_COUNT_64;
+        int end = vm_region_recurse_64(mach_task_self(), &a, &n, &depth, (vm_region_recurse_info_t)&i, &c) != KERN_SUCCESS || (top && a >= top);
+        uint64_t stop = end ? top : (uint64_t)a;
+        if (stop > at) { u->free += stop - at; if (stop - at > u->most) u->most = stop - at; }
+        if (end) return;
+        if (n < 64ull << 30) u->kinds[i.external_pager ? 256 : i.user_tag & 255] += n;   /* a larger one is what iOS keeps from every app */
+        u->parts++; at = (uint64_t)a + n;
+    }
+}
+static size_t vmf_use_text(char *s, size_t cap, const vmf_use *u) {
+    size_t k = (size_t)snprintf(s, cap, "addresses: %llu MB free, %llu MB of it in one part; used in %u parts", u->free >> 20, u->most >> 20, u->parts); uint64_t under = ~0ull; int before = -1;
+    for (int n = 0; n < 8 && k < cap; n++) {
+        int b = -1; for (int i = 0; i < 257; i++) if ((u->kinds[i] < under || (u->kinds[i] == under && i > before)) && (b < 0 || u->kinds[i] > u->kinds[b])) b = i;
+        if (b < 0 || u->kinds[b] < 16 << 20) break;
+        under = u->kinds[b]; before = b;
+        k += b == 256 ? (size_t)snprintf(s + k, cap - k, "%s files %llu MB", n ? "," : ":", under >> 20) : (size_t)snprintf(s + k, cap - k, "%s kind %d %llu MB", n ? "," : ":", b, under >> 20);
+    }
+    return k < cap ? k : cap;
+}
+/* The system gave no memory: to the log, what holds the addresses and how much memory is in use, since either can have run out. */
+static inline void w64_refused(const char *what, uint64_t bytes) {
+    static _Atomic int said; if (said++ >= 4) return;
+    char t[1000]; vmf_use u; vmf_count(&u); vmf_use_text(t, sizeof t, &u);
+    task_vm_info_data_t v = {0}; mach_msg_type_number_t c = TASK_VM_INFO_COUNT; task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&v, &c);
+    fprintf(stderr, "vm: %s of %llu KB was refused; %llu MB of memory in use, %llu MB left; %s\n", what, (unsigned long long)bytes >> 10, (unsigned long long)v.phys_footprint >> 20,
+            (unsigned long long)v.limit_bytes_remaining >> 20, t);
+}

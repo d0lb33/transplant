@@ -61,10 +61,10 @@ extern const a64_reg app_a64[] __attribute__((weak));   /* tools/daisy64.py writ
 __thread char *a64_va;
 
 /* ---------------------------------------------------------------- images */
+#include "vm_free.h"
 #if TARGET_OS_IOS
 /* An iOS process has about 17 GB of addresses, and memory lands anywhere in them. The images' places are taken before
    the app does anything else; a place already gone is reported by w64_map_images. */
-#include "vm_free.h"
 #define FREE_FROM 0x100000000ull
 static uint8_t *g_taken;   /* one for each module */
 static void count_modules(void) { size_t n = 1; for (const a64_reg *r = app_a64; r->m; r++) n++; free(g_taken); g_taken = calloc(n, 1); if (!g_taken) abort(); }
@@ -291,18 +291,41 @@ __attribute__((noreturn)) void w64_unwind_ex(void *c0, uint64_t target, uint64_t
 /* ---------------------------------------------------------------- threads */
 typedef struct level { struct level *up; jmp_buf jb; uint64_t entry_rsp; } level;
 static __thread cpu_t *t_cpu; static __thread level *t_lv; static __thread xmm_t t_x0;
+/* the program's own stack. Windows' default reserve is 1 MB; here 8 MB on iOS, 64 MB on macOS */
+#if TARGET_OS_IOS
+#define STACK_USUAL (8ull << 20)
+#else
+#define STACK_USUAL (64ull << 20)
+#endif
+#define STACK_END 0x4000ull
+static __thread uint64_t t_want;
+/* What a thread has, in its thread block after the part that Windows defines. A thread's own variables here are gone before the block's
+   destructor runs the program's code for the end of the thread (loader.c, thread_gone). */
+typedef struct { cpu_t *cpu; uint8_t *stack; uint64_t size; void *alt; } has;
+#define HAS ((has *)(w64_teb() + 0x1f00))
+/* A thread that starts, before it runs anything of the program: what CreateThread was given. `exact`: with STACK_SIZE_PARAM_IS_A_RESERVATION
+   it is the size of the stack, else only of its first part. Unreal starts 80 threads with 128 KB to 1 MB each, and addresses are few on iOS. */
+void a64_stack_size(uint64_t bytes, int exact) {
+    uint64_t n = ((bytes < 256 << 10 ? 256 << 10 : bytes) + (64 << 10) + 0xffff) & ~0xffffull;
+    t_want = bytes && bytes < 1ull << 30 && (exact || n > STACK_USUAL) ? n : 0;
+}
+/* The thread has run the last of the program's code. */
+void a64_thread_done(void) {
+    has *h = HAS; stack_t off = {.ss_flags = SS_DISABLE, .ss_size = 65536}, now;
+    if (h->alt && !sigaltstack(0, &now) && now.ss_sp == h->alt && !sigaltstack(&off, 0)) free(h->alt);
+    h->alt = 0;
+    if (h->cpu) { munmap(h->stack, h->size); free(h->cpu); }
+    h->cpu = t_cpu = 0; t_lv = 0;
+}
 cpu_t *a64_cpu(void) {
     if (t_cpu) return t_cpu;
     w64_thread_attach();
+    has *h = HAS; if (h->cpu) return t_cpu = h->cpu;
     cpu_t *c; if (posix_memalign((void **)&c, 64, sizeof *c)) abort(); memset(c, 0, sizeof *c);
-    /* the program's own stack: Windows' default reserve is 1 MB; 8 MB on iOS, 64 MB on macOS */
-#if TARGET_OS_IOS
-    uint64_t n = 8ull << 20;
-#else
-    uint64_t n = 64ull << 20;
-#endif
-    uint8_t *s = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (s == MAP_FAILED) { fprintf(stderr, "w64: no memory for a thread stack\n"); _exit(1); }
+    uint64_t n = t_want ? t_want : STACK_USUAL;
+    uint8_t *s = mmap(0, n + STACK_END, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (s == MAP_FAILED) { w64_refused("a thread's stack", n); _exit(1); }
+    h->stack = s; h->size = n + STACK_END; h->cpu = c; mprotect(s, STACK_END, PROT_NONE); s += STACK_END;   /* what runs past its end stops there */
     uint8_t *teb = w64_teb();
     *(uint64_t *)(teb + 0x08) = (uint64_t)(s + n); *(uint64_t *)(teb + 0x10) = (uint64_t)s;   /* stack base and limit */
     c->r[4] = (uint64_t)(s + n) - 64;
@@ -678,7 +701,7 @@ static void on_fault(int s, siginfo_t *si, void *uc_) {
     if (n > 0) a64_alert(b);
     depth = 0; sigaction(s, &g_prev[s], 0);
 }
-void w64_seh_thread(void) { stack_t ss = {malloc(65536), 65536, 0}; sigaltstack(&ss, 0); }
+void w64_seh_thread(void) { stack_t ss = {HAS->alt = malloc(65536), 65536, 0}; sigaltstack(&ss, 0); }   /* a64_thread_done lets it go */
 void w64_seh_init(void) {
     struct sigaction a = {0}; a.sa_sigaction = on_fault; a.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER; sigemptyset(&a.sa_mask);
     int s[] = {SIGSEGV, SIGBUS}; for (int i = 0; i < 2; i++) sigaction(s[i], &a, &g_prev[s[i]]);

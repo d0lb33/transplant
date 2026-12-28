@@ -57,6 +57,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Every Direct3D 12 shader in a game's files, ready for any root signature, and reading Unreal Engine's archives | `docs/IOS.md` (Direct3D 12 shaders), `tools/dx12_library.py`, `tools/dx12_own.py`, `tools/unreal_archives.py`, `tools/oodle/`, `tools/port_setup.py` (`library_12`), `w64/d3d12_own.h`, `tests/ios/test_own12.py` |
 | Direct3D 12 shaders that a Mac app converts while the game runs | `docs/IOS.md` (Direct3D 12 shaders), `w64/d3d12_convert.h`, `tools/build_ios.py` (`shader_converter`), `tests/ios/test_live_shaders12.py` |
 | The processor's time stamp counter in 64-bit programs, and threads that the C runtime starts | `runtime/tsc.h`, `w64/crt.c`, `tests/ios/test_crt_threads64.py` |
+| Stacks of a 64-bit program's threads, and the log of what uses the addresses | `w64/a64glue.c` (`a64_cpu`, `a64_thread_done`), `w64/vm_free.h` (`w64_refused`), `ios/PerfMonitor.m` (`memoryKinds`), `tests/ios/test_thread_stacks64.py` |
 | Direct3D 12 pipelines made on other threads, draws left out until theirs is ready, and vertex strides kept for the next launch | `w64/d3d12_pipes.h`, `w64/d3d12.h` (`gfx12`, `draw12`), `tests/ios/test_later12.py` |
 | Depth that a shader reads while it is attached | `w64/d3d11.m` (`depth_state`), `tests/ios/test_read_only_depth64.py` |
 | Sockets of 64-bit games, and which Mac apps may accept connections | `w64/net.c`, `tools/build_ios.py` (`names_dll`, `listens`), `docs/IOS.md` (On a Mac), `tests/ios/test_local_sockets64.py` |

@@ -21,6 +21,7 @@
 #include "../runtime/ZipFS.h"
 #include <malloc/malloc.h>
 #include "disk_memory.h"
+#include "vm_free.h"
 extern const w64_mod *w64_main;
 void *w64_module(const char *), *w64_proc(void *, const char *);
 #define K(nm, ret, ...) W64(KERNEL32, nm, ret, __VA_ARGS__)
@@ -32,9 +33,9 @@ static int event_id(uint64_t h) { return h >= 0x40000000 && h < 0x80000000; }
 static int close_event(uint64_t h);
 typedef struct { int kind; pthread_t t; int done; uint32_t code; int susp, nsusp; uint32_t tid; pthread_mutex_t m; pthread_cond_t c; void *f, *arg; int fd; uint64_t size;
 #if W64_LIFTED
-    cpu_t *guest_cpu;
+    cpu_t *guest_cpu;                /* gone when the thread is done */
 #endif
-    int prio;
+    int prio, exact; uint64_t stack;  /* what CreateThread was given */
 } obj;
 void w64_wake(void);
 static __thread obj *g_self;
@@ -42,7 +43,14 @@ static __thread obj *g_self;
 /* another thread's priority takes effect when it starts or next waits; the first thread keeps its class at normal */
 static __thread int t_prio; static void prio_self(void) { if (g_self && g_self->prio != t_prio) thread_qos(t_prio = g_self->prio); }
 static obj *tobj(obj *o);
-void w64_tend(uint32_t r) { obj *o = g_self; if (!o) return; pthread_mutex_lock(&o->m); o->done = 1; o->code = r; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); w64_wake(); }
+#if W64_LIFTED
+#define FIRST(o) a64_stack_size((o)->stack, (o)->exact)
+#define LAST(o) ((o)->guest_cpu = 0)
+#else
+#define FIRST(o) ((void)0)
+#define LAST(o) ((void)0)
+#endif
+void w64_tend(uint32_t r) { obj *o = g_self; if (!o) return; pthread_mutex_lock(&o->m); LAST(o); o->done = 1; o->code = r; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); w64_wake(); }
 K(ExitThread, void, uint32_t r) { w64_tend(r); pthread_exit(0); }
 K(FreeLibraryAndExitThread, void, void *h, uint32_t r) { w64_tend(r); pthread_exit(0); }
 static obj *g_th[1024]; static pthread_mutex_t g_thm = PTHREAD_MUTEX_INITIALIZER;
@@ -51,16 +59,16 @@ static void reg(obj *o) {
     o->guest_cpu = a64_cpu();
 #endif
     uint64_t t; pthread_threadid_np(0, &t); o->tid = (uint32_t)t; pthread_mutex_lock(&g_thm); for (int i = 0; i < 1024; i++) if (!g_th[i] || g_th[i]->done) { g_th[i] = o; break; } pthread_mutex_unlock(&g_thm); }
-static void *trun(void *p) { obj *o = p; g_self = o; { char nm[40]; snprintf(nm, sizeof nm, "game %p", o->f); pthread_setname_np(nm); } w64_thread_attach(); reg(o); pthread_mutex_lock(&o->m); while (o->susp) pthread_cond_wait(&o->c, &o->m); pthread_mutex_unlock(&o->m); t_prio = o->prio; thread_qos(t_prio); uint32_t r = ((WINAPI64 uint32_t (*)(void *))A64_FN(o->f))(o->arg); pthread_mutex_lock(&o->m); o->done = 1; o->code = r; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); w64_wake(); return 0; }
-static uint64_t thr(void *f, void *arg, uint32_t *id, uint64_t stk, int susp) {
-    obj *o = calloc(1, sizeof *o); o->susp = susp; o->kind = 1; o->f = f; o->arg = arg; pthread_mutex_init(&o->m, 0); pthread_cond_init(&o->c, 0);
+static void *trun(void *p) { obj *o = p; g_self = o; { char nm[40]; snprintf(nm, sizeof nm, "game %p", o->f); pthread_setname_np(nm); } FIRST(o); w64_thread_attach(); reg(o); pthread_mutex_lock(&o->m); while (o->susp) pthread_cond_wait(&o->c, &o->m); pthread_mutex_unlock(&o->m); t_prio = o->prio; thread_qos(t_prio); uint32_t r = ((WINAPI64 uint32_t (*)(void *))A64_FN(o->f))(o->arg); pthread_mutex_lock(&o->m); LAST(o); o->done = 1; o->code = r; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); w64_wake(); return 0; }
+static uint64_t thr(void *f, void *arg, uint32_t *id, uint64_t stk, int susp, int exact) {
+    obj *o = calloc(1, sizeof *o); o->stack = stk; o->exact = exact; o->susp = susp; o->kind = 1; o->f = f; o->arg = arg; pthread_mutex_init(&o->m, 0); pthread_cond_init(&o->c, 0);
     pthread_attr_t a; pthread_attr_init(&a); thread_stack(&a, stk); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
     if (pthread_create(&o->t, &a, trun, o)) { if (getenv("W64_NTRACE")) fprintf(stderr, "w64: CreateThread: pthread_create failed (%s)\n", strerror(errno)); free(o); return 0; }
     uint64_t t; pthread_threadid_np(o->t, &t); if (id) *id = (uint32_t)t;
     { const char *e = getenv("W64_NTRACE"); if (e && atoi(e) >= 2) fprintf(stderr, "w64: CreateThread(start %p%s) = %p\n", f, susp ? ", suspended" : "", (void *)o); }
     return (uint64_t)o; }
-uint64_t w64_thread(void *f, void *arg, uint32_t *id, uint64_t stk) { return thr(f, arg, id, stk, 0); }
-uint64_t w64_thread_fl(void *f, void *arg, uint32_t *id, uint64_t stk, uint32_t fl) { return thr(f, arg, id, stk, fl >> 2 & 1); }
+uint64_t w64_thread(void *f, void *arg, uint32_t *id, uint64_t stk) { return thr(f, arg, id, stk, 0, 0); }
+uint64_t w64_thread_fl(void *f, void *arg, uint32_t *id, uint64_t stk, uint32_t fl) { return thr(f, arg, id, stk, fl >> 2 & 1, fl >> 16 & 1); }
 K(CreateThread, uint64_t, void *sa, uint64_t stk, void *f, void *arg, uint32_t fl, uint32_t *id) { return w64_thread_fl(f, arg, id, stk, fl); }
 uint32_t w64_wait1(void *, uint32_t); void w64_wake(void);
 K(WaitForSingleObject, uint32_t, void *o, uint32_t ms) { return w64_wait1(o, ms); }
@@ -323,7 +331,7 @@ K(VirtualAlloc, void *, uint64_t a, uint64_t n, uint32_t t, uint32_t p) {
     else if ((t & 0x1000) && pr == (PROT_READ | PROT_WRITE) && (r = w64_pages_take(n))) ;
     else { /* well above 4 GB, where Windows puts them: engines compress pointers on that assumption */ static uint64_t hint = 0x20000000000ull; uint8_t *m = mmap((void *)hint, n + 0x10000, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0); if (m != MAP_FAILED) { if ((uint64_t)m >= hint && (uint64_t)m < hint + (1ull << 40)) hint = (uint64_t)m + n + 0x10000; uint64_t b = ((uint64_t)m + 0xffff) & ~0xffffull; if (b > (uint64_t)m) munmap(m, b - (uint64_t)m); uint64_t e = (uint64_t)m + n + 0x10000; if (e > b + n) munmap((void *)(b + n), e - b - n); if ((t & 0x1000) && !(pr == (PROT_READ | PROT_WRITE) && n >= W64_BIG && w64_disk_memory((void *)b, n))) mprotect((void *)b, n, pr); r = (void *)b; } }
     if (r) { int i = 0; while (i < g_vatop && g_va[i].n) i++; if (i == g_vacap) { int nc = g_vacap ? g_vacap * 2 : 16384; struct vae *nv = realloc(g_va, sizeof *nv * (size_t)nc); if (nv) { memset(nv + g_vacap, 0, sizeof *nv * (size_t)(nc - g_vacap)); g_va = nv; g_vacap = nc; } } if (i < g_vacap) { if (i >= g_vatop) g_vatop = i + 1; g_va[i].a = a ? a : (uint64_t)r; g_va[i].n = hp_hi(n); g_va[i].only = !a && !(t & 0x1000) ? n : 0; } } else { err(8);
-        static int said; if (!a && said < 8) { said++; uint64_t sum = 0; for (int i = 0; i < g_vatop; i++) sum += g_va[i].n; fprintf(stderr, "w64: no addresses left for %llu MB (the program holds %llu MB)\n", (unsigned long long)n >> 20, (unsigned long long)sum >> 20); } }
+        static int said; if (!a && said < 8) { said++; uint64_t sum = 0; for (int i = 0; i < g_vatop; i++) sum += g_va[i].n; fprintf(stderr, "w64: no addresses left for %llu MB (the program holds %llu MB)\n", (unsigned long long)n >> 20, (unsigned long long)sum >> 20); w64_refused("VirtualAlloc", n); } }
     if (getenv("W64_VA")) fprintf(stderr, "VA %llx+%llx t%x p%x -> %p\n", a, n, t, p, r);
     pthread_mutex_unlock(&g_vam); return r; }
 /* Windows has no plain way to ask for an address on a boundary, so a program that wants n bytes on an A boundary reserves

@@ -93,6 +93,7 @@ static inline uint64_t a64_frame(cpu_t *c, uint64_t fn, int n, const uint64_t *a
 /* calls into the program's code (or to a function of ours by its address: the dispatcher runs its thunk) */
 uint64_t a64_call64(uint64_t fn, int n, const uint64_t *args);
 cpu_t *a64_cpu(void);                            /* this thread's register file */
+void a64_stack_size(uint64_t bytes, int exact); void a64_thread_done(void);   /* as a thread of the program starts, and after its end */
 #define A64_A(x) (uint64_t)(uintptr_t)(x)
 #define A64_N(...) A64_N_(__VA_ARGS__, 8, 7, 6, 5, 4, 3, 2, 1)
 #define A64_N_(a, b, c, d, e, f, g, h, n, ...) n

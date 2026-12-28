@@ -114,6 +114,9 @@ static void thread_gone(void *v) {
     pthread_setspecific(g_key, t);
     w64_thread_notify(3);
     w64_k32_thread_end();
+#if W64_LIFTED
+    a64_thread_done();
+#endif
     void **arr = *(void ***)(t + 0x58);
     pthread_mutex_lock(&g_tlsm);
     for (int i = 0; i < g_ntarr; i++) if (g_tarr[i] == arr) { g_tarr[i] = g_tarr[--g_ntarr]; break; }

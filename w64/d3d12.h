@@ -265,6 +265,7 @@ static MTLTextureDescriptor *tdesc(const uint8_t *d) { uint32_t dim = RD32(d, 0)
 /* a read just before a buffer (element -1) gives zero on Windows, so video memory buffers start 64 KB into their own heap */
 static id<MTLBuffer> guarded(uint64_t n) { MTLResourceOptions op = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked; MTLSizeAndAlign z = [g_dev heapBufferSizeAndAlignWithLength:n options:op]; uint64_t off = 65536 > z.align ? 65536 : z.align; MTLHeapDescriptor *d = [MTLHeapDescriptor new]; d.type = MTLHeapTypePlacement; d.storageMode = MTLStorageModePrivate; d.hazardTrackingMode = MTLHazardTrackingModeUntracked; d.size = off + z.size + 65536; id<MTLHeap> h = [g_dev newHeapWithDescriptor:d]; [d release]; id<MTLBuffer> b = [h newBufferWithLength:n options:op offset:off]; [h release]; return b ? b : [g_dev newBufferWithLength:n options:op]; }
 static uint32_t planes12(const uint8_t *d); static void setcommit(void);
+#include "vm_free.h"
 #include "d3d12_park.h"
 #include "d3d12_views.h"
 static struct { _Atomic int64_t n, b, heaps, bufs; } g12turns;   /* d3d12_heaps.h */
@@ -283,8 +284,8 @@ static void memlog12(void) {
 #include "d3d12_heaps.h"
 static uint32_t mkres_in(t12 *h, uint64_t off, uint32_t heap, uint32_t cpu, const uint8_t *d, t12 **out) { @autoreleasepool {
     t12 *o = mk12(T_RES, "ID3D12Resource2", "ID3D12Object ID3D12DeviceChild ID3D12Pageable ID3D12Resource ID3D12Resource1"); memcpy(o->desc, d, 52); if (RD16(d, 30) == 0 && RD32(d, 0) != 1) *(uint16_t *)(o->desc + 30) = mips12(d); o->heap = heap == 4 ? (cpu == 1 ? 1 : cpu == 2 ? 2 : 3) : heap;
-    if (RD32(d, 0) == 1) { uint64_t n = (RD64(d, 16) + 65535) & ~65535ull; /* Windows hands out 64 KB steps, and programs read into the tail */ o->buf = o->heap == 1 ? guarded(n) : [g_dev newBufferWithLength:n options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked]; if (!o->buf) { free(o); return 0x8007000eu; } o->va = o->buf.gpuAddress; vaadd(o->buf, o->va, n); resident(o->buf, 1); }
-    else { MTLTextureDescriptor *t = tdesc(d); if (!t) { fprintf(stderr, "d3d12: texture format %u not handled\n", RD32(d, 32)); free(o); return E_INVALIDARG; } if (h) shared12(h, off, o, t); if (!o->tex) { o->tex = [g_dev newTextureWithDescriptor:t]; if (!o->tex) { free(o); return 0x8007000eu; } resident(o->tex, 1); } o->views = [NSMutableDictionary new]; movable12(o); }
+    if (RD32(d, 0) == 1) { uint64_t n = (RD64(d, 16) + 65535) & ~65535ull; /* Windows hands out 64 KB steps, and programs read into the tail */ o->buf = o->heap == 1 ? guarded(n) : [g_dev newBufferWithLength:n options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked]; if (!o->buf) { w64_refused("a Direct3D 12 buffer", n); free(o); return 0x8007000eu; } o->va = o->buf.gpuAddress; vaadd(o->buf, o->va, n); resident(o->buf, 1); }
+    else { MTLTextureDescriptor *t = tdesc(d); if (!t) { fprintf(stderr, "d3d12: texture format %u not handled\n", RD32(d, 32)); free(o); return E_INVALIDARG; } if (h) shared12(h, off, o, t); if (!o->tex) { o->tex = [g_dev newTextureWithDescriptor:t]; if (!o->tex) { w64_refused("a Direct3D 12 texture", [g_dev heapTextureSizeAndAlignWithDescriptor:t].size); free(o); return 0x8007000eu; } resident(o->tex, 1); } o->views = [NSMutableDictionary new]; movable12(o); }
     counted12(o); if (h) enter12(h, off, o); if (!out) { t_release(o); return 1; } *out = o; return 0; } }
 static uint32_t mkres(uint32_t heap, uint32_t cpu, const uint8_t *d, t12 **out) { return mkres_in(0, 0, heap, cpu, d, out); }
 M(ID3D12Device, CreateCommittedResource, uint32_t, t12 *t, const uint32_t *hp, uint32_t fl, const uint8_t *d, uint32_t st, const void *cv, const void *iid, t12 **o) { return mkres(hp[0], hp[1], d, o); }
