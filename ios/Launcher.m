@@ -4,8 +4,9 @@
  * the zip, and ios/zip_stream.m reads from it while the game runs. A zip in the app's Documents folder is offered by name
  * (Finder, Files or devicectl can put one there), which also works where the system picker does not.
  *
- * On a Mac it is there only when the game still needs its files or its zip. The Transplant app opens the game and has its launch
- * options and mods, so a game that is ready starts at once.
+ * On a Mac the Transplant app opens the game and has its launch options and mods, so a game that is ready starts at once. It also
+ * hands over the zip (given), so there is something to choose here only for a game that was opened from the Finder before it had
+ * its files, or whose zip is out of reach.
  *
  * The app with many games does all of this in its library (ios/LibraryUI.m) and takes only the drawing helpers from here, and
  * what happens when a drive goes away while a game runs. */
@@ -124,7 +125,7 @@ UIColor *daisy_field(UIImage *cover, UIColor **ink) {
 @interface DaisyLauncher : UIViewController <UIDocumentPickerDelegate, DaisyPadMenu>
 @property(nonatomic, strong) DaisyGameFiles *files;       // nil when the app carries the game
 @property(nonatomic, strong) DaisyGameSource *source;
-@property(nonatomic, strong) NSURL *root;
+@property(nonatomic, strong) NSURL *root, *given;            // given: the zip or folder from the Transplant app, until it is used
 @property(nonatomic, copy) dispatch_block_t play;
 @property(nonatomic) UIInterfaceOrientationMask turns;
 @end
@@ -143,7 +144,7 @@ typedef NS_ENUM(NSInteger, State) { Checking, Working, Empty, Ready, Away };
     DaisyPadHints *_hints;
     UIColor *_field, *_ink;
     NSArray<NSLayoutConstraint *> *_wide, *_tall;
-    BOOL _isIcon, _pickingToStream, _asked;               // asked: for files, so the player is at this screen
+    BOOL _isIcon, _pickingToStream, _asked, _handed;      // asked: for files, so the player is at this screen. handed: given was used
     State _state;
     NSUInteger _missing;
     NSError *_error, *_failure;                           // what the sentence says; why the last change did not happen
@@ -409,6 +410,7 @@ static void retitle(UIButton *b, NSString *title, NSString *icon) {
         retitle(_second, _found ? @"Choose another" : @"Choose folder", nil);
         _say.text = _error ? _error.localizedDescription : _missing && _missing < _files.fileCount ?
             [NSString stringWithFormat:@"%lu of %lu game files are missing or changed in this version. Choose the zip that has them.", (unsigned long)_missing, (unsigned long)_files.fileCount] :
+            TARGET_OS_MACCATALYST ? @"Open this game from Transplant, which gives it its files. Or choose its zip here." :
             @"Add your game files to start. Choose the zip you made for this app, from this device or a drive.";
         _zipNote.text = _stream.on ? @"The zip stays where it is and the game reads from it. No second copy." :
             [NSString stringWithFormat:@"Off. The game is unpacked to %@ and uses %@. You can delete the zip afterwards.", thisDevice(), sizeText(_files.totalBytes)];
@@ -469,11 +471,20 @@ static void retitle(UIButton *b, NSString *title, NSString *icon) {
             NSURL *zip = [self.source open];
             NSError *mount = nil;
             away = !zip || ![self.files mount:zip error:&mount];
+            if (away && self.given && [self.files mount:self.given error:nil] && [self.source remember:self.given error:nil]) { away = NO; mount = nil; zip = self.given; }    // it moved
             if (zip && mount) error = mount;
         }
         NSArray *missing = away ? nil : [self.files missing:progress error:&error];
         dispatch_async(dispatch_get_main_queue(), ^{
             State now = away ? Away : missing && !missing.count ? Ready : Empty;
+            NSURL *given = self.given;
+            self.given = nil;
+            if (given && now != Ready) {
+                self->_handed = YES;
+                self->_state = Checking;
+                [self importFrom:given streaming:placeholders || [daisy_game_defaults() boolForKey:streamKey]];
+                return;
+            }
             NSError *failure = self->_failure;
             self->_failure = nil;
             self->_error = error ?: now == Empty ? failure : nil;
@@ -524,7 +535,7 @@ static void retitle(UIButton *b, NSString *title, NSString *icon) {
             if (ok) [daisy_game_defaults() setBool:stream && !compressed forKey:streamKey];
             self->_failure = ok || error.code == NSUserCancelledError ? nil : error;
             [self check];                                 // after a failure too: an installed game still plays
-            if (compressed) [self tell:@"Installed instead" message:@"This zip compresses its large files, so they were unpacked. A zip made with tools/game_data.py can be played directly."];
+            if (compressed && !self->_handed) [self tell:@"Installed instead" message:@"This zip compresses its large files, so they were unpacked. A zip made with tools/game_data.py can be played directly."];
             else if (found && !stream) [self offerToDelete:url];
         });
     });
@@ -736,6 +747,7 @@ void daisy_launch(UIViewController *host, NSURL *root, dispatch_block_t start) {
     if (daisy_external_data()) {
         c.files = [[DaisyGameFiles alloc] initWithManifest:manifestURL() root:root];
         c.source = [[DaisyGameSource alloc] initWithRoot:root];
+        c.given = [DaisyGameSource given];
     }
     playing = c.files;
     playingFrom = c.source;

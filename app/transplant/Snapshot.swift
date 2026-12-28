@@ -10,6 +10,7 @@
 //   TRANSPLANT_GAMES=<folder> TRANSPLANT_DEVICES=<file> TRANSPLANT_SYNC=<folder> TRANSPLANT_CONTAINERS=<folder> SNAPSHOT_SYNC=<file>
 //       with made-up games: does what each new line of the file says, and says what syncing shows for the first game
 //   TRANSPLANT_CONTAINERS=<folder> SNAPSHOT_MODS=<app with a made-up game> SNAPSHOT_DIR=<folder with a.zip, b.zip and other.zip>: its mods, as the sheet has them
+//   SNAPSHOT_OPEN=<port folder of a built Mac game>: opens it as the Open button does, or says what is in the way (tests/ios/mac_files.sh)
 import AppKit
 import SwiftUI
 import Network
@@ -19,6 +20,11 @@ import Network
         let env = ProcessInfo.processInfo.environment
         if let dir = env["SNAPSHOT_DIR"], env["SNAPSHOT_TOUR"] != nil, Demo.on { await tour(library, dir) }
         if let app = env["SNAPSHOT_MODS"], let dir = env["SNAPSHOT_DIR"] { await mods(URL(fileURLWithPath: app), dir) }
+        if let at = env["SNAPSHOT_OPEN"] {
+            guard let port = Port(saved: URL(fileURLWithPath: at)) else { print("FAILED: no game there"); exit(1) }
+            if let why = port.macFiles.trouble { print("\(why.title). \(why.text)"); exit(0) }
+            await port.open(); print("opened \(port.playing) \(port.problem)"); exit(0)
+        }
         if let to = env["SNAPSHOT_MOVE"] { await move(library, to) }
         if let file = env["SNAPSHOT_SYNC"] { await sync(library, file) }
         guard let dir = env["SNAPSHOT_DIR"], let game = env["SNAPSHOT_GAME"] ?? env["SNAPSHOT_OUTSIDE"] else { return }

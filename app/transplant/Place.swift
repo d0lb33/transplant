@@ -172,7 +172,7 @@ extension Port {
         var text = "This moves the game's folder to the Trash. Emptying the Trash then frees \(size)."
         text += "\n\nFirst every file in the folder is compared with the zip by checksum. If anything is missing or different, the folder stays and you see why."
         text += "\n\nThe zip is then the only copy of the game that Transplant has, so keep a backup of it. A build unzips the game for a while and needs \(size) of free space for that. You can restore the folder at any time."
-        if macApp != nil { text += "\n\nThe Mac app you built does not need the folder. If you have not opened it yet and it asks for the game's files, give it the zip." }
+        if macApp != nil { text += "\n\nThe Mac app you built does not need the folder." }
         ask.informativeText = text
         ask.addButton(withTitle: "Keep Only the Zip"); ask.addButton(withTitle: "Cancel")
         if Demo.on || ask.runModal() == .alertFirstButtonReturn { Mover.shared.add([self], .keepZip) }
@@ -192,7 +192,6 @@ extension Mover {
         var text = "\(bytes.formatted(.byteCount(style: .file))) are copied and checked, and only then are the old files removed. Until that is done, the game stays where it is."
         if let to, let free = Disk.free(to) { text += " \(free.formatted(.byteCount(style: .file))) is free there." }
         text += "\n\nBuilds, settings and saves stay on this Mac."
-        if ports.contains(where: { $0.macApp != nil && !$0.zipFiles.isEmpty }) { text += " A Mac game that plays from its zip may ask once for the zip at its new place." }
         ask.informativeText = text
         ask.addButton(withTitle: "Move"); ask.addButton(withTitle: "Cancel")
         return Demo.on || ask.runModal() == .alertFirstButtonReturn

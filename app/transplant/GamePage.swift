@@ -385,7 +385,7 @@ struct Done: View {
         if let variant = f.variant, !port.plain(variant) { out.append("With the added files of “\(port.setTitle(variant))”") }
         if !f.steam.isEmpty { out.append("Steam: \(f.steam)") }
         if f.zipBytes > 0 { out.append("Game zip: \(f.zipBytes.formatted(.byteCount(style: .file))), from \(port.scan.bytes.formatted(.byteCount(style: .file))) of files") }
-        if f.gameFiles == "none" { out.append(f.target == "library" ? "It still needs a zip of the game’s files" : "When it opens, give it a zip you made before or the game's folder") }
+        if f.gameFiles == "none" { out.append(f.target == "library" ? "It still needs a zip of the game’s files" : "The first time you open it, it takes the game’s files from an earlier zip or from the folder") }
         if !f.added.isEmpty { out.append("Microsoft files in the app: \(f.added.formatted())") }
         if f.gameFiles == "inside" { out.append(f.target == "library" ? "The game’s files are inside" : "The game’s files are inside the app") }
         return out

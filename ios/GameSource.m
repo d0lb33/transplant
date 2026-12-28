@@ -30,6 +30,20 @@ static NSURL *documents(void) {
 - (NSString *)moved { @synchronized (self) { return _saved[@"moved"]; } }
 - (NSDictionary *)saved { @synchronized (self) { return _saved; } }
 - (NSDictionary *)folderNote { @synchronized (self) { return _saved[@"local"] ? @{@"local": @YES} : _saved[@"folder"] ? @{@"folder": _saved[@"folder"]} : nil; } }
++ (NSURL *)given {
+#if TARGET_OS_MACCATALYST
+    /* An ordinary bookmark carries its maker's permission for the file, which the sandbox of this app takes over. */
+    const char *text = getenv("DAISY_GAME_FILES");
+    NSData *mark = text ? [[NSData alloc] initWithBase64EncodedString:@(text) options:0] : nil;
+    NSURL *u = mark.length ? [NSURL URLByResolvingBookmarkData:mark options:NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutMounting relativeToURL:nil bookmarkDataIsStale:NULL error:nil] : nil;
+    unsetenv("DAISY_GAME_FILES");
+    if (!u) return nil;
+    [u startAccessingSecurityScopedResource];
+    return [NSFileManager.defaultManager isReadableFileAtPath:u.path] ? u : nil;
+#else
+    return nil;
+#endif
+}
 + (NSData *)bookmarkOfFolder:(NSURL *)folder error:(NSError **)error { return [folder bookmarkDataWithOptions:MAKE_FOLDER includingResourceValuesForKeys:nil relativeToURL:nil error:error]; }
 + (NSURL *)folderOfBookmark:(NSData *)bookmark scoped:(BOOL *)scoped {
     if (![bookmark isKindOfClass:NSData.class]) return nil;

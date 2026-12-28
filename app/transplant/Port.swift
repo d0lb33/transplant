@@ -641,11 +641,18 @@ struct Progress: Decodable {
     /// The game takes its launch options from here (ios/LaunchOptions.h), so changing them needs no new build. mods: false leaves them out once.
     func open(mods: Bool = true) async {
         guard let app = macApp, !playing else { return }
+        let files = Demo.on ? .none : macFiles
+        if let why = files.trouble {
+            let ask = NSAlert()
+            ask.messageText = why.title; ask.informativeText = why.text
+            ask.addButton(withTitle: "Cancel"); ask.addButton(withTitle: "Open Anyway")
+            guard ask.runModal() == .alertSecondButtonReturn else { return }
+        }
         guard await SaveSync.shared.ready(self) else { return }
         ending = nil; closed = false; problem = ""
         if Demo.on { playing = true; try? await Task.sleep(for: .seconds(3)); playing = false; closed = true; return }
         do {
-            let game = try await NSWorkspace.shared.openApplication(at: app, configuration: opening(mods))
+            let game = try await NSWorkspace.shared.openApplication(at: app, configuration: opening(mods, files.url))
             let id = game.processIdentifier      // -1 once it has ended
             watch?.cancel()
             playing = true
@@ -661,9 +668,22 @@ struct Progress: Decodable {
         } catch { SaveSync.shared.closed(self); problem = "The game could not be opened: \(error.localizedDescription)" }
     }
 
-    private func opening(_ mods: Bool) -> NSWorkspace.OpenConfiguration {
+    struct MacFiles { var url: URL?, trouble: (title: String, text: String)?; static var none: MacFiles { .init() } }
+    /// Where the last Mac build's game files are, unless they are inside the app: the zip it made, else an earlier one or the folder.
+    var macFiles: MacFiles {
+        guard let d = try? Data(contentsOf: place.appending(path: "done-mac.json")), let f = try? JSONDecoder().decode(Finished.self, from: d), f.gameFiles != "inside" else { return .none }
+        let there = FileManager.default.fileExists(atPath:)
+        guard !f.zip.isEmpty else { return .init(url: (zipFiles.first(where: there) ?? (there(settings.folder) ? settings.folder : nil)).map { URL(fileURLWithPath: $0) }) }
+        if there(f.zip) { return .init(url: URL(fileURLWithPath: f.zip)) }
+        if let drive = Disk.away(f.zip, placeNote) { return .init(trouble: ("Connect \(drive) to play \(title)", "The game’s zip is on that drive.")) }
+        return .init(trouble: ("The zip of \(title) is gone", "It was at \((f.zip as NSString).abbreviatingWithTildeInPath). Put it back, or choose Build Again to make a new one."))
+    }
+
+    private func opening(_ mods: Bool, _ files: URL?) -> NSWorkspace.OpenConfiguration {
         let how = NSWorkspace.OpenConfiguration()
         how.environment = ["DAISY_OPTIONS": settings.launch]
+        // The game is in a sandbox. A bookmark carries this app's permission for the file along (DaisyGameSource given)
+        if let mark = try? files?.bookmarkData() { how.environment["DAISY_GAME_FILES"] = mark.base64EncodedString() }
         if !mods { how.environment["DAISY_NO_MODS"] = "1" }
         return how
     }

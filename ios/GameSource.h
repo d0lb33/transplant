@@ -16,6 +16,8 @@
 @property(nonatomic, readonly) NSString *moved;
 @property(nonatomic, readonly) NSDictionary *saved, *folderNote;       /* folderNote: nil for a zip that was picked by itself */
 - (instancetype)initWithSaved:(NSDictionary *)saved;
+/* The zip or folder that the Transplant app of the Mac handed over as it opened this game, or nil. The access lasts while the game runs. */
++ (NSURL *)given;
 + (NSData *)bookmarkOfFolder:(NSURL *)folder error:(NSError **)error;
 + (NSURL *)folderOfBookmark:(NSData *)bookmark scoped:(BOOL *)scoped;  /* nil while it is not there. The caller ends the access */
 - (unsigned long long)size;                               /* what the zip takes on its disk, or 0 while it is away */
