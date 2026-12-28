@@ -225,7 +225,7 @@ C(_mktime64, int64_t, struct tm *t) { struct tm k = {0}; memcpy(&k, t, 36); int6
 C(strftime, uint64_t, char *o, uint64_t n, const char *f, const struct tm *t) { struct tm k = {0}; memcpy(&k, t, 36); return strftime(o, n, f, &k); }
 C(strerror, char *, int e) { return strerror(e); }
 C(tmpnam, char *, char *b) { static char s[200]; char *o = b ? b : s; snprintf(o, b ? 260 : sizeof s, "%sw64XXXXXX", w64_tmpdir()); int d = mkstemp(o); if (d >= 0) close(d); return o; }
-C(_strdup, char *, const char *s) { return strdup(s); }
+C(_strdup, char *, const char *s) { uint64_t n = strlen(s) + 1; char *o = w64_alloc(n, 0); return o ? memcpy(o, s, n) : 0; }
 C(_stricmp, int, const char *a, const char *b) { return strcasecmp(a, b); }
 C(strcpy_s, int, char *d, uint64_t n, const char *s) { if (strlen(s) >= n) { if (n) *d = 0; return 34; } strcpy(d, s); return 0; }
 C(wcslen, uint64_t, const uint16_t *s) { uint64_t n = 0; while (s[n]) n++; return n; }
@@ -309,7 +309,7 @@ C(wcscat_s, int, uint16_t *d, uint64_t n, const uint16_t *s) { uint64_t k = 0; w
 C(wcsncpy_s, int, uint16_t *d, uint64_t n, const uint16_t *s, uint64_t c) { uint64_t i = 0; for (; i < n && i < c && s[i]; i++) d[i] = s[i]; if (i >= n) { *d = 0; return 34; } d[i] = 0; return 0; }
 C(_wcsicmp, int, const uint16_t *a, const uint16_t *b) { for (;; a++, b++) { int x = *a < 128 ? tolower(*a) : *a, y = *b < 128 ? tolower(*b) : *b; if (x != y) return x - y; if (!x) return 0; } }
 C(_wcsnicmp, int, const uint16_t *a, const uint16_t *b, uint64_t n) { for (; n; n--, a++, b++) { int x = *a < 128 ? tolower(*a) : *a, y = *b < 128 ? tolower(*b) : *b; if (x != y) return x - y; if (!x) return 0; } return 0; }
-C(_wcsdup, uint16_t *, const uint16_t *s) { uint64_t n = 0; while (s[n]) n++; uint16_t *o = malloc(n * 2 + 2); memcpy(o, s, n * 2 + 2); return o; }
+C(_wcsdup, uint16_t *, const uint16_t *s) { uint64_t n = 0; while (s[n]) n++; uint16_t *o = w64_alloc(n * 2 + 2, 0); memcpy(o, s, n * 2 + 2); return o; }
 C(towlower, uint16_t, uint16_t c) { return c < 128 ? tolower(c) : c; }
 C(iswdigit, int, uint16_t c) { return c >= '0' && c <= '9'; }
 C(_finite, int, double x) { return isfinite(x); }
@@ -349,7 +349,8 @@ static char *nrw(const uint16_t *w) { static __thread char b[64]; int i = 0; for
 static char *g_acmd; __attribute__((constructor)) static void acmd(void) { g_acmd = "app.exe"; }
 W64ADDR(msvcrt, _acmdln, &g_acmd)
 static WINAPI64 void lci(void) {} static void *g_lci = (void *)lci; W64ADDR(msvcrt, __lconv_init, lci)
-C(_aligned_malloc, void *, uint64_t n, uint64_t a) { void *p = n >= W64_BIG && a <= 16384 ? w64_disk_alloc(n) : 0; return p ? p : posix_memalign(&p, a < 8 ? 8 : a, n ? n : 1) ? 0 : p; }
+C(_aligned_malloc, void *, uint64_t n, uint64_t a) { void *p = n >= W64_BIG && a <= 16384 ? w64_disk_alloc(n) : 0; if (p) return p; if (posix_memalign(&p, a < 8 ? 8 : a, n ? n : 1)) return 0;
+    if (a > 16384 || !w64_lent(p, n)) return p; free(p); return w64_elsewhere(n < a ? a : n); }
 C(_aligned_free, void, void *p) { free(p); }
 C(_assert, void, const char *m, const char *f, uint32_t l) { fprintf(stderr, "w64: assert %s %s:%u\n", m, f, l); abort(); }
 void w64_tend(uint32_t);
@@ -582,7 +583,7 @@ C(_byteswap_ushort, uint16_t, uint16_t v) { return __builtin_bswap16(v); }
 C(_byteswap_ulong, uint32_t, uint32_t v) { return __builtin_bswap32(v); }
 C(_byteswap_uint64, uint64_t, uint64_t v) { return __builtin_bswap64(v); }
 C(_msize, uint64_t, void *p) { size_t malloc_size(const void *); return malloc_size(p); }
-C(_recalloc, void *, void *p, uint64_t a, uint64_t b) { return realloc(p, a * b); }
+C(_recalloc, void *, void *p, uint64_t a, uint64_t b) { return w64_realloc(p, a * b); }
 W64(KERNEL32, HeapSize, uint64_t, void *h, uint32_t f, void *p) { size_t malloc_size(const void *); return malloc_size(p); }
 C(div, uint64_t, int a, int b) { return (uint32_t)(a / b) | (uint64_t)(uint32_t)(a % b) << 32; }
 C(ldiv, uint64_t, int a, int b) { return w_msvcrt_div(a, b); }   /* long is 32 bits on Windows */

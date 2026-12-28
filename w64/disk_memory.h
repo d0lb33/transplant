@@ -14,5 +14,19 @@ void *w64_pages_take(uint64_t n);
 int w64_pages_give(void *p, uint64_t n);
 /* addresses: of the files for small blocks, what is free of that, and of the large blocks */
 void w64_disk_use(uint64_t *all, uint64_t *left, uint64_t *big);
-static inline void *w64_alloc(uint64_t n, int zero) { void *p = n >= W64_BIG ? w64_disk_alloc(n) : 0; return p ? p : zero ? calloc(1, n ? n : 1) : malloc(n ? n : 1); }
+/* A program can tell its own blocks by their address: Unreal takes every object inside a 512 MB reservation for one that is never deleted.
+   So a part of a reservation that was given back (k32.c, va_lend) holds what the program does not see, never a block that it gets. All of
+   its allocations come from here for that.
+   w64_lend: from..to is given back; to names it, from == to ends it. 0 if there is no room to remember it.
+   w64_lent: the end of such a part that p..p+n touches, or 0. w64_map: n bytes outside of them, not accessible; hint and tag are mmap's.
+   w64_elsewhere: n zeroed bytes outside of them that free, realloc and malloc_size take, on a boundary of n rounded up to a power of two (16 KB at most). */
+int w64_lend(uint64_t from, uint64_t to);
+uint64_t w64_lent(const void *p, uint64_t n);
+void *w64_map(uint64_t hint, uint64_t n, int tag);
+void *w64_elsewhere(uint64_t n);
+static inline void *w64_alloc(uint64_t n, int zero) {
+    void *p = n >= W64_BIG ? w64_disk_alloc(n) : 0; if (p) return p;
+    p = zero ? calloc(1, n ? n : 1) : malloc(n ? n : 1); if (!p || !w64_lent(p, n)) return p;
+    free(p); return w64_elsewhere(n); }
+void *w64_realloc(void *p, uint64_t n);
 #endif

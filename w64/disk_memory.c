@@ -15,6 +15,26 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
+/* What was given back of the program's reservations. The one thread that changes it holds the lock of k32.c's list; others only read. */
+static struct { _Atomic uint64_t from, to; } g_lent[64]; static _Atomic int g_nlent;
+int w64_lend(uint64_t from, uint64_t to) {
+    int i = 0, n = g_nlent, spare = -1; for (; i < n && g_lent[i].to != to; i++) if (!g_lent[i].to && spare < 0) spare = i;
+    if (i < n) { if (from < to) g_lent[i].from = from; else { g_lent[i].from = ~0ull; g_lent[i].to = 0; } return 1; }
+    if (from >= to) return 1;
+    if ((i = spare) < 0) { if (n == 64) return 0; i = n; }
+    g_lent[i].from = ~0ull; g_lent[i].to = to; g_lent[i].from = from; if (i == n) g_nlent = n + 1; return 1; }
+uint64_t w64_lent(const void *p, uint64_t n) {
+    uint64_t a = (uint64_t)p; for (int i = 0, k = g_nlent; i < k; i++) { uint64_t to = g_lent[i].to; if (a < to && a + n > g_lent[i].from) return to; } return 0; }
+void *w64_map(uint64_t hint, uint64_t n, int tag) {
+    int low = 0;   /* the system looks upward from the hint, then from the lowest address: each part that was given back is stepped over */
+    for (int i = 2 * g_nlent + 3; i; i--) {
+        void *p = mmap((void *)hint, n, PROT_NONE, MAP_ANON | MAP_PRIVATE, tag, 0);
+        if (p == MAP_FAILED) { if (!hint || low++) return p; hint = 0; continue; }
+        uint64_t past = w64_lent(p, n); if (!past) return p;
+        munmap(p, n); hint = past; }
+    static _Atomic int said; if (!said++) fprintf(stderr, "vm: no room for %llu KB outside of what was given back\n", (unsigned long long)n >> 10);
+    errno = ENOMEM; return MAP_FAILED; }
+
 #define SPARE (2ull << 30)   /* what has to stay free on the disk */
 
 static uint64_t whole(uint64_t n) { uint64_t p = (uint64_t)getpagesize() - 1; return (n + p) & ~p; }
@@ -56,7 +76,7 @@ void *w64_pages_take(uint64_t n) {
     if (at < 0 && g_wait) g_wait--;      /* the disk was full a moment ago */
     else if (at < 0 && !g_ncut && ({ struct rlimit l; if (!getrlimit(RLIMIT_NOFILE, &l) && l.rlim_cur < 1024) { l.rlim_cur = l.rlim_max < 1024 ? l.rlim_max : 1024; setrlimit(RLIMIT_NOFILE, &l); } 0; })) ;   /* iOS lets an app open 256 files, and these stay open */
     else if (at < 0 && g_ncut < 1024 && (c = calloc(1, sizeof *c))) {
-        uint64_t size = CUT * CUTS; uint8_t *room = mmap((void *)0x20000000000ull, size + CUT, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0);   /* files are mapped on 16 KB, programs want 64 */
+        uint64_t size = CUT * CUTS; uint8_t *room = w64_map(0x20000000000ull, size + CUT, -1);   /* files are mapped on 16 KB, programs want 64 */
         uint8_t *q = room == MAP_FAILED ? 0 : (uint8_t *)(((uint64_t)room + CUT - 1) & ~(CUT - 1));
         if (q && file_memory(q, size, PROT_NONE, &c->fd)) { if (q > room) munmap(room, (size_t)(q - room)); if (room + CUT > q) munmap(q + size, (size_t)(room + CUT - q)); c->p = q; c->left = CUTS; g_last = g_ncut; g_cut[g_ncut++] = c; at = 0; }
         else { if (q) munmap(room, size + CUT); free(c); g_wait = 4096; }
@@ -76,20 +96,35 @@ int w64_pages_give(void *a, uint64_t n) {
     pthread_mutex_unlock(&g_cutmu); errno = keep; return yes; }
 
 /* A zone of the system's allocator, so that every free, realloc and malloc_size finds these blocks. */
-static struct { uint8_t *p; uint64_t n; } g_big[512]; static int g_top; static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER; static _Atomic uint64_t g_low = ~0ull, g_high;
+#define BIGS 2048
+static struct { uint8_t *p; uint64_t n; } g_big[BIGS]; static int g_top; static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER; static _Atomic uint64_t g_low = ~0ull, g_high;
+/* Small ones (w64_elsewhere): 64 KB with blocks of one size each, found by the address. What is free is kept for the next. */
+#define RUNS 16384   /* 1 GB */
+static struct { uint64_t at, size; } g_run[RUNS]; static int g_runs; static void *g_next[11];   /* 16 bytes to 16 KB */
+static uint64_t run_of(const void *p) { uint64_t at = (uint64_t)p >> 16; for (uint64_t i = at * 0x9e3779b97f4a7c15ull >> 50; g_run[i].at; i = (i + 1) % RUNS) if (g_run[i].at == at) return g_run[i].size; return 0; }
+static uint8_t *run_pages(void) {   /* without g_mu: what it calls may free a block */
+    uint8_t *p = w64_pages_take(CUT);
+    if (!p) { uint8_t *m = w64_map(0, 2 * CUT, -1); if (m == MAP_FAILED) return 0; p = (uint8_t *)(((uint64_t)m + CUT - 1) & ~(CUT - 1)); if (p > m) munmap(m, (size_t)(p - m)); if (m + CUT > p) munmap(p + CUT, (size_t)(m + CUT - p)); if (mprotect(p, CUT, PROT_READ | PROT_WRITE)) { munmap(p, CUT); return 0; } }
+    return p; }
+static void run_add(uint8_t *p, int k) {
+    uint64_t at = (uint64_t)p >> 16, i = at * 0x9e3779b97f4a7c15ull >> 50, size = 16ull << k; while (g_run[i].at) i = (i + 1) % RUNS;
+    g_run[i].size = size; g_run[i].at = at; g_runs++; for (uint64_t o = CUT; o; o -= size) { *(void **)(p + o - size) = g_next[k]; g_next[k] = p + o - size; }
+    if ((uint64_t)p < g_low) g_low = (uint64_t)p; if ((uint64_t)p + CUT > g_high) g_high = (uint64_t)p + CUT; }
 static size_t z_size(malloc_zone_t *z, const void *p) {
     if ((uint64_t)p < g_low || (uint64_t)p >= g_high) return 0;
-    size_t n = 0; pthread_mutex_lock(&g_mu); for (int i = 0; i < g_top && !n; i++) if (g_big[i].p == p) n = g_big[i].n; pthread_mutex_unlock(&g_mu); return n; }
+    size_t n = 0; pthread_mutex_lock(&g_mu); n = run_of(p); if (n && (uint64_t)p % n) { pthread_mutex_unlock(&g_mu); return 0; } for (int i = 0; i < g_top && !n; i++) if (g_big[i].p == p) n = g_big[i].n; pthread_mutex_unlock(&g_mu); return n; }
 static void z_free(malloc_zone_t *z, void *p) {
     if (!p) return;
-    uint64_t n = 0; pthread_mutex_lock(&g_mu); for (int i = 0; i < g_top; i++) if (g_big[i].p == p) { n = g_big[i].n; g_big[i] = g_big[--g_top]; break; } pthread_mutex_unlock(&g_mu);
+    uint64_t n = 0; pthread_mutex_lock(&g_mu);
+    if ((n = run_of(p))) { int k = __builtin_ctzll(n) - 4; *(void **)p = g_next[k]; g_next[k] = p; pthread_mutex_unlock(&g_mu); return; }
+    for (int i = 0; i < g_top; i++) if (g_big[i].p == p) { n = g_big[i].n; g_big[i] = g_big[--g_top]; break; } pthread_mutex_unlock(&g_mu);
     if (n) munmap(p, n); else free(p); }
 static void *z_malloc(malloc_zone_t *z, size_t n) { return calloc(1, n ? n : 1); }
 static void *z_calloc(malloc_zone_t *z, size_t a, size_t b) { return calloc(a, b); }
 static void *z_valloc(malloc_zone_t *z, size_t n) { return valloc(n); }
 static void *z_realloc(malloc_zone_t *z, void *p, size_t n) {
     uint64_t old = z_size(z, p); if (!old) return realloc(p, n);
-    if (whole(n) == old) return p;
+    if (n <= old && (n > old / 2 || old == 16) && (old < CUT || whole(n) == old)) return p;
     void *q = w64_alloc(n, 0); if (!q) return 0; memcpy(q, p, n < old ? n : old); z_free(z, p); return q; }
 static void z_destroy(malloc_zone_t *z) {}
 static kern_return_t i_each(task_t t, void *c, unsigned k, vm_address_t z, memory_reader_t r, vm_range_recorder_t f) { return KERN_SUCCESS; }
@@ -108,8 +143,24 @@ static void add(void) { malloc_zone_register(&g_zone); }
 void w64_disk_use(uint64_t *all, uint64_t *left, uint64_t *big) {   /* what the files above take of the addresses, and how much of it is free */
     uint64_t f = 0, b = 0; pthread_mutex_lock(&g_cutmu); *all = CUT * CUTS * (uint64_t)g_ncut; for (int i = 0; i < g_ncut; i++) f += CUT * (uint64_t)g_cut[i]->left; pthread_mutex_unlock(&g_cutmu);
     pthread_mutex_lock(&g_mu); for (int i = 0; i < g_top; i++) b += g_big[i].n; pthread_mutex_unlock(&g_mu); *left = f; *big = b; }
-void *w64_disk_alloc(uint64_t n) {
-    static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, add);
-    uint8_t *p = w64_disk_memory(0, n); if (!p) return 0; n = whole(n);
-    pthread_mutex_lock(&g_mu); int ok = g_top < 512; if (ok) { if ((uint64_t)p < g_low) g_low = (uint64_t)p; if ((uint64_t)p + n > g_high) g_high = (uint64_t)p + n; g_big[g_top].p = p; g_big[g_top++].n = n; } pthread_mutex_unlock(&g_mu);
+static pthread_once_t g_once = PTHREAD_ONCE_INIT;
+static void *keep_big(uint8_t *p, uint64_t n) {
+    pthread_mutex_lock(&g_mu); int ok = g_top < BIGS; if (ok) { if ((uint64_t)p < g_low) g_low = (uint64_t)p; if ((uint64_t)p + n > g_high) g_high = (uint64_t)p + n; g_big[g_top].p = p; g_big[g_top++].n = n; } pthread_mutex_unlock(&g_mu);
     if (!ok) { munmap(p, n); return 0; } return p; }
+void *w64_disk_alloc(uint64_t n) {
+    pthread_once(&g_once, add); if (g_off() || !n || n > 1ull << 40) return 0;
+    n = whole(n); uint8_t *p = w64_map(0, n, -1); if (p == MAP_FAILED) return 0;
+    if (!w64_disk_memory(p, n)) { munmap(p, n); return 0; } return keep_big(p, n); }
+void *w64_elsewhere(uint64_t n) {
+    pthread_once(&g_once, add); if (n > 1ull << 40) return 0;
+    if (n > 16384) { n = whole(n); uint8_t *p = w64_map(0, n, -1); if (p == MAP_FAILED) return 0; if (mprotect(p, n, PROT_READ | PROT_WRITE)) { munmap(p, n); return 0; } return keep_big(p, n); }
+    int k = n <= 16 ? 0 : 60 - __builtin_clzll(n - 1); pthread_mutex_lock(&g_mu);
+    if (!g_next[k]) {
+        pthread_mutex_unlock(&g_mu); uint8_t *more = run_pages(); if (!more) return 0; pthread_mutex_lock(&g_mu);
+        if (g_runs >= RUNS / 4 * 3) { pthread_mutex_unlock(&g_mu); if (!w64_pages_give(more, CUT)) munmap(more, CUT); return 0; }
+        run_add(more, k); }
+    void *p = g_next[k]; g_next[k] = *(void **)p; pthread_mutex_unlock(&g_mu); return memset(p, 0, 16ull << k); }
+void *w64_realloc(void *p, uint64_t n) {
+    void *q = realloc(p, n); if (!q || !w64_lent(q, n)) return q;
+    void *r = w64_elsewhere(n); if (!r) return q;   /* the block it had is gone already */
+    uint64_t had = malloc_size(q); memcpy(r, q, had < n ? had : n); free(q); return r; }

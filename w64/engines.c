@@ -23,7 +23,7 @@ static size_t wlen(const u16 *s) { size_t n = 0; while (s[n]) n++; return n; }
 /* ---- the C runtime's heap under its other names (msvcp140, vcruntime140). Zeroed, as malloc is (natives.c) */
 C(_malloc_base, void *, uint64_t n) { return w64_alloc(n, 1); }
 C(_calloc_base, void *, uint64_t a, uint64_t b) { uint64_t n; return __builtin_mul_overflow(a, b, &n) ? 0 : w64_alloc(n, 1); }
-C(_realloc_base, void *, void *p, uint64_t n) { if (p && !n) { free(p); return 0; } return realloc(p, n ? n : 1); }
+C(_realloc_base, void *, void *p, uint64_t n) { if (p && !n) { free(p); return 0; } return w64_realloc(p, n ? n : 1); }
 C(_free_base, void, void *p) { free(p); }
 C(_heapchk, int, void) { return -2; }   /* _HEAPOK */
 

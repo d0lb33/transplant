@@ -285,7 +285,7 @@ K(HeapDestroy, int, void *h) { return 1; }
    and reallocation. A zero-filling reallocation can then clear from the old block's end and still leave every byte
    past the old REQUESTED size zero (the block does not remember that size). */
 void *w64_zslack(void *q, uint64_t n) { if (q) { size_t z = malloc_size(q); if (z > n) memset((uint8_t *)q + n, 0, z - n); } return q; }
-void *w64_rezero(void *p, uint64_t n, int zero) { size_t old = p ? malloc_size(p) : 0; uint8_t *q = realloc(p, n ? n : 1); if (q && zero && n > old) memset(q + old, 0, n - old); return w64_zslack(q, n); }
+void *w64_rezero(void *p, uint64_t n, int zero) { size_t old = p ? malloc_size(p) : 0; uint8_t *q = w64_realloc(p, n ? n : 1); if (q && zero && n > old) memset(q + old, 0, n - old); return w64_zslack(q, n); }
 K(HeapAlloc, void *, void *h, uint32_t f, uint64_t n) { return w64_alloc(n, 1); }   /* always zeroed (slack included): see msvcrt malloc */
 K(HeapReAlloc, void *, void *h, uint32_t f, void *p, uint64_t n) { if (f & 0x10) { if (n > malloc_size(p)) return 0; w64_zslack(p, n); return p; } return w64_rezero(p, n, f & 8); }
 K(HeapFree, int, void *h, uint32_t f, void *p) { free(p); return 1; }
@@ -328,7 +328,8 @@ static int va_slot(void) {
 }
 /* A program reserves far more than it uses, which costs nothing on Windows: Unreal keeps 512 MB for what lives as long as the program. An
    iPhone has about 6 GB of addresses for everything. When they get few, what a reservation never used at its end is given back, but for
-   as much again as it used. va_back takes it again when the program gets there, if nothing else is in it by then. g_vam is held. Answers the bytes. */
+   as much again as it used. va_back takes it again when the program gets there, if nothing else is in it by then. Only what the program
+   does not see is put there meanwhile (disk_memory.h, w64_lend). g_vam is held. Answers the bytes. */
 #define LEND (64ull << 20)
 static uint64_t va_lend(int now) {
     uint64_t sum = 0;
@@ -339,7 +340,8 @@ static uint64_t va_lend(int now) {
         struct vae *v = &g_va[i]; if (!v->n || !v->open || v->n < 2 * LEND) continue;
         uint64_t used = v->top - v->a; if (!used && !v->seen++ && !now) continue;   /* it may be a moment old */
         uint64_t keep = (used + (used > LEND ? used : LEND) + 0xffff) & ~0xffffull; if (keep + LEND / 4 > v->n) continue;
-        if (munmap((void *)(v->a + keep), v->n - keep)) continue;
+        uint64_t end = v->full ? v->full : v->a + v->n; if (!w64_lend(v->a + keep, end)) continue;   /* before anything can land in it */
+        if (munmap((void *)(v->a + keep), v->n - keep)) { w64_lend(v->a + v->n, end); continue; }
         fprintf(stderr, "vm: %llu MB of a reservation of %llu MB are given back, %llu MB of it were used\n", (unsigned long long)(v->n - keep) >> 20, (unsigned long long)((v->full ? v->full : v->a + v->n) - v->a) >> 20, (unsigned long long)used >> 20);
         if (!v->full) v->full = v->a + v->n;
         sum += v->n - keep; v->n = keep; v->only = 0;
@@ -352,7 +354,7 @@ static int va_back(struct vae *v, uint64_t end) {
     for (int more = 1; more >= 0; more--) {   /* with room for the next times, or just this */
         uint64_t to = need + (more ? LEND / 4 : 0); if (to > v->full) to = v->full;
         void *p = mmap((void *)at, to - at, PROT_NONE, MAP_ANON | MAP_PRIVATE, OURS, 0);
-        if (p == (void *)at) { v->n = to - v->a; return 1; }
+        if (p == (void *)at) { v->n = to - v->a; w64_lend(to, v->full); return 1; }
         if (p != MAP_FAILED) munmap(p, to - at);
     }
     w64_refused("the rest of a reservation", need - at); return 0;
@@ -390,7 +392,7 @@ K(VirtualAlloc, void *, uint64_t a, uint64_t n, uint32_t t, uint32_t p) {
     if (a) { uint64_t w = hp_lo(a), wn = hp_hi(a + n) - w; void *q = mmap((void *)w, wn, t & 0x1000 ? pr : PROT_NONE, MAP_ANON | MAP_PRIVATE, OURS, 0);
         if (q != (void *)w) { if (q != MAP_FAILED) munmap(q, wn); r = 0; } else { r = (void *)a; n = a + n - w; a = w; } }
     else for (int again = 0; !r && again < 2; again++) if ((t & 0x1000) && pr == (PROT_READ | PROT_WRITE) && (r = w64_pages_take(n))) ;
-    else { /* well above 4 GB, where Windows puts them: engines compress pointers on that assumption */ static uint64_t hint = 0x20000000000ull; uint8_t *m = mmap((void *)hint, n + 0x10000, PROT_NONE, MAP_ANON | MAP_PRIVATE, OURS, 0); if (m == MAP_FAILED) { if (!va_lend(1)) break; } else { if ((uint64_t)m >= hint && (uint64_t)m < hint + (1ull << 40)) hint = (uint64_t)m + n + 0x10000; uint64_t b = ((uint64_t)m + 0xffff) & ~0xffffull; if (b > (uint64_t)m) munmap(m, b - (uint64_t)m); uint64_t e = hp_hi((uint64_t)m + n + 0x10000), z = hp_hi(b + n); if (e > z) munmap((void *)z, e - z);   /* whole pages: another start is refused, and all of it stayed */
+    else { /* well above 4 GB, where Windows puts them: engines compress pointers on that assumption */ static uint64_t hint = 0x20000000000ull; uint8_t *m = w64_map(hint, n + 0x10000, OURS); if (m == MAP_FAILED) { if (!va_lend(1)) break; } else { if ((uint64_t)m >= hint && (uint64_t)m < hint + (1ull << 40)) hint = (uint64_t)m + n + 0x10000; uint64_t b = ((uint64_t)m + 0xffff) & ~0xffffull; if (b > (uint64_t)m) munmap(m, b - (uint64_t)m); uint64_t e = hp_hi((uint64_t)m + n + 0x10000), z = hp_hi(b + n); if (e > z) munmap((void *)z, e - z);   /* whole pages: another start is refused, and all of it stayed */
         if ((t & 0x1000) && !(pr == (PROT_READ | PROT_WRITE) && n >= W64_BIG && w64_disk_memory((void *)b, n))) mprotect((void *)b, n, pr); r = (void *)b; } }
     if (r) { uint64_t at = a ? a : (uint64_t)r; int i = va_slot(), all = (t & 0x1000) != 0;
         if (i < 0) { if (a || !w64_pages_give(r, hp_hi(n))) munmap((void *)at, hp_hi(n)); r = 0; err(8); w64_refused("the list of the program's blocks", n); }
@@ -417,7 +419,7 @@ int w64_va_at(uint64_t a, uint64_t *base, uint64_t *end) {
     for (int i = 0; i < g_vatop && !ok; i++) if (g_va[i].n && a >= g_va[i].a && a - g_va[i].a < g_va[i].n) { *base = g_va[i].a; *end = g_va[i].a + g_va[i].n; ok = 1; }
     pthread_mutex_unlock(&g_vam); return ok;
 }
-K(VirtualFree, int, uint64_t a, uint64_t n, uint32_t t) { if (getenv("W64_VA")) fprintf(stderr, "VF %llx+%llx t%x\n", a, n, t); int ok = 0; pthread_mutex_lock(&g_vam); for (int i = 0; i < g_vatop; i++) if (g_va[i].n && a >= g_va[i].a && a < g_va[i].a + g_va[i].n) { if (t & 0x8000) { if (!w64_pages_give((void *)g_va[i].a, g_va[i].n)) munmap((void *)g_va[i].a, g_va[i].n); g_va[i].n = 0; } else if (!va_trim(&g_va[i], a, n)) { uint64_t end = g_va[i].a + g_va[i].n, s = a & ~4095ull, e; if (!n) { s = g_va[i].a; e = end; } else { if (n > end - a) { if (!g_va[i].full || a + n > g_va[i].full) break; n = end - a; } e = (a + n + 4095) & ~4095ull; } s = hp_hi(s); e = hp_lo(e);   /* only whole host pages are dropped: a shared one still holds committed Windows pages */
+K(VirtualFree, int, uint64_t a, uint64_t n, uint32_t t) { if (getenv("W64_VA")) fprintf(stderr, "VF %llx+%llx t%x\n", a, n, t); int ok = 0; pthread_mutex_lock(&g_vam); for (int i = 0; i < g_vatop; i++) if (g_va[i].n && a >= g_va[i].a && a < g_va[i].a + g_va[i].n) { if (t & 0x8000) { if (!w64_pages_give((void *)g_va[i].a, g_va[i].n)) munmap((void *)g_va[i].a, g_va[i].n); if (g_va[i].full) w64_lend(g_va[i].full, g_va[i].full); g_va[i].n = 0; } else if (!va_trim(&g_va[i], a, n)) { uint64_t end = g_va[i].a + g_va[i].n, s = a & ~4095ull, e; if (!n) { s = g_va[i].a; e = end; } else { if (n > end - a) { if (!g_va[i].full || a + n > g_va[i].full) break; n = end - a; } e = (a + n + 4095) & ~4095ull; } s = hp_hi(s); e = hp_lo(e);   /* only whole host pages are dropped: a shared one still holds committed Windows pages */
             if (e > s && mmap((void *)s, e - s, PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_FIXED, OURS, 0) == MAP_FAILED) break; g_va[i].open = 1; } ok = 1; break; } while (g_vatop && !g_va[g_vatop - 1].n) g_vatop--; 
     static int said; if (!ok && said < 8) { said++; fprintf(stderr, "w64: VirtualFree(%#llx, %#llx, %#x): no block of the program is there (%d in use, room for %d)\n", (unsigned long long)a, (unsigned long long)n, t, g_vatop, g_vacap); }
     pthread_mutex_unlock(&g_vam); if (!ok) err(487); return ok; }
@@ -538,7 +540,7 @@ static uint64_t cmap(uint64_t h, uint32_t p, uint64_t n) { mapobj *o = calloc(1,
 K(CreateFileMappingA, uint64_t, uint64_t h, void *sa, uint32_t p, uint32_t hi, uint32_t lo, const void *n) { return cmap(h, p, (uint64_t)hi << 32 | lo); }
 K(CreateFileMappingW, uint64_t, uint64_t h, void *sa, uint32_t p, uint32_t hi, uint32_t lo, const void *n) { return cmap(h, p, (uint64_t)hi << 32 | lo); }
 static struct { void *p; uint64_t n; } g_mv[1024]; static pthread_mutex_t g_mvm = PTHREAD_MUTEX_INITIALIZER;
-static void *mview(mapobj *o, uint32_t acc, uint64_t off, uint64_t n) { if (off & 0xffff) { err(1132); return 0; } if (!n) n = o->size - off; void *r = mmap(0, n, acc & 3 ? PROT_READ | PROT_WRITE : PROT_READ, acc & 1 ? MAP_PRIVATE : MAP_SHARED, o->fd, off); if (r == MAP_FAILED) { err(8); return 0; } pthread_mutex_lock(&g_mvm); for (int i = 0; i < 1024; i++) if (!g_mv[i].p) { g_mv[i].p = r; g_mv[i].n = n; break; } pthread_mutex_unlock(&g_mvm); return r; }
+static void *mview(mapobj *o, uint32_t acc, uint64_t off, uint64_t n) { if (off & 0xffff) { err(1132); return 0; } if (!n) n = o->size - off; void *at = w64_map(0, n, -1), *r = at == MAP_FAILED ? at : mmap(at, n, acc & 3 ? PROT_READ | PROT_WRITE : PROT_READ, (acc & 1 ? MAP_PRIVATE : MAP_SHARED) | MAP_FIXED, o->fd, off); if (r == MAP_FAILED) { if (at != MAP_FAILED) munmap(at, n); err(8); return 0; } pthread_mutex_lock(&g_mvm); for (int i = 0; i < 1024; i++) if (!g_mv[i].p) { g_mv[i].p = r; g_mv[i].n = n; break; } pthread_mutex_unlock(&g_mvm); return r; }
 /* for `perf: files:` (ios/PerfMonitor.m) */
 void w64_files_text(char *s, size_t cap) {
     uint64_t all, left, big, seen = 0, own = 0; w64_disk_use(&all, &left, &big);

@@ -1,6 +1,7 @@
 /* Windows calls that engines (Unreal, Unity) make: fibers, threads, processors, timers, device and security queries.
    Where this Mac has no such thing the call fails with the Windows code for that; it does not pretend to succeed. */
 #include "w64.h"
+#include "disk_memory.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -195,7 +196,7 @@ RET(user32, DisplayConfigGetDeviceInfo, 50) RET(user32, GetDisplayConfigBufferSi
 W64(user32, GetWindowInfo, int, void *w, uint8_t *o) { H int (*f)(void *, void *) = w64_native_fn("user32.dll", "GetWindowRect"); H int64_t (*g)(void *, int) = w64_native_fn("user32.dll", "GetWindowLongPtrW"); if (!f(w, o + 4)) return 0; memcpy(o + 20, o + 4, 16); uint32_t s = (uint32_t)g(w, -16), e = (uint32_t)g(w, -20); memcpy(o + 36, &s, 4); memcpy(o + 40, &e, 4); memset(o + 44, 0, 16); return 1; }
 W64(user32, EnumDisplayDevicesA, int, const void *d, uint32_t i, uint8_t *o, uint32_t f) { if (i) return 0; memset(o + 4, 0, 420); strcpy((char *)o + 4, "\\\\.\\DISPLAY1"); strcpy((char *)o + 36, "Mac display"); uint32_t st = 5; memcpy(o + 164, &st, 4); return 1; }
 FAIL(shell32, ShellExecuteExW, 50) FAIL(shell32, SHFileOperationW, 50) RET(ole32, CoCreateFreeThreadedMarshaler, 0x80004001) RET(ole32, CoSetProxyBlanket, 0) RET(ole32, CLSIDFromProgID, 0x800401f3) RET(ole32, DoDragDrop, 0x80004001)
-W64(ole32, CoTaskMemRealloc, void *, void *p, uint64_t n) { return realloc(p, n); }
+W64(ole32, CoTaskMemRealloc, void *, void *p, uint64_t n) { return w64_realloc(p, n); }
 W64(ole32, PropVariantCopy, uint32_t, uint8_t *d, const uint8_t *s) { uint16_t t; memcpy(&t, s, 2); memcpy(d, s, 24); if (t == 31) { const uint16_t *p; memcpy(&p, s + 8, 8); int n = wl(p) + 1; uint16_t *q = malloc(n * 2); memcpy(q, p, n * 2); memcpy(d + 8, &q, 8); } return 0; }
 W64(ole32, IIDFromString, uint32_t, const uint16_t *s, uint8_t *o) { H uint32_t (*f)(const uint16_t *, uint8_t *) = w64_native_fn("ole32.dll", "CLSIDFromString"); if (!f) return 0x800401f3; return f(s, o); }
 W64(winmm, waveOutGetDevCapsA, uint32_t, uint32_t i, uint8_t *o, uint32_t n) { memset(o, 0, n); strcpy((char *)o + 8, "Mac speakers"); uint32_t f = 0xfff; memcpy(o + 40, &f, 4); *(uint16_t *)(o + 44) = 2; return 0; }

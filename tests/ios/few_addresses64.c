@@ -8,6 +8,24 @@
 const w64_mod *w64_main; int w64_argc; char **w64_argv; int w64_has_luajit(void) { return 0; } uint64_t a64_stacks_lend(void) { return 0; } uint8_t *w64_teb(void) { static _Thread_local uint8_t t[8192]; return t; }
 static uint32_t last(void) { return *(uint32_t *)(w64_teb() + 0x68); }
 static int is_free(uint64_t a, uint64_t n) { void *p = mmap((void *)a, n, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0); assert(p != MAP_FAILED); munmap(p, n); return p == (void *)a; }
+static int inside(const void *p, uint64_t n, uint64_t a, uint64_t size) { return (uint64_t)p < a + size && (uint64_t)p + n > a; }
+static void *busy(void *seed) {   /* small blocks on many threads: each keeps what was written to it */
+    enum { N = 300 }; uint8_t *p[N] = {0}; uint32_t n[N], x = (uint32_t)(uint64_t)seed;
+    for (int i = 0; i < 60000; i++) { x = x * 1664525 + 1013904223; int k = (x >> 8) % N; if (p[k]) { assert(p[k][0] == (uint8_t)k && p[k][n[k] - 1] == (uint8_t)k); if (x & 64) { uint32_t m = 1 + (x >> 12) % 9000, keep = m < n[k] ? m : n[k]; p[k] = w64_realloc(p[k], m); assert(p[k] && p[k][0] == (uint8_t)k && p[k][keep - 1] == (uint8_t)k); n[k] = m; memset(p[k], k, m); continue; } free(p[k]); }
+        n[k] = 1 + (x >> 12) % 9000; p[k] = w64_elsewhere(n[k]); assert(p[k] && !p[k][0] && !p[k][n[k] - 1] && malloc_size(p[k]) >= n[k]); memset(p[k], k, n[k]); }
+    for (int k = 0; k < N; k++) free(p[k]); return 0; }
+static void outside(void) {   /* Unreal tells objects that are never deleted by their address, and an ordinary one in what was given back stopped it */
+    uint64_t a = (uint64_t)VA(0, 512 * MB, 0x2000, 1); assert(VA(a, MB, 0x1000, 4)); pthread_mutex_lock(&g_vam); va_lend(1); pthread_mutex_unlock(&g_vam); assert(is_free(a + 100 * MB, 400 * MB));
+    static void *p[1500]; for (int i = 0; i < 1500; i++) { uint64_t n = i % 3 ? 65536 : MB; p[i] = VA(0, n, i % 5 ? 0x3000 : 0x2000, 4); assert(p[i] && !inside(p[i], n, a, 512 * MB)); }
+    void *big = w64_alloc(40 * MB, 1); assert(big && !inside(big, 40 * MB, a, 512 * MB)); free(big);
+    char name[] = "/tmp/daisy-view-XXXXXX"; int f = mkstemp(name); unlink(name); ftruncate(f, 32 * MB); mapobj o = {.fd = f, .size = 32 * MB}; void *view = w_KERNEL32_MapViewOfFile(&o, 2, 0, 0, 0); assert(view && !inside(view, 32 * MB, a, 512 * MB)); w_KERNEL32_UnmapViewOfFile(view); close(f);
+    assert(is_free(a + 100 * MB, 400 * MB));   /* what the program does not see may use it */ uint8_t *own = mmap((void *)(a + 200 * MB), MB, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0); assert(own == (void *)(a + 200 * MB)); munmap(own, MB);
+    for (int i = 0; i < 1500; i++) assert(VF((uint64_t)p[i], 0, 0x8000)); assert(VF(a, 0, 0x8000) && !w64_lent((void *)(a + 200 * MB), 1));
+    /* the system's allocator puts its blocks there too: the program gets others, which every free, realloc and malloc_size takes */
+    for (uint64_t n = 1; n < 3 * MB; n = n * 3 + 1) { void *was = malloc(n); uint64_t from = hp_lo((uint64_t)was), to = hp_hi((uint64_t)was + n); free(was); assert(w64_lend(from, to));
+        for (int i = 0; i < 200; i++) { uint8_t *q = w64_alloc(n, 1); assert(q && !inside(q, n, from, to - from) && malloc_size(q) >= n); for (uint64_t k = 0; k < n; k += 97) assert(!q[k]); memset(q, 7, n); uint8_t *g = w64_realloc(q, n * 2); assert(g && !inside(g, n * 2, from, to - from) && g[0] == 7 && g[n - 1] == 7); free(g); }
+        assert(w64_lend(to, to) && !w64_lent(was, n)); }
+    pthread_t t[6]; for (uint64_t i = 0; i < 6; i++) pthread_create(&t[i], 0, busy, (void *)(i + 1)); for (int i = 0; i < 6; i++) pthread_join(t[i], 0); }
 static void *few(void) { void *p = VA(0, 65 * MB, 0x3000, 4); assert(p); return p; }   /* reaches the next look at what is free */
 int main(int argc, char **argv) {
     if (argc > 1) {   /* the list is full and there is no page for a longer one */
@@ -15,6 +33,7 @@ int main(int argc, char **argv) {
         g_novas = 1; assert(!VA(0, 65536, 0x3000, 4) && last() == 8 && !VA(0, 65536, 0x2000, 4)); g_novas = 0;
         void *q = VA(0, 65536, 0x3000, 4); assert(q); assert(VF((uint64_t)q, 0, 0x8000)); for (int i = 0; i < N; i++) assert(VF((uint64_t)p[i], 0, 0x8000)); assert(!g_vatop);
         assert(!VF((uint64_t)q, 0, 0x8000) && last() == 487); puts("ok"); return 0; }
+    outside();
     /* uneven sizes: nothing stays mapped behind them */
     for (uint64_t n = 4096; n <= 80 * 1024; n += 4096) { uint64_t a = (uint64_t)VA(0, n, 0x2000, 1); assert(a && !(a & 0xffff) && is_free(hp_hi(a + n), 0x4000)); assert(VF(a, 0, 0x8000) && is_free(a, hp_hi(n))); }
     uint64_t a = (uint64_t)VA(0, 512 * MB, 0x2000, 1), small = (uint64_t)VA(0, 100 * MB, 0x2000, 1); assert(a && small && !is_free(a + 511 * MB, 0x4000));   /* new: left alone at first */

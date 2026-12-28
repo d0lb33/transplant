@@ -51,7 +51,7 @@ W64(msvcrt, _errno, int *, void) { return &errno; }
    recycled dirty-rect count and drew before its window existed, 1 start in 3). macOS malloc hands back freed memory. */
 W64(msvcrt, malloc, void *, uint64_t n) { return w64_alloc(n, 1); }
 W64(msvcrt, calloc, void *, uint64_t a, uint64_t b) { uint64_t n; return __builtin_mul_overflow(a, b, &n) ? 0 : w64_alloc(n, 1); }
-W64(msvcrt, realloc, void *, void *p, uint64_t n) { return realloc(p, n); }
+W64(msvcrt, realloc, void *, void *p, uint64_t n) { return w64_realloc(p, n); }
 W64(msvcrt, free, void, void *p) { free(p); }
 W64(msvcrt, memcpy, void *, void *d, const void *s, uint64_t n) { return memcpy(d, s, n); }
 W64(msvcrt, memmove, void *, void *d, const void *s, uint64_t n) { return memmove(d, s, n); }

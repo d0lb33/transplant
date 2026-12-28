@@ -2,6 +2,7 @@
 #include <malloc/malloc.h>
 #include "../runtime/threads.h"
 #include "w64.h"
+#include "disk_memory.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -142,7 +143,7 @@ NO(advapi32, EventRegister, 0, 0) NO(advapi32, EventUnregister, 0, 0) NO(advapi3
 W64(advapi32, CryptAcquireContextW, int, void **h, void *a, void *b, uint32_t t, uint32_t f) { *h = (void *)1; return 1; }
 NO(avicap32, capGetDriverDescriptionA, 0, 0) NO(shlwapi, SHLoadIndirectString, 0, 0x80004005) NO(dwrite, DWriteCreateFactory, 0, 0x80004005) NO(d2d1, D2D1CreateFactory, 0, 0x80004005)
 
-W64(ole32, CoTaskMemAlloc, void *, uint64_t n) { return malloc(n); }
+W64(ole32, CoTaskMemAlloc, void *, uint64_t n) { return w64_alloc(n, 0); }
 W64(rpcrt4, UuidCreate, uint32_t, uint8_t *u) { arc4random_buf(u, 16); u[7] = (u[7] & 15) | 0x40; u[8] = (u[8] & 63) | 0x80; return 0; }
 W64(psapi, GetModuleFileNameExW, uint32_t, void *p, void *m, uint16_t *o, uint32_t n) { return ((WINAPI64 uint32_t (*)(void *, uint16_t *, uint32_t))w64_native_fn("KERNEL32.dll", "GetModuleFileNameW"))(m, o, n); }
 W64(shlwapi, PathRemoveFileSpecW, int, uint16_t *p) { int l = -1, i = 0; for (; p[i]; i++) if (p[i] == '\\' || p[i] == '/') l = i; if (l < 0) return 0; p[l] = 0; return 1; }

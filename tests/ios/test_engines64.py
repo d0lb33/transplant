@@ -12,7 +12,7 @@ class Engines(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             probe = Path(tmp) / "probe"
             subprocess.run(["clang", "-arch", "arm64", "-O1", "-g", "-w", *(f"-I{ROOT / d}" for d in ("w64", "runtime", "runtime/arm64")),
-                            "-undefined", "dynamic_lookup", Path(__file__).with_name("engines64.c"), ROOT / "w64/engines.c", ROOT / "w64/gap.c", ROOT / "w64/acm.c",
+                            "-undefined", "dynamic_lookup", Path(__file__).with_name("engines64.c"), ROOT / "w64/engines.c", ROOT / "w64/gap.c", ROOT / "w64/acm.c", ROOT / "w64/disk_memory.c",
                             "-o", probe], check=True)
             run = subprocess.run([probe], capture_output=True, text=True, timeout=60)
             self.assertEqual((run.returncode, run.stdout), (0, "passed\n"), run.stderr[-2000:])
