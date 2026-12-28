@@ -26,6 +26,7 @@ __attribute__((weak)) void pe2_spin_times(double t[3]) { t[0] = t[1] = t[2] = 0;
 #import "MacControls.h"
 #define pe2_resting(which) (daisy_mac ? -1 : daisy_wide ? daisy_engine64.resting(which) : pe2_resting(which))
 #define pe2_spin_times(t) (daisy_wide ? daisy_engine64.spin_times(t) : pe2_spin_times(t))
+#define w64_files_text(s, n) (daisy_wide ? daisy_engine64.files_text(s, n) : w64_files_text(s, n))
 #endif
 
 enum { FRAMES = 1024, SHOWN = 1024, HITCHES = 16, WATCHED = 4, RECENT = 256, WINDOW = 640, THREADS = 512 };

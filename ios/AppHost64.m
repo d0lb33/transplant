@@ -222,7 +222,7 @@ static NSString *runProgram(NSURL *root) {
 extern void w64_let_go(uint64_t window[2]), w64_library_room(uint64_t size), w64_log_free(void), w64_app_started(void), w64_places_ready(void);
 extern int w64_images_from(const char *path);
 extern int w64_quiet(double seconds);
-extern void daisy_key(int vk, int down, int ch), pe2_spin_times(double t[3]);
+extern void daisy_key(int vk, int down, int ch), pe2_spin_times(double t[3]), w64_files_text(char *s, size_t cap);
 extern int daisy_tap(UIWindow *from, CGPoint point, int right), daisy_second(int on), daisy_scroll(UIWindow *from, CGPoint point, double by);
 extern int pe2_spin_rest(int on), pe2_resting(int which);
 
@@ -283,7 +283,7 @@ static void run(NSURL *root, void (^ended)(NSString *)) {
 __attribute__((visibility("default"))) const DaisyEngine64 daisy_engine64 = {
     {(void *)a64_leave, NULL /* only 32-bit code stops there */, (void *)a64_spin, (void *)a64_unimpl, (void *)a64_trap, (void *)a64_cpuid, (void *)a64_rdtsc}, use, w64_let_go, w64_library_room, w64_images_from, w64_log_free, w64_app_started, host, run,
     w64_ios_host_sized, w64_ios_handle_presses, w64_ios_wants_lock, daisy_key, daisy_tap, daisy_second, daisy_scroll,
-    pe2_spin_rest, pe2_resting, pe2_spin_times, daisy_deck_key, daisy_deck_move, daisy_deck_wheel, daisy_deck_pointer};
+    pe2_spin_rest, pe2_resting, pe2_spin_times, w64_files_text, daisy_deck_key, daisy_deck_move, daisy_deck_wheel, daisy_deck_pointer};
 #else
 static void *guest64ThreadMain(void *arg) {
     pthread_setname_np("game main");

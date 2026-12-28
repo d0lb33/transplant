@@ -2,6 +2,8 @@
 #pragma once
 #import <CommonCrypto/CommonCrypto.h>
 #import <Foundation/Foundation.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
 #import <Network/Network.h>
 #import <Security/Security.h>
 #include <arpa/inet.h>
@@ -120,5 +122,24 @@ static inline nw_parameters_t parameters(NSArray<NSDictionary *> *keys, NSString
     nw_parameters_t p = nw_parameters_create_secure_tcp(tls, tcp);
     nw_parameters_set_include_peer_to_peer(p, true);        // straight to each other where there is no network
     return p;
+}
+/* A cable, or the network that this device shares, has an address. On iOS en0 is Wi-Fi. */
+static inline bool wired(void) {
+    struct ifaddrs *all = NULL;
+    bool yes = false;
+    if (getifaddrs(&all)) return true;
+    for (struct ifaddrs *i = all; i && !yes; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !strcmp(i->ifa_name, "en0") || (strncmp(i->ifa_name, "en", 2) && strncmp(i->ifa_name, "bridge", 6))) continue;
+        yes = ntohl(((struct sockaddr_in *)(void *)i->ifa_addr)->sin_addr.s_addr) >> 16 != 0xa9fe;      // 169.254: nobody answered there
+    }
+    freeifaddrs(all);
+    return yes;
+}
+/* A listener sets up some 75 MB of addresses for every network interface of the device, and keeps them after it is closed. An iPhone has
+   many for cellular data, VPNs and cables, where no other device is found: 1,404 MB in all, of the few GB that an app and its game have. */
+static inline void here_only(nw_parameters_t p) {
+    nw_parameters_prohibit_interface_type(p, nw_interface_type_cellular);
+    nw_parameters_prohibit_interface_type(p, nw_interface_type_other);
+    if (!wired()) nw_parameters_prohibit_interface_type(p, nw_interface_type_wired);
 }
 #pragma clang diagnostic pop

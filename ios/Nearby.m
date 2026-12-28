@@ -287,6 +287,7 @@ enum { BIGGEST_COVER = 8 << 20 };
 
 - (nw_listener_t)listenTo:(const char *)service keys:(NSArray<NSDictionary *> *)keys name:(NSString *)name took:(void (^)(nw_connection_t))took {
     nw_parameters_t p = parameters(keys, nil);
+    here_only(p);
     nw_listener_t l;
 #ifdef DAISY_NEARBY_TEST                                    // a device that is started again is where it was
     const char *port = keys ? getenv("DAISY_NEARBY_TEST_PORT") : NULL;

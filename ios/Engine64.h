@@ -28,6 +28,7 @@ typedef struct {
     int (*spin_rest)(int on);
     int (*resting)(int which);
     void (*spin_times)(double t[3]);
+    void (*files_text)(char *s, size_t cap);
     /* and those that ios/TouchDeck.m does */
     void (*deck_key)(int vk, int down, int twice);
     void (*deck_move)(double dx, double dy);
