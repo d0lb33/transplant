@@ -287,7 +287,7 @@ class Addresses(unittest.TestCase):
         name = {at: k for k, at in ways.items()}
         have = {(f"m{n}", ways[k][n]) for k, count in kept.items() for n in range(count)}       # two layouts can share a place
         at, _ = build_ios.layout64(sdk, [f"{k}.dll" for k in range(n)], [f"m{k}" for k in range(n)], [True] * n, self.SIZES,
-                                   lambda path, pfx, b: (pfx, b) in have, lambda place: lifted.append(name[place]) or name[place], lambda which: left[which])
+                                   lambda path, pfx, b: (pfx, b) in have, lambda place: lifted.append(name[place]) or [name[place]] * 1000, lambda parts: left[parts[0]])
         return name[at], lifted
 
     def test_a_new_game_has_the_same_for_both(self):
@@ -302,9 +302,17 @@ class Addresses(unittest.TestCase):
         self.assertEqual(self.choose({"mac": 3}, sdk="iphoneos"), ("new", []))                      # a phone has no such addresses
 
     def test_a_game_that_is_built_for_the_mac_is_not_compiled_again(self):
-        self.assertEqual(self.choose({"mac": 3}), ("mac", []))
-        self.assertEqual(self.choose({"mac": 3, "phone": 1}), ("mac", []))                          # a build for the iPhone was stopped
+        self.assertEqual(self.choose({"mac": 3}, {"mac": 0}), ("mac", ["mac"]))
+        self.assertEqual(self.choose({"mac": 2}, {"mac": 400}), ("mac", ["mac"]))                   # an update changed a part of it
+        self.assertEqual(self.choose({"mac": 3, "phone": 1}, {"mac": 0}), ("mac", ["mac"]))                          # a build for the iPhone was stopped
         self.assertEqual(self.choose({"mac": 3, "phone": 3}, {"phone": 900, "mac": 0}), ("mac", ["phone", "mac"]))      # while it compiled
+
+    def test_a_few_files_that_an_update_left_do_not_keep_it_from_the_iphone(self):
+        self.assertEqual(self.choose({"mac": 1}), ("new", []))
+        self.assertEqual(self.choose({"mac": 1, "phone": 1}), ("phone", []))
+        self.assertEqual(self.choose({"mac": 3}, {"mac": 940}), ("new", ["mac"]))                   # and a build for them was stopped
+        self.assertEqual(self.choose({"mac": 3, "phone": 1}, {"mac": 940}), ("phone", ["mac"]))
+        self.assertEqual(self.choose({"mac": 3, "phone": 3}, {"mac": 940, "phone": 950}), ("phone", ["phone", "mac"]))
 
     def test_it_moves_when_that_costs_nothing(self):
         self.assertEqual(self.choose({"mac": 3, "phone": 3}, {"phone": 0}), ("phone", ["phone"]))

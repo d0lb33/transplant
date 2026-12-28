@@ -963,32 +963,39 @@ def bases64(sizes, sdk, base=None, down=False):
 def layout64(sdk, files, regs, moves, sizes, kept64, lift=None, missing=None):
     """Where a game's modules are: an iPhone's addresses also for a Mac Catalyst app, so that both use the same translated and
     compiled code. A game that already has code for another layout, an earlier one of the iPhone or the Mac's own, stays there
-    while that leaves the least to compile. kept64: whether a translation is kept, lift: translates for a layout, missing: how
-    many parts of it have to be compiled. Returns (the address of each module or None, what to say)"""
+    while that leaves the least to compile. The Mac's own needs most of the game compiled for it: after an update a few files
+    that did not change must not decide, or an iPhone's build compiles everything once more. kept64: whether a translation is
+    kept, lift: translates for a layout, missing: how many parts of it have to be compiled. Returns (the address of each module or None, what to say)"""
     def place(*how, **more):
         at = iter(bases64(sizes, *how, **more))
         return tuple(next(at) if m else None for m in moves)
-    ways = {}
+    ways, own = {}, None
     try:
         ways[place("iphoneos", down=True)] = ways[place("iphoneos")] = "the same for a Mac and an iPhone or iPad, so a build for one uses the other's code"
     except SystemExit:
         if sdk != "maccatalyst":
             raise
     if sdk == "maccatalyst":
-        ways.setdefault(place("maccatalyst"), "the Mac's own, for which this game is already compiled" if ways else
+        own = place("maccatalyst")
+        ways.setdefault(own, "the Mac's own, for which this game is already compiled" if ways else
                         "the Mac's own. An iPhone has no room for these modules")
     kept = {at: sum(kept64(f, r, b) for f, r, b in zip(files, regs, at)) for at in ways} if len(ways) > 1 else {}
+    if own in kept and kept[own] * 2 < sum(map(bool, moves)):
+        del kept[own]
     most = max(kept.values(), default=0)
     # one that a stopped build left half done would have to be translated only to be counted
-    likely = sorted((at for at in ways if most and kept[at] * 10 >= most * 9), key=lambda at: -kept[at]) or list(ways)[:1]
-    best, least = likely[0], None
-    if len(likely) > 1 and lift:
+    likely = sorted((at for at in kept if most and kept[at] * 10 >= most * 9), key=lambda at: -kept[at]) or list(ways)[:1]
+    best, least, all_of = likely[0], None, {}
+    if lift and (len(likely) > 1 or best == own and len(ways) > 1):
         for at in likely:
-            left = missing(lift(at))
+            parts = lift(at)
+            left, all_of[at] = missing(parts), len(parts)
             if least is None or left < least:
                 best, least = at, left
             if not left:
                 break
+        if best == own and least * 2 > all_of[own]:       # translated, but a build was stopped before it compiled much
+            best = max((at for at in ways if at != own), key=lambda at: kept[at])
     return best, ways[best]
 
 
