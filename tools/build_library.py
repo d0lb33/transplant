@@ -130,12 +130,17 @@ def build_app(args):
     ios = HERE / "ios"
     sources = build_ios.host32(False) + [(str(ios / f), "-O2") for f in ("Library.m", "LibraryUI.m", "GameMove.m", "Saves.m", "MacFiles.m", "GameSign.m", "Nearby.m", "NearbyOut.m", "SaveSync.m", "SyncLink.m")]
     defines = ["DAISY_LIBRARY_HOST=1", f"DAISY_ABI=0x{abi()}ull"]
+    resources = apple_issuers(out / "AppleIssuers.der") + build_ios.extra_resources(None, catalog)
+    maker = []
+    if args.device_shaders and args.sdk != "maccatalyst":
+        more, flags, words = build_ios.shader_maker(str(out), [args.sdk])
+        defines, maker, resources = defines + more, flags[args.sdk], resources + words
     wide = [] if args.sdk == "maccatalyst" else [f"$(SRCROOT)/{engine64(out, args.sdk, args.min_ios, defines).name}"]    # a Mac has tools/daisy64.py
     build_ios.write_xcodeproj(
-        str(out), name, args.bundle_id, args.min_ios, "universal", "", sources, apple_issuers(out / "AppleIssuers.der") + build_ios.extra_resources(None, catalog), None,
+        str(out), name, args.bundle_id, args.min_ios, "universal", "", sources, resources, None,
         str(HERE / "runtime"), str(ios), supported_platforms=args.sdk, sdkroot=args.sdk, build_number=args.build_number, app_version=args.app_version,
         preproc_defs=["PE2_IOS_GDI=1", "DAISY_EXTERNAL_GUEST_WINDOW=1"] + defines,
-        other_ldflags=["-Wl,-U,_pe2_layer_trace", "-Wl,-U,_pe2_present_surface"] + wide +
+        other_ldflags=["-Wl,-U,_pe2_layer_trace", "-Wl,-U,_pe2_present_surface"] + wide + maker +
                       # A Mac game runs on the main thread, which has 8 MB there and 1 MB here
                       ([] if args.sdk == "maccatalyst" else ["-Wl,-stack_size,0x800000"]),
         extra_frameworks=["PhotosUI", "Network"],
@@ -275,6 +280,7 @@ def main():
     a.add_argument("--app-version", default="1.0")
     a.add_argument("--build-number", type=int, default=1)
     a.add_argument("--asset-catalog", help="An .xcassets folder containing AppIcon")
+    a.add_argument("--device-shaders", action="store_true", help="The app makes Direct3D 12 shaders that a game's package lacks (docs/IOS.md). Experimental")
     g = sub.add_parser("game")
     g.add_argument("build", type=Path)
     g.add_argument("package", type=Path)

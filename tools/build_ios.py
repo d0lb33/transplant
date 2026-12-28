@@ -46,6 +46,7 @@ import game_data  # noqa: E402
 import lift_cache  # noqa: E402
 import buildcache  # noqa: E402
 import build_jobs  # noqa: E402
+import dxil_kit  # noqa: E402
 import steamstub  # noqa: E402
 import variants64  # noqa: E402
 
@@ -455,7 +456,7 @@ def _uid(seed):
 
 
 def _pbx_str(s):
-    if re.fullmatch(r"[A-Za-z0-9_./$+-]+", s):
+    if re.fullmatch(r"[A-Za-z0-9_./$]+", s):
         return s
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -464,7 +465,8 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
                     sources, resources, guest_lib, runtime_dir, ios_dir,
                     extra_frameworks=None, extra_header_paths=None, preproc_defs=None,
                     other_ldflags=None, supported_platforms="iphoneos", sdk_guest_libs=None,
-                    sdkroot="iphoneos", build_number=1, app_version="1.0", embedded=(), build_settings=None, helpers=(), listens=False):
+                    sdkroot="iphoneos", build_number=1, app_version="1.0", embedded=(), build_settings=None, helpers=(), listens=False, sdk_flags=None):
+    """sdk_flags: {sdk: linker flags} for that one, where the project has more than one"""
     proj_dir = os.path.join(outdir, f"{app_name}.xcodeproj")
     os.makedirs(proj_dir, exist_ok=True)
 
@@ -610,6 +612,7 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
             common_target[f"OTHER_LDFLAGS[sdk={sdk_key}*]"] = [
                 "$(inherited)",
                 f"-Wl,-force_load,$(SRCROOT)/{rel_lib}",
+                *(sdk_flags or {}).get(sdk_key, []),
             ]
     if team_id:
         common_target["DEVELOPMENT_TEAM"] = team_id
@@ -1252,6 +1255,12 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         flags = "-fno-objc-arc -w" if p.endswith(".m") else "-w"
         sources.append((p, flags))
 
+    maker, maker_flags = [], {}
+    if args.device_shaders and names_dll([files[f] for f in order], rb"d3d12"):
+        maker, maker_flags, words = shader_maker(outdir, sdk_modes)
+        resources += words
+        print("The app makes Direct3D 12 shaders it was not built with", flush=True)
+
     supported = " ".join(sdk_modes)
     sdkroot = "iphonesimulator" if args.sdk == "iphonesimulator" else "iphoneos"
     single_lib = None if len(sdk_guest_libs) > 1 else next(iter(sdk_guest_libs.values()))
@@ -1259,8 +1268,9 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         outdir, app_name, bundle_id, args.min_ios, args.device_family, args.team_id,
         sources, resources, single_lib, rt_dir, ios_dir,
         extra_header_paths=[HERE, w64_dir],
-        preproc_defs=["DAISY_EXTERNAL_W64_IMAGES=1"] + (["DAISY_PROVIDERS64=1"] if plan else []),
-        other_ldflags=([] if len(sdk_guest_libs) > 1 else [f"-Wl,-force_load,$(SRCROOT)/{os.path.relpath(single_lib, outdir)}"]),
+        preproc_defs=["DAISY_EXTERNAL_W64_IMAGES=1"] + (["DAISY_PROVIDERS64=1"] if plan else []) + maker,
+        other_ldflags=([] if len(sdk_guest_libs) > 1 else [f"-Wl,-force_load,$(SRCROOT)/{os.path.relpath(single_lib, outdir)}", *maker_flags.get(sdk_modes[0], [])]),
+        sdk_flags=maker_flags,
         supported_platforms=supported,
         sdk_guest_libs=(sdk_guest_libs if len(sdk_guest_libs) > 1 else None),
         sdkroot=sdkroot, build_number=args.build_number, app_version=args.app_version,
@@ -1270,6 +1280,14 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
     print(f"Generated 64-bit Xcode project: {proj_dir}")
     if not args.build and not args.ipa:
         print(f"Next: open {proj_dir} in Xcode and choose a supported destination.")
+
+
+def shader_maker(outdir, sdks):
+    """What lets an app make Direct3D 12 shaders on the device (w64/d3d12_made.h, tools/dxil_kit.py).
+
+    -> defines, {sdk: linker flags}, resources"""
+    made = {sdk: dxil_kit.put(sdk, outdir) for sdk in sdks}
+    return ["DAISY_MAKE12=1"], {sdk: [f"$(SRCROOT)/{lib.name}", "-lc++"] for sdk, (lib, _) in made.items()}, [(str(words), False) for _, words in list(made.values())[:1]]
 
 
 def names_dll(files, dll):
@@ -1633,6 +1651,9 @@ def main():
     shader.add_argument("--shader-library", help="iOS shaders.metallib built from D3D9 recipes (32-bit only)")
     p.add_argument("--no-prepared-shaders", action="store_true",
                    help="Build in no shaders, whatever other options name. The game makes each one as it runs, for a test")
+    p.add_argument("--device-shaders", action="store_true",
+                   help="64-bit Direct3D 12 games: the app makes the shaders it was not built with, on the device (docs/IOS.md). Experimental. "
+                        "The first build with it fetches dxil-spirv and SPIRV-Cross from GitHub")
     p.add_argument("--d3d11-shaders", metavar="DIR",
                    help="64-bit only: shaders.metallib, shaders.json and sc/ made for this SDK (docs/IOS.md)")
     p.add_argument("--asset-catalog", help="Optional .xcassets folder containing AppIcon")

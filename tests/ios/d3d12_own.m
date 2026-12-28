@@ -1,5 +1,6 @@
 // A shader from the game's files that was converted without knowing the game's root signature gets what it asks for from any (w64/d3d12_own.h).
-// probe <shader folder> <folder of compiled shaders> [any]: with "any", every shader has to come from dx12.own.
+// probe <shader folder> <folder of compiled shaders> [any|made]: with "any", every shader has to come from dx12.own, with "made" from d3d12_made.h, which
+// leaves mesh shaders out.
 #include "../../w64/d3d11.m"
 #undef NDEBUG
 #include <assert.h>
@@ -55,6 +56,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     begin(g); SET(list); w_ID3D12GraphicsCommandList_ExecuteIndirect(list, sig2, 1, data, 4800, 0, 0); w_ID3D12GraphicsCommandList_DrawInstanced(list, 0, 1, 0, 0); go(); px = pixel(rt, 2, 12); if ((px >> 8 & 0xff) != 40) printf("%08x\n", px); assert((px >> 8 & 0xff) == 40 && !(px & 0xff) && (px >> 16 & 0xff) == 3); puts("indirect draw ok");
 
     /* a mesh shader */
+    if (any && !strcmp(argv[3], "made")) { fprintf(stderr, "%u from the library\n", g12owned); return 0; }
     NSData *ms = file("ms.dxc"); t12 *mp = 0; uint8_t st[160] = {0}, *q = st; const void *mc = ms.bytes; uint64_t mn = ms.length; *(uint32_t *)q = 0; memcpy(q + 8, &gr, 8); q += 16; *(uint32_t *)q = 25; memcpy(q + 8, &mc, 8); memcpy(q + 16, &mn, 8); q += 24; *(uint32_t *)q = 2; memcpy(q + 8, &pp, 8); memcpy(q + 16, &pn, 8); q += 24; *(uint32_t *)q = 15; ((uint32_t *)q)[1] = RGBA; ((uint32_t *)q)[9] = 1; q += 40; uint64_t sdn[2] = {q - st, (uint64_t)st};
     assert(!w_ID3D12Device2_CreatePipelineState(0, sdn, 0, &mp)); await12(mp); assert(mp->P->ok && !!mp->P->own[0] == any); begin(mp); SET(list); w_ID3D12GraphicsCommandList6_DispatchMesh(list, 1, 1, 1); go(); px = pixel(rt, 2, 12); assert((px & 0xff) == 40 && (px >> 16 & 0xff) == 3); puts("mesh ok");
     if (any) fprintf(stderr, "%u from the library\n", g12owned); return 0; } }

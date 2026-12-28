@@ -506,6 +506,8 @@ def checked(port):
             raise Problem(f"The settings have no usable {key}")
     if not isinstance(port.get("prepared_shaders", True), bool):
         raise Problem("The settings have no usable prepared_shaders")
+    if not isinstance(port.get("device_shaders", False), bool):
+        raise Problem("The settings have no usable device_shaders")
     libraries = port.get("libraries", {})        # without it, a 64-bit game is built as before there was a choice
     if not isinstance(libraries, dict) or not all(
             isinstance(on, bool) and path.isprintable() and not path.startswith(("-", "@")) and not {"", ".", ".."} & set(path.split("/"))
@@ -1526,6 +1528,10 @@ def build_port(dest, target, folder=None, plan=None):
         command.append("--no-prepared-shaders")
         print("Prepared shaders are off. Direct3D 12 rendering requires prepared shaders"
               if port["bits"] == 64 else "Prepared shaders are off. The game makes its shaders as it runs", flush=True)
+    if port.get("device_shaders") and port["bits"] == 64:
+        command.append("--device-shaders")
+        if target == "library":
+            print("The Transplant app makes shaders on the device only if it was made with that too: port_setup.py phone-app --device-shaders", flush=True)
     shaders = kept_shaders(dest, port) if prepared else 0
     if shaders:
         command += ["--shader-recipes", str(dest / "shaders")]
@@ -1667,7 +1673,7 @@ MADE_HERE = re.compile(r"^steam_(gen|widths|answers|structs|tables)\.|\.o$|^\.")
 def phone_sources():
     """One name for the code that the Transplant app for iPhone and iPad is made of. Another one means a new IPA has changes."""
     files = [p for d in ("ios", "runtime", "w64") for p in (HERE / d).rglob("*") if p.is_file() and not MADE_HERE.search(p.name) and "__pycache__" not in p.parts]
-    files += [HERE / "tools" / n for n in ("build_library.py", "build_ios.py", "package_ios.py")]
+    files += [HERE / "tools" / n for n in ("build_library.py", "build_ios.py", "package_ios.py", "dxil_kit.py")]
     mark = hashlib.sha256()
     for p in sorted(files):
         mark.update(f"{p.relative_to(HERE)}\0{hashlib.sha256(p.read_bytes()).hexdigest()}\n".encode())
@@ -1684,7 +1690,7 @@ def phone_state(home=None):
     return {"ipa": kept["ipa"], "bytes": size, "number": kept["number"], "current": kept["sources"] == phone_sources()}
 
 
-def phone_app(home=None):
+def phone_app(home=None, device_shaders=False):
     """Make the IPA from this checkout. A game's package fits only the Transplant app made with the same runtime headers, so
     one from here fits the packages that are built here. Older IPAs stay, with the symbols that read their crash logs."""
     home = home or HERE / PHONE_APP
@@ -1712,7 +1718,7 @@ def phone_app(home=None):
     tail = []
     with open(home / "build.log", "w") as log:
         child = subprocess.Popen([sys.executable, "-I", "-B", "-u", str(HERE / "tools" / "build_library.py"), "app", str(home / "Project"), "--ipa", str(ipa),
-                                  "--build-number", str(number)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
+                                  "--build-number", str(number), *(["--device-shaders"] if device_shaders else [])], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
         for text in child.stdout:
             log.write(text)
             log.flush()
@@ -1909,6 +1915,8 @@ def describe(port, plan=None):
     rows = [("Program", port["exe"]), ("Kind", f"{port['bits']}-bit"), ("Steam", steam), ("Game files", files),
             ("Launch options", port["launch"] or "none"), ("Touch controls", port["touch"]), ("Menu sends Escape", "yes" if port["menu_escape"] else "no"),
             ("Prepared shaders", "yes" if port.get("prepared_shaders", True) else "no")]
+    if port.get("device_shaders"):
+        rows.append(("Makes missing shaders", "yes"))
     if plan:
         rows[:3] = [("File set", plan["name"]), ("Program", plan["exe"]), ("Kind", f"{port['bits']}-bit"),
                     ("Steam", plan["steam"]), ("Guest", ", ".join(m["path"] for m in plan["modules"])),
@@ -2100,6 +2108,7 @@ def main():
     s.add_argument("--for", dest="target", choices=["mac", "iphone", "library", "desktop"], required=True)
     s = sub.add_parser("phone-app")
     s.add_argument("--check", action="store_true", help="only say what the last one is")
+    s.add_argument("--device-shaders", action="store_true", help="it makes Direct3D 12 shaders that a game's package lacks. Experimental")
     s = sub.add_parser("export")
     s.add_argument("port")
     s.add_argument("zip")
@@ -2144,7 +2153,7 @@ def main():
     elif args.cmd == "export":
         print(export(args.port, args.zip, args.replace))
     elif args.cmd == "phone-app":
-        print(json.dumps(phone_state())) if args.check else phone_app()
+        print(json.dumps(phone_state())) if args.check else phone_app(device_shaders=args.device_shaders)
     elif args.cmd == "add":
         print(json.dumps(provide(args.port, args.file)))
     elif args.cmd == "move":

@@ -34,6 +34,7 @@ import sys
 HERE = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(HERE / "tools"), str(HERE)]
 import build_ios  # noqa: E402
+import dxil_kit  # noqa: E402
 import build_jobs  # noqa: E402
 import fault_rows  # noqa: E402
 
@@ -495,6 +496,8 @@ def build(out, state, ipa, number, art=None):
         sdk = state["sdk"]
         refresh(out, art)
         thunks(out, state)
+        for lib in out.glob("libdxilmetal-*.a"):        # an app that makes Direct3D 12 shaders (--device-shaders)
+            dxil_kit.put(lib.stem.split("-", 1)[1], out)
     else:
         g = Guest32(out)
         sdk = g.sdk

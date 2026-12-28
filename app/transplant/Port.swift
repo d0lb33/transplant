@@ -62,12 +62,13 @@ struct Settings: Codable, Equatable {
     var macProfile: String?
     var macArch: String?
     var preparedShaders: Bool?      // left out: yes
+    var deviceShaders: Bool?        // left out: no
     var libraries: [String: Bool]?  // of a 64-bit game: what differs from the suggestion. Left out: it is built as before there was one
     enum CodingKeys: String, CodingKey {
         case folder, exe, title, bits, files, steam, steamAppID = "steam_app_id", launch, touch
         case menuEscape = "menu_escape", gameFiles = "game_files"
         case launcher, skipLauncher = "skip_launcher", launcherFiles = "launcher_files"
-        case preparedShaders = "prepared_shaders", libraries, macProfile = "mac_profile", macArch = "mac_arch"
+        case preparedShaders = "prepared_shaders", deviceShaders = "device_shaders", libraries, macProfile = "mac_profile", macArch = "mac_arch"
     }
 }
 
@@ -726,7 +727,7 @@ struct Progress: Decodable {
                 new.menuEscape = old.menuEscape
                 new.libraries = old.libraries
             }
-            new.title = old.title; new.gameFiles = old.gameFiles; new.preparedShaders = old.preparedShaders
+            new.title = old.title; new.gameFiles = old.gameFiles; new.preparedShaders = old.preparedShaders; new.deviceShaders = old.deviceShaders
             if let first, found.bits == 32 {
                 new.launcher = first; new.skipLauncher = skipping ? true : nil
                 let same = first == old.launcher && old.launcherFiles != nil

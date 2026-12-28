@@ -406,11 +406,13 @@ class Variants(unittest.TestCase):
     def test_zip_is_kept_until_the_files_change(self):
         """Through build_port, with a builder that only writes the zip and the package it was asked for."""
         (self.port / "scan.json").write_text("{}")
-        self.settings["prepared_shaders"] = False
+        self.settings.update(prepared_shaders=False, device_shaders=True)
         port_setup.save(self.port, self.settings)
         wrote, popen = [], subprocess.Popen
 
         def builder(command, **kwargs):
+            if any(str(c).endswith("build_ios.py") for c in command):
+                self.assertIn("--device-shaders", command)
             if "--game-zip" in command:
                 path = Path(command[command.index("--game-zip") + 1])
                 self.assertFalse(path.exists())

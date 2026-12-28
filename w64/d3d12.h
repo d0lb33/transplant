@@ -35,7 +35,12 @@ static t12 *mk12(int kind, const char *iface, const char *also) { t12 *o = callo
 static void once12(const char *what) { static const char *seen[128]; static int n; for (int i = 0; i < n; i++) if (seen[i] == what) return; if (n < 128) seen[n++] = what; fprintf(stderr, "d3d12: %s\n", what); }
 static void uncounted12(t12 *o);
 static WINAPI64 uint32_t t_addref(t12 *o) { return __sync_add_and_fetch(&o->ref, 1); }
-static void resident(id a, int on) { if (!g12set || !a) return; pthread_mutex_lock(&g12mu); if (@available(macOS 15, *)) { if (on) [g12set addAllocation:a]; else [g12set removeAllocation:a]; g12setdirty = 1; } pthread_mutex_unlock(&g12mu); }
+/* Without residency sets (a GPU that has none, and the iOS Simulator) every encoder is told of all there is */
+static NSHashTable *g12all;
+static void resident(id a, int on) { if (!a || (!g12set && !g12all)) return; pthread_mutex_lock(&g12mu); if (g12all) { if (on) [g12all addObject:a]; else [g12all removeObject:a]; } else if (@available(macOS 15, *)) { if (on) [g12set addAllocation:a]; else [g12set removeAllocation:a]; g12setdirty = 1; } pthread_mutex_unlock(&g12mu); }
+static void uses12(id e, int render) { if (!g12all) return; pthread_mutex_lock(&g12mu); MTLResourceUsage rw = MTLResourceUsageRead | MTLResourceUsageWrite; MTLRenderStages st = MTLRenderStageVertex | MTLRenderStageFragment;
+    for (id a in g12all) if ([a conformsToProtocol:@protocol(MTLHeap)]) { if (render) [e useHeap:a stages:st]; else [e useHeap:a]; } else { MTLResourceUsage u = [a conformsToProtocol:@protocol(MTLTexture)] && !([a usage] & MTLTextureUsageShaderWrite) ? MTLResourceUsageRead : rw; if (render) [e useResource:a usage:u stages:st]; else [e useResource:a usage:u]; }
+    pthread_mutex_unlock(&g12mu); }
 static void vaadd(id<MTLBuffer> b, uint64_t a, uint64_t n) { pthread_rwlock_wrlock(&g12vl); if (g12nva == g12cva) { g12cva = g12cva ? 2 * g12cva : 1024; g12va = realloc(g12va, g12cva * sizeof *g12va); } int lo = 0, hi = g12nva; while (lo < hi) { int m = (lo + hi) / 2; if (g12va[m].a < a) lo = m + 1; else hi = m; } memmove(g12va + lo + 1, g12va + lo, (g12nva - lo) * sizeof *g12va); g12va[lo].a = a; g12va[lo].b = a + n; g12va[lo].buf = b; g12nva++; pthread_rwlock_unlock(&g12vl); }
 static void vadel(uint64_t a) { pthread_rwlock_wrlock(&g12vl); for (int i = 0; i < g12nva; i++) if (g12va[i].a == a) { memmove(g12va + i, g12va + i + 1, (g12nva - i - 1) * sizeof *g12va); g12nva--; break; } pthread_rwlock_unlock(&g12vl); }
 static id<MTLBuffer> vafind(uint64_t a, uint64_t *off) { id<MTLBuffer> r = nil; pthread_rwlock_rdlock(&g12vl); int lo = 0, hi = g12nva; while (lo < hi) { int m = (lo + hi) / 2; if (g12va[m].a <= a) lo = m + 1; else hi = m; } if (lo && a < g12va[lo - 1].b) { r = g12va[lo - 1].buf; *off = a - g12va[lo - 1].a; } pthread_rwlock_unlock(&g12vl); return r; }
@@ -147,7 +152,8 @@ M(ID3D12Device, CreateRootSignature, uint32_t, t12 *t, uint32_t node, const uint
 static void init12(void) {
     if (g12) return; init(); g12 = mk12(T_DEV, "ID3D12Device9", "ID3D12Object ID3D12Device ID3D12Device1 ID3D12Device2 ID3D12Device3 ID3D12Device4 ID3D12Device5 ID3D12Device6 ID3D12Device7 ID3D12Device8"); g12trace = getenv("W64_D3D12") != 0;
     for (int i = 0; i < 3; i++) { g12q[i] = [g_dev newCommandQueueWithMaxCommandBufferCount:1024]; g12f[i] = [g_dev newFence]; }
-    if (@available(macOS 15, *)) { MTLResidencySetDescriptor *d = [MTLResidencySetDescriptor new]; d.initialCapacity = 4096; NSError *e = nil; g12set = [g_dev newResidencySetWithDescriptor:d error:&e]; [d release]; if (g12set) for (int i = 0; i < 3; i++) [g12q[i] addResidencySet:g12set]; else fprintf(stderr, "d3d12: no residency set: %s\n", e.localizedDescription.UTF8String); }
+    if (@available(macOS 15, *)) { MTLResidencySetDescriptor *d = [MTLResidencySetDescriptor new]; d.initialCapacity = 4096; NSError *e = nil; g12set = [g_dev newResidencySetWithDescriptor:d error:&e]; [d release]; if (g12set) for (int i = 0; i < 3; i++) [g12q[i] addResidencySet:g12set]; else fprintf(stderr, "d3d12: no residency set: %s\n", e.localizedDescription.UTF8String ?: "the GPU has none"); }
+    if (!g12set) g12all = [[NSHashTable hashTableWithOptions:NSPointerFunctionsStrongMemory | NSPointerFunctionsObjectPointerPersonality] retain];
 #if TARGET_OS_MACCATALYST
     /* Capture the original bytecode and root pairs for the next build.
        The writable data tree itself belongs to the game. */
@@ -387,7 +393,7 @@ static void bufview(slot *v, t12 *r, uint64_t first, uint32_t n, uint32_t stride
     uint32_t el = stride ? stride : raw ? 4 : fmt ? fi(fmt, 0).bpp : 4; if (!el) el = 4; uint64_t off = first * el, len = (uint64_t)n * el; if (off >= r->buf.length) { off = 0; len = 0; } else if (off + len > r->buf.length) len = r->buf.length - off; v->e[0] = r->va + off; v->e[2] = len & 0xffffffff; v->res = r;
     if (fmt && !raw && !stride && len) { fmtinfo q = fi(fmt, 0); if (q.pf == MTLPixelFormatInvalid) return; uint64_t al = [g_dev minimumTextureBufferAlignmentForPixelFormat:q.pf]; if (al < 16) al = 16; uint64_t ao = off & ~(al - 1), pad = (off - ao) / el; uint64_t w = n + pad, mx = (r->buf.length - ao) / el; if (w > mx) w = mx; if (w > (256u << 20)) w = 256u << 20;
         v->pk = part_view(r, ao, w, el, q.pf, uav); id<MTLTexture> tx = v->pk ? part_of(v->pk)->tex : nil;
-        if (tx) { MTLResourceID id_ = tx.gpuResourceID; memcpy(&v->e[1], &id_, 8); v->tex = tx; } v->e[2] |= (pad & 0xff) << 32 | 1ull << 63; } }
+        if (tx) { MTLResourceID id_ = tx.gpuResourceID; memcpy(&v->e[1], &id_, 8); v->tex = tx; } v->e[2] |= (pad & 0xff) << 32 | 1ull << 63; if (pad) once12("a typed view that starts between two multiples of 16 bytes: shaders from Apple's converter read it from the wrong place"); } }
 static void settex(slot *v, id<MTLTexture> tx, float clamp) { if (!tx) return; MTLResourceID id_ = tx.gpuResourceID; v->e[0] = 0; memcpy(&v->e[1], &id_, 8); uint32_t c; memcpy(&c, &clamp, 4); v->e[2] = c; v->tex = tx; }
 M(ID3D12Device, CreateConstantBufferView, void, t12 *t, const uint64_t *d, slot *s) { slot v = {0}; if (d) { v.e[0] = d[0]; v.e[2] = (uint32_t)d[1]; } setslot(s, &v); }
 M(ID3D12Device, CreateShaderResourceView, void, t12 *t, t12 *r, const uint8_t *d, slot *s) { @autoreleasepool { slot v = {0}; v.kind = 1; uint32_t dim = d ? RD32(d, 4) : 0, f = d ? RD32(d, 0) : 0;
@@ -468,6 +474,7 @@ static NSDictionary *load12(NSString *b, id<MTLFunction> *fn) {
 }
 #include "d3d12_convert.h"
 #include "d3d12_own.h"
+#include "d3d12_made.h"
 static NSDictionary *lib12(const char *k, const void *code, uint64_t n, t12 *rs, int emu, id<MTLFunction> *fn, struct own12 **map) { /* converted function and what the converter said about it */
     uint64_t h0 = fnv(code, n), h = g12fold ? g12fold : h0; char nm[96]; snprintf(nm, 96, "%s_%016llx_%016llx%s", k, h, rs->hash, emu ? "_g" : ""); NSString *N = [NSString stringWithUTF8String:nm];
     NSDictionary *r0 = load12([g12sc stringByAppendingPathComponent:N], fn); if (r0) return r0;
@@ -484,7 +491,13 @@ static NSDictionary *lib12(const char *k, const void *code, uint64_t n, t12 *rs,
        merged form also fails, but record both choices for the converter. */
     if (dir && g12fold && !g12x) { char p[1200]; FILE *f; uint64_t gh = fnv(g12gs, g12gsn); snprintf(p, 1200, "%s/%016llx.dxc", dir, gh); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(g12gs, 1, g12gsn, f); fclose(f); } snprintf(p, 1200, "%s/%016llx_%016llx_%016llx_%016llx.reqm", dir, h, h0, gh, rs->hash); if ((f = fopen(p, "wb"))) fclose(f); }
     if (dir) { char p[1200]; FILE *f; snprintf(p, 1200, "%s/%016llx.dxc", dir, h0); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(code, 1, n, f); fclose(f); } snprintf(p, 1200, "%s/%016llx.rts", dir, rs->hash); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(rs->blob, 1, rs->blobn, f); fclose(f); } if (!g12fold || g12x) { if (g12x) snprintf(p, 1200, "%s/%016llx_%016llx.reqx", dir, g12fold, rs->hash); else snprintf(p, 1200, "%s/%s_%016llx_%016llx.%s", dir, k, h, rs->hash, emu ? "reqg" : "req"); if ((f = fopen(p, "wb"))) { if (g12x) fputs(g12xt, f); fclose(f); } } }
+#if DAISY_MAKE12
+    if (map && !g12fold && !g12x && !emu && make12_first() && (r0 = made12(k, code, n, h0, rs, fn, map))) return [r0 autorelease];
+#endif
     if (dir && !g12fold && !g12x && conv12_now(dir, k, h0, rs->hash, emu) && (r0 = load12([lo stringByAppendingPathComponent:N], fn))) return r0;
+#if DAISY_MAKE12
+    if (map && !g12fold && !g12x && !emu && !make12_first() && (r0 = made12(k, code, n, h0, rs, fn, map))) return [r0 autorelease];
+#endif
     if (!g12fold || g12x) missing12(nm, code, n, g12x ? g12xt : "");
     return nil; }
 typedef struct { t12 *rs; const void *c[8]; uint64_t n[8]; const uint32_t *blend; uint32_t mask; const uint32_t *rast, *ds; const uint8_t *il; uint32_t nil_, topo, nrt; const uint32_t *fmts; uint32_t dsv, samples; const uint32_t *so; int gsmesh; } pdesc; /* VS PS DS HS GS CS */
@@ -595,14 +608,14 @@ static void plen(MTLRenderPassDescriptor *p, const slot *s) { if (s->count > 1) 
 static void clr1(t12 *l, int i) { lst *L = l->L; int n = L->clr[i].s.count ? L->clr[i].s.count : 1; for (int k = 0; k < n; k++) { slot s = L->clr[i].s; s.slice += k; s.count = 1; MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor]; if (L->clr[i].fl) dattach(p, &s, L->clr[i].fl, L->clr[i].d, L->clr[i].st); else attach12(p, 0, &s, L->clr[i].c); id<MTLRenderCommandEncoder> e = [l->cb renderCommandEncoderWithDescriptor:p]; [e waitForFence:g12f[qidx(l->ltype)] beforeStages:MTLRenderStageVertex]; [e updateFence:g12f[qidx(l->ltype)] afterStages:MTLRenderStageFragment]; [e endEncoding]; } }
 void flushclr(t12 *l) { lst *L = l->L; if (!L->nclr || !l->cb) return; endl(l); for (int i = 0; i < L->nclr; i++) clr1(l, i); L->nclr = 0; }
 static id<MTLBlitCommandEncoder> blit12(t12 *l) { flushclr(l); if (!l->be) { endl(l); l->be = [[l->cb blitCommandEncoder] retain]; [l->be waitForFence:g12f[qidx(l->ltype)]]; } return l->be; }
-static id<MTLComputeCommandEncoder> comp12(t12 *l) { flushclr(l); if (!l->ce) { endl(l); l->ce = [[l->cb computeCommandEncoder] retain]; [l->ce waitForFence:g12f[qidx(l->ltype)]]; l->L->rdirty[1] = 1; for (int i = 0; i < 2; i++) if (l->L->hp[i]) [l->ce setBuffer:l->L->hp[i]->buf offset:0 atIndex:i]; } return l->ce; }
+static id<MTLComputeCommandEncoder> comp12(t12 *l) { flushclr(l); if (!l->ce) { endl(l); l->ce = [[l->cb computeCommandEncoder] retain]; uses12(l->ce, 0); [l->ce waitForFence:g12f[qidx(l->ltype)]]; l->L->rdirty[1] = 1; for (int i = 0; i < 2; i++) if (l->L->hp[i]) [l->ce setBuffer:l->L->hp[i]->buf offset:0 atIndex:i]; } return l->ce; }
 static int rend12(t12 *l) { lst *L = l->L; if (l->re) return 1; endl(l); MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor]; int any = 0; uint32_t W = 0, H = 0, done = 0;
     for (int pass = 0; pass < 2; pass++) { for (int i = 0; i < L->nclr; i++) { int hit = 0; for (int k = 0; k < L->nrt; k++) if (L->rt[k].tex && !L->clr[i].fl && same(&L->rt[k], &L->clr[i].s)) hit = 1; if (L->hasds && L->clr[i].fl && same(&L->ds, &L->clr[i].s)) hit = 1; if (!pass && !hit) clr1(l, i); if (pass && hit) done |= 1u << i; } }
     for (int k = 0; k < L->nrt; k++) if (L->rt[k].tex) { const float *c = 0; for (int i = 0; i < L->nclr; i++) if (done >> i & 1 && !L->clr[i].fl && same(&L->rt[k], &L->clr[i].s)) c = L->clr[i].c; attach12(p, k, &L->rt[k], c); plen(p, &L->rt[k]); any = 1; }
     if (L->hasds && L->ds.tex) { int fl = 0; float d = 0; uint32_t st = 0; for (int i = 0; i < L->nclr; i++) if (done >> i & 1 && L->clr[i].fl && same(&L->ds, &L->clr[i].s)) { if (L->clr[i].fl & 1) d = L->clr[i].d; if (L->clr[i].fl & 2) st = L->clr[i].st; fl |= L->clr[i].fl; } dattach(p, &L->ds, fl, d, st); plen(p, &L->ds); any = 1; } L->nclr = 0;
     if (!any) { W = L->nsc ? L->sc[0][2] : L->nvp ? L->vp[0][2] : 1; H = L->nsc ? L->sc[0][3] : L->nvp ? L->vp[0][3] : 1; if (W > 16384) W = 16384; if (H > 16384) H = 16384; p.renderTargetWidth = W ? W : 1; p.renderTargetHeight = H ? H : 1; p.defaultRasterSampleCount = 1; }
     if (L->vis) p.visibilityResultBuffer = L->vis;
-    l->re = [[l->cb renderCommandEncoderWithDescriptor:p] retain]; if (!l->re) return 0; [l->re waitForFence:g12f[qidx(l->ltype)] beforeStages:MTLRenderStageVertex]; L->pdirty = L->sdirty = L->vbdirty = 1; L->rdirty[0] = 1; L->lastkey = 0; for (int i = 0; i < 2; i++) if (L->hp[i]) { [l->re setVertexBuffer:L->hp[i]->buf offset:0 atIndex:i]; [l->re setFragmentBuffer:L->hp[i]->buf offset:0 atIndex:i]; }
+    l->re = [[l->cb renderCommandEncoderWithDescriptor:p] retain]; if (!l->re) return 0; uses12(l->re, 1); [l->re waitForFence:g12f[qidx(l->ltype)] beforeStages:MTLRenderStageVertex]; L->pdirty = L->sdirty = L->vbdirty = 1; L->rdirty[0] = 1; L->lastkey = 0; for (int i = 0; i < 2; i++) if (L->hp[i]) { [l->re setVertexBuffer:L->hp[i]->buf offset:0 atIndex:i]; [l->re setFragmentBuffer:L->hp[i]->buf offset:0 atIndex:i]; }
     if (L->vis && L->vismode) [l->re setVisibilityResultMode:L->vismode offset:L->visoff]; return 1; }
 /* in the W64_GPUTIME frame: a GPU timestamp after every draw and dispatch; the time since the one before goes to that pipeline */
 static id<MTLCounterSampleBuffer> g12csb; static uint32_t g12cs; static const char *g12csn[8192];

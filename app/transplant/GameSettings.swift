@@ -64,6 +64,12 @@ struct EverydaySettings: View {
                     Text("Precompiled shaders")
                     Text("The build includes the shaders found in the game's files, so the game does not make them while you play. Turn this off to test without them. The next build then leaves them out, and Transplant keeps them for when you turn it on again.")
                 }
+                if port.settings.bits == 64 {
+                    Toggle(isOn: Binding { port.settings.deviceShaders == true } set: { port.settings.deviceShaders = $0 ? true : nil }) {
+                        Text("Make missing DirectX 12 shaders while playing (experimental)")
+                        Text("For DirectX 12 games on iPhone and iPad. Without this, what needs a shader that is not in the build is not drawn. With it, the device makes the shader the first time and keeps it. The first build with this gets the shader translator from the internet. It has no effect on other games.")
+                    }
+                }
             }
             Section("Game Files") {
                 let size = port.scan.bytes.formatted(.byteCount(style: .file))

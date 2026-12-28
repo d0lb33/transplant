@@ -791,11 +791,12 @@ class ProgressTest(Case):
         kept.parent.mkdir(exist_ok=True)
         kept.write_bytes(b"1")
         for on in (True, False, True):
-            settings_file.write_text(json.dumps({**json.loads(settings_file.read_text()), "prepared_shaders": on}))
+            settings_file.write_text(json.dumps({**json.loads(settings_file.read_text()), "prepared_shaders": on, "device_shaders": True}))
             p = self.start()
             command = next(line for line in p.communicate(timeout=60)[0].splitlines() if line.startswith("$ "))
             self.assertEqual(p.returncode, 0)
             self.assertEqual(("--shader-recipes" in command, "--no-prepared-shaders" in command), (on, not on))
+            self.assertNotIn("--device-shaders", command)        # for 64-bit games
             self.assertTrue(kept.is_file())
 
     def test_package_for_the_library(self):
