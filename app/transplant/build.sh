@@ -3,7 +3,7 @@
 #   app/transplant/build.sh [--test | --dev] [--with-kit] [output folder]      default: build/
 #   --test: an app that takes pictures of its own window (Snapshot.swift) and quits
 #   --dev: an app beside the one you use, with settings, devices and a shared folder of its own (~/Transplant Dev)
-#   --with-kit: takes along the shader tools and libraries of the DAISY app. Only for a copy that you do not give to others
+#   --with-kit: takes along Microsoft's C++ libraries from the DAISY app. Only for a copy that you do not give to others
 # TRANSPLANT_SIGN=<certificate name> signs with it for others, else the app is signed for this Mac only. make_dmg.sh packs it.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; root="$(cd "$here/../.." && pwd)"

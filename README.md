@@ -131,7 +131,7 @@ app/transplant/build.sh && app/transplant/make_dmg.sh
 open build/Transplant.dmg
 ```
 
-Drag Transplant to Applications and open it. Making it takes the Python in the [DAISY app](https://github.com/nullmoth/daisy/releases/latest). The finished app has its own, so you can delete this folder afterward. It shows you around, and says what this Mac still needs. A few newer games with DirectX 11 or 12 also need the graphics tools in DAISY, and Transplant tells you which.
+Drag Transplant to Applications and open it. Making it takes the Python in the [DAISY app](https://github.com/nullmoth/daisy/releases/latest). The finished app has its own, so you can delete this folder afterward. It shows you around, and says what this Mac still needs. For DirectX 11 and 12 games, first add [Apple's shader converter](docs/RELEASE.md#the-shader-converter).
 
 **2. Build a game.** Drop its folder on the window. Transplant chooses the settings. Press **Build**, then **Play**. No game at hand? Try Little Sprout, a tiny game that comes with it.
 

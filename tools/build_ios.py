@@ -1440,7 +1440,7 @@ def shader_converter(outdir, files, sdk, kit=None):
     tool, lib = kit / "bin" / "conv12", kit / "lib" / "libmetalirconverter.dylib"
     if not tool.is_file() or not lib.is_file():
         warn("Apple's shader converter is missing, so what needs a Direct3D 12 shader that is not prepared will not be drawn. "
-             "Installing the free DAISY app adds the converter")
+             "A complete copy of Transplant has it, and so does the free DAISY app")
         return []
     dest = Path(outdir) / "converter"
     shutil.rmtree(dest, ignore_errors=True)

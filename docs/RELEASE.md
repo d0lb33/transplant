@@ -14,8 +14,18 @@ app/transplant/make_dmg.sh       # build/Transplant.dmg, with the window that sh
 Three things stay outside:
 
 - **Xcode.** A build needs its compiler, the iOS SDK and the Metal compiler. The app sends the person to the App Store.
-- **Shader tools.** Apple's shader converter and Microsoft's libraries have terms of their own, so the app does not include them. It uses those of the DAISY app if that is installed. `build.sh --with-kit` includes them, only for a copy that you do not give to others.
+- **Microsoft's C++ libraries.** Transplant takes them from the installer that most games bring in a `Redist` folder, or from the DAISY app. `build.sh --with-kit` includes them, only for a copy that you do not give to others.
 - **Steam**, for the games of a Steam account.
+
+## The shader converter
+
+Direct3D 11 and 12 games need Apple's Metal Shader Converter. Section 2B of its license (version 3.0) lets developers distribute its library for converting shaders, but not its command line tool. So the app has the library, and the license beside it.
+
+1. Sign in at <https://developer.apple.com/download/all/?q=metal%20shader%20converter> with any Apple Account.
+2. Download **Metal Shader Converter 3.0** for macOS, the `.pkg`. Do not take a beta, which can have other terms.
+3. Put it in `build/parts`. `build.sh` checks that Apple signed it and takes what it needs. Nothing gets installed on your Mac.
+
+Microsoft's shader compiler, which is open source, comes from the DAISY app. It is an Intel program, so the few games that need it also need Rosetta. Without Apple's package the finished app still works, and uses the converter of an installed DAISY app.
 
 ## The icon
 
