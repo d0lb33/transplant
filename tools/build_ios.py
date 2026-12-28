@@ -42,6 +42,7 @@ sys.path.insert(0, os.path.join(HERE, "tools"))
 
 import build as daisy_build  # noqa: E402
 import fault_rows  # noqa: E402
+import guest_archive  # noqa: E402
 import game_data  # noqa: E402
 import lift_cache  # noqa: E402
 import buildcache  # noqa: E402
@@ -1373,6 +1374,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
             [*tool, "libtool", "-static", "-o", guest_lib, lifted_combined] + extra_objs,
             check=True, env=s_env,
         )
+        guest_archive.without_unwind(guest_lib)
         sdk_guest_libs[sdk_name] = guest_lib
         print(f"Archived 64-bit guest code ({sdk_name}): {guest_lib}", flush=True)
 
@@ -2012,6 +2014,7 @@ def archive_guest(outdir, app_name, jobs, regs, optional, target, env):
         os.remove(guest_lib)
     subprocess.run(["xcrun", "--sdk", xcrun_sdk(target), "libtool", "-static", "-o", guest_lib] + [j[3] + ".ios.o" for j in jobs],
                    check=True, env=env)
+    guest_archive.without_unwind(guest_lib)
     print(f"Archived guest code: {guest_lib}")
     return jobs, regs, guest_lib
 

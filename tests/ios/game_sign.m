@@ -17,6 +17,14 @@ NSArray<NSData *> *testIssuers;
 
 /* Both CodeDirectory sizes from the iPhone sharing crashes. Only the two strings
  * and their offsets should be needed, even for millions of bytes of page hashes. */
+static BOOL signBytes(NSData *file, NSString *to, SecIdentityRef who, NSString *team, NSError **e) {     // from a file, as the app does
+    NSString *from = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    if (![file writeToFile:from options:0 error:e]) return NO;
+    int fd = open(from.fileSystemRepresentation, O_RDONLY);
+    BOOL ok = signOpen(fd, file.length, to.fileSystemRepresentation, @"local.test.game", who, team, e);
+    close(fd); unlink(from.fileSystemRepresentation);
+    return ok;
+}
 static int largeDirectories(void) {
     FILE *tmp = tmpfile();
     MUST(tmp, "no temporary signature file");
@@ -85,7 +93,7 @@ int main(int argc, char **argv) {
         /* twice: the second time there is a signature to replace */
         for (int i = 0; i < 2; i++) for (NSURL *u in code) {
             NSMutableData *file = [NSMutableData dataWithContentsOfURL:u];
-            MUST(signMapped(file.mutableBytes, file.length, u.fileSystemRepresentation, @"local.test.game", who, teamOf(cert), &e), "%s", e.localizedDescription.UTF8String);
+            MUST(signBytes(file, u.path, who, teamOf(cert), &e), "%s", e.localizedDescription.UTF8String);
         }
         DaisySignature *signature = signatureIn(lib.fileSystemRepresentation);
         MUST([signature.team isEqual:@"TESTTEAM01"] && certificatesIn(signature).count == 1 + from.count, "the signature reads back wrong");
@@ -98,7 +106,7 @@ int main(int argc, char **argv) {
         }
         /* what is no library is refused, and says so */
         NSMutableData *junk = [NSMutableData dataWithLength:100000];
-        MUST(!signMapped(junk.mutableBytes, junk.length, "/dev/null", @"x", who, @"T", &e) && e, "junk was signed");
+        MUST(!signBytes(junk, @"/dev/null", who, @"T", &e) && e, "junk was signed");
         puts("game signing: passed");
     }
     return 0;

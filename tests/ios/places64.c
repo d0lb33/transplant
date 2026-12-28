@@ -1,4 +1,4 @@
-/* places64 <90 MB library>: with as few free addresses as an iPhone app has (about 5 GB below 0x7180000000), the app that holds
+/* places64 <90 MB library> <another>: with as few free addresses as an iPhone app has (about 5 GB below 0x7180000000), the app that holds
    many games can load a game's library, and the modules and a 32-bit game's 4 GB window still have their places. */
 #include "../../w64/places.h"
 #include <dlfcn.h>
@@ -12,7 +12,7 @@
 static int held(uint64_t a, uint64_t e) { for (int k = 0; k < g_nheld; k++) if (a >= g_held[k].a && e <= g_held[k].e) return 1; return 0; }
 
 int main(int argc, char **argv) {
-    MUST(argc == 2, "usage");
+    MUST(argc == 3, "usage");
     /* everything else is taken: all that is free but this window and holes too small for a library */
     for (int again = 0; again < 40; again++) {
         static vmf_map m; int took = 0; vmf_scan(&m, 0x100000000ull, 48 << 20, 0);
@@ -70,6 +70,21 @@ int main(int argc, char **argv) {
     MUST(*(volatile int *)(uintptr_t)(FLOOR + 0x30000000) == 0 && *(volatile int *)(uintptr_t)(FLOOR + LEAST - 4) == 0, "the window is in use");
     /* a 64-bit game: its modules may lie there too */
     places_take(0x7180000000 - (1 << 24), TOP, 1 << 20); places_hold(g_window); MUST(held(0x7040000000, 0x70a4000000), "not for modules");
+
+    /* a library so large that the addresses above the app's own room take it once, but not twice: the file is mapped in the window
+       of a 32-bit game meanwhile, and that is whole again behind it */
+    for (int k = 0; k < g_nheld; k++) vm_deallocate(mach_task_self(), (vm_address_t)g_held[k].a, (vm_size_t)(g_held[k].e - g_held[k].a));
+    g_nheld = 0; dlclose(lib);
+    const uint64_t best = 0x7130000000, much = 90 << 20;
+    places_take(best, best + much + (40 << 20), 1 << 20); g_window = (vmf_range){0x7120000000, 0x7120000000 + much + (16 << 20)}; vm_address_t w = (vm_address_t)g_window.a;
+    MUST(vm_allocate(mach_task_self(), &w, (vm_size_t)(g_window.e - g_window.a), VM_FLAGS_FIXED) == KERN_SUCCESS && g_nheld == 1, "no places for the large library");
+    for (vm_size_t n = 1 << 30; n >= 1 << 20; n >>= 1) while (vm_allocate(mach_task_self(), &more, n, VM_FLAGS_ANYWHERE) == KERN_SUCCESS) {}
+    MUST(!places_open(2 * much + (64 << 20), best), "there is room for both: this test shows nothing");
+    places_room(much, best); lib = dlopen(argv[2], RTLD_NOW); MUST(lib, "the large library: %s", dlerror());
+    places_close();
+    at = (uint64_t)(uintptr_t)dlsym(lib, "places_mark"); MUST(at >= best && at < best + much + (40 << 20) && *(const char *)(uintptr_t)at == 7, "the large library is at %#llx", at);
+    vm_address_t again = (vm_address_t)g_window.a;
+    MUST(g_window.e && !g_lent && vm_allocate(mach_task_self(), &again, 1 << 14, VM_FLAGS_FIXED) != KERN_SUCCESS, "the window is not held again");
     printf("places: passed\n");
     return 0;
 }

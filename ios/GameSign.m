@@ -8,7 +8,6 @@
 #include <fcntl.h>
 #include <libkern/OSByteOrder.h>
 #include <mach-o/loader.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #undef mainBundle        // the app's, not the game's (runtime/game_library.h)
@@ -462,7 +461,37 @@ BOOL daisy_signed(NSURL *library) {
 }
 
 enum { PAGE = 4096, HEAD = 88 };
-static NSData *directoryOf(const uint8_t *file, uint32_t limit, const struct segment_command_64 *text, NSString *identifier, NSString *team, NSData *requirements) {
+static BOOL writeAll(int fd, const uint8_t *p, size_t n);
+/* Copies the file to `out` with `top` in place of its start, and puts the hash of each page at `hashes`. It goes through a small
+ * buffer: a game's code can be larger than any free part of an iPhone's addresses, so it is never mapped as a whole. What is
+ * behind the file's end, up to limit, is zeros. */
+static BOOL copyHashed(int in, uint64_t size, NSData *top, uint32_t limit, int out, uint8_t *hashes) {
+    enum { PIECE = 1 << 22 };
+    uint8_t *piece = malloc(PIECE);
+    BOOL ok = piece != NULL;
+    for (uint64_t at = 0; ok && at < limit; at += PIECE) {
+        size_t n = (size_t)MIN((uint64_t)PIECE, limit - at), have = at < size ? (size_t)MIN((uint64_t)n, size - at) : 0;
+        for (size_t got = 0; ok && got < have;) {
+            ssize_t k = pread(in, piece + got, have - got, (off_t)(at + got));
+            if (k < 0 && errno == EINTR) continue;
+            if (k == 0) errno = EIO;
+            ok = k > 0;
+            got += ok ? (size_t)k : 0;
+        }
+        if (!ok) break;
+        memset(piece + have, 0, n - have);
+        if (at < top.length) memcpy(piece, (const uint8_t *)top.bytes + at, MIN(n, (size_t)(top.length - at)));
+        uint8_t *to = hashes + 32 * (at / PAGE);
+        dispatch_apply((n + 64 * PAGE - 1) / (64 * PAGE), DISPATCH_APPLY_AUTO, ^(size_t k) {
+            for (size_t from = k * 64 * PAGE; from < n && from < (k + 1) * 64 * PAGE; from += PAGE)
+                CC_SHA256(piece + from, (CC_LONG)MIN((size_t)PAGE, n - from), to + 32 * (from / PAGE));
+        });
+        ok = writeAll(out, piece, n);
+    }
+    free(piece);
+    return ok;
+}
+static NSData *directoryOf(int in, uint64_t size, NSData *top, int out, uint32_t limit, const struct segment_command_64 *text, NSString *identifier, NSString *team, NSData *requirements) {
     const char *name = identifier.UTF8String, *whose = team.UTF8String;
     uint32_t pages = (limit + PAGE - 1) / PAGE, names = HEAD + (uint32_t)strlen(name) + 1, hashes = names + (whose ? (uint32_t)strlen(whose) + 1 : 0) + 64;
     NSMutableData *d = [NSMutableData dataWithLength:hashes + 32ull * pages];
@@ -478,11 +507,7 @@ static NSData *directoryOf(const uint8_t *file, uint32_t limit, const struct seg
     strcpy((char *)p + HEAD, name);
     if (whose) strcpy((char *)p + names, whose);
     memcpy(p + hashes - 64, sha256(requirements).bytes, 32);    // slot -2. Slot -1, an Info.plist, is not there: zeros
-    dispatch_apply((pages + 255) / 256, DISPATCH_APPLY_AUTO, ^(size_t k) {
-        for (uint32_t i = (uint32_t)k * 256; i < pages && i < (k + 1) * 256; i++)
-            CC_SHA256(file + (size_t)i * PAGE, MIN((uint32_t)PAGE, limit - i * PAGE), p + hashes + 32ull * i);
-    });
-    return d;
+    return copyHashed(in, size, top, limit, out, p + hashes) ? d : nil;
 }
 
 static BOOL writeAll(int fd, const uint8_t *p, size_t n) {
@@ -496,10 +521,15 @@ static BOOL writeAll(int fd, const uint8_t *p, size_t n) {
     return YES;
 }
 
-static BOOL signMapped(uint8_t *file, size_t size, const char *to, NSString *identifier, SecIdentityRef who, NSString *team, NSError **error) {
-    struct mach_header_64 *h = (void *)file;
-    if (size < sizeof *h || h->magic != MH_MAGIC_64 || h->cputype != CPU_TYPE_ARM64 || (h->filetype != MH_DYLIB && h->filetype != MH_BUNDLE) || h->sizeofcmds > size - sizeof *h) {
+static BOOL signOpen(int in, uint64_t size, const char *to, NSString *identifier, SecIdentityRef who, NSString *team, NSError **error) {
+    struct mach_header_64 first = {0}, *h = &first;
+    if (size < sizeof *h || pread(in, h, sizeof *h, 0) != sizeof *h || h->magic != MH_MAGIC_64 || h->cputype != CPU_TYPE_ARM64 || (h->filetype != MH_DYLIB && h->filetype != MH_BUNDLE) || h->sizeofcmds > size - sizeof *h) {
         *error = fail(@"The game's code is not an ARM64 library."); return NO; }
+    // its load commands and room for one more. Only they change
+    NSMutableData *top = [NSMutableData dataWithLength:(NSUInteger)MIN(size, sizeof *h + first.sizeofcmds + sizeof(struct linkedit_data_command))];
+    uint8_t *file = top.mutableBytes;
+    if (pread(in, file, top.length, 0) != (ssize_t)top.length) { *error = fail(@"The game's code could not be read: %s", strerror(errno)); return NO; }
+    h = (void *)file;
     struct segment_command_64 *text = NULL, *linkedit = NULL;
     struct linkedit_data_command *signature = NULL;
     uint8_t *cmds = file + sizeof *h, *p = cmds, *stop = cmds + h->sizeofcmds;
@@ -540,11 +570,13 @@ static BOOL signMapped(uint8_t *file, size_t size, const char *to, NSString *ide
     linkedit->filesize = limit + space - linkedit->fileoff;
     linkedit->vmsize = (linkedit->filesize + 0x3fff) & ~0x3fffull;
 
-    NSData *directory = directoryOf(file, (uint32_t)limit, text, identifier, team, requirements);
+    int fd = open(to, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0700);
+    NSData *directory = fd < 0 ? nil : directoryOf(in, size, top, fd, (uint32_t)limit, text, identifier, team, requirements);
+    if (!directory) { *error = fail(@"The signed game could not be written: %s", strerror(errno)); if (fd >= 0) close(fd); return NO; }
     NSMutableArray<NSData *> *parts = [@[directory, requirements] mutableCopy];
     if (who) {
         NSData *cms = cmsOf(directory, who, chain, error);
-        if (!cms) return NO;
+        if (!cms) { close(fd); return NO; }
         [parts addObject:blob(0xfade0b01, cms)];
     }
     static const uint32_t slots[] = {0, 2, 0x10000};
@@ -559,13 +591,11 @@ static BOOL signMapped(uint8_t *file, size_t size, const char *to, NSString *ide
     }
     [index appendData:body];
     NSMutableData *super = [blob(0xfade0cc0, index) mutableCopy];
-    if (super.length > space) { *error = fail(@"The signature is larger than expected (%lu of %u bytes).", (unsigned long)super.length, space); return NO; }
+    if (super.length > space) { *error = fail(@"The signature is larger than expected (%lu of %u bytes).", (unsigned long)super.length, space); close(fd); return NO; }
     super.length = space;
-
-    int fd = open(to, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0700);
-    BOOL ok = fd >= 0 && writeAll(fd, file, (size_t)limit) && writeAll(fd, super.bytes, super.length);
+    BOOL ok = writeAll(fd, super.bytes, super.length);
     if (!ok) *error = fail(@"The signed game could not be written: %s", strerror(errno));
-    if (fd >= 0) close(fd);
+    close(fd);
     return ok;
 }
 
@@ -579,16 +609,7 @@ BOOL daisy_sign(NSURL *library, NSString *identifier, NSError **error) {
     struct stat st = {0};
     BOOL ok = NO;
     if (fd < 0 || fstat(fd, &st)) *error = fail(@"The game's code could not be opened: %s", strerror(errno));
-    else {
-        // private: the few pages that change are copies, and the file stays as it is. The rest of its last page reads as zeros
-        size_t size = (size_t)st.st_size;
-        uint8_t *file = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
-        if (file == MAP_FAILED) *error = fail(@"The game's code could not be read: %s", strerror(errno));
-        else {
-            ok = signMapped(file, size, to.fileSystemRepresentation, signingName(identifier), who, team, error);
-            munmap(file, size);
-        }
-    }
+    else ok = signOpen(fd, (uint64_t)st.st_size, to.fileSystemRepresentation, signingName(identifier), who, team, error);
     if (fd >= 0) close(fd);
     if (who) CFRelease(who);
     // a file of its own: the kernel keeps what it knows of a signature with the file it was read from

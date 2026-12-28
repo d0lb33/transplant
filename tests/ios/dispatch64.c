@@ -24,6 +24,7 @@ int main(void) {
     for (int m = 0; m < 2; m++) { mod[m].base = code[m].base; mod[m].size = SIZE; uint64_t a = code[m].base; uint32_t n = 0, x = 7 + m;
         while (n < 100000) { x = x * 1664525 + 1013904223; a += x >> 28 ? 1 + (x >> 28) : 1 + (x >> 12 & 2047); if (a >= code[m].base + SIZE) break; map[m][n++] = (a64_entry64){a, block}; }
         code[m].count = n; }
+    g_near = calloc(2, sizeof *g_near);   /* w64_map_images makes it */
     /* every address of a module, blocks and not */
     for (int m = 0; m < 2; m++) { uint32_t i = 0; for (uint64_t a = code[m].base; a < code[m].base + SIZE; a++) { int is = i < code[m].count && map[m][i].orig == a; assert(!block_at(a) == !is); i += is; } }
     assert(!block_at(BASE - 1) && !block_at(BASE + SIZE) && !block_at(0) && !thunk_at(4));

@@ -3,6 +3,9 @@
 
   build_library.py app <outdir> [--sdk iphonesimulator] [--ipa <new.ipa>]
         The app without any game. Install it as any other unsigned IPA.
+  build_library.py names <folder made by build_ios.py> <new.dylib>
+        The code of that package with the names of its functions, for atos and a crash report: a package leaves them out.
+        Its functions are at the same addresses as long as the folder is not built again.
   build_library.py game <folder made by build_ios.py> <new.transplant>
         A package of a game that is already translated for that SDK, with its launcher if it has one. Nothing in it is
         signed: the app does that on the device with the player's certificate (ios/GameSign.m).
@@ -34,6 +37,7 @@ SHARED = [*rebuild_ios.ABI32, *(HERE / f for f in ("runtime/game_library.h", "w6
 KEYS = ("CFBundleIdentifier", "CFBundleDisplayName", "CFBundleShortVersionString", "CFBundleVersion", "CFBundleName",
         "DaisyTouchInput", "DaisyMenuEscape", "DaisyTapPointer", "DaisyControlsStart")
 ENDING = ".transplant"
+IMAGES = "-img1"        # behind the version of a package with a modules.img. ios/Library.m has it too
 
 
 def abi():
@@ -167,8 +171,30 @@ class Guest64:
         self.bundle_id = re.search(r'PRODUCT_BUNDLE_IDENTIFIER = "?([^";]+)', (rebuild_ios.project(out) / "project.pbxproj").read_text())[1]
 
 
-def link(build, game, to):
-    """The game's translated code and manifest as a library that needs nothing of the app."""
+def images_apart(build, images, source):
+    """Writes the images of a 64-bit game's modules to one file, and the assembler source that takes the place of what
+    tools/lift_cache.py made for each: `img` is where the image is in that file. In the library they took addresses twice,
+    there and where the program has them. The app maps them from the file (w64/a64glue.c). False: there are none."""
+    page, text = 0x4000, []
+    with open(images, "wb") as out:
+        for s in sorted((build / "src64").glob("m*.s")):
+            old = s.read_text()
+            new, n = re.subn(r'\.section __DATA,__a64img\n\.p2align 14\n(.*\n_\w+_img:\n)\.incbin "([\w.]+)"\n',
+                             lambda m: f".section __DATA,__const\n.p2align 3\n{m[1]}.quad {out.tell()}\n", old)
+            name = re.search(r'\.incbin "([\w.]+)"', old)
+            if n != 1 or ".incbin" in new:
+                raise SystemExit(f"{s} is not as tools/lift_cache.py writes it")
+            with open(s.parent / name[1], "rb") as f:
+                shutil.copyfileobj(f, out, 1 << 20)
+            out.write(bytes(-out.tell() % page))
+            text.append(new)
+    source.write_text("".join(text))
+    return bool(text)
+
+
+def link(build, game, to, images=None, names=False):
+    """The game's translated code and manifest as a library that needs nothing of the app. images: a new file for the
+    images of a 64-bit game's modules, which then are not in the library. names: keep those of its functions."""
     wide = isinstance(game, Guest64)
     if not wide:
         rebuild_ios.load(build, False)      # refuses objects made with other headers
@@ -180,10 +206,16 @@ def link(build, game, to):
     cc = build_ios._ios_cc((game.sdk, sdk), game.min_ios)
     if wide and (build / build_ios.variants64.MANIFEST).is_file():
         cc += ["-DDAISY_PROVIDERS64=1"]
+    # Every byte of it takes one of the few addresses of an iPhone, twice while it loads. Nothing unwinds through translated code
+    take, small = [f"-Wl,-force_load,{archives[0]}"], ["-Wl,-no_compact_unwind", *([] if names else ["-Wl,-x"])]
+    if images:
+        own.append(to.with_suffix(".images.s"))
+        if images_apart(build, images, own[-1]):
+            take = [archives[0]]        # not all of it: the images' own members are not asked for any more
     r = subprocess.run(cc + [
         "-O2", "-w", "-fvisibility=hidden", f"-DDAISY_ABI=0x{abi()}ull", f"-I{HERE / 'runtime/arm64'}", f"-I{HERE / 'runtime'}", f"-I{HERE}", f"-I{HERE / 'w64'}",
         "-dynamiclib", "-o", str(to), "-install_name", "@rpath/game.dylib", *map(str, own),
-        f"-Wl,-force_load,{archives[0]}", "-Wl,-exported_symbol,_daisy_game64_entry" if wide else "-Wl,-exported_symbol,_daisy_game_entry", "-Wl,-headerpad,0x1000", "-Wl,-no_adhoc_codesign"],
+        *map(str, take), *small, "-Wl,-exported_symbol,_daisy_game64_entry" if wide else "-Wl,-exported_symbol,_daisy_game_entry", "-Wl,-headerpad,0x1000", "-Wl,-no_adhoc_codesign"],
         capture_output=True, text=True, env=env)
     if r.returncode:
         raise SystemExit("The game's library did not link:\n" + r.stderr[-6000:])
@@ -232,29 +264,47 @@ def resources(build, game):
     return found
 
 
+def built(build):
+    wide = (build / "src64").is_dir()
+    if not wide and not (build / "ios_manifest.c").exists():
+        raise SystemExit(f"{build} is not a build of tools/build_ios.py")
+    return Guest64(build) if wide else rebuild_ios.Guest32(build)
+
+
+def build_names(args):
+    if os.path.lexists(args.library):
+        raise SystemExit("Choose a new file")
+    build, game = args.build.absolute(), built(args.build.absolute())
+    with tempfile.TemporaryDirectory(dir=args.library.absolute().parent) as tmp:
+        lib = Path(tmp) / "game.dylib"
+        link(build, game, lib, Path(tmp) / "modules.img" if isinstance(game, Guest64) else None, names=True)
+        os.replace(lib, args.library)
+
+
 def build_game(args):
     build = args.build.absolute()
     if args.package.suffix != ENDING or os.path.lexists(args.package):
         raise SystemExit(f"Choose a new file that ends in {ENDING}")
-    wide = (build / "src64").is_dir()
-    if not wide and not (build / "ios_manifest.c").exists():
-        raise SystemExit(f"{build} is not a build of tools/build_ios.py")
-    game = Guest64(build) if wide else rebuild_ios.Guest32(build)
+    game = built(build)
+    wide = isinstance(game, Guest64)
     first = (build / "launcher/ios_manifest.c").exists()
     app = plistlib.loads((build / "Info.plist").read_bytes())
     info = {k: app[k] for k in KEYS if k in app and "$(" not in str(app[k])}
     # No CFBundleExecutable: codesign would take the folder for a signed bundle and ask for a seal of its resources
     info |= {"CFBundleIdentifier": game.bundle_id, "CFBundlePackageType": "BNDL",
-             "CFBundleName": game.app, "TransplantABI": abi(), "TransplantSDK": game.sdk, "DaisyProgram": rebuild_ios.program(build)}
+             "CFBundleName": game.app, "TransplantABI": abi() + (IMAGES if wide else ""), "TransplantSDK": game.sdk, "DaisyProgram": rebuild_ios.program(build)}
     args.package.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.package.parent) as tmp:
         lib, part = Path(tmp) / "game.dylib", Path(tmp) / "part.zip"
-        link(build, game, lib)
+        images = Path(tmp) / "modules.img" if wide else None
+        link(build, game, lib, images)
         if first:
             launcher(build, game.sdk, Path(tmp) / build_ios.LAUNCHER_LIB)
         with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
             z.writestr("Info.plist", plistlib.dumps(info))
             z.write(lib, "game.dylib")
+            if images:
+                z.write(images, images.name)
             if first:
                 z.write(Path(tmp) / build_ios.LAUNCHER_LIB, f"Frameworks/{build_ios.LAUNCHER_LIB}")
             for name, path in resources(build, game):
@@ -284,10 +334,13 @@ def main():
     g = sub.add_parser("game")
     g.add_argument("build", type=Path)
     g.add_argument("package", type=Path)
+    n = sub.add_parser("names")
+    n.add_argument("build", type=Path)
+    n.add_argument("library", type=Path)
     args = p.parse_args()
     if args.what == "app" and args.ipa and args.sdk != "iphoneos":
         p.error("--ipa needs --sdk iphoneos")
-    (build_app if args.what == "app" else build_game)(args)
+    {"app": build_app, "game": build_game, "names": build_names}[args.what](args)
 
 
 if __name__ == "__main__":

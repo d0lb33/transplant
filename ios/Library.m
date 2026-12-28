@@ -71,6 +71,12 @@ static NSURL *packages(void) {
 static NSURL *rootOf(NSString *ident) { return [under(@"Games") URLByAppendingPathComponent:ident ?: @"none" isDirectory:YES]; }
 NSURL *daisy_library_root(void) { return rootOf(chosenGame.bundleIdentifier); }
 static NSURL *libraryOf(NSURL *game) { return [game URLByAppendingPathComponent:@"game.dylib"]; }
+/* The images of a 64-bit game's modules lie beside its library, not in it, in a package that says so (tools/build_library.py). */
+static NSURL *imagesOf(NSURL *game) { return [game URLByAppendingPathComponent:@"modules.img"]; }
+static BOOL imagesApart(NSDictionary *info) {
+    NSString *abi = info[@"TransplantABI"];
+    return [abi isKindOfClass:NSString.class] && [abi hasSuffix:@"-img1"];
+}
 static NSDictionary *infoOf(NSURL *game);
 static NSString *text(NSDictionary *info, NSString *key);
 static BOOL macPackage(NSDictionary *info) {
@@ -105,22 +111,19 @@ static BOOL isSigned(NSURL *game) {
     for (NSURL *u in codeOf(game)) if (!daisy_signed(u)) return NO;
     return YES;
 }
-/* The app holds nearly all the free addresses of an iPhone for 64-bit games. This gives some back while a library is signed or
- * loaded: iOS maps the file, and then a second time where it stays. */
+/* The app holds nearly all the free addresses of an iPhone for 64-bit games. This gives some back while a library is loaded. */
 static void room(NSURL *lib) {
     if (!daisy_engine64.room) return;
     NSNumber *size = nil;
     if (lib) [lib getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
-    daisy_engine64.room(lib ? 2 * size.unsignedLongLongValue + (64 << 20) : 0);
+    daisy_engine64.room(lib ? size.unsignedLongLongValue : 0);
 }
 static BOOL signAll(NSURL *game, NSString *ident, NSError **error) {
     NSArray<NSURL *> *all = codeOf(game);
     BOOL mac = macPackage(infoOf(game));
     for (NSURL *u in all) {
         if (daisy_signed(u)) continue;
-        room(u);
         BOOL ok = daisy_sign(u, u == all.firstObject ? ident : [ident stringByAppendingFormat:mac ? @".mac%lu" : @".launcher", (unsigned long)[all indexOfObject:u]], error);
-        room(nil);
         if (!ok) return NO;
     }
     return YES;
@@ -130,7 +133,7 @@ static NSDictionary *infoOf(NSURL *game) { return [NSDictionary dictionaryWithCo
 static NSString *text(NSDictionary *info, NSString *key) { return [info[key] isKindOfClass:NSString.class] ? info[key] : nil; }
 BOOL daisy_library_accepts(NSString *abi) {
     NSString *mine = [NSString stringWithFormat:@"%016llx", (unsigned long long)DAISY_ABI];
-    return [abi isEqual:mine] || [abi isEqual:[mine stringByAppendingString:@"-mac2"]];
+    return [abi isEqual:mine] || [abi isEqual:[mine stringByAppendingString:@"-mac2"]] || [abi isEqual:[mine stringByAppendingString:@"-img1"]];
 }
 /* nil, or why this version of Transplant can not run the game. */
 static NSString *mismatch(NSDictionary *info) {
@@ -456,7 +459,8 @@ BOOL daisy_game_add(NSURL *package, NSString **added, NSError **error) {
         NSString *ident = text(info, @"CFBundleIdentifier"), *why = mismatch(info);
         name = nameIn(info);
         if (!ident || !info[@"TransplantABI"] || [ident rangeOfString:@"^[A-Za-z0-9][A-Za-z0-9.-]{0,99}$" options:NSRegularExpressionSearch].location == NSNotFound ||
-            ![fm() fileExistsAtPath:libraryOf(fresh).path] || (macPackage(info) && !macComplete(fresh, info))) *error = fail(@"%@ is not a Transplant game package.", package.lastPathComponent);
+            ![fm() fileExistsAtPath:libraryOf(fresh).path] || (macPackage(info) && !macComplete(fresh, info)) ||
+            (imagesApart(info) && ![fm() fileExistsAtPath:imagesOf(fresh).path])) *error = fail(@"%@ is not a Transplant game package.", package.lastPathComponent);
         else if (why) *error = fail(@"%@ can not be added. %@", name, why);
         else {
             if (!daisy_sign_team() || daisy_sign_name()) ok = signAll(fresh, ident, error);
@@ -834,6 +838,7 @@ BOOL daisy_game_load(DaisyGame *game, NSError **error) {
     daisy_game64_entry_fn entry64 = (daisy_game64_entry_fn)dlsym(image, DAISY_GAME64_ENTRY);
     const daisy_game64 *w = entry64 ? entry64(&daisy_engine64.calls, sizeof engine) : NULL;
     if (w && w->magic == DAISY_GAME64_MAGIC && (w->size == sizeof *w || w->size == sizeof(daisy_variant64)) && w->abi == DAISY_ABI) {
+        if (!daisy_engine64.images(imagesApart(infoOf(game.folder)) ? imagesOf(game.folder).fileSystemRepresentation : NULL)) { *error = fail(@"%@ is incomplete. Add its package again.", game.name); return NO; }
         daisy_engine64.use(w);
         daisy_app_name_at = w->app_name;
         daisy_steam_appid_at = w->steam_appid;

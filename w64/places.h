@@ -8,6 +8,7 @@
 #define PLACES_PAGE(n) (((uint64_t)(n) + 0x3fff) & ~0x3fffull)
 static vmf_range g_held[2 * VMF_MAX]; static int g_nheld;
 static vmf_range g_window;   /* a 32-bit game's, below */
+static int g_lent;           /* the window is free while a library is loaded */
 static vmf_range g_open; static pthread_mutex_t g_places = PTHREAD_MUTEX_INITIALIZER;
 
 /* What is already allocated is held from now on. Neighbours become one: a module has to lie in a single one. */
@@ -51,8 +52,8 @@ static void places_leave(uint64_t a, uint64_t e) {
     pthread_mutex_unlock(&g_places);
 }
 /* Gives back room for `bytes`, at `best` if that is held: above the only 4 GB window a 32-bit game can have on an iPhone, and
-   below the modules, which lie at the top. Without it, at the start of the largest part. */
-static void places_open(uint64_t bytes, uint64_t best) {
+   below the modules, which lie at the top. Without it, at the start of the largest part. 0: no part has as much. */
+static int places_open(uint64_t bytes, uint64_t best) {
     pthread_mutex_lock(&g_places);
     uint64_t n = PLACES_PAGE(bytes), at = 0; int from = -1;
     for (int k = 0; k < g_nheld && !g_open.e; k++) {
@@ -63,7 +64,19 @@ static void places_open(uint64_t bytes, uint64_t best) {
         vmf_range r = g_held[from]; g_held[from] = g_held[--g_nheld]; g_open = (vmf_range){at, at + n};
         if (at > r.a) g_held[g_nheld++] = (vmf_range){r.a, at};
         if (at + n < r.e) g_held[g_nheld++] = (vmf_range){at + n, r.e};
-    } else if (g_nheld && !g_open.e) fprintf(stderr, "vm: no %llu MB to give back for a library\n", (unsigned long long)n >> 20);
+    }
+    int ok = g_open.e || !g_nheld;
+    pthread_mutex_unlock(&g_places); return ok;
+}
+/* For a library of `size` bytes: the system maps the file as a whole, and then its parts where they stay. Mostly both fit in one
+   part. The code of a very large game does not (Satisfactory's is 1.4 GB), so the file gets the window of a 32-bit game, which
+   is not needed: a 32-bit game has no such code. */
+static void places_room(uint64_t size, uint64_t best) {
+    if (places_open(2 * size + (64 << 20), best)) return;
+    int ok = places_open(size + (32 << 20), best);
+    pthread_mutex_lock(&g_places);
+    if (g_window.e && !g_lent) g_lent = vm_deallocate(mach_task_self(), (vm_address_t)g_window.a, (vm_size_t)(g_window.e - g_window.a)) == KERN_SUCCESS;
+    if (!ok) fprintf(stderr, "vm: no %llu MB to give back for a library\n", (unsigned long long)size >> 20);
     pthread_mutex_unlock(&g_places);
 }
 /* Holds again what is left of it. */
@@ -71,5 +84,11 @@ static void places_close(void) {
     pthread_mutex_lock(&g_places);
     if (g_open.e) places_take(g_open.a, g_open.e, 0x4000);
     g_open = (vmf_range){0, 0};
+    if (g_lent) {
+        vm_address_t a = (vm_address_t)g_window.a;
+        if (vm_allocate(mach_task_self(), &a, (vm_size_t)(g_window.e - g_window.a), VM_FLAGS_FIXED) != KERN_SUCCESS) {   /* something stayed in it */
+            places_take(g_window.a, g_window.e, 0x4000); g_window = (vmf_range){0, 0}; }
+        g_lent = 0;
+    }
     pthread_mutex_unlock(&g_places);
 }

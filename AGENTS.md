@@ -87,6 +87,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | A 64-bit game in a Mac Catalyst app | `docs/IOS.md` (On a Mac), `w64/mac_pointer.h`, `w64/picture.h`, `tools/port_setup.py` |
 | Addresses a 64-bit game reserves | `w64/k32.c` (`VirtualAlloc`), `w64/vm_free.h`, `tools/unity_regions.py` |
 | Room to load a game's library while 64-bit addresses are held | `w64/places.h`, `w64/a64glue.c`, `ios/Library.m` (`room`), `tests/ios/test_places64.py` |
+| How large a game's code is on an iPhone: unwind tables and names left out, module images in a file beside it | `docs/IOS.md` (Many games in one app), `tools/guest_archive.py`, `tools/build_library.py` (`images_apart`, `names`), `w64/a64glue.c` (`w64_images_from`), `ios/GameSign.m` (`copyHashed`), `tests/ios/test_modules64.py` |
 | D3D9, Metal and audio | `runtime/d3d9_device.m`, `runtime/d3d9_draw.m`, `runtime/d3d9_shader.c`, `runtime/d3d9_ff.c`, `runtime/dsound.c` |
 | Windows Media videos | `ios/WmvReader.m`, `tools/movies.py`, `docs/IOS.md` |
 | Leaving the app, coming back, and interrupted sound | `ios/Background.m`, `runtime/Background.h`, `tests/ios/test_background.py` |

@@ -10,7 +10,8 @@ typedef struct {
     void (*use)(const daisy_game64 *game);
     /* A 32-bit game runs: the addresses held for a 64-bit one are free. window: the place kept for its 4 GB, or {0, 0}. */
     void (*letGo)(uint64_t window[2]);
-    void (*room)(uint64_t bytes);                           /* addresses to load or sign a library of a game in; 0: it is done */
+    void (*room)(uint64_t size);                            /* addresses to load a game's library of that size in; 0: it is done */
+    int (*images)(const char *path);                        /* the images of the game's modules are in that file; NULL: in its library */
     void (*logFree)(void);
     void (*started)(void);                                  /* the app is on the screen */
     void (*host)(UIView *view, UIViewController *root);     /* where its windows go; main thread, before run */

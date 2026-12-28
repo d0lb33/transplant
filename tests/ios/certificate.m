@@ -26,9 +26,10 @@ int main(int argc, char **argv) {
             MUST(daisy_sign_keep(good[name], @"test", &e), "%s: %s", name.UTF8String, e.localizedDescription.UTF8String);
             MUST([daisy_sign_name() isEqual:@"Test Developer"] && daisy_sign_until().timeIntervalSinceNow > 0, "%s: it reads back wrong", name.UTF8String);
             SecIdentityRef who = copyIdentity();
-            NSMutableData *lib = [file(@"lib.dylib") mutableCopy];
-            MUST(signMapped(lib.mutableBytes, lib.length, [[@(argv[1]) stringByAppendingPathComponent:@"lib.dylib"] fileSystemRepresentation], @"x", who, @"TESTTEAM01", &e), "%s: %s", name.UTF8String, e.localizedDescription.UTF8String);
-            CFRelease(who);
+            NSString *lib = [@(argv[1]) stringByAppendingPathComponent:@"lib.dylib"];
+            int fd = open(lib.fileSystemRepresentation, O_RDONLY);
+            MUST(signOpen(fd, file(@"lib.dylib").length, [lib stringByAppendingString:@".signed"].fileSystemRepresentation, @"x", who, @"TESTTEAM01", &e), "%s: %s", name.UTF8String, e.localizedDescription.UTF8String);
+            CFRelease(who); close(fd);
             if (i) { daisy_sign_forget(); MUST(!daisy_sign_name() && !copyIdentity(), "%s: it is still there", name.UTF8String); }
         }
         MUST(!daisy_sign_keep(file(@"t.p12"), @"wrong", &e) && [e.localizedDescription containsString:@"password"], "a wrong password was taken");

@@ -1,9 +1,9 @@
 /* Shaders that fit any root signature (part of d3d12.h). tools/dx12_library.py finds every Direct3D 12 shader in the game's files and converts it once, with
    a root signature made from the shader's own list of what it uses: 8 bytes for each resource, in the order of that list (tools/dx12_own.py). Here the
    program's root arguments are put in that order. The library is one file, <sc>/dx12.own: an index sorted by the shader's hash, and Metal libraries packed
-   in blocks. It is mapped, so what no pipeline asked for takes no memory. */
+   in blocks. Only the index stays in memory, and a block is read when a pipeline asks for it: mapped, the 580 MB of Satisfactory's took a tenth of
+   the addresses that an iPhone has. */
 #include <compression.h>
-#include <sys/mman.h>
 #include "root_signature.h"
 __asm__(".linker_option \"-lcompression\"");
 /* where the 8 bytes of a place come from */
@@ -16,22 +16,24 @@ typedef struct { char magic[8]; uint32_t version, os, n, blocks, start, pad; } o
 typedef struct { uint64_t key; char kind[4]; uint32_t block, off, lib, note, pad; } own_entry;
 typedef struct { uint64_t at; uint32_t packed, size; } own_place;
 _Static_assert(sizeof(own_head) == 32 && sizeof(own_entry) == 32 && sizeof(own_place) == 16, "tools/dx12_library.py");
-static const uint8_t *g12ownf; static uint64_t g12ownn; static _Atomic uint32_t g12owned;
+static const uint8_t *g12ownf; static int g12ownfd = -1; static _Atomic uint32_t g12owned;
 static const own_entry *own_index(void) { return (const own_entry *)(g12ownf + sizeof(own_head)); }
+static int own_read(int fd, void *to, uint64_t n, uint64_t at) { for (uint64_t k = 0; k < n; ) { ssize_t r = pread(fd, (char *)to + k, n - k, at + k); if (r < 0 && errno == EINTR) continue; if (r <= 0) return 0; k += r; } return 1; }
 static const own_head *own_file(void) {
     static dispatch_once_t once; dispatch_once(&once, ^{
-        NSString *p = [g12sc stringByAppendingPathComponent:@"dx12.own"]; int fd = open(p.fileSystemRepresentation, O_RDONLY | O_CLOEXEC); if (fd < 0) return; struct stat st; void *m = MAP_FAILED;
-        if (!fstat(fd, &st) && st.st_size >= (off_t)sizeof(own_head)) m = mmap(0, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0); close(fd); if (m == MAP_FAILED) return; const own_head *h = m; uint64_t n = st.st_size;
-        uint64_t start = sizeof *h + (uint64_t)h->n * sizeof(own_entry) + (uint64_t)h->blocks * sizeof(own_place); int ok = !memcmp(h->magic, "D12OWN1", 8) && h->version == 1 && start == h->start && start <= n;
+        NSString *p = [g12sc stringByAppendingPathComponent:@"dx12.own"]; int fd = open(p.fileSystemRepresentation, O_RDONLY | O_CLOEXEC); if (fd < 0) return; struct stat st; own_head t = {0}; uint64_t n = fstat(fd, &st) ? 0 : st.st_size; void *m = 0;
+        if (n >= sizeof t && own_read(fd, &t, sizeof t, 0) && t.start >= sizeof t && t.start <= n) { m = malloc(t.start); if (m && !own_read(fd, m, t.start, 0)) { free(m); m = 0; } } const own_head *h = m ? m : &t;
+        uint64_t start = sizeof *h + (uint64_t)h->n * sizeof(own_entry) + (uint64_t)h->blocks * sizeof(own_place); int ok = m && !memcmp(h->magic, "D12OWN1", 8) && h->version == 1 && start == h->start && start <= n;
         const own_place *b = (void *)((char *)m + (ok ? start - h->blocks * sizeof *b : 0)); for (uint32_t i = 0; ok && i < h->blocks; i++) ok = b[i].at >= start && b[i].at <= n && b[i].packed <= n - b[i].at && b[i].size <= 64u << 20;
-        if (!ok) { fprintf(stderr, "d3d12: the shaders of the game's files (dx12.own) are damaged or from another version\n"); munmap(m, n); return; }
-        g12ownn = n; g12ownf = m; fprintf(stderr, "d3d12: %u shaders from the game's files are ready for any root signature\n", h->n); });
+        if (!ok) { fprintf(stderr, "d3d12: the shaders of the game's files (dx12.own) are damaged or from another version\n"); free(m); close(fd); return; }
+        g12ownfd = fd; g12ownf = m; fprintf(stderr, "d3d12: %u shaders from the game's files are ready for any root signature\n", h->n); });
     return (const own_head *)g12ownf; }
 static NSData *own_block(uint32_t i) {   /* unpacked; the last few are kept, because shaders used together lie together */
     static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; static struct { uint32_t i; NSData *d; } kept[8]; static int turn; const own_head *h = own_file(); if (i >= h->blocks) return nil;
     NSData *d = nil; pthread_mutex_lock(&m); for (int k = 0; k < 8; k++) if (kept[k].d && kept[k].i == i) d = [[kept[k].d retain] autorelease]; pthread_mutex_unlock(&m); if (d) return d;
     const own_place *b = (const own_place *)(g12ownf + h->start - h->blocks * sizeof *b) + i; uint8_t *out = malloc(b->size ? b->size : 1); if (!out) return nil;
-    if (b->packed == b->size) memcpy(out, g12ownf + b->at, b->size); else if (compression_decode_buffer(out, b->size, g12ownf + b->at, b->packed, 0, COMPRESSION_LZFSE) != b->size) { free(out); once12("a block of the game's shaders is damaged"); return nil; }
+    uint8_t *in = b->packed == b->size ? out : malloc(b->packed ? b->packed : 1); int ok = in && own_read(g12ownfd, in, b->packed, b->at); if (ok && in != out) ok = compression_decode_buffer(out, b->size, in, b->packed, 0, COMPRESSION_LZFSE) == b->size; if (in != out) free(in);
+    if (!ok) { free(out); once12("a block of the game's shaders is damaged"); return nil; }
     d = [NSData dataWithBytesNoCopy:out length:b->size freeWhenDone:YES]; pthread_mutex_lock(&m); [kept[turn].d release]; kept[turn].d = [d retain]; kept[turn].i = i; turn = (turn + 1) % 8; pthread_mutex_unlock(&m); return d; }
 /* the shader stage a root parameter is for: 0 is every stage */
 static uint32_t own_stage(const char *k) { return *k == 'v' ? 1 : *k == 'p' ? 5 : *k == 'a' ? 6 : *k == 'm' ? 7 : 0; }

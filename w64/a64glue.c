@@ -25,6 +25,7 @@
 #include <fcntl.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/ucontext.h>
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
@@ -65,7 +66,8 @@ __thread char *a64_va;
    the app does anything else; a place already gone is reported by w64_map_images. */
 #include "vm_free.h"
 #define FREE_FROM 0x100000000ull
-static uint8_t g_taken[256];
+static uint8_t *g_taken;   /* one for each module */
+static void count_modules(void) { size_t n = 1; for (const a64_reg *r = app_a64; r->m; r++) n++; free(g_taken); g_taken = calloc(n, 1); if (!g_taken) abort(); }
 static vmf_map g_free0;   /* what was free when the app was loaded */
 #ifdef DAISY_LIBRARY_HOST
 #include "places.h"
@@ -98,8 +100,8 @@ __attribute__((constructor(101))) static void hold_places(void) {
 }
 /* The app is on the screen. */
 void w64_app_started(void) { if (g_starting[0]) unlink(g_starting); g_starting[0] = 0; }
-/* Around the signing and loading of a game's library: room for `bytes`, and with 0 no more. */
-void w64_library_room(uint64_t bytes) { if (bytes) places_open(bytes, LIBRARY_AT); else places_close(); }
+/* Around the loading of a game's library of `size` bytes, and with 0 it is over. */
+void w64_library_room(uint64_t size) { if (size) places_room(size, LIBRARY_AT); else places_close(); }
 /* What is free, to the log: why a library did not load. */
 void w64_log_free(void) { if (g_window.e) fprintf(stderr, "vm: %#llx-%#llx is kept for a 32-bit game\n", g_window.a, g_window.e); else fprintf(stderr, "vm: nothing is kept for a 32-bit game%s\n", g_spared ? ": the last start did not finish" : ""); static vmf_map now; static char t[4096]; vmf_scan(&now, FREE_FROM, 16 << 20, 0); vmf_text(t, sizeof t, &now, "\n"); fprintf(stderr, "vm: addresses end at %#llx, free in parts of 16 MB and more:\n%s", now.top, t); }
 /* All of it goes back, but for the places of the game's own modules. A 32-bit game asks for its window: it stays taken, and is
@@ -109,7 +111,7 @@ void w64_let_go(uint64_t window[2]) {
     pthread_mutex_lock(&g_places);
     for (int k = 0; k < g_nheld; k++) for (uint64_t at = g_held[k].a, e = g_held[k].e; at < e; ) {
         uint64_t stop = e, next = e;
-        for (int i = 0; app_a64[i].m && i < 256; i++) {
+        for (int i = 0; g_taken && app_a64[i].m; i++) {
             uint64_t a = app_a64[i].m->base, z = a + ((app_a64[i].m->size + 0x3fff) & ~0x3fffull);
             if (z > at && a < stop && g_taken[i]) stop = a > at ? a : at, next = z;
         }
@@ -120,12 +122,13 @@ void w64_let_go(uint64_t window[2]) {
     pthread_mutex_unlock(&g_places);
 }
 static void take_images(void) {
+    count_modules();
     if (g_window.e) places_hold(g_window);
     g_window = (vmf_range){0, 0};
-    for (int i = 0; app_a64[i].m && i < 256; i++) for (int k = 0; k < g_nheld; k++)
+    for (int i = 0; app_a64[i].m; i++) for (int k = 0; k < g_nheld; k++)
         if (app_a64[i].m->base >= g_held[k].a && app_a64[i].m->base + ((app_a64[i].m->size + 0x3fff) & ~0x3fffull) <= g_held[k].e) g_taken[i] = 1;
     w64_let_go(0);
-    for (int i = 0; app_a64[i].m && i < 256; i++) if (!g_taken[i]) {     /* outside of what was held, and perhaps free */
+    for (int i = 0; app_a64[i].m; i++) if (!g_taken[i]) {     /* outside of what was held, and perhaps free */
         vm_address_t dst = (vm_address_t)app_a64[i].m->base;
         g_taken[i] = vm_allocate(mach_task_self(), &dst, (vm_size_t)((app_a64[i].m->size + 0x3fff) & ~0x3fffull), VM_FLAGS_FIXED) == KERN_SUCCESS;
     }
@@ -133,8 +136,8 @@ static void take_images(void) {
 #else
 __attribute__((constructor(101))) static void take_images(void) {
     if (!app_a64) return;
-    vmf_scan(&g_free0, FREE_FROM, 32 << 20, 0);
-    for (int i = 0; app_a64[i].m && i < 256; i++) {
+    count_modules(); vmf_scan(&g_free0, FREE_FROM, 32 << 20, 0);
+    for (int i = 0; app_a64[i].m; i++) {
         vm_address_t dst = (vm_address_t)app_a64[i].m->base;
         /* VM_FLAGS_FIXED without VM_FLAGS_OVERWRITE fails cleanly if anything already occupies the range. */
         g_taken[i] = vm_allocate(mach_task_self(), &dst, (vm_size_t)((app_a64[i].m->size + 0x3fff) & ~0x3fffull), VM_FLAGS_FIXED) == KERN_SUCCESS;
@@ -144,7 +147,7 @@ __attribute__((constructor(101))) static void take_images(void) {
 /* After a failure: which modules had no room, and what is free, to the log and as text for the screen. */
 static void free_report(char *err, size_t cap) {
     static vmf_map now, both; static char t[4096]; uint64_t need = 0;
-    for (int i = 0; app_a64[i].m && i < 256; i++) {
+    for (int i = 0; app_a64[i].m; i++) {
         uint64_t n = (app_a64[i].m->size + 0x3fff) & ~0x3fffull; need += (n + 0x2ffffff) & ~0xffffffull;
         fprintf(stderr, "vm: %s %#llx+%#llx %s\n", app_a64[i].m->name, (unsigned long long)app_a64[i].m->base, n, g_taken[i] ? "free" : "TAKEN");
         if (g_taken[i]) vm_deallocate(mach_task_self(), (vm_address_t)app_a64[i].m->base, (vm_size_t)n);   /* the program will not run */
@@ -159,8 +162,23 @@ static void free_report(char *err, size_t cap) {
 #if defined(DAISY_MAC_RESOURCE_IMAGES) && !TARGET_OS_IOS
 #include "mac_images.h"
 #endif
+static uint32_t *_Atomic *g_near;   /* near_at, below */
+#ifdef DAISY_LIBRARY_HOST
+/* The images of a game's modules in a file beside its library (tools/build_library.py): then `img` is where the module's is in it. They
+   are mapped from there, so that they take no addresses a second time, and no memory until the program writes to them. */
+static int g_images = -1; static uint64_t g_images_size;
+int w64_images_from(const char *path) {
+    struct stat st; if (g_images >= 0) close(g_images);
+    g_images = path ? open(path, O_RDONLY | O_CLOEXEC) : -1; if (!path) return 1;
+    if (g_images < 0 || fstat(g_images, &st)) return 0;
+    g_images_size = (uint64_t)st.st_size; return 1; }
+static int image_from_file(void *dst, uint64_t n, const a64_reg *r) {
+    uint64_t at; memcpy(&at, r->img, 8); if (at & 0x3fff || at > g_images_size || n > g_images_size - at) return 0;
+    return mmap(dst, (size_t)n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, g_images, (off_t)at) == dst; }
+#endif
 int w64_map_images(char *err, size_t errcap) {
     if (!app_a64) return 0;
+    if (!g_near) { size_t k = 1; for (const a64_reg *r = app_a64; r->m; r++) k++; g_near = calloc(k, sizeof *g_near); }
 #ifdef DAISY_LIBRARY_HOST
     take_images();
 #endif
@@ -168,12 +186,19 @@ int w64_map_images(char *err, size_t errcap) {
         uint64_t n = (r->m->size + 0x3fff) & ~0x3fffull;
 #if TARGET_OS_IOS
         vm_address_t dst = (vm_address_t)r->m->base;
-        kern_return_t kr = r - app_a64 < 256 && g_taken[r - app_a64] ? KERN_SUCCESS : vm_allocate(mach_task_self(), &dst, (vm_size_t)n, VM_FLAGS_FIXED);
+        kern_return_t kr = g_taken[r - app_a64] ? KERN_SUCCESS : vm_allocate(mach_task_self(), &dst, (vm_size_t)n, VM_FLAGS_FIXED);
         if (kr != KERN_SUCCESS || dst != (vm_address_t)r->m->base) {
             if (err && errcap) snprintf(err, errcap, "%s: address %#llx unavailable (%s)", r->m->name, (unsigned long long)r->m->base, mach_error_string(kr));
             if (err && errcap) free_report(err, errcap);
             return -1;
         }
+#ifdef DAISY_LIBRARY_HOST
+        if (g_images >= 0) {
+            if (image_from_file((void *)dst, n, r)) continue;
+            if (err && errcap) snprintf(err, errcap, "%s: the package's modules.img is damaged. Add the game again.", r->m->name);
+            return -1;
+        }
+#endif
         if (n >= W64_BIG / 4) w64_disk_memory((void *)dst, n);   /* or it stays as it is */
         memcpy((void *)dst, r->img, r->m->size);
 #else
@@ -222,9 +247,8 @@ static uint32_t first_at(const a64_reg *r, uint64_t a) {
 }
 /* A large program has a million blocks. Where each 256 bytes of a module start among them is remembered (plus one; 0: not looked up yet),
    so a search is over a few neighbours instead of the whole list. */
-static uint32_t *_Atomic g_near[256];
 static uint32_t near_at(const a64_reg *r, uint64_t b) {
-    size_t k = (size_t)(r - app_a64); if (k >= 256) return first_at(r, r->m->base + (b << 8));
+    size_t k = (size_t)(r - app_a64); if (!g_near) return first_at(r, r->m->base + (b << 8));
     uint32_t *t = atomic_load_explicit(&g_near[k], memory_order_acquire);
     if (!t) { uint32_t *n = calloc((r->m->size >> 8) + 2, 4); if (!n) return first_at(r, r->m->base + (b << 8)); if (atomic_compare_exchange_strong(&g_near[k], &t, n)) t = n; else free(n); }
     uint32_t v = __atomic_load_n(&t[b], __ATOMIC_RELAXED); if (!v) __atomic_store_n(&t[b], v = first_at(r, r->m->base + (b << 8)) + 1, __ATOMIC_RELAXED);
