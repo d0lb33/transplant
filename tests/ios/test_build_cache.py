@@ -120,6 +120,80 @@ class CompilerInput(unittest.TestCase):
             self.assertNotEqual(build(ios), phone)
             self.assertEqual(len(made), 3)
 
+    def remembered(self, *cc):
+        """(the key without the preprocessor if nothing changed, whether it had to run)"""
+        ran, real = [], buildcache._preprocessed
+        with mock.patch.dict(os.environ, DAISY_BUILD_CACHE=str(self.dir / "cache")), \
+                mock.patch.object(buildcache, "_preprocessed", lambda *a: ran.append(1) or real(*a)):
+            return buildcache._guest_input([*self.cc, *cc], str(self.dir / "p.c"), (), None), bool(ran)
+
+    def test_the_second_look_needs_no_preprocessor(self):
+        self.write("p.c", "#include <stdint.h>\n#include <math.h>\n#include <string.h>\n" + (self.dir / "p.c").read_text())
+        k = self.key()
+        self.assertEqual(self.remembered(), (k, True))
+        self.assertEqual(self.remembered(), (k, False))
+        self.write("b/other.h", "int another;\n")                              # not used
+        os.utime(self.dir / "b/used.h", (1, 1))
+        self.assertEqual(self.remembered(), (k, False))
+        for note in (self.dir / "cache/guest-seen").glob("*/note"):
+            note.write_bytes(b"damaged")
+        self.assertEqual(self.remembered(), (k, True))
+        self.assertEqual(self.remembered(), (k, False))
+
+    def test_the_second_look_is_never_out_of_date(self):
+        """After every change, the same key as the preprocessor's own text gives."""
+        start = (self.dir / "p.c").read_text()
+        (self.dir / "b/sub").mkdir()
+        (self.dir / "a/sub").mkdir()
+        self.write("b/sub/in.h", "#include \"../deep.h\"\n#include \"near.h\"\n")
+        self.write("b/near.h", "int near;\n")
+        deep = "static int deep(void) { return 1; }\n"
+        guarded = "#ifndef D\n#define D\n" + deep + "#endif\n"
+        steps = [("b/deep.h", guarded), ("p.c", "#include <sub/in.h>\n" + start), ("p.c", "#include <sub/in.h>\n#include <math.h>\n" + start),
+                 ("b/deep.h", guarded.replace("1;", "2;")), ("b/deep.h", guarded),                       # there and back
+                 ("b/maybe.h", ""), ("b/maybe.h", None), ("a/maybe.h", ""),
+                 ("b/sub/near.h", "int nearer;\n"), ("b/sub/near.h", None),                             # beside the header that asks
+                 ("a/used.h", "#define N 3\n#include \"deep.h\"\n"), ("a/used.h", None),
+                 ("used.h", "#define N 4\n#include \"deep.h\"\n"), ("used.h", None),                    # beside the part
+                 ("a/math.h", "int mine;\n"), ("a/math.h", None),                                       # before the SDK's
+                 ("a/sub/in.h", "int first;\n"), ("a/sub/in.h", None), ("p.c", start), ("b/used.h", start and "#define N 9\n#include \"deep.h\"\n")]
+        for n, (name, text) in enumerate(steps):
+            with self.subTest(n=n, name=name):
+                if text is None:
+                    (self.dir / name).unlink()
+                else:
+                    self.write(name, text)
+                right = self.key()
+                self.assertTrue(right)
+                self.assertEqual(self.remembered()[0], right)
+                self.assertEqual(self.remembered(), (right, False))
+        for option in ("-O2", "-DN2=1", "-mmacosx-version-min=14.0", "-I" + str(self.dir / "b/sub")):
+            self.assertEqual(self.remembered(option), (self.key(option), True), option)
+            self.assertEqual(self.remembered(option), (self.key(option), False), option)
+
+    def test_what_it_cannot_be_sure_of_is_not_remembered(self):
+        for what, text in (("a name from a macro", "#define H \"used.h\"\n#include H\n"), ("the time", "const char *t = __TIME__;\n"),
+                           ("a macro asked for", "#define M \"maybe.h\"\n#if __has_include(M)\nint more;\n#endif\n"),
+                           ("another name for a file", "#line 1 \"gone.c\"\nint a;\n")):
+            with self.subTest(what):
+                self.write("p.c", text)
+                self.assertTrue(self.remembered()[0])
+                self.assertTrue(self.remembered()[1])
+        self.write("p.c", "int a;\n")
+        self.assertTrue(self.remembered("-include", str(self.dir / "b/used.h"))[0])
+        self.assertTrue(self.remembered("-include", str(self.dir / "b/used.h"))[1])
+
+    def test_a_file_that_changes_meanwhile_is_not_remembered(self):
+        real = buildcache._preprocessed
+
+        def changing(*a):
+            got = real(*a)
+            self.write("b/deep.h", "static int deep(void) { return 5; }\n")
+            return got
+        with mock.patch.dict(os.environ, DAISY_BUILD_CACHE=str(self.dir / "cache")), mock.patch.object(buildcache, "_preprocessed", changing):
+            buildcache._guest_input(self.cc, str(self.dir / "p.c"), (), None)
+        self.assertEqual(self.remembered(), (self.key(), True))
+
     def test_the_builders_use_it(self):
         """Neither builder compiles translated code on its own (AGENTS.md, Build and test)."""
         for name in ("daisy64.py", "build_ios.py", "build.py"):

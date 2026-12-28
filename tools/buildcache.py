@@ -7,7 +7,7 @@ whole compile). A step whose inputs changed in any byte has another key and is m
   DAISY_BUILD_CACHE_GB=<n>     the most it holds (default 12); the least recently used go first
   buildcache.py --selftest"""
 import sys; sys.dont_write_bytecode = True
-import ctypes, fcntl, gzip, hashlib, json, time, os, re, shutil, subprocess, tempfile, zlib
+import ctypes, fcntl, gzip, hashlib, json, time, os, re, shlex, shutil, subprocess, tempfile, zlib
 from contextlib import contextmanager, ExitStack
 
 _clone = getattr(ctypes.CDLL(None), 'clonefile', None)
@@ -45,24 +45,103 @@ def key(*parts):
     return h.hexdigest()[:40]
 
 _driver = {}
-def compiler_input(cc, src, *more, env=None):
-    """a key over all a C compiler gets to see of one file: its text with every header it uses put in (from the compiler
-    itself, so a header that comes to be found first counts too), and the compiler's version with the options, target and
-    SDK its driver passes on. None, for the caller to take a wider key, where the text can name a file it does not contain"""
+def _driver_of(cc, env):
+    """what the compiler's driver passes on for these options, with its version, or None"""
     d = (*cc, (env or os.environ).get('DEVELOPER_DIR'))
     if d not in _driver:
         r = subprocess.run([*cc, '-###', '-c', '-x', 'c', '/dev/null', '-o', '/dev/null'], capture_output=True, env=env)
         _driver[d] = r.stdout + r.stderr if not r.returncode and b' version ' in r.stderr else None
+    return _driver[d]
+
+def _preprocessed(cc, src, more, env):
+    """(the key of compiler_input, the text it was made from), or None"""
+    driver = _driver_of(cc, env)
     r = subprocess.run([*cc, '-E', src], capture_output=True, env=env)
-    if _driver[d] is None or r.returncode or re.search(rb'\.incbin|#\s*embed|@import|#\s*pragma\s+clang\s+module', r.stdout): return None
-    return key('input 1', _driver[d], *cc, src, r.stdout, *more)
+    if driver is None or r.returncode or re.search(rb'\.incbin|#\s*embed|@import|#\s*pragma\s+clang\s+module', r.stdout): return None
+    return key('input 1', driver, *cc, src, r.stdout, *more), r.stdout
+
+def compiler_input(cc, src, *more, env=None):
+    """a key over all a C compiler gets to see of one file: its text with every header it uses put in (from the compiler
+    itself, so a header that comes to be found first counts too), and the compiler's version with the options, target and
+    SDK its driver passes on. None, for the caller to take a wider key, where the text can name a file it does not contain"""
+    return (_preprocessed(cc, src, more, env) or (None,))[0]
+
+# compiler_input runs the preprocessor, seconds for a large file, and a build of a large game asks for thousands. So the
+# files it read are remembered with their hashes, beside the key it gave. While all of them are the same, and every place
+# the compiler looked for a header still has one or has none, the preprocessor would write the same text again. Anything
+# this cannot be sure of is not remembered, and the preprocessor runs as before.
+_INCLUDE = re.compile(rb'^[ \t]*#[ \t]*(?:include|include_next|import)\b[ \t]*(.*)$', re.M)
+_HAS = re.compile(rb'\b__has_include(?:_next)?\b(?:[ \t]*\([ \t]*([^)\n]*))?')
+_NO_HAS = re.compile(rb'^[ \t]*#[ \t]*(?:define[ \t]+__has_include.*|if(?:n?def)[ \t]+__has_include.*)$|\bdefined[ \t]*\(?[ \t]*__has_include\w*', re.M)
+_NAMED = re.compile(rb'<([^<>\n]+)>|"([^"\n]+)"')
+_MARKER = re.compile(rb'^# \d+ "([^"\n]*)"', re.M)
+_DIRS = {'-I', '-iquote', '-isystem', '-internal-isystem', '-internal-externc-isystem', '-idirafter', '-c-isystem'}
+_ELSEWHERE = {'-include-pch', '-fmodules', '-ivfsoverlay', '-iwithprefix', '-iwithprefixbefore', '-iprefix'}   # headers from other places
+
+def _search_dirs(driver):
+    """the folders the compiler looks in for headers, from the driver's words, or None"""
+    line = [l for l in driver.decode('utf-8', 'surrogateescape').splitlines() if '"-cc1"' in l]
+    if len(line) != 1: return None
+    try: words = shlex.split(line[0])
+    except ValueError: return None
+    if any(w in _ELSEWHERE or w.startswith('-fmodule-') or w.endswith('.hmap') for w in words): return None
+    return list(dict.fromkeys(d for w, d in zip(words, words[1:]) if w in _DIRS))
+
+def _places(names, dirs):
+    """which of the places where these headers could be have one, as one hash"""
+    return hashlib.sha256(bytes(os.path.isfile(os.path.join(d, n)) for d in dirs for n in names)).hexdigest()
+
+def _what_it_read(driver, src, text, began):
+    """the files behind one preprocessed text and the names they ask for, or None if that is not certain"""
+    dirs = _search_dirs(driver)
+    paths = {m for m in _MARKER.findall(text) if not m.startswith(b'<')} | {os.fsencode(src)}
+    if dirs is None or any(b'\\' in p or b'.framework/' in p for p in paths): return None
+    files, names = {}, set()
+    for p in sorted(map(os.fsdecode, paths)):
+        try:
+            st = os.stat(p)
+            if max(st.st_mtime_ns, st.st_ctime_ns) >= began: return None         # it can have changed since the compiler read it
+            with open(p, 'rb') as f: body = f.read().replace(b'\\\r\n', b'').replace(b'\\\n', b'')
+            files[p] = file_hash(p)
+        except OSError: return None
+        if re.search(rb'__(?:DATE|TIME|TIMESTAMP)__|__has_embed', body): return None
+        for asked in _INCLUDE.findall(body) + _HAS.findall(_NO_HAS.sub(b'', body)):
+            m = _NAMED.match(asked)
+            if not m: return None
+            names.add(os.fsdecode(m[1] or m[2]))
+    ends = tuple('/' + os.path.basename(n) for n in names)
+    if any(p != src and not ('/' + p).endswith(ends) for p in files): return None      # one that came in some other way
+    dirs = list(dict.fromkeys(dirs + [os.path.dirname(p) for p in files]))
+    return dict(files=files, names=sorted(names), dirs=dirs, places=_places(sorted(names), dirs))
+
+def _guest_input(cc, src, more, env):
+    """compiler_input, without running the preprocessor when what it read the last time is the same"""
+    driver = _driver_of(cc, env)
+    if driver is None: return None
+    seen = key('seen 1', driver, *cc, src, ('file', src), *more)
+    with tempfile.TemporaryDirectory() as t:
+        note = os.path.join(t, 'note')
+        if get('guest-seen', seen, {'note': note}):
+            try:
+                with open(note, 'rb') as f: was = json.loads(zlib.decompress(f.read()))
+                if all(file_hash(p) == h for p, h in was['files'].items()) and _places(was['names'], was['dirs']) == was['places']:
+                    return was['key']
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, zlib.error): pass
+        began = time.time_ns()
+        got = _preprocessed(cc, src, more, env)
+        if not got: return None
+        was = _what_it_read(driver, src, got[1], began)
+        if was:
+            with open(note + '.new', 'wb') as f: f.write(zlib.compress(json.dumps(dict(was, key=got[0])).encode(), 1))
+            put('guest-seen', seen, {'note': note + '.new'})
+        return got[0]
 
 def compile_guest(cc, src, obj, env=None, wider=None):
     """compiles one C file of a translated program (tools/sign_masks.py), or takes the object of an earlier build that was
     made from exactly the same. For the Mac and for iOS alike: a change of what may be reused belongs here, not in a builder.
     wider: a key for a file whose text does not show all it uses. Returns the CompletedProcess"""
     import sign_masks
-    k = (compiler_input(cc, src, ('file', sign_masks.__file__), env=env) or wider) if root() else None
+    k = (_guest_input(cc, src, (('file', sign_masks.__file__),), env) or wider) if root() else None
     if k and get('guest-obj', k, {'o': obj}):
         result = subprocess.CompletedProcess(cc, 0, '', '')
         result.reused = True
