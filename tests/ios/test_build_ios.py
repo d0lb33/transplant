@@ -200,10 +200,22 @@ class LauncherTest(unittest.TestCase):
             plain, rights = write("Plain"), Path(out, "Mac.entitlements").read_text()
             self.assertNotIn("PBXCopyFilesBuildPhase", plain)
             self.assertNotIn("disable-library-validation", rights)
+            self.assertNotIn("network.server", rights)
             both = write("Both", embedded=[os.path.join(out, "launcher", build_ios.LAUNCHER_LIB)])
             self.assertIn("dstSubfolderSpec = 10;", both)
             self.assertIn("CodeSignOnCopy", both)
             self.assertIn("disable-library-validation", Path(out, "Mac.entitlements").read_text())
+
+    def test_only_a_mac_app_of_a_networked_game_may_listen(self):
+        with tempfile.TemporaryDirectory() as out:
+            build_ios.write_xcodeproj(out, "Net", "local.daisy.T", "18.0", "ipad", "", [], [], None, os.path.join(HERE, "runtime"),
+                                      os.path.join(HERE, "ios"), supported_platforms="maccatalyst", listens=True)
+            self.assertIn("com.apple.security.network.server", Path(out, "Mac.entitlements").read_text())
+            net, old, none = (Path(out, n) for n in ("net.dll", "old.dll", "none.dll"))
+            net.write_bytes(b"MZ\0WS2_32.dll\0")
+            old.write_bytes(b"MZ\0wsock32.dll\0")
+            none.write_bytes(b"MZ\0kernel32.dll\0")
+            self.assertEqual([build_ios.names_dll([none, f], build_ios.WINSOCK) for f in (net, old, none)], [True, True, False])
 
     def test_the_launcher_has_the_runtime_and_not_the_app(self):
         names = [os.path.basename(p) for p, _ in build_ios.launcher_sources()]

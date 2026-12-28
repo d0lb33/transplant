@@ -464,7 +464,7 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
                     sources, resources, guest_lib, runtime_dir, ios_dir,
                     extra_frameworks=None, extra_header_paths=None, preproc_defs=None,
                     other_ldflags=None, supported_platforms="iphoneos", sdk_guest_libs=None,
-                    sdkroot="iphoneos", build_number=1, app_version="1.0", embedded=(), build_settings=None, helpers=()):
+                    sdkroot="iphoneos", build_number=1, app_version="1.0", embedded=(), build_settings=None, helpers=(), listens=False):
     proj_dir = os.path.join(outdir, f"{app_name}.xcodeproj")
     os.makedirs(proj_dir, exist_ok=True)
 
@@ -598,6 +598,8 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
         with open(os.path.join(outdir, "Mac.entitlements"), "wb") as f:
             # A library signed for this Mac only has no team, and the hardened runtime then loads none of the app's own either
             own = {"com.apple.security.cs.disable-library-validation": True} if embedded else {}
+            if listens:     # bind and listen, also on this Mac's own address: libcurl looks up names with such a pair of sockets
+                own["com.apple.security.network.server"] = True
             plistlib.dump(CATALYST_ENTITLEMENTS | own, f)
     if "iphonesimulator" in supported_platforms:
         common_target["ARCHS[sdk=iphonesimulator*]"] = "arm64"
@@ -1263,12 +1265,24 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         sdk_guest_libs=(sdk_guest_libs if len(sdk_guest_libs) > 1 else None),
         sdkroot=sdkroot, build_number=args.build_number, app_version=args.app_version,
         helpers=shader_converter(outdir, [files[f] for f in order], args.sdk),
+        listens=args.sdk == "maccatalyst" and names_dll([files[f] for f in order], WINSOCK),
     )
     print(f"Generated 64-bit Xcode project: {proj_dir}")
     if not args.build and not args.ipa:
         print(f"Next: open {proj_dir} in Xcode and choose a supported destination.")
 
 
+def names_dll(files, dll):
+    """One of the files imports this DLL or opens it by name."""
+    for path in files:
+        if os.path.getsize(path):
+            with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                if re.search(dll + rb"\.dll", data, re.I):
+                    return True
+    return False
+
+
+WINSOCK = rb"(?:ws2_32|wsock32)"
 SHADER_KIT = Path("/Applications/DAISY.app/Contents/Resources/kit/sc")
 
 
@@ -1278,11 +1292,7 @@ def shader_converter(outdir, files, sdk, kit=SHADER_KIT):
     Empty for iOS, which starts no other programs, and for a game that has no use for it."""
     if sdk != "maccatalyst":
         return []
-    for path in files:
-        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            if re.search(rb"d3d12\.dll", data, re.I):
-                break
-    else:
+    if not names_dll(files, rb"d3d12"):
         return []
     tool, lib = kit / "bin" / "conv12", kit / "lib" / "libmetalirconverter.dylib"
     if not tool.is_file() or not lib.is_file():
@@ -1939,7 +1949,7 @@ def build_ios_32(args, gamedir, outdir, app_name, bundle_id, env, sdk, exe_path)
         outdir, app_name, bundle_id, args.min_ios, args.device_family, args.team_id,
         sources, resources, guest_lib, rt_dir, ios_dir,
         supported_platforms=target, sdkroot=target, build_number=args.build_number, app_version=args.app_version,
-        embedded=embedded,
+        embedded=embedded, listens=target == "maccatalyst" and names_dll([job[0] for job in jobs + ljobs], WINSOCK),
     )
     print(f"Generated Xcode project: {proj_dir}")
     if not args.build and not args.ipa:

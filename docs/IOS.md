@@ -75,6 +75,7 @@ open work/mac/Derived/Build/Products/Release-maccatalyst/SimpsonsHitAndRun.app
 ```
 
 - Give it a bundle ID of its own, so its files and saves are apart from other builds. They are in `~/Library/Containers/<bundle ID>/Data`: the game under `Library/Application Support`, the logs in `Documents/DAISY Logs`.
+- An app of a game that uses Windows' sockets may also accept connections (`com.apple.security.network.server`). A game needs it to join a server over UDP, to host one, and for libcurl to look up names, which it does with a pair of sockets on the Mac's own address. macOS can ask whether to allow incoming connections.
 - The app runs in the Mac's sandbox and is signed for the Mac that built it. Another Mac needs a build signed with a Developer ID.
 - Shader libraries are per platform. `--shader-recipes` compiles them for Catalyst, and an iOS `shaders.metallib` does not load. For Direct3D 11 use `tools/build_dx11lib.py --sdk maccatalyst`. `tools/port_setup.py build --for mac` does this for both kinds of game, and keeps the 64-bit library in `shaders11-mac`. `tools/convert_learned_stages.py --sdk maccatalyst` makes the geometry stages. Those are iOS libraries, because Apple's converter has no Catalyst target, and Catalyst loads them.
 - The on-screen controls start hidden. The gear shows them.
