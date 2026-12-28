@@ -86,6 +86,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | A picture that flashes in a 64-bit Direct3D 11 game: record its frames while it runs and find the draw | `w64/d3d11_record.h`, `tools/record_frames.py`, `tests/ios/test_record_frames64.py` |
 | A program's splash window: its picture, and which windows keep their own size in the app | `w64/draw.h` (`DrawStateW`), `w64/user32.m` (`apart`), `tests/ios/test_splash64.py` |
 | The window that raw input goes to | `w64/user32.m` (`RAW_TO`), `tests/ios/test_raw_input64.py` |
+| How threads of a program wait for each other and are woken (events, semaphores, mutexes, `WaitOnAddress`) | `docs/IOS.md` (Threads that wait), `runtime/parking.h`, `w64/k32.c` (`wait_locked`, `signal_object`), `runtime/sys_more.c`, `tests/ios/test_waits64.py` |
 | Lists that threads share through Windows (`InterlockedPushEntrySList`) and how many entries they hold | `w64/gap.c`, `runtime/sys_more.c`, `tests/ios/test_slist.py` |
 | The DirectInput mouse of a 64-bit game | `w64/dinput.c`, `w64/user32.m` (`rawpush`), `tests/ios/test_dinput_mouse64.py` |
 | What a game keeps on a Direct3D object (`SetPrivateData`) | `w64/private_data.h`, `w64/d3d11.m`, `w64/d3d12.h`, `tests/ios/test_private_data64.py` |

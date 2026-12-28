@@ -1,6 +1,7 @@
 /* kernel32, advapi32 (security), ole32, oleaut32 (BSTR, SAFEARRAY, VARIANT), version, winspool, wtsapi32 and msvcrt
    functions that programs with a window interface use (the Inno Setup compiler, Delphi VCL programs). A function
    that cannot do what Windows does fails the way Windows reports it (an error code), never pretends. */
+#include "parking.h"
 #include "pe2.h"
 #include "threads.h"
 #include <ctype.h>
@@ -909,26 +910,16 @@ NATIVE(kernel32, CreateSymbolicLinkW, 3) { set_last_error(1314); return 0; }   /
 /* OLE's message filter only matters for cross-apartment calls, which never happen here: accept it, no previous filter */
 NATIVE(ole32, CoRegisterMessageFilter, 2) { if (a[1]) *(uint32_t *)P(a[1]) = 0; return 0; }
 NATIVE(kernel32, GetLocaleInfoEx, 4) { return (uint32_t)CALLK(GetLocaleInfoW, 0x409, a[1], a[2], a[3]); }
-/* WaitOnAddress / WakeByAddress (Windows 8): one process-wide condition variable. A wake wakes every waiter, which
-   then compares its address again; Windows allows such spurious returns.
+/* WaitOnAddress / WakeByAddress (Windows 8), in parking.h.
    They live in KernelBase and the synch API set, NOT kernel32: VLC asks kernel32 for them, and finding them there
    sent it down the path that never fills its InitializeConditionVariable pointer (a call to 0 in libvlccore). */
-static pthread_mutex_t g_woa_l = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_woa_c = PTHREAD_COND_INITIALIZER;
 NATIVE(kernelbase, WaitOnAddress, 4) {   /* (address, compare address, size 1/2/4/8, ms) */
     uint32_t sz = a[2]; if (sz != 1 && sz != 2 && sz != 4 && sz != 8) { set_last_error(87); return 0; }
-    pthread_mutex_lock(&g_woa_l);
-    int same = !memcmp(P(a[0]), P(a[1]), sz), r = 0;
-    if (same) {
-        if (a[3] == 0xffffffffu) r = pthread_cond_wait(&g_woa_c, &g_woa_l);
-        else { struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); uint64_t ns = (uint64_t)ts.tv_nsec + (uint64_t)a[3] * 1000000ull;
-               ts.tv_sec += (time_t)(ns / 1000000000ull); ts.tv_nsec = (long)(ns % 1000000000ull); r = pthread_cond_timedwait(&g_woa_c, &g_woa_l, &ts); }
-    }
-    pthread_mutex_unlock(&g_woa_l);
-    if (r) { set_last_error(1460); return 0; }   /* ERROR_TIMEOUT */
-    return 1;
+    if (addr_sleep(P(a[0]), P(a[1]), sz, a[3])) return 1;
+    set_last_error(1460); return 0;      /* ERROR_TIMEOUT */
 }
-NATIVE(kernelbase, WakeByAddressSingle, 1) { pthread_mutex_lock(&g_woa_l); pthread_cond_broadcast(&g_woa_c); pthread_mutex_unlock(&g_woa_l); return 0; }
-NATIVE(kernelbase, WakeByAddressAll, 1) { pthread_mutex_lock(&g_woa_l); pthread_cond_broadcast(&g_woa_c); pthread_mutex_unlock(&g_woa_l); return 0; }
+NATIVE(kernelbase, WakeByAddressSingle, 1) { addr_wake(P(a[0]), 0); return 0; }
+NATIVE(kernelbase, WakeByAddressAll, 1) { addr_wake(P(a[0]), 1); return 0; }
 #define SYNCH_SET(nm, bytes) __attribute__((used, section("__DATA,pe2nat"))) static const pe2_native r_synch_##nm = \
     {"api-ms-win-core-synch-l1-2-0.dll", #nm, n_kernelbase_##nm, bytes, 0, 0};
 SYNCH_SET(WaitOnAddress, 16) SYNCH_SET(WakeByAddressSingle, 4) SYNCH_SET(WakeByAddressAll, 4)
