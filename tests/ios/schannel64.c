@@ -23,7 +23,7 @@ static void all(const void *p, uint32_t n) { while (n) { ssize_t k = write(fd, p
 static int more(void) { ssize_t k = read(fd, in + have, piece ? piece : sizeof in - have); if (k <= 0) return 0; have += k; return 1; }
 static uint32_t hello(const char *host) {
     have = 0; uint8_t alpn[] = {15, 0, 0, 0, 2, 0, 0, 0, 9, 0, 8, 'h', 't', 't', 'p', '/', '1', '.', '1'}; alpn[0] = sizeof alpn - 4;
-    buffer a = {sizeof alpn, B_ALPN, alpn}, o = {0, B_TOKEN, 0}; buffers ia = {0, 1, &a}, od = {0, 1, &o}; uint32_t r = isc(1, host, &ia, &od); if (r != SEC_I_CONTINUE) return r; all(o.pv, o.cb); ((uint32_t (*)(void *))T[16])(o.pv);
+    buffer a = {sizeof alpn, B_ALPN, alpn}, o = {0, B_EMPTY, 0}; buffers ia = {0, 1, &a}, od = {0, 1, &o}; uint32_t r = isc(1, host, &ia, &od); if (r != SEC_I_CONTINUE) return r; assert(o.cb && o.type == B_TOKEN); all(o.pv, o.cb); ((uint32_t (*)(void *))T[16])(o.pv);
     for (int need = 1;;) {
         if (need && !more()) return 1; buffer i[2] = {{have, B_TOKEN, in}, {0, B_EMPTY, 0}}, u[3] = {{0, B_TOKEN, 0}, {0, 17, 0}, {0, B_EMPTY, 0}}; buffers id = {0, 2, i}, ud = {0, 3, u};
         r = isc(0, host, &id, &ud); need = 1; if (r == SEC_E_INCOMPLETE) { assert(i[1].type == B_MISSING && i[1].cb); continue; } if (r >> 31) return r;
@@ -68,5 +68,5 @@ int main(int c, char **v) {   /* how port host ca.pem [how the server is asked] 
     if (strstr(how, "spoil")) { static uint8_t m[100] = {1}, o[100]; say(m, 100); r = hear(o, 100, &got, 1); buffer b[4] = {{have, B_DATA, in}}; buffers d = {0, 4, b}; uint32_t r2 = ((uint32_t (*)(handle *, buffers *, uint32_t, uint32_t *))T[26])(&ctx, &d, 0, 0); printf("%08x %08x %u\n", r, r2, got); return 0; }
     uint32_t sizes[] = {1, 100, 16384, 16385, piece ? 50000 : 1 << 20}; uint8_t *m = malloc(1 << 20), *o = malloc(1 << 20); for (int i = 0; i < 1 << 20; i++) m[i] = (uint8_t)(i * 31 >> 3);
     for (int i = 0; i < 5; i++) { for (uint32_t at = 0; at < sizes[i]; ) { uint32_t k = sizes[i] - at; if (k > 32768) k = 32768; say(m + at, k); assert(!hear(o + at, k, &got, 0) && got == k); at += k; } assert(!memcmp(m, o, sizes[i])); }
-    uint32_t bye = 1; buffer t = {4, B_TOKEN, (uint8_t *)&bye}; buffers td = {0, 1, &t}; assert(!((uint32_t (*)(handle *, buffers *))T[10])(&ctx, &td)); buffer u = {0, B_TOKEN, 0}; buffers ud = {0, 1, &u}; assert(!isc(0, host, 0, &ud) && u.cb); all(u.pv, u.cb); ((uint32_t (*)(void *))T[16])(u.pv);
+    uint32_t bye = 1; buffer t = {4, B_TOKEN, (uint8_t *)&bye}; buffers td = {0, 1, &t}; assert(!((uint32_t (*)(handle *, buffers *))T[10])(&ctx, &td)); buffer u = {0, B_EMPTY, 0}; buffers ud = {0, 1, &u}; assert(!isc(0, host, 0, &ud) && u.cb); all(u.pv, u.cb); ((uint32_t (*)(void *))T[16])(u.pv);
     r = hear(o, 1, &got, 0); handle gone = ctx; leave(); assert(((uint32_t (*)(handle *))T[9])(&gone) == SEC_E_INVALID_HANDLE && !g_items); printf("passed, closed %08x, tls %x\n", r, info[0]); return 0; }

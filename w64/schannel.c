@@ -130,6 +130,7 @@ static uint32_t shake(item *c) {
         uint32_t r = c->manual ? 0 : checked(c); if (r) return r; } }
 static uint32_t initialize(const handle *cred, const handle *old, const char *host, uint32_t req, buffers *in, handle *new, buffers *out, uint32_t *attr, uint64_t *expiry) {
     item *c = 0; uint32_t r; buffer *tok = find(out, B_TOKEN);
+    if (!tok && (tok = find(out, B_EMPTY))) tok->type = B_TOKEN;    /* libcurl passes an empty one for the first message and for the last */
     if (attr) *attr = req & 0x0001c11cu & ~0x80u;                /* what TLS always does of what was asked */
     if (expiry) *expiry = 0x7fffffffffffffffull;
     if (!old || (!old->lower && !old->upper)) {
