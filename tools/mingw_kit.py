@@ -8,12 +8,14 @@ fetched only when such a game is converted (tools/unity_aot.sh, target win32).
 The toolchain is llvm-mingw (clang, lld and the UCRT for Windows, built for macOS as one universal download; Apache 2.0
 with LLVM exceptions, mingw-w64's headers and libraries under their own permissive licences). One release is pinned
 here by file name, size and SHA-256; a download that is anything else is refused and nothing is unpacked. It is kept in
-DAISY's caches (DAISY_MINGW_CACHE overrides the folder: a Mac whose internal disk is kept free points it elsewhere) and
+Cache/mingw (tools/places.py; DAISY_MINGW_CACHE overrides the folder: a Mac whose internal disk is kept free points it elsewhere) and
 used from there; it is never installed into the system. A Mac that already has a toolchain names it with
 DAISY_MINGW_BIN, and this is not called.
 """
 import sys; sys.dont_write_bytecode = True
 import hashlib, os, shutil, tarfile, tempfile, urllib.request
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import places
 
 # GitHub's published digest of the release asset (the API's "digest" field), with its size
 PIN = dict(
@@ -22,7 +24,6 @@ PIN = dict(
     size=125008428,
     sha256='cbf33e0d169989c45f250c01e22f6db85471def1c53474a9b408419de2f2e4fa',
 )
-CACHE = os.environ.get('DAISY_MINGW_CACHE') or os.path.expanduser('~/Library/Caches/DAISY/mingw')
 TOOL = 'i686-w64-mingw32-gcc'
 
 def say(m): print(f'mingw_kit: {m}', file=sys.stderr, flush=True)
@@ -53,7 +54,7 @@ def _download(url, dst):
 
 def kit_bin(dry=False, get=None, cache=None):
     """the pinned toolchain's bin folder; get(url, dst) -> (size, sha256) is the selftest's stand-in for the network"""
-    cache = cache or CACHE
+    cache = cache or os.environ.get('DAISY_MINGW_CACHE') or str(places.cache('mingw'))
     d = os.path.join(cache, PIN['name'][:-len('.tar.xz')]); ok = os.path.join(d, '.daisy-sha256'); b = os.path.join(d, 'bin')
     if os.path.isfile(ok) and open(ok).read().strip() == PIN['sha256'] and os.access(os.path.join(b, TOOL), os.X_OK): return b
     if dry: say(f'would fetch {PIN["url"]} ({PIN["size"] // 1048576} MB, SHA-256 {PIN["sha256"][:16]}...) into {cache}'); return b

@@ -124,7 +124,7 @@ static NSDictionary *byName(NSDictionary *d) {
     return all;
 }
 
-@implementation DaisySaves { NSURL *_root; NSString *_ident, *_title; NSMutableDictionary<NSString *, NSNumber *> *_came; }     /* _came: path, whole() -> size, of files that came apart from the package */
+@implementation DaisySaves { NSURL *_root; NSString *_ident, *_title; NSMutableDictionary<NSString *, NSNumber *> *_came; NSMutableDictionary<NSString *, NSDictionary *> *_listed; }     /* path, whole() -> size (_came) and the manifest's own row (_listed), of files that came apart from the package */
 - (instancetype)initWithRoot:(NSURL *)root manifest:(NSURL *)manifest game:(NSString *)ident title:(NSString *)title {
     self = [super init];
     _root = root;
@@ -132,7 +132,8 @@ static NSDictionary *byName(NSDictionary *d) {
     _title = title;
     NSDictionary *m = manifest ? [NSDictionary dictionaryWithContentsOfURL:manifest error:nil] : nil;
     _came = [NSMutableDictionary dictionary];
-    for (NSDictionary *f in m[@"files"]) _came[whole([@"data/" stringByAppendingString:f[@"path"]])] = f[@"size"];
+    _listed = [NSMutableDictionary dictionary];
+    for (NSDictionary *f in m[@"files"]) { NSString *path = whole([@"data/" stringByAppendingString:f[@"path"]]); _came[path] = f[@"size"]; _listed[path] = f; }
     return self;
 }
 - (NSString *)under:(NSString *)rel { return [_root.path stringByAppendingPathComponent:rel]; }
@@ -324,11 +325,21 @@ static BOOL folders(NSString *path) {
     /* What was written since goes, so that the game finds just what is in the backup. */
     NSSet *stay = [NSSet setWithArray:moves.allValues];
     if (![self removeExcept:stay originals:NO error:error]) return NO;
+    NSMutableArray<NSString *> *back = [NSMutableArray array];
+    BOOL ok = [self put:moves of:info from:temp back:back error:error];
+    NSError *unmarked = [self mark:back];                       // also those that came before a failure
+    if (ok && unmarked) *error = unmarked;
+    return ok && !unmarked;
+}
+/* back: the paths here that have their file again. */
+- (BOOL)put:(NSDictionary<NSString *, NSString *> *)moves of:(NSDictionary *)info from:(NSURL *)temp back:(NSMutableArray<NSString *> *)back error:(NSError *__strong *)error {
     for (NSString *path in moves) @autoreleasepool {
         NSString *to = [self under:moves[path]];
         const char *from = [temp.path stringByAppendingPathComponent:path].fileSystemRepresentation;
         time_t when = (time_t)[info[@"files"][path][1] longLongValue];
-        struct timeval times[] = {{.tv_sec = when}, {.tv_sec = when}};       // games sort saves by it
+        /* Games sort saves by the time. The odd microsecond tells it from a file of the game's: the records have those of a zip, which
+         * are whole seconds, and one of the same size and second would pass for it. */
+        struct timeval times[] = {{.tv_sec = when, .tv_usec = 1}, {.tv_sec = when, .tv_usec = 1}};
         chmod(from, 0644);
         utimes(from, times);
 #ifdef DAISY_SAVES_TEST                                     // tests/ios/test_save_sync.py: the app ends, or the disk fails, after the first file
@@ -337,8 +348,28 @@ static BOOL folders(NSString *path) {
         if (put > 1 && getenv("DAISY_SAVES_TEST_FAIL")) { unsetenv("DAISY_SAVES_TEST_FAIL"); *error = fail(@"The disk failed"); return NO; }
 #endif
         if (!folders(to.stringByDeletingLastPathComponent) || rename(from, to.UTF8String)) { *error = fail(@"%@ could not be put back: %s", path.lastPathComponent, strerror(errno)); return NO; }
+        [back addObject:moves[path]];
     }
     return YES;
+}
+/* A file that came with the game loses its row in the record when the player deletes it with the saves (removeExcept:). Without one,
+ * the next start takes a file that a backup put there for a damaged one and puts the game's own in its place (ios/game_import.m). So it
+ * gets a row that never fits what is there: the player's. */
+- (NSError *)mark:(NSArray<NSString *> *)back {
+    NSURL *at = [self own:@".daisy-import.plist"];
+    NSMutableDictionary *record = [NSMutableDictionary dictionaryWithContentsOfURL:at];
+    if (!record) return nil;
+    BOOL more = NO;
+    for (NSString *path in back) {
+        NSDictionary *f = _listed[whole(path)];
+        if (!f[@"sha256"] || record[f[@"path"]]) continue;
+        record[f[@"path"]] = @[f[@"sha256"], f[@"size"], @0, @-1];
+        more = YES;
+    }
+    if (!more) return nil;
+    NSError *e = nil;
+    NSData *d = [NSPropertyListSerialization dataWithPropertyList:record format:NSPropertyListBinaryFormat_v1_0 options:0 error:&e];
+    return [d writeToURL:at options:NSDataWritingAtomic error:&e] ? nil : e ?: fail(@"What was put back could not be noted.");
 }
 
 - (BOOL)removeExcept:(NSSet *)stay originals:(BOOL)originals error:(NSError *__strong *)error {

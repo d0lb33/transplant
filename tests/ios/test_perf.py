@@ -1,4 +1,5 @@
 """The performance monitor and tools/perf_report.py name the cause of slow frames in a program where it is known."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import contextlib, importlib.util, io, os, re, subprocess, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))

@@ -1,5 +1,6 @@
 """A 64-bit program's large blocks are files that the system may write out, so they do not count against the limit iOS has for an app
 (Halo: Reach fills 1.1 GB of one block). Without room on the disk they are ordinary memory."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
 from pathlib import Path
 import subprocess

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+	<!-- Python loads Steam's own library, which Valve signed, and calls it with functions made at run time -->
+	<key>com.apple.security.cs.disable-library-validation</key><true/>
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
+	<!-- the shader converter is told which system it converts for with a small library (tools/msc12/target_os.c) -->
+	<key>com.apple.security.cs.allow-dyld-environment-variables</key><true/>
+</dict></plist>

@@ -1,5 +1,7 @@
 """What the Mac app says a Mac lacks before it can build a game (app/transplant/ThisMac.swift), for made-up Macs."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -20,7 +22,6 @@ class ThisMac(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.mac = Path(tmp.name)
-        self.program("checkout/tools/port_setup.py")
 
     def program(self, path, says=""):
         p = self.mac / path
@@ -29,7 +30,7 @@ class ThisMac(unittest.TestCase):
         p.chmod(0o755)
 
     def daisy(self):
-        self.program("Applications/DAISY.app/Contents/Resources/py/arm64/bin/python3")
+        self.program("Applications/DAISY.app/Contents/Resources/kit/sc/bin/conv12")
 
     def xcode(self, fails="never"):
         self.program("Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild",
@@ -42,15 +43,18 @@ class ThisMac(unittest.TestCase):
 
     def test_a_new_mac(self):
         needs, developer = self.look(room=31_000_000_000, steam="none")
-        self.assertEqual(needs, {"daisy": ("missing", "Get DAISY github.com"), "xcode": ("missing", "Get Xcode apps.apple.com"),
+        self.assertEqual(needs, {"daisy": ("note", "Get DAISY github.com"), "xcode": ("missing", "Get Xcode apps.apple.com"),
                                  "steam": ("note", "Get Steam store.steampowered.com"), "room": ("note", "")})
         self.assertEqual(developer, "none")
 
     def test_everything_is_there(self):
-        self.daisy()
         self.xcode()
-        needs, _ = self.look()
-        self.assertEqual({k: needs[k] for k in ("daisy", "xcode", "steam", "room")}, dict.fromkeys(("daisy", "xcode", "steam", "room"), ("good", "")))
+        for graphics in (self.daisy, lambda: self.program("kit/sc/bin/conv12")):       # DAISY's, or its own
+            graphics()
+            needs, _ = self.look()
+            self.assertNotIn("daisy", needs)
+            self.assertEqual({k: needs[k] for k in ("xcode", "steam", "room")}, dict.fromkeys(("xcode", "steam", "room"), ("good", "")))
+            shutil.rmtree(self.mac / "Applications/DAISY.app", ignore_errors=True)
 
     def test_xcode_was_never_opened(self):
         for fails in ("-license", "-checkFirstLaunchStatus"):
@@ -67,10 +71,8 @@ class ThisMac(unittest.TestCase):
         needs, developer = self.look(tools)
         self.assertEqual((needs["xcode"][0], developer), ("good", "/Applications/Xcode.app/Contents/Developer"))
 
-    def test_steam_is_closed_and_the_folder_moved(self):
+    def test_steam_is_closed(self):
         self.assertEqual(self.look(steam="closed")[0]["steam"], ("note", "Open Steam"))
-        (self.mac / "checkout/tools/port_setup.py").unlink()
-        self.assertEqual(self.look()[0]["tools"], ("missing", ""))
 
 
 if __name__ == "__main__":

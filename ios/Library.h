@@ -50,7 +50,6 @@ typedef NS_ENUM(int, DaisyGameState) { GameReady, GameNeedsFiles, GameDriveAway,
 
 @class DaisyControlGame;
 DaisyControlGame *daisy_game_controls(DaisyGame *game);             /* for its page (ios/ControlsUI.h); nil for a sample */
-void daisy_library_learn(void);                                     /* finds out which games have recommended controls; DaisyControlsChanged says so */
 NSArray<DaisyGame *> *daisy_games(BOOL samples);                    /* the latest played first */
 DaisyGameState daisy_game_state(DaisyGame *game);                   /* looks at its files; not on the main queue */
 unsigned long long daisy_game_size(NSURL *folder);                  /* what a folder takes; not on the main queue */

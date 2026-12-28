@@ -1,4 +1,5 @@
 """How many files a build works on at once (tools/build_jobs.py)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import io

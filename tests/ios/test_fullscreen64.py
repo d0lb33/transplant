@@ -1,5 +1,6 @@
 """A 64-bit game that takes the whole screen in the app gets the size it chose, for its window and the pointer too, and the screen tells it of its own size
 (w64/fullscreen.h, w64/picture.h)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

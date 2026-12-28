@@ -1,4 +1,5 @@
 """Every settings file in games/ is accepted by the build tool, holds nothing private and is listed in games/README.md."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os, re, subprocess, sys, tempfile, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -8,7 +9,7 @@ GAMES = os.path.join(ROOT, 'games')
 class Games(unittest.TestCase):
     def test_settings(self):
         with open(os.path.join(GAMES, 'README.md')) as f: page = f.read()
-        files = sorted(f for f in os.listdir(GAMES) if f not in ('README.md', 'mac'))      # tests/ios/test_mac_games.py reads the Mac games' profiles
+        files = sorted(f for f in os.listdir(GAMES) if f != 'README.md' and os.path.isfile(os.path.join(GAMES, f)))      # tests/ios/test_mac_games.py reads the profiles in mac/
         self.assertTrue(files)
         self.assertEqual(sorted(set(re.findall(r'\]\(([\w-]+\.args)\)', page))), files)
         for name in files:

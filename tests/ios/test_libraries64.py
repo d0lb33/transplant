@@ -1,5 +1,6 @@
 """The libraries of a 64-bit game (tools/libraries64.py): which are needed, from where, and that a build takes them. The
 libraries and installers are made up here. Needs capstone, no Xcode."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import contextlib
 import io
 import json
@@ -291,7 +292,7 @@ class Libraries(unittest.TestCase):
         self.assertEqual(rows["Engine/a/later.dll"]["why"], "near.dll asks for it while the game runs")
         self.assertIn("Nothing", rows["Other/nobody/nobody.dll"]["why"])
         command, record = self.built(libraries={})
-        modules = command[:command.index("--name")]
+        modules = command[:next(i for i, x in enumerate(command) if x.startswith(("--", "@")))]
         self.assertNotIn("--auto", modules)
         self.assertEqual(set(modules[1:6]), {p for p, r in rows.items() if r["on"] and not r["auto"]})
         self.assertIn({"path": "Other/nobody/nobody.dll", "why": rows["Other/nobody/nobody.dll"]["why"]}, record["libraries"]["left_out"])
@@ -401,15 +402,10 @@ class Libraries(unittest.TestCase):
         self.program()
         dest = port_setup.save(self.dest, self.settings(libraries={"a/b.dll": False}))
         self.assertEqual(json.loads((dest / "port.json").read_text())["libraries"], {"a/b.dll": False})
-        port_setup.migrate(dest)
         self.assertEqual(port_config.flat(port_config.load(dest)[0])["libraries"], {"a/b.dll": False})
         for bad in ([], {"a": 1}, {"../a.dll": True}, {"--auto": True}, {"/a.dll": True}):
             with self.subTest(bad), self.assertRaises(port_setup.Problem):
                 port_setup.checked(self.settings(libraries=bad))
-        with self.assertRaisesRegex(port_setup.Problem, "older engine"):
-            port_setup.configuration(dest, legacy=self.tmp / "old.zip")
-        port_setup.save(self.dest, self.settings(libraries={}))
-        port_setup.configuration(dest, legacy=self.tmp / "old.zip")
 
     def test_a_file_set_has_them_too(self):
         self.program(names=["talk.dll", "broken.dll"], need="msvcp140.dll")

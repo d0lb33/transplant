@@ -3,6 +3,7 @@
 MSVC emits the two-byte return after the epilogue outside .pdata. The lifter must still decode it: it is reached by
 falling through from the last instruction inside the range.
 """
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import struct
 import sys
 import tempfile

@@ -1,4 +1,5 @@
 """Translated code clears a number's sign in the floating-point mode programs run in (tools/sign_masks.py)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os, subprocess, sys, tempfile, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

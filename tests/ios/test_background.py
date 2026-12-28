@@ -1,4 +1,5 @@
 """Sound and frames stop when the app leaves the screen, and go on when it is back or an interruption ends."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import platform
 import subprocess

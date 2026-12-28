@@ -17,13 +17,15 @@ non-trivial copy or destructor, or larger than 16 bytes): an x86-64 caller passe
 an arm64 one in x8, so those calls are made differently (runtime/m64/m64glue.c). Read from the library's own debug
 information (DWARF: the return type's calling convention, its size).
 
-The sources are fetched once, checked by size and SHA-256, into DAISY's caches (DAISY_CXX_CACHE moves it), and
+The sources are fetched once, checked by size and SHA-256, into Cache/cxx (tools/places.py; DAISY_CXX_CACHE moves it), and
 built there the first time a program needs them (a minute or two).
 
   cxx_kit.py lib [--dry-run]    build if needed; print the folder holding libdaisycxx.dylib and libdaisycxx.sret
   cxx_kit.py --selftest"""
 import sys; sys.dont_write_bytecode = True
 import hashlib, os, re, shutil, subprocess, tarfile, tempfile, urllib.request
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import places
 from concurrent.futures import ThreadPoolExecutor
 
 VER = '19.1.7'
@@ -33,7 +35,9 @@ PINS = {
     'libcxxabi': dict(url=f'https://github.com/llvm/llvm-project/releases/download/llvmorg-{VER}/libcxxabi-{VER}.src.tar.xz', size=583696,
                       sha256='4d25125109e3febe1393e9e30f93153333d82b48ce7bed637bd2daf52bf40172'),
 }
-CACHE = os.environ.get('DAISY_CXX_CACHE') or os.path.expanduser('~/Library/Caches/DAISY/cxx')
+
+def cache_folder(): return os.environ.get('DAISY_CXX_CACHE') or str(places.cache('cxx'))
+
 LIB = 'libdaisycxx.dylib'
 # the bump when the recipe below changes: a kit built by an older recipe is rebuilt
 RECIPE = 6   # 6: a pure virtual slot typed from its overrider (error_category::message)
@@ -304,7 +308,7 @@ def ts_rename(dylib):
 
 def build(cache=None, dry=False, get=None, jobs=None, ios=None):
     """ios: (SDK, target) for a game on iOS (tools/mac_port.py); without it, for this Mac"""
-    cache = cache or CACHE
+    cache = cache or cache_folder()
     out = os.path.join(cache, f'kit-{VER}-r{RECIPE}' + (f'-{ios[1]}' if ios else ''))
     sdk_name, to = ios or ('macosx', None)
     to = ['-target', to] if to else ['-arch', 'arm64', '-mmacosx-version-min=11.0']

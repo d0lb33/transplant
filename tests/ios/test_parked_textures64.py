@@ -1,5 +1,6 @@
 """Textures that a game keeps and does not use leave its memory, and come back as they were when something uses them (Halo: Reach
 has 1180 MB of textures loaded and one view of it uses 115)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
 from pathlib import Path
 import subprocess

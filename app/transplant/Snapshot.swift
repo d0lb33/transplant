@@ -1,13 +1,13 @@
 // Only in a test build (build.sh --test): opens a game, tries the choices, builds, and writes pictures of its own window.
 //   SNAPSHOT_CONFIG=1 with SNAPSHOT_GAME set to a synthetic 64-bit game with steam_api64.dll
 //   SNAPSHOT_FILE_SET=<file> with SNAPSHOT_GAME set to a made-up 32-bit or 64-bit game: the Steam choices, and adding that file
-//   TRANSPLANT_GAMES=<empty folder> SNAPSHOT_DIR=<folder> SNAPSHOT_GAME=<game folder> [SNAPSHOT_BUILD=mac|iphone] [SNAPSHOT_LAUNCHER=1]
-//   TRANSPLANT_GAMES=<folder> SNAPSHOT_DIR=<folder> SNAPSHOT_OUTSIDE=<seconds to follow builds that something else starts>
+//   TRANSPLANT_HOME=<empty folder> SNAPSHOT_DIR=<folder> SNAPSHOT_GAME=<game folder> [SNAPSHOT_BUILD=mac|iphone] [SNAPSHOT_LAUNCHER=1]
+//   TRANSPLANT_HOME=<folder> SNAPSHOT_DIR=<folder> SNAPSHOT_OUTSIDE=<seconds to follow builds that something else starts>
 //   TRANSPLANT_DEMO=1 SNAPSHOT_DIR=<folder> SNAPSHOT_TOUR=1      every view with made-up games, light and dark, small and large
 //   With SNAPSHOT_TOUR, SNAPSHOT_ONLY=library,ready: only these pictures
 //   With SNAPSHOT_GAME, SNAPSHOT_COVER=<picture>: only checks when a cover was chosen, which decides whose a device and the Mac keep
-//   TRANSPLANT_GAMES=<folder with a made-up game> SNAPSHOT_MOVE=<folder>: moves its files there and back
-//   TRANSPLANT_GAMES=<folder> TRANSPLANT_DEVICES=<file> TRANSPLANT_SYNC=<folder> TRANSPLANT_CONTAINERS=<folder> SNAPSHOT_SYNC=<file>
+//   TRANSPLANT_HOME=<folder with a made-up game> SNAPSHOT_MOVE=<folder>: moves its files there and back
+//   TRANSPLANT_HOME=<folder> TRANSPLANT_DEVICES=<file> TRANSPLANT_SYNC=<folder> TRANSPLANT_CONTAINERS=<folder> SNAPSHOT_SYNC=<file>
 //       with made-up games: does what each new line of the file says, and says what syncing shows for the first game
 //   TRANSPLANT_CONTAINERS=<folder> SNAPSHOT_MODS=<app with a made-up game> SNAPSHOT_DIR=<folder with a.zip, b.zip and other.zip>: its mods, as the sheet has them
 //   SNAPSHOT_OPEN=<port folder of a built Mac game>: opens it as the Open button does, or says what is in the way (tests/ios/mac_files.sh)
@@ -64,7 +64,7 @@ import Network
             exit(0)
         }
         if let file = env["SNAPSHOT_FILE_SET"].map(URL.init(fileURLWithPath:)) {
-            guard port.place.path.hasPrefix(dir + "/games/") else { exit(1) }
+            guard port.place.path.hasPrefix(dir + "/") else { exit(1) }
             var good = true
             func now(_ what: String, _ ok: Bool) { good = good && ok; print("\(ok ? "ok" : "FAILED") \(what): set '\(port.activeSet)', Steam \(port.steamMode), sets \(port.customSets.map(port.setTitle)) \(port.setError) \(port.problem)") }
             func sheet(_ view: some View, _ name: String) async {
@@ -98,7 +98,7 @@ import Network
             exit(good ? 0 : 1)
         }
         if env["SNAPSHOT_CONFIG"] != nil {
-            guard port.scan.bits == 64, port.original, port.place.path.hasPrefix(dir + "/games/") else { exit(1) }
+            guard port.scan.bits == 64, port.original, port.place.path.hasPrefix(dir + "/") else { exit(1) }
             NSApp.windows.first { $0.isVisible }?.setContentSize(NSSize(width: 1020, height: 940))
             await port.chooseSteam("game")
             await shot("steam-files")
@@ -377,8 +377,10 @@ import Network
                 }
                 if ProcessInfo.processInfo.environment["SNAPSHOT_TOUR"] == "devices" { await devices(); continue }
                 library.ports = []; await shot("empty" + end)
-                var places = MacPlaces(); places.applications = ["/nowhere"]; places.selected = nil; places.others = []; places.steam = nil; places.steamOpen = false; places.room = 31_000_000_000
-                ThisMac.shared.show(places.needs()); await shot("setup" + end)
+                var places = MacPlaces(); places.applications = ["/nowhere"]; places.selected = nil; places.others = []; places.steam = nil; places.steamOpen = false; places.room = 81_000_000_000; places.ownKit = false
+                ThisMac.shared.show(places.needs())
+                for step in 0..<4 { Self.step = step; library.welcoming = false; try? await Task.sleep(for: .milliseconds(250)); library.welcoming = true; await shot("welcome-\(step + 1)" + end) }
+                library.welcoming = false
                 ThisMac.shared.show(MacPlaces().needs()); ThisMac.shared.asking = true; await shot("setup-ready" + end)
                 ThisMac.shared.asking = false; ThisMac.shared.show([]); try? await Task.sleep(for: .milliseconds(600))
                 library.ports = all
@@ -393,7 +395,6 @@ import Network
                 let trilogy = game("Lantern Trilogy")
                 library.selected = trilogy; await shot("collection" + end)
                 trilogy.set(trilogy.scan.libraries!.files[2], false); await shot("library-off" + end); trilogy.set(trilogy.scan.libraries!.files[2], true)
-                trilogy.settings.libraries = nil; await shot("library-more" + end); trilogy.includeBehind()
                 trilogy.setLibrary("lantern2/lantern2.dll", "lantern2/lantern2.dll", false, suggested: true)
                 library.selected = nil; try? await Task.sleep(for: .milliseconds(400)); advanced = true; unfolded = true; library.selected = trilogy; await shot("library-list" + end)
                 if let s = scrolls(window.contentView!).first(where: { $0.frame.width > 400 }) { s.contentView.scroll(to: NSPoint(x: 0, y: 560)); s.reflectScrolledClipView(s.contentView) }
@@ -410,6 +411,17 @@ import Network
                     try? await Task.sleep(for: .milliseconds(600)); print("original name: \(old.title), over: \(library.renaming == nil)")
                 }
                 library.renaming = nil
+                func apart(_ view: some View, _ name: String, _ wait: Double = 1) async {
+                    if let only, !only.contains(where: { name.hasPrefix($0) }) { return }
+                    let odd = NSWindow(contentViewController: NSHostingController(rootView: view)); odd.orderFront(nil); try? await Task.sleep(for: .seconds(wait))
+                    let map = picture(odd).map(NSBitmapImageRep.init(cgImage:)) ?? drawn(odd)
+                    try? map?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/" + name + end + ".png")); odd.close()
+                }
+                if size == "large" {
+                    await apart(Preferences(), "settings"); await apart(AboutTab().frame(width: 580, height: 480), "about")
+                    await apart(Guide("phone").frame(width: 860, height: 760), "guide"); await apart(Guide("how").frame(width: 860, height: 640), "guide-how")
+                    await apart(BlockedPage(symbol: "externaldrive.badge.questionmark", title: "Transplant Cannot Open Your Library", text: "Your Transplant folder is on Game Drive, which is not connected. Connect it, then try again.") {}.frame(width: 860, height: 560), "blocked")
+                }
                 let odd = NSWindow(contentViewController: NSHostingController(rootView: ModsSheet(port: old, list: ModList(shown: .init(mods: [
                     .init(id: "1", name: "Winter Harbour", version: "1.2", about: "Snow on every roof", blocked: "", files: 40, on: true, clashes: 2, clash: "art/roof.dds"),
                     .init(id: "2", name: "Sharper Signs", version: "", about: "", blocked: "", files: 12, on: true, clashes: 2, clash: "art/roof.dds"),
@@ -417,7 +429,7 @@ import Network
                 odd.orderFront(nil); try? await Task.sleep(for: .seconds(1)); try? drawn(odd)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/mods" + end + ".png")); odd.close()
                 library.rename(old, ""); try? await Task.sleep(for: .milliseconds(600))
                 let far = game("Copper Canyon"); library.selected = far; Mover.shared.add([far, game("Harbor Lights")], to: URL(fileURLWithPath: "/Volumes/Game Drive")); try? await Task.sleep(for: .seconds(1)); await shot("moving" + end)
-                library.selected = nil; library.locating = true; await shot("location" + end); library.locating = false; Mover.shared.stop(); try? await Task.sleep(for: .milliseconds(600)); far.moveEnded = .init(good: true, title: "The game's files were moved", text: "They are in /Volumes/Game Drive/Copper Canyon now."); library.selected = far; await shot("moved" + end); far.moveEnded = nil
+                library.selected = nil; Mover.shared.stop(); try? await Task.sleep(for: .milliseconds(600)); far.moveEnded = .init(good: true, title: "The game's files were moved", text: "They are in /Volumes/Game Drive/Copper Canyon now."); library.selected = far; await shot("moved" + end); far.moveEnded = nil
                 far.chooseKeepZip(); while Mover.shared.busy { try? await Task.sleep(for: .milliseconds(200)) }; await shot("zip-only" + end)
                 far.showZipOnly(false); far.moveEnded = nil
                 library.gettingApp = true; await shot("phone-app" + end)
@@ -434,5 +446,6 @@ import Network
         exit(0)
     }
     static var advanced = false
+    static var step = 0                 // of the welcome
     static var unfolded = false         // the lists of libraries
 }

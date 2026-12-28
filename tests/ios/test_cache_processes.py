@@ -1,4 +1,5 @@
 """Contended cache operations in independent interpreters, including abrupt exit."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
 from pathlib import Path
 import subprocess

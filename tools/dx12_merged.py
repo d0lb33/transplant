@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 from convert_learned_stages import convert, drop_old, fnv, keep_new
+import places
 
 
 def folded_name(vs, gs, root):
@@ -109,7 +110,7 @@ def prepare(kept, library, sdk, report=print):
                 shutil.copyfile(path, source / path.name)
             output = Path(folder) / "converted"
             try:
-                convert(source, output, Path("/Applications/DAISY.app/Contents/Resources/kit"), sdk)
+                convert(source, output, places.part("kit/sc"), sdk)
             except (SystemExit, subprocess.CalledProcessError) as e:
                 report(f"Could not convert {req.name}: {e}")
                 continue

@@ -1,4 +1,5 @@
 """tools/rebuild_ios.py: where an added DLL goes. The whole tool is covered by rebuild.sh."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import json
 from pathlib import Path
 import subprocess

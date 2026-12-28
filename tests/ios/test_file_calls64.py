@@ -1,5 +1,6 @@
 """ReadFileEx and WriteFileEx: the program's routine runs on the same thread, in its next wait that allows it.
 ReOpenFile: a second handle to the same file, or INVALID_HANDLE_VALUE."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

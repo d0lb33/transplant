@@ -1,4 +1,5 @@
 """What a program hangs on a Direct3D object (SetPrivateData) is kept with it (w64/private_data.h)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

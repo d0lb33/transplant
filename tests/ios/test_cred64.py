@@ -1,4 +1,5 @@
 """Windows' saved sign-ins for 64-bit games (w64/cred.m). Made-up ones, in a file of the test's own and never the Keychain."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import os
 import stat

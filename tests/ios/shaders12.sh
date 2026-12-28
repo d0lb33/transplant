@@ -3,6 +3,7 @@
 # (tools/build_ios.py --device-shaders). The second launch has them from the first, and with W64_MAKE12=0 they are missing.
 # DXC is the compiler in the DAISY app; the program gets its shaders already compiled, as a game does. KEEP=<folder> keeps the build.
 set -euo pipefail
+. "$(cd "$(dirname "$0")" && pwd)/sandbox.sh"
 cd "$(dirname "$0")/../.."
 sdk= udid=$1 py="${PYTHON:-python3}" id=local.daisy.Shaders12Test
 dxc="${DXC:-/Applications/DAISY.app/Contents/Resources/kit/sc/bin/dxc}"

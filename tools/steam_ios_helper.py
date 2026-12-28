@@ -22,6 +22,8 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))      # a build starts it with -I
+
 SDK = Path.home() / (
     "Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/"
     "Frameworks/Steam Helper.app/Contents/MacOS/libsteam_api.dylib"

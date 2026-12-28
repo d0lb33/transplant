@@ -6,11 +6,12 @@
 # On a Mac the packages are unpacked and signed by a tool, because what a sandboxed Mac app writes is in quarantine and does
 # not load. A simulator takes them as a phone does, but signs for nobody. Only a device checks a real certificate.
 set -eu
+. "$(cd "$(dirname "$0")" && pwd)/sandbox.sh"
 cd "$(dirname "$0")"
 where="${1:?catalyst or a simulator UDID}"; top="$(cd ../.. && pwd)"; py="${PYTHON:-/Applications/DAISY.app/Contents/Resources/py/arm64/bin/python3}"
 if [ -n "${KEEP:-}" ]; then d="$KEEP"; mkdir -p "$d"; else d=$(mktemp -d); trap 'rm -r "$d"' EXIT; fi
 sdk=iphonesimulator; [ "$where" = catalyst ] && sdk=maccatalyst
-id=local.transplant.librarytest; ssl="${OPENSSL:-/opt/homebrew/opt/openssl@3/bin/openssl}"
+id=io.github.d0lb33.transplant.test.librarytest; ssl="${OPENSSL:-/opt/homebrew/opt/openssl@3/bin/openssl}"
 
 # the signer, with a made-up identity of three certificates
 s="$d/sign"; mkdir -p "$s"
@@ -33,7 +34,7 @@ fi
 app="$d/app-$sdk/Derived/Build/Products/Release-$sdk/Transplant.app"
 package() {     # name, title, touch input, then the program if it has another name and more options
     local exe="${4:-$1}" title="$2"; [ $# -gt 3 ] && more=("${@:5}") || more=()
-    "$py" -I -B "$top/tools/build_ios.py" "$d/games/$1" "$d/$sdk/$1" "$exe.exe" --auto --name "${2// /}" --display-name "$2" --bundle-id "local.transplant.test.$1" \
+    "$py" -I -B "$top/tools/build_ios.py" "$d/games/$1" "$d/$sdk/$1" "$exe.exe" --auto --name "${2// /}" --display-name "$2" --bundle-id "io.github.d0lb33.transplant.test.$1" \
         --touch-input "$3" --sdk "$sdk" --device-family universal ${more[@]+"${more[@]}"} > "$d/$1.log" 2>&1 || { tail -40 "$d/$1.log"; exit 1; }
     rm -f "$d/$sdk/$2.transplant"; "$py" -I -B "$top/tools/build_library.py" game "$d/$sdk/$1" "$d/$sdk/$2.transplant" >> "$d/$1.log" 2>&1 || { tail -40 "$d/$1.log"; exit 1; }
     rm -rf "$d/signed/$1"; "$s/game_sign" "$s/t.p12" "$d/$sdk/$2.transplant" "$d/signed/$1" "$s/i.der" "$s/ca.der"
@@ -62,8 +63,8 @@ fi
 log="$data/Documents/DAISY Logs/Current.log"
 for g in "${all[@]}"; do
     rm -f "$log"; pid=
-    if [ "$sdk" = maccatalyst ]; then PE2_PLAY=1 PE2_PACKAGES="$ready" PE2_GAME="local.transplant.test.${g%%:*}" "$app/Contents/MacOS/Transplant" >/dev/null 2>&1 & pid=$!
-    else SIMCTL_CHILD_PE2_PLAY=1 SIMCTL_CHILD_PE2_ADD=1 SIMCTL_CHILD_PE2_GAME="local.transplant.test.${g%%:*}" sim launch "$id" >/dev/null; fi
+    if [ "$sdk" = maccatalyst ]; then PE2_PLAY=1 PE2_PACKAGES="$ready" PE2_GAME="io.github.d0lb33.transplant.test.${g%%:*}" "$app/Contents/MacOS/Transplant" >/dev/null 2>&1 & pid=$!
+    else SIMCTL_CHILD_PE2_PLAY=1 SIMCTL_CHILD_PE2_ADD=1 SIMCTL_CHILD_PE2_GAME="io.github.d0lb33.transplant.test.${g%%:*}" sim launch "$id" >/dev/null; fi
     for _ in $(seq 200); do grep -q "60 frames drawn\|FAILED\|exited (code" "$log" 2>/dev/null && break; sleep .1; done
     if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; else sim terminate "$id" || true; fi
     if ! grep -qF "${g#*:}" "$log" || ! grep -q "60 frames drawn" "$log" || grep -q FAILED "$log"; then echo "FAILED: $g"; cut -c1-300 "$log"; exit 1; fi
@@ -72,10 +73,15 @@ if [ "$sdk" = iphonesimulator ]; then
     grep -q "d3d11: .*, 2 shaders" "$log" || { echo "FAILED: the shaders of the package were not found"; cut -c1-300 "$log"; exit 1; }
     # iOS would start the app again without the limit, and mostly does not after a process that holds that much
     if [ -n "${FEW:-}" ]; then sim uninstall "$id"; echo "library: passed on $where with few addresses"; exit 0; fi
+    for page in welcome steps empty firstgame; do      # the first run: each page opens and stays
+        rm -f "$log"; pid=$(SIMCTL_CHILD_PE2_ONBOARD=$page sim launch "$id"); pid=${pid##* }; sleep 4
+        if ! kill -0 "$pid" 2>/dev/null || grep -q "uncaught" "$log"; then echo "FAILED: the page $page closed the app"; grep -m 3 "uncaught" "$log" || true; exit 1; fi
+        sim terminate "$id"
+    done
     # from this game to the one beside it with a controller: the app has to come back by itself, in the other game
     press() { for b in "$@"; do echo "$b" > "$d/pad"; sleep .15; echo 0 > "$d/pad"; sleep .5; done; }
     rm -f "$log"
-    echo 0 > "$d/pad"; SIMCTL_CHILD_PE2_PAD="$d/pad" SIMCTL_CHILD_PE2_PLAY=1 SIMCTL_CHILD_PE2_GAME=local.transplant.test.orbit sim launch "$id" >/dev/null
+    echo 0 > "$d/pad"; SIMCTL_CHILD_PE2_PAD="$d/pad" SIMCTL_CHILD_PE2_PLAY=1 SIMCTL_CHILD_PE2_GAME=io.github.d0lb33.transplant.test.orbit sim launch "$id" >/dev/null
     sleep 1; for _ in $(seq 150); do grep -q "60 frames drawn" "$log" 2>/dev/null && break; sleep .1; done; sleep 1
     echo c00 > "$d/pad"; sleep .8; echo 0 > "$d/pad"; sleep 1; press 2 2 10; sleep 1; press 8 10; sleep .5; press 2 10
     for _ in $(seq 150); do grep -q "60 frames drawn" "$log" 2>/dev/null && ! grep -q "Orbit Test\|closing," "$log" && break; sleep .1; done

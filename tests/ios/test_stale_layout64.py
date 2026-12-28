@@ -1,4 +1,5 @@
 """A Direct3D 11 object made where a released one was is not taken for it (w64/d3d11.m)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

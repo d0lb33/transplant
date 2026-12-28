@@ -25,13 +25,17 @@
 #include <unistd.h>
 #undef mainBundle
 
-static NSString *const packageEnding = @"transplant", *const samplesKey = @"DaisySampleGames", *const chosenKey = @"DaisyChosenGame", *const nextKey = @"DaisyNextGame";
+static NSString *const packageEnding = @"transplant", *const samplesKey = @"DaisySampleGames", *const chosenKey = @"DaisyChosenGame", *const nextKey = @"DaisyNextGame",
+    *const guideKey = @"DaisyGuide", *const firstKey = @"DaisyFirstGameShown", *const networkKey = @"DaisyNetworkTold";     // guide: 1 is at the steps, 2 is over
 static NSFileManager *fm(void) { return NSFileManager.defaultManager; }
 static NSUserDefaults *prefs(void) { return NSUserDefaults.standardUserDefaults; }
 static NSURL *documents(void) { return [fm() URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject; }
 static NSString *sizeText(unsigned long long n) { return [NSByteCountFormatter stringFromByteCount:(long long)n countStyle:NSByteCountFormatterCountStyleFile]; }
 static NSString *device(void) { return TARGET_OS_MACCATALYST ? @"Mac" : UIDevice.currentDevice.model; }
 static BOOL canReopen(void);
+@class DaisyGame;
+static void openGuide(UIViewController *over, BOOL steps);
+static void showFirstGame(UIViewController *over, DaisyGame *game, dispatch_block_t play);
 static BOOL unsignedApp(void) { return daisy_sign_team() && !daisy_sign_name(); }          // it needs a certificate and has none
 static UIFont *heavy(CGFloat size) { return [UIFont systemFontOfSize:size weight:UIFontWeightBlack width:UIFontWidthExpanded]; }
 static NSArray<NSURL *> *inDocuments(NSArray<NSString *> *endings) {
@@ -47,7 +51,7 @@ static NSString *stateText(DaisyGame *g) {
     if (g.state == GameReady && syncIs(g) == SyncSplit) return [NSString stringWithFormat:@"Played here and on %@. Choose which saves to go on with", [DaisySync.shared statusOf:g.ident].name];
     if (g.state == GameReady && (syncIs(g) == SyncComing || syncIs(g) == SyncWaiting)) return [@"Newer saves on " stringByAppendingString:[DaisySync.shared statusOf:g.ident].name];
     switch (g.state) {
-        case GameNeedsUpdate: return @"Needs an update for this version of Transplant";
+        case GameNeedsUpdate: return @"Made for another version of Transplant";
         case GameNeedsFiles: return @"Add its game files to play";
         case GameDriveAway: return g.place ? [NSString stringWithFormat:@"Connect %@ to play", g.place] : [NSString stringWithFormat:@"%@ is no longer where it was", g.zip ?: @"The game zip"];
         case GameReady: break;
@@ -177,7 +181,7 @@ static void offerToDelete(UIViewController *over, NSURL *file, NSString *title, 
         [DaisyAnswer named:@"Delete File" kind:AnswerRemoves does:^{ [fm() removeItemAtURL:file error:nil]; if (then) then(); }]]);
 }
 static void addCertificate(UIViewController *over, NSURL *file, dispatch_block_t then) {
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Certificate password" message:file.lastPathComponent preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Certificate password" message:[NSString stringWithFormat:@"The one that was set when %@ was exported.", file.lastPathComponent] preferredStyle:UIAlertControllerStyleAlert];
     a.overrideUserInterfaceStyle = over.traitCollection.userInterfaceStyle;
     [a addTextFieldWithConfigurationHandler:^(UITextField *f) { f.secureTextEntry = YES; f.placeholder = @"Password"; }];
     [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
@@ -191,11 +195,32 @@ static void addCertificate(UIViewController *over, NSURL *file, dispatch_block_t
                 NSData *d = [NSData dataWithContentsOfURL:u options:0 error:&e];
                 return d && daisy_sign_keep(d, password, &e) ? nil : e;
             });
-        }, ^(BOOL ok) { if (ok) offerToDelete(over, file, @"Certificate added", @"Transplant signs your games with it. Its key stays in this device’s keychain.", then); });
+        }, ^(BOOL ok) { if (ok) offerToDelete(over, file, @"Certificate added", @"Transplant signs your games with it. It stays on this device.", then); });
     }];
     [a addAction:add];
     a.preferredAction = add;
     [over presentViewController:a animated:YES completion:nil];
+}
+/* A file that the person chooses. The picker holds the one it tells only weakly. */
+@interface DaisyPicked : NSObject <UIDocumentPickerDelegate>
+@property(nonatomic, copy) void (^got)(NSURL *file);
+@end
+@implementation DaisyPicked
+- (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    (void)picker;
+    NSURL *u = urls.firstObject;
+    void (^got)(NSURL *) = _got;
+    if (u) dispatch_async(dispatch_get_main_queue(), ^{ got(u); });
+}
+@end
+static void pickFile(UIViewController *over, NSArray<UTType *> *types, void (^got)(NSURL *file)) {
+    static const char pickedKey;
+    UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:NO];
+    DaisyPicked *d = [DaisyPicked new];
+    d.got = got;
+    p.delegate = d;
+    objc_setAssociatedObject(p, &pickedKey, d, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [over presentViewController:p animated:YES completion:nil];
 }
 /* The links that open this app. A second one beside it, for tests, has its own (tools/build_library.py --name). */
 static NSString *ownScheme(void) {
@@ -219,8 +244,25 @@ static void askSideStore(UIViewController *over, dispatch_block_t then) {
         if (taken) return;
         [prefs() removeObjectForKey:askedKey];
         sideStoreThen = nil;
-        if (weak) daisy_tell(weak, @"SideStore did not open", @"It is not on this device. Export the certificate as a .p12 file from the app that installed Transplant, then choose that file. SideInstaller has Export on its Certificates page.");
+        if (weak) daisy_tell(weak, @"SideStore did not open", @"It is not on this device. In the tool that installed Transplant, export your certificate as a file that ends in .p12, then choose that file here. SideInstaller has Export on its Certificates page.");
     }];
+}
+
+static BOOL expired(void) { NSDate *until = daisy_sign_until(); return daisy_sign_name() && until && until.timeIntervalSinceNow < 0; }
+/* Everything that can be done about the certificate. from: the row or button it was asked with. */
+static void askCertificate(UIViewController *over, UIView *from, dispatch_block_t then) {
+    __weak UIViewController *weak = over;
+    NSString *who = daisy_sign_name(), *team = daisy_sign_team();
+    NSURL *found = inDocuments(@[@"p12", @"pfx"]).firstObject;
+    NSMutableArray *answers = [NSMutableArray array];
+    if (found) [answers addObject:[DaisyAnswer named:[@"Use " stringByAppendingString:found.lastPathComponent] kind:AnswerPlain does:^{ if (weak) addCertificate(weak, found, then); }]];
+    if (canReopen()) [answers addObject:[DaisyAnswer named:@"Get from SideStore" kind:AnswerPlain does:^{ if (weak) askSideStore(weak, then); }]];
+    [answers addObject:[DaisyAnswer named:who || found ? @"Choose Another File" : @"Choose a File" kind:AnswerPlain does:^{
+        if (weak) pickFile(weak, @[[UTType typeWithFilenameExtension:@"p12"] ?: UTTypeData, UTTypePKCS12], ^(NSURL *u) { if (weak) addCertificate(weak, u, then); }); }]];
+    if (who) [answers addObject:[DaisyAnswer named:@"Remove Certificate" kind:AnswerRemoves does:^{ daisy_sign_forget(); if (then) then(); }]];
+    [answers addObject:[DaisyAnswer named:@"Cancel" kind:AnswerCancel does:nil]];
+    daisy_choose(over, from, who ?: @"Add your signing certificate", [NSString stringWithFormat:@"Apple lets a game run only when it is signed. Use the certificate that Transplant was installed with%@. SideStore can hand it over. Other tools export it as a file that ends in .p12 and has a password.",
+        team ? [NSString stringWithFormat:@", for team %@", team] : @""], answers);
 }
 
 // ---------------------------------------------------------------- lists
@@ -422,7 +464,7 @@ static DaisyNearby *nearby(void) {
         DaisyGame *g = gameNamed(ident);
         if ([ident isEqual:daisy_running()] && !daisy_running_ended()) return [NSString stringWithFormat:@"%@ is being played. Close it on this device first.", g.name ?: @"The game"];
         if (what[@"abi"] && [what[@"kind"] isEqual:@"game"] && !daisy_library_accepts(what[@"abi"]))
-            return @"This game was built for another version of Transplant. Install the same version of Transplant on both, or build the game again.";
+            return @"This game was made for another version of Transplant. Update Transplant on both, then make the game again on your Mac.";
         if ([what[@"kind"] isEqual:@"files"] && !g) return @"Send the game before its files.";
         if ([what[@"kind"] isEqual:@"files"] && daisy_files_busy()) return [NSString stringWithFormat:@"%@ is waiting there and reads its files from a zip. Close it on this device first.", gameNamed(daisy_running()).name ?: @"A game"];
         if ([what[@"kind"] isEqual:@"files"] && !g.external) return [g.name stringByAppendingString:@" has its files inside already."];
@@ -803,7 +845,7 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
     DaisyRow *sync = [DaisyRow named:@"Sync Saves" detail:nil symbol:@"arrow.triangle.2.circlepath" does:^{ [s setOn:!s.on animated:YES]; [s sendActionsForControlEvents:UIControlEventValueChanged]; }];
     sync.control = s;
     NSMutableArray *groups = [NSMutableArray arrayWithArray:@[
-        @[@"", @[[DaisyRow named:near ? @"Nearby" : @"Not nearby" detail:mac ? @"Mac" : _peer[@"model"] symbol:deviceMark(_peer[@"model"]) does:nil]], near ? @"" : [NSString stringWithFormat:@"Open Transplant’s library on %@, with Wi-Fi on. The two do not need a network.", name]],
+        @[@"", @[[DaisyRow named:near ? @"Nearby" : @"Not nearby" detail:mac ? @"Mac" : _peer[@"model"] symbol:deviceMark(_peer[@"model"]) does:nil]], near ? @"" : [NSString stringWithFormat:@"Open Transplant’s library on %@, with Wi‑Fi on. The two do not need a network.", name]],
         @[@"", @[sync], @"Saves and launch options of the games that both have. Saves of a game go over once it is closed. Frame rate, resolution and controls stay each device’s own, except what a game keeps among its saves."]]];
     if (!mac) {
         NSMutableArray *games = [NSMutableArray array];
@@ -825,15 +867,18 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
 }
 @end
 
+static void openSettings(void) { [UIApplication.sharedApplication openURL:[NSURL URLWithString:UIApplicationOpenSettingsURLString] options:@{} completionHandler:nil]; }
 /* New devices see this one only while this is open. */
 @interface DaisyFromMac : DaisyRows
+@property(nonatomic) BOOL once;                             /* closes by itself when a device was paired */
 @end
-@implementation DaisyFromMac { BOOL _was; UIViewController *_question; DaisyArrival *_arrival, *_sending; }
+@implementation DaisyFromMac { BOOL _was; NSUInteger _before; UIViewController *_question; DaisyArrival *_arrival, *_sending; }
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"Your Devices";
     [self done:@selector(finish)];
     DaisyNearby *n = nearby();
+    _before = n.macs.count;
     __weak typeof(self) weak = self;
     n.ask = ^(NSString *other, NSString *number, void (^answer)(BOOL)) {
         typeof(self) me = weak;
@@ -851,13 +896,20 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
     for (NSNotificationName x in @[DaisyNearbyChanged, DaisySyncChanged]) [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(news) name:x object:nil];
     [self look];
 }
-- (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; if (!nearby().pairing) nearby().pairing = YES; }
+/* iOS asks about the local network as soon as this begins, once, and a No is hard to take back. So the person hears why first. */
+- (BOOL)told { return nearby().macs.count || [prefs() boolForKey:networkKey]; }
+- (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; if (self.told && !nearby().pairing) nearby().pairing = YES; }
 - (void)viewDidDisappear:(BOOL)animated { [super viewDidDisappear:animated]; if (!self.view.window && !self.presentedViewController) nearby().pairing = NO; }
 - (void)dealloc { DaisyNearby *n = DaisyNearby.shared; n.ask = nil; n.withdrawn = nil; if (n.pairing) n.pairing = NO; }
 - (void)finish { if (self.navigationController.viewControllers.firstObject == self) [self dismissViewControllerAnimated:YES completion:nil]; else [self.navigationController popViewControllerAnimated:YES]; }
 - (void)goBack { [self finish]; }
 - (void)news {                                              // a file on its way changes one row, many times a second
     DaisyNearby *n = nearby();
+    if (_once && n.macs.count > _before) {                  // the row shows it for a moment, then it is back where it was asked for
+        _once = NO;
+        __weak typeof(self) weak = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ if (weak.view.window && !weak.presentedViewController) [weak finish]; });
+    }
     BOOL moves = n.what || (n.out && !n.out.over);
     if (moves && _was && (!n.item || _arrival) && (!n.out || _sending)) { [_arrival show]; [_sending show]; } else [self look];
 }
@@ -867,6 +919,12 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
     NSMutableArray *groups = [NSMutableArray array], *paired = [NSMutableArray array], *found = [NSMutableArray array];
     _was = n.what || (n.out && !n.out.over);
     _arrival = _sending = nil;
+    if (!self.told) {
+        DaisyRow *go = [DaisyRow named:@"Continue" detail:nil symbol:@"wifi" does:^{ [prefs() setBool:YES forKey:networkKey]; nearby().pairing = YES; [weak look]; }];
+        go.strong = YES;
+        self.groups = @[@[@"Before you pair", @[go], [NSString stringWithFormat:@"iOS asks next whether Transplant may find devices on your local network. Choose Allow, or your Mac and this %@ cannot see each other.\n\nTransplant looks only for devices of yours that have Transplant open. Games and saves go straight from one to the other, not over the internet.", device()]]];
+        return;
+    }
     if (n.item) {
         DaisyRow *row = [DaisyRow new];
         row.view = _arrival = [[DaisyArrival alloc] initWithCard:NO over:self];
@@ -875,7 +933,12 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
         else if (n.held) row.does = ^{ typeof(self) me = weak; if (me) [me->_arrival close]; };
         else if (!n.what && !n.problem && [n.item[@"kind"] isEqual:@"app"]) row.does = ^{ typeof(self) me = weak; if (me) install(me, me->_arrival, sentApp()); };
         [groups addObject:@[@"", @[row], n.what ? @"Keep Transplant open until it is done." : n.held ? @"What is here is kept. It goes on when both devices are near each other with Transplant open." : @""]];
-    } else if (n.problem) [groups addObject:@[@"", @[[DaisyRow named:n.problem detail:nil symbol:@"exclamationmark.triangle.fill" does:nil]]]];
+    } else if (n.problem) {
+        DaisyRow *open = [DaisyRow named:@"Open Settings" detail:nil symbol:@"gear" does:^{ openSettings(); }];
+        open.strong = YES;
+        NSArray *why = @[[DaisyRow named:n.problem detail:nil symbol:@"exclamationmark.triangle.fill" does:nil]];
+        [groups addObject:@[@"", n.unseen ? [why arrayByAddingObject:open] : why]];
+    }
     if (n.out) {
         DaisyRow *row = [DaisyRow new];
         row.view = _sending = [[DaisyArrival alloc] initWithCard:NO over:self];
@@ -907,7 +970,7 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
         [found addObject:r];
     }
     [found addObject:[DaisyRow named:[NSString stringWithFormat:@"This %@: %@", device(), n.name] detail:n.meeting ? @"Pairing…" : @"Visible now" symbol:deviceMark(device()) does:nil]];
-    [groups addObject:@[@"Pair a device", found, @"iPhone or iPad: open this same screen there, and it appears here.\nMac: in the Transplant app, press + next to Devices, then Pair next to this name.\n\nBoth show a number to compare. The two can be on the same Wi-Fi network, or just near each other with Wi-Fi on."]];
+    [groups addObject:@[@"Pair a device", found, @"With a Mac: open the Transplant app there, press + next to Devices, then Pair next to this name.\nWith an iPhone or iPad: open this same page there, and it appears here.\n\nBoth then show the same number, so you know it is the right one. Keep them near each other with Wi‑Fi on."]];
     if (macs) {
         UISwitch *s = [UISwitch new];
         s.on = n.logs;
@@ -963,7 +1026,7 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
 
 // ---------------------------------------------------------------- adding a game
 
-@interface DaisyAddGame : DaisyRows <UIDocumentPickerDelegate>
+@interface DaisyAddGame : DaisyRows
 @property(nonatomic, copy) void (^added)(NSString *ident);  /* nil: something else changed */
 @end
 @implementation DaisyAddGame { NSString *_got; }
@@ -985,7 +1048,7 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
     for (DaisyGame *g in daisy_games(NO)) { DaisyGameSource *z = [[DaisyGameSource alloc] initWithRoot:g.root]; if (z.name && !z.place) [used addObject:z.name]; }
     for (NSURL *u in inDocuments(@[packageEnding, @"p12", @"pfx", @"zip", @"ipa"])) {
         if ([u.pathExtension.lowercaseString isEqual:@"ipa"]) {
-            [here addObject:[DaisyRow named:u.lastPathComponent.stringByDeletingPathExtension detail:@"An app. Hand it to the tool you install with, such as SideStore." symbol:@"square.and.arrow.up"
+            [here addObject:[DaisyRow named:u.lastPathComponent.stringByDeletingPathExtension detail:@"An app. Open it with the tool you install apps with, such as SideStore." symbol:@"square.and.arrow.up"
                 does:^{ typeof(self) me = weak; if (me) install(me, me.from, u); }]];
             continue;
         }
@@ -994,7 +1057,7 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
         NSNumber *size = nil;
         [u getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
         DaisyRow *r = [DaisyRow named:u.lastPathComponent.stringByDeletingPathExtension
-            detail:zip ? [NSString stringWithFormat:@"Game files, %@. Open the game they belong to and Transplant uses them.", sizeText(size.unsignedLongLongValue)] : game ? [@"Game, " stringByAppendingString:sizeText(size.unsignedLongLongValue)] : @"Certificate"
+            detail:zip ? [NSString stringWithFormat:@"Game files, %@. Open the game they belong to and Transplant uses them.", sizeText(size.unsignedLongLongValue)] : game ? [@"Game file, " stringByAppendingString:sizeText(size.unsignedLongLongValue)] : @"Signing certificate"
             symbol:zip ? @"doc.zipper" : game ? @"plus.circle.fill" : @"key.fill" does:zip ? ^{
                 daisy_ask(weak, [NSString stringWithFormat:@"Delete %@?", u.lastPathComponent], [NSString stringWithFormat:@"No game here is played from it, and deleting it frees %@. This cannot be undone.", sizeText(size.unsignedLongLongValue)], @[
                     [DaisyAnswer named:@"Keep File" kind:AnswerCancel does:nil], [DaisyAnswer named:@"Delete File" kind:AnswerRemoves does:^{ [fm() removeItemAtURL:u error:nil]; [weak look]; }]]);
@@ -1003,22 +1066,16 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
         [here addObject:r];
     }
     if (here.count) [groups addObject:@[@"Found on this device", here]];
-    DaisyRow *file = [DaisyRow named:@"Choose a File" detail:nil symbol:@"folder" does:^{ [weak pick]; }];
+    DaisyRow *file = [DaisyRow named:@"Choose a Game File" detail:nil symbol:@"folder" does:^{ [weak pick]; }];
     file.more = YES;
     DaisyRow *mac = [DaisyRow named:@"Get from Another Device" detail:nil symbol:@"macbook.and.iphone" does:^{ [weak.navigationController pushViewController:[DaisyFromMac new] animated:YES]; }];
     mac.more = YES;
     [groups addObject:@[here.count ? @"Somewhere else" : @"", @[mac, file],
-        [NSString stringWithFormat:@"A game is a file that ends in .transplant. The Transplant app on your Mac makes it from a game you own and can send it here over Wi-Fi. You can also copy it into Transplant’s folder in Files, and it shows up here."]]];
+        @"The Transplant app on your Mac makes a game file from a game you own, and can send it here over Wi‑Fi. You can also put the file, which ends in .transplant, into Transplant’s folder in the Files app. It then shows up here."]];
     if (unsignedApp()) {
-        DaisyRow *key = [DaisyRow named:@"Add Your Certificate" detail:nil symbol:@"key.fill" does:^{ [weak pickCertificate]; }];
+        DaisyRow *key = [DaisyRow named:@"Add Signing Certificate" detail:nil symbol:@"key.fill" does:^{ if (weak) askCertificate(weak, weak.from, ^{ [weak look]; if (weak.added) weak.added(nil); }); }];
         key.more = YES;
-        NSMutableArray *ways = [NSMutableArray arrayWithObject:key];
-        if (canReopen()) {
-            DaisyRow *store = [DaisyRow named:@"Get from SideStore" detail:nil symbol:@"arrow.down.app" does:^{ if (weak) askSideStore(weak, ^{ [weak look]; if (weak.added) weak.added(nil); }); }];
-            store.more = YES;
-            [ways insertObject:store atIndex:0];
-        }
-        [groups addObject:@[@"Needed once", ways, @"iOS opens a game only when it is signed. Use the certificate that Transplant was signed with, from SideStore or as a .p12 file."]];
+        [groups addObject:@[@"Needed once", @[key], @"Apple lets a game run only when it is signed. Your certificate is that signature, and it stays on this device."]];
     }
     self.groups = groups;
 }
@@ -1033,26 +1090,15 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
         if (!ok || !me) return;
         if (me.added) me.added(ident);
         [me look];
-        offerToDelete(me, file, @"Added to your library", unsignedApp() ? @"Add your signing certificate next. iOS needs the game to be signed." : @"It is signed and ready.", ^{ if (!unsignedApp()) [weak finish]; });
+        offerToDelete(me, file, @"Added to your library", unsignedApp() ? @"Add your signing certificate next. Apple lets a game run only when it is signed." : @"It is ready to play.", ^{ if (!unsignedApp()) [weak finish]; });
     });
 }
-- (void)pick:(NSArray<UTType *> *)types {
-    UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:NO];
-    p.delegate = self;
-    [self presentViewController:p animated:YES completion:nil];
-}
-- (void)pick { [self pick:@[[UTType typeWithFilenameExtension:packageEnding] ?: UTTypeData]]; }
-- (void)pickCertificate { [self pick:@[[UTType typeWithFilenameExtension:@"p12"] ?: UTTypeData, UTTypePKCS12]]; }
-- (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    (void)picker;
-    NSURL *u = urls.firstObject;
-    if (u) dispatch_async(dispatch_get_main_queue(), ^{ [self take:u]; });
-}
+- (void)pick { __weak typeof(self) weak = self; pickFile(self, @[[UTType typeWithFilenameExtension:packageEnding] ?: UTTypeData], ^(NSURL *u) { [weak take:u]; }); }
 @end
 
 // ---------------------------------------------------------------- Transplant's settings
 
-@interface DaisyAppSettings : DaisyRows <UIDocumentPickerDelegate>
+@interface DaisyAppSettings : DaisyRows
 @property(nonatomic, copy) dispatch_block_t changed;
 @end
 @implementation DaisyAppSettings { NSMutableDictionary<NSString *, NSString *> *_sizes; }
@@ -1090,19 +1136,19 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
     if (daisy_sign_team()) {
         NSString *who = daisy_sign_name();
         NSDate *until = daisy_sign_until();
-        NSInteger days = until ? (NSInteger)([until timeIntervalSinceNow] / 86400) : 0;
         NSDateFormatter *f = [NSDateFormatter new];
         f.dateStyle = NSDateFormatterMediumStyle;
-        DaisyRow *key = [DaisyRow named:@"Certificate" detail:!who ? @"Not added" : !until ? @"Added" : days < 0 ? @"Expired" : [@"Until " stringByAppendingString:[f stringFromDate:until]]
-                                 symbol:who && days >= 0 ? @"checkmark.seal.fill" : @"exclamationmark.triangle.fill" does:^{ [weak certificate]; }];
+        DaisyRow *key = [DaisyRow named:@"Signing Certificate" detail:!who ? @"Not added" : !until ? @"Added" : expired() ? @"Expired" : [@"Until " stringByAppendingString:[f stringFromDate:until]]
+                                 symbol:who && !expired() ? @"checkmark.seal.fill" : @"exclamationmark.triangle.fill" does:^{ if (weak) askCertificate(weak, weak.from, ^{ [weak look]; if (weak.changed) weak.changed(); }); }];
         key.more = YES;
-        [groups addObject:@[@"Signing", @[key], who ? @"Transplant signs new games by itself." : @"iOS opens a game only when it is signed with the certificate that Transplant was signed with."]];
+        [groups addObject:@[@"Signing", @[key], expired() ? @"Certificates last for a limited time. Get the new one from the tool that installed Transplant, and add it here." : who ? @"Transplant signs each new game with it. It stays on this device." :
+            @"Apple lets a game run only when it is signed. Your certificate is that signature, and it stays on this device."]];
     }
     NSMutableArray *room = [NSMutableArray array];
     for (NSString *name in [_sizes.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) [room addObject:[DaisyRow named:name detail:_sizes[name] symbol:nil does:nil]];
-    if (room.count) [groups addObject:@[@"Storage", room, @"With files and saves. A zip you play from stays where it is and is not counted."]];
+    if (room.count) [groups addObject:@[@"Storage", room, @"What each game takes on this device, with its files and saves."]];
     DaisyRow *cloud = [DaisyRow named:@"Sync Saves with iCloud" detail:nil symbol:@"icloud" does:nil];
-    [self later:cloud why:@"Your saves will follow you between iPhone and iPad. Today they stay on this device."];
+    [self later:cloud why:@"Your saves will follow you through iCloud. Until then, paired devices keep them the same when both have Transplant open near each other."];
     UISwitch *samples = [UISwitch new];
     samples.on = [prefs() boolForKey:samplesKey];
     [samples addTarget:self action:@selector(samples:) forControlEvents:UIControlEventValueChanged];
@@ -1113,33 +1159,15 @@ static BOOL isNear(NSDictionary *m) { return [nearby().nearby containsObject:m[@
     macs.detail = nearby().macs.count ? [NSString stringWithFormat:@"%lu", (unsigned long)nearby().macs.count] : @"None";
     [groups addObject:@[@"Library", @[macs, cloud, show], @"Sample games show what the library looks like in every state. They do not run."]];
     DaisyRow *logs = [DaisyRow named:@"Share Logs" detail:nil symbol:@"square.and.arrow.up" does:^{ typeof(self) me = weak; if (me) daisy_logs_share(me.from ?: me.view, me); }];
+    DaisyRow *how = [DaisyRow named:@"How Transplant Works" detail:nil symbol:@"sparkles" does:^{ if (weak) openGuide(weak, NO); }];
+    DaisyRow *first = [DaisyRow named:@"Playing a Game" detail:nil symbol:@"play.circle" does:^{ if (weak) showFirstGame(weak, nil, nil); }];
+    how.more = first.more = YES;
+    [groups addObject:@[@"Help", @[how, first, logs], @"Logs say what Transplant did. Share them with whoever helps you when something goes wrong."]];
     NSString *version = [NSString stringWithFormat:@"%@ (%@)", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"], [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"]];
-    [groups addObject:@[@"About", @[logs, [DaisyRow named:@"Version" detail:version symbol:@"info.circle" does:nil]]]];
+    [groups addObject:@[@"About", @[[DaisyRow named:@"Version" detail:version symbol:@"info.circle" does:nil]]]];
     self.groups = groups;
 }
 - (void)samples:(UISwitch *)s { [prefs() setBool:s.on forKey:samplesKey]; if (_changed) _changed(); }
-- (void)certificate {
-    __weak typeof(self) weak = self;
-    dispatch_block_t pick = ^{
-        UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[[UTType typeWithFilenameExtension:@"p12"] ?: UTTypeData, UTTypePKCS12] asCopy:NO];
-        p.delegate = weak;
-        [weak presentViewController:p animated:YES completion:nil];
-    };
-    NSURL *found = inDocuments(@[@"p12", @"pfx"]).firstObject;
-    NSMutableArray *answers = [NSMutableArray array];
-    if (found) [answers addObject:[DaisyAnswer named:[@"Use " stringByAppendingString:found.lastPathComponent] kind:AnswerPlain does:^{ [weak keep:found]; }]];
-    [answers addObject:[DaisyAnswer named:daisy_sign_name() ? @"Choose Another File" : @"Choose File" kind:AnswerPlain does:pick]];
-    if (canReopen()) [answers addObject:[DaisyAnswer named:@"Get from SideStore" kind:AnswerPlain does:^{ if (weak) askSideStore(weak, ^{ [weak look]; if (weak.changed) weak.changed(); }); }]];
-    if (daisy_sign_name()) [answers addObject:[DaisyAnswer named:@"Remove Certificate" kind:AnswerRemoves does:^{ daisy_sign_forget(); [weak look]; if (weak.changed) weak.changed(); }]];
-    [answers addObject:[DaisyAnswer named:@"Cancel" kind:AnswerCancel does:nil]];
-    daisy_choose(self, self.from, daisy_sign_name() ?: @"Add your certificate", [NSString stringWithFormat:@"It has to be for team %@, the one Transplant was signed for.", daisy_sign_team()], answers);
-}
-- (void)keep:(NSURL *)file { __weak typeof(self) weak = self; addCertificate(self, file, ^{ [weak look]; if (weak.changed) weak.changed(); }); }
-- (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    (void)picker;
-    NSURL *u = urls.firstObject;
-    if (u) dispatch_async(dispatch_get_main_queue(), ^{ [self keep:u]; });
-}
 @end
 
 // ---------------------------------------------------------------- what a game starts with
@@ -1624,6 +1652,7 @@ static void ring(UIView *v, BOOL on, UIColor *ink) {
 @property(nonatomic, copy) dispatch_block_t chosen, resume;
 @property(nonatomic) NSString *next, *said;                 /* play this at once; tell this at once */
 - (void)look;
+- (void)added:(NSString *)ident;                            /* nil: something else changed */
 - (void)play:(DaisyGame *)game over:(UIViewController *)over;
 - (DaisyGamePage *)pageOf:(DaisyGame *)game;
 @end
@@ -1634,6 +1663,578 @@ static void dress(UIViewController *c, UIColor *ink) {
     nav.overrideUserInterfaceStyle = c.overrideUserInterfaceStyle;
     nav.navigationBar.tintColor = ink;
 }
+
+static __weak DaisyShelf *shelfHere;
+
+// ---------------------------------------------------------------- the first run
+
+/* What is left until the first game runs. The guide and the empty shelf show the same step. A test shows them with made-up steps (PE2_ONBOARD). */
+typedef NS_ENUM(int, DaisyStep) { StepPair, StepSign, StepSend, StepNone };
+static NSNotificationName const shelfLooked = @"DaisyShelfLooked";          /* the shelf read the library again: a game or a certificate came or went */
+static int demoDone = -1;                                   /* so many steps are done, in a test */
+static void addGame(UIViewController *over);
+static NSString *firstName(void) { for (DaisyGame *g in shelfGames()) if (!g.sample) return g.name; return demoDone > 2 ? @"Night Harbor" : nil; }
+static NSString *macName(void) {
+    if (demoDone >= 0) return demoDone ? @"MacBook Pro" : nil;
+    NSString *any = nil;
+    for (NSDictionary *m in nearby().macs) { if ([m[@"model"] hasPrefix:@"Mac"]) return m[@"name"]; any = any ?: m[@"name"]; }
+    return any;
+}
+/* What the keychain said when the shelf last looked: a transfer asks many times a second. */
+typedef NS_ENUM(int, DaisySigned) { SignedUnasked, SignedNot, SignedPast, SignedYes, SignedNeedless };
+static DaisySigned signedNow;
+static DaisySigned signedAs(void) {
+    if (!signedNow) signedNow = !daisy_sign_team() ? SignedNeedless : !daisy_sign_name() ? SignedNot : expired() ? SignedPast : SignedYes;     // nobody signed a simulator's copy
+    return signedNow;
+}
+static BOOL stepDone(DaisyStep s) {
+    if (demoDone >= 0) return (int)s < demoDone;
+    return s == StepPair ? macName() != nil : s == StepSign ? signedAs() >= SignedYes : firstName() != nil;
+}
+static DaisyStep nextStep(void) {                           // a game can come as a file too, and then nothing has to be paired
+    return !stepDone(StepPair) && !stepDone(StepSend) ? StepPair : !stepDone(StepSign) ? StepSign : !stepDone(StepSend) ? StepSend : StepNone;
+}
+static void pairNow(UIViewController *over) { DaisyFromMac *p = [DaisyFromMac new]; p.once = YES; sheet(over, p); }
+static UIColor *ownField(void) { return [UIColor colorWithRed:.07 green:.30 blue:.25 alpha:1]; }
+static UIFont *scaled(UIFont *f, UIFontTextStyle style, CGFloat most) { return [[UIFontMetrics metricsForTextStyle:style] scaledFontForFont:f maximumPointSize:most]; }
+static UILabel *words(UIFont *font, UIColor *color) {
+    UILabel *l = [UILabel new];
+    l.font = font;
+    l.textColor = color;
+    l.numberOfLines = 0;
+    l.adjustsFontForContentSizeCategory = YES;
+    return l;
+}
+static CGFloat tall(UIView *v, CGFloat width) { return ceil([v systemLayoutSizeFittingSize:CGSizeMake(width, 0) withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel].height); }
+
+/* Covers that come up from under the screen and settle into a fan. */
+@interface DaisyFan : UIView
+- (void)settle;
+@end
+@implementation DaisyFan { NSArray<UIView *> *_all; BOOL _up; }
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    self.userInteractionEnabled = NO;
+    NSMutableArray *all = [NSMutableArray array];
+    for (NSString *name in @[@"Copper Skies", @"Green Acres", @"Night Harbor", @"Hollow Signal", @"Paper Moons"]) {
+        UIView *v = [UIView new];
+        v.layer.shadowOpacity = .4f;
+        v.layer.shadowRadius = 18;
+        v.layer.shadowOffset = CGSizeMake(0, 12);
+        UIImageView *i = [[UIImageView alloc] initWithImage:daisy_drawn_cover(name, YES)];
+        i.contentMode = UIViewContentModeScaleAspectFill;
+        i.clipsToBounds = YES;
+        i.layer.cornerCurve = kCACornerCurveContinuous;
+        [v addSubview:i];
+        [all addObject:v];
+    }
+    _all = all;
+    for (NSNumber *i in @[@0, @4, @1, @3, @2]) [self addSubview:all[i.unsignedIntegerValue]];       // the middle one lies on top
+    return self;
+}
+- (CGAffineTransform)place:(int)k up:(BOOL)up {            // k: from the middle
+    CGAffineTransform turn = CGAffineTransformMakeRotation(k * (up ? .14 : .4));
+    return up ? turn : CGAffineTransformConcat(turn, CGAffineTransformMakeTranslation(-k * 30, self.bounds.size.height + 120));
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGSize s = self.bounds.size;
+    CGFloat h = MIN(MIN(s.height * .78, s.width / 1.45), 460), w = h / 1.5;       // on a phone the outer ones run off the screen
+    for (int i = 0; i < 5; i++) {
+        int k = i - 2;
+        UIView *v = _all[(NSUInteger)i];
+        v.bounds = CGRectMake(0, 0, w, h);
+        v.center = CGPointMake(s.width / 2 + k * w * .62, s.height * .49 + k * k * h * .035);
+        v.transform = [self place:k up:_up];
+        v.subviews.firstObject.frame = v.bounds;            // an image view is as large as its picture until it is told
+        v.subviews.firstObject.layer.cornerRadius = w * .08;
+        v.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:v.bounds cornerRadius:w * .08].CGPath;
+    }
+}
+- (void)settle {
+    if (_up) return;
+    _up = YES;
+    BOOL still = UIAccessibilityIsReduceMotionEnabled();
+    [@[@0, @4, @1, @3, @2] enumerateObjectsUsingBlock:^(NSNumber *n, NSUInteger order, BOOL *stop) {
+        (void)stop;
+        UIView *v = self->_all[n.unsignedIntegerValue];
+        CGAffineTransform there = [self place:n.intValue - 2 up:YES];
+        if (still) { v.transform = there; v.alpha = 0; [UIView animateWithDuration:.4 animations:^{ v.alpha = 1; }]; return; }
+        [UIView animateWithDuration:.95 delay:.08 * order usingSpringWithDamping:.74 initialSpringVelocity:.3 options:UIViewAnimationOptionAllowUserInteraction animations:^{ v.transform = there; } completion:nil];
+    }];
+}
+@end
+
+/* One step: its number or a tick, and while it is open why it is needed and what to do. */
+@interface DaisyStepCard : UIView
+@property(nonatomic, readonly) UIButton *head;
+@property(nonatomic, readonly) NSArray<UIButton *> *acts;
+@property(nonatomic) BOOL open, done, chosen;               /* chosen: by a controller */
+@property(nonatomic) UIView *extra;
+- (void)state:(NSString *)state why:(NSString *)why how:(NSString *)how waits:(NSString *)waits;
+- (void)acts:(NSArray<NSArray *> *)acts;                    /* @[title, symbol or "", what it does], the first is the main one */
+@end
+@implementation DaisyStepCard { UIImageView *_badge; UILabel *_title, *_state, *_why, *_how, *_waits; UIStackView *_all, *_wait, *_buttons; UIActivityIndicatorView *_spin; int _number; NSString *_shown; }
+- (instancetype)initWithNumber:(int)number title:(NSString *)title {
+    self = [super initWithFrame:CGRectZero];
+    _number = number;
+    UIColor *ink = UIColor.whiteColor, *quiet = [ink colorWithAlphaComponent:.86];
+    self.layer.cornerRadius = 26;
+    self.layer.cornerCurve = kCACornerCurveContinuous;
+    self.layer.borderColor = ink.CGColor;
+    _badge = [UIImageView new];
+    _badge.contentMode = UIViewContentModeCenter;
+    [_badge setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [_badge setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    _title = words(scaled([UIFont systemFontOfSize:19 weight:UIFontWeightBold], UIFontTextStyleHeadline, 40), ink);
+    _title.text = title;
+    _state = words([UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline], quiet);
+    UIStackView *name = [[UIStackView alloc] initWithArrangedSubviews:@[_title, _state]];
+    name.axis = UILayoutConstraintAxisVertical;
+    name.spacing = 2;
+    UIStackView *top = [[UIStackView alloc] initWithArrangedSubviews:@[_badge, name]];
+    top.spacing = 14;
+    top.alignment = UIStackViewAlignmentCenter;
+    _why = words([UIFont preferredFontForTextStyle:UIFontTextStyleBody], ink);
+    _how = words([UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline], quiet);
+    _waits = words([UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline], ink);
+    _spin = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    _spin.color = ink;
+    [_spin setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    _wait = [[UIStackView alloc] initWithArrangedSubviews:@[_spin, _waits]];
+    _wait.spacing = 10;
+    _buttons = [UIStackView new];
+    _buttons.axis = UILayoutConstraintAxisVertical;
+    _buttons.spacing = 10;
+    _all = [[UIStackView alloc] initWithArrangedSubviews:@[top, _why, _how, _wait, _buttons]];
+    _all.axis = UILayoutConstraintAxisVertical;
+    _all.spacing = 12;
+    [_all setCustomSpacing:16 afterView:_wait];
+    _all.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_all];
+    _head = [UIButton buttonWithType:UIButtonTypeCustom];
+    _head.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_head];
+    for (UILabel *l in @[_title, _state]) l.isAccessibilityElement = NO;                       // the button over them says both
+    NSLayoutConstraint *foot = [_all.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-16];
+    foot.priority = 999;
+    [NSLayoutConstraint activateConstraints:@[[_all.topAnchor constraintEqualToAnchor:self.topAnchor constant:16], foot,
+        [_all.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:18], [_all.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-18],
+        [_head.topAnchor constraintEqualToAnchor:self.topAnchor], [_head.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [_head.trailingAnchor constraintEqualToAnchor:self.trailingAnchor], [_head.bottomAnchor constraintEqualToAnchor:top.bottomAnchor constant:8]]];
+    [self paint];
+    return self;
+}
+- (void)paint {
+    self.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:_open ? .15 : .07];
+    self.layer.borderWidth = _chosen ? 3 : 0;
+    UIImageSymbolConfiguration *size = [UIImageSymbolConfiguration configurationWithFont:scaled([UIFont systemFontOfSize:30 weight:UIFontWeightSemibold], UIFontTextStyleHeadline, 48)];
+    _badge.image = [UIImage systemImageNamed:_done ? @"checkmark.circle.fill" : [NSString stringWithFormat:@"%d.circle%@", _number, _open ? @".fill" : @""] withConfiguration:size];
+    _badge.tintColor = _done ? [UIColor colorWithRed:.50 green:.93 blue:.66 alpha:1] : UIColor.whiteColor;
+    _head.accessibilityLabel = [NSString stringWithFormat:@"Step %d of 3. %@", _number, _title.text];
+    _head.accessibilityValue = [NSString stringWithFormat:@"%@. %@", _done ? @"Done" : @"Not done", _state.text ?: @""];
+    _head.accessibilityHint = _open ? nil : @"Shows what to do";
+}
+- (void)setOpen:(BOOL)open { if (open == _open) return; _open = open; [self paint]; }
+- (void)setChosen:(BOOL)chosen { _chosen = chosen; [self paint]; }
+- (void)setDone:(BOOL)done {
+    if (done == _done) return;
+    _done = done;
+    [self paint];
+    if (done && self.window && !UIAccessibilityIsReduceMotionEnabled()) [_badge addSymbolEffect:[NSSymbolBounceEffect effect]];
+}
+- (void)state:(NSString *)state why:(NSString *)why how:(NSString *)how waits:(NSString *)waits {
+    void (^say)(UILabel *, UIView *, NSString *) = ^(UILabel *l, UIView *v, NSString *t) {
+        if (t && ![l.text isEqual:t]) l.text = t;
+        if (v.hidden != !t) v.hidden = !t;                  // a stack counts how often, so only a change is said
+    };
+    say(_state, _state, state);
+    say(_why, _why, _open ? why : nil);
+    say(_how, _how, _open ? how : nil);
+    say(_waits, _wait, _open ? waits : nil);
+    if (_wait.hidden) [_spin stopAnimating]; else [_spin startAnimating];
+    [self paint];
+}
+- (void)acts:(NSArray<NSArray *> *)acts {
+    NSMutableArray *titles = [NSMutableArray array];
+    for (NSArray *a in acts) [titles addObject:a[0]];
+    NSString *now = [titles componentsJoinedByString:@"\n"];
+    if (_buttons.hidden != !acts.count) _buttons.hidden = !acts.count;
+    if ([now isEqual:_shown]) return;                       // one that a finger is on stays the same
+    _shown = now;
+    for (UIView *v in _buttons.arrangedSubviews) [v removeFromSuperview];
+    NSMutableArray *all = [NSMutableArray array];
+    for (NSArray *a in acts) {
+        UIButtonConfiguration *c = all.count ? second(a[0], UIColor.whiteColor) : solid(a[0], [a[1] length] ? a[1] : nil, ownField(), UIColor.whiteColor);
+        c.titleLineBreakMode = NSLineBreakByWordWrapping;
+        c.titleAlignment = UIButtonConfigurationTitleAlignmentCenter;
+        void (^does)(UIView *) = a[2];
+        UIButton *b = [UIButton buttonWithConfiguration:c primaryAction:nil];
+        __weak UIButton *weak = b;
+        [b addAction:[UIAction actionWithHandler:^(UIAction *x) { (void)x; does(weak); }] forControlEvents:UIControlEventTouchUpInside];
+        [_buttons addArrangedSubview:b];
+        [all addObject:b];
+    }
+    _acts = all;
+}
+- (void)setExtra:(UIView *)extra {
+    if (extra == _extra) return;
+    [_extra removeFromSuperview];
+    _extra = extra;
+    if (extra) [_all insertArrangedSubview:extra atIndex:4];
+}
+@end
+
+/* What Transplant is, and then the three steps, which tick themselves. It lies over the whole library, once, and again from the settings. */
+@interface DaisyGuide : UIViewController <DaisyPadMenu>
+@property(nonatomic) BOOL steps, again;                     /* begins there; opened from the settings */
+@end
+@implementation DaisyGuide {
+    DaisyWash *_wash;
+    UIScrollView *_words, *_side;                           // side: beside the words, on a wide screen
+    UILabel *_title, *_say;
+    DaisyFan *_fan;
+    UIStackView *_list;
+    NSArray<DaisyStepCard *> *_cards;
+    UIButton *_main, *_skip;
+    DaisyHintBar *_hints;
+    DaisyArrival *_arrival;
+    DaisyStep _open, _next;
+    __weak UIView *_on;                                     // what a controller has chosen
+    BOOL _pad;
+}
+- (instancetype)init { self = [super init]; self.modalPresentationStyle = UIModalPresentationFullScreen; self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark; return self; }
+- (BOOL)canBecomeFirstResponder { return YES; }
+- (NSArray<UIKeyCommand *> *)keyCommands { return daisy_pad_keys(); }
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    UIColor *ink = UIColor.whiteColor;
+    self.view.backgroundColor = ownField();
+    self.view.tintColor = ink;
+    _wash = [DaisyWash new];
+    [_wash picture:daisy_drawn_cover(@"Night Harbor", NO) field:ownField()];
+    _title = words(nil, ink);
+    _title.accessibilityTraits = UIAccessibilityTraitHeader;
+    _say = words(scaled([UIFont systemFontOfSize:18 weight:UIFontWeightRegular], UIFontTextStyleBody, 44), [ink colorWithAlphaComponent:.9]);
+    _words = [UIScrollView new];
+    _side = [UIScrollView new];
+    for (UIScrollView *s in @[_words, _side]) { s.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever; s.showsHorizontalScrollIndicator = NO; }
+    _words.clipsToBounds = NO;                              // the covers run past it
+    _fan = [DaisyFan new];
+    _main = button(self, @selector(mainPressed));
+    _skip = button(self, @selector(finish));
+    _hints = [DaisyHintBar new];
+    _hints.hints.ink = ink;
+    for (UIView *v in @[_wash, _side, _words, _main, _skip, _hints]) [self.view addSubview:v];
+    [_words addSubview:_title];
+    [_words addSubview:_say];
+    NSMutableArray *cards = [NSMutableArray array];
+    __weak typeof(self) weak = self;
+    [@[@"Pair with your Mac", @"Add your signing certificate", @"Send a game"] enumerateObjectsUsingBlock:^(NSString *t, NSUInteger i, BOOL *stop) {
+        (void)stop;
+        DaisyStepCard *c = [[DaisyStepCard alloc] initWithNumber:(int)i + 1 title:t];
+        [c.head addAction:[UIAction actionWithHandler:^(UIAction *x) { (void)x; [weak open:(DaisyStep)i]; }] forControlEvents:UIControlEventTouchUpInside];
+        [cards addObject:c];
+    }];
+    _cards = cards;
+    _list = [[UIStackView alloc] initWithArrangedSubviews:cards];
+    _list.axis = UILayoutConstraintAxisVertical;
+    _list.spacing = 12;
+    _arrival = [[DaisyArrival alloc] initWithCard:NO over:self];
+    _next = _open = nextStep();
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    for (NSNotificationName n in @[DaisyNearbyChanged, shelfLooked, UIApplicationDidBecomeActiveNotification]) [nc addObserver:self selector:@selector(news) name:n object:nil];
+    [nc addObserver:self selector:@selector(padsChanged) name:@"DaisyPadsChanged" object:nil];
+    [self registerForTraitChanges:@[UITraitPreferredContentSizeCategory.class] withAction:@selector(look)];
+    [self look];
+}
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self becomeFirstResponder];
+    if (!_steps) [_fan settle];
+    [self padsChanged];
+}
+- (void)padsChanged { if (daisy_pad_here() && !_on) [self choose:self.usual]; [self.view setNeedsLayout]; }
+
+- (void)news {
+    if (!_steps) return;
+    DaisyStep was = _next;
+    BOOL ticked = NO;
+    for (int i = 0; i < 3; i++) if (!_cards[(NSUInteger)i].done && stepDone((DaisyStep)i)) {
+        ticked = YES;
+        UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, [_cards[(NSUInteger)i].head.accessibilityLabel stringByAppendingString:@". Done"]);
+    }
+    if (ticked) [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
+    _next = nextStep();
+    if (_next != was) _open = _next;                        // on to what is left
+    if (_next != was || ticked) [self change]; else [self look];
+}
+- (void)open:(DaisyStep)s { if (s == _open) return; _open = s; [self change]; UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, _cards[s].head); }
+- (void)change {                                            // a card grows and another one closes
+    [UIView animateWithDuration:UIAccessibilityIsReduceMotionEnabled() ? 0 : .38 delay:0 usingSpringWithDamping:.9 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        [self look];
+        [self->_list layoutIfNeeded];
+        [self.view layoutIfNeeded];
+    } completion:nil];
+    if ((_on || daisy_pad_here()) && ![self.stops containsObject:(UIButton *)_on]) [self choose:self.usual];
+}
+- (void)look {
+    NSString *mac = macName(), *game = firstName(), *here = device();
+    BOOL ready = _next == StepNone;
+    _title.font = scaled(heavy(_steps ? 30 : 34), UIFontTextStyleLargeTitle, _steps ? 46 : 52);
+    _title.text = !_steps ? [NSString stringWithFormat:@"Your PC and Mac games, on this %@", here] : ready ? @"Ready to play" : @"Three steps, just once";
+    _say.text = !_steps ? [NSString stringWithFormat:@"Your Mac prepares a game you own. Then it runs right here, with touch controls or a controller, also when the Mac is off."]
+        : ready ? [NSString stringWithFormat:@"%@ is in your library.", game] : @"Each step ticks itself when it is done. You can stop at any time and go on later.";
+    _main.configuration = _steps && !ready ? second(_again ? @"Close" : @"Do This Later", UIColor.whiteColor) : solid(!_steps ? @"Get Started" : _again ? @"Done" : @"Open Library", nil, ownField(), UIColor.whiteColor);
+    _skip.configuration = second(_again ? @"Close" : @"Skip", UIColor.whiteColor);
+    _skip.hidden = _steps;
+    _hints.hints.hints = @[@[@(PressA), @"Choose"], @[@(PressB), _again ? @"Close" : _steps ? @"Later" : @"Skip"]];
+
+    __weak typeof(self) weak = self;
+    void (^pair)(UIView *) = ^(UIView *from) { (void)from; if (weak) pairNow(weak); };
+    void (^sign)(UIView *) = ^(UIView *from) { if (weak) askCertificate(weak, from, ^{ [shelfHere look]; [weak news]; }); };
+    void (^file)(UIView *) = ^(UIView *from) { (void)from; if (weak) addGame(weak); };
+    for (int i = 0; i < 3; i++) { DaisyStepCard *c = _cards[(NSUInteger)i]; c.done = stepDone((DaisyStep)i); c.open = _open == i; }
+
+    DaisyNearby *n = nearby();
+    NSString *lost = n.unseen && demoDone < 0 ? n.problem : nil;                // the person said No to iOS, or Wi‑Fi is off
+    NSArray *settle = @[@"Open Settings", @"gear", ^(UIView *from) { (void)from; openSettings(); }];
+    DaisyStepCard *c = _cards[StepPair];
+    [c state:c.done ? [@"Paired with " stringByAppendingString:mac] : c.open ? nil : @"So it can send games here"
+         why:[NSString stringWithFormat:@"The Transplant app on your Mac turns a game you own into one that this %@ can run. Pairing lets it send games here over Wi‑Fi.", here]
+         how:c.done ? @"Saves stay the same on both when Transplant is open on both." : lost ?: @"On your Mac, open Transplant and press + next to Devices. Then press Pair Now here." waits:nil];
+    [c acts:!c.open || c.done ? @[] : lost ? @[settle, @[@"Pair Now", @"", pair]] : @[@[@"Pair Now", @"macbook.and.iphone", pair]]];
+
+    BOOL needless = demoDone < 0 && signedAs() == SignedNeedless, old = demoDone < 0 && signedAs() == SignedPast;
+    c = _cards[StepSign];
+    [c state:needless ? @"Not needed for this copy of Transplant" : c.done ? @"Added. It stays on this device" : old ? @"The one you added has expired" : c.open ? nil : @"So Apple lets your games run"
+         why:@"Apple lets an app run only when someone has signed it. Your certificate is that signature. With it, Transplant signs each game for you."
+         how:c.done ? @"New games are signed by themselves." : old ? @"Certificates last for a limited time. Get the new one from the tool that installed Transplant." :
+             [NSString stringWithFormat:@"Use the one that Transplant was installed with. SideStore can hand it over. Other tools export it as a file that ends in .p12, with a password. It never leaves this %@.", here] waits:nil];
+    [c acts:!c.open || c.done ? @[] : @[@[@"Add Certificate", @"key.fill", sign]]];
+
+    c = _cards[StepSend];
+    BOOL comes = c.open && n.item && !c.done;
+    c.extra = comes ? _arrival : nil;
+    if (comes) [_arrival show];
+    [c state:c.done ? [game stringByAppendingString:@" is here"] : c.open ? nil : comes ? nil : @"From your Mac, over Wi‑Fi"
+         why:c.done ? @"Send more games the same way, whenever Transplant is open here." : @"On your Mac, choose a game in Transplant and press Send to iPhone or iPad. It then shows up in your library."
+         how:c.done || comes ? nil : lost ?: @"A game file, which ends in .transplant, works too." waits:c.done || comes || lost ? nil : mac ? [@"Waiting for a game from " stringByAppendingString:mac] : nil];
+    [c acts:!c.open || c.done || comes ? @[] : lost ? @[settle, @[@"Add a Game File", @"", file]] : mac ? @[@[@"Add a Game File", @"folder", file]] : @[@[@"Pair with Your Mac", @"macbook.and.iphone", pair], @[@"Add a Game File", @"", file]]];
+    [self.view setNeedsLayout];
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGRect all = self.view.bounds, safe = UIEdgeInsetsInsetRect(all, self.view.safeAreaInsets), fold = daisy_fold(self.view);
+    CGFloat W = all.size.width, H = all.size.height, pad = MAX(20, W * .035), left = CGRectGetMinX(safe) + pad, right = CGRectGetMaxX(safe) - pad;
+    BOOL bent = !CGRectIsNull(fold), across = bent && fold.size.width > fold.size.height, book = bent && !across, wide = book || (!across && W > H * 1.1), low = H < 500;
+    if (!wide && right - left > 600) { left = (W - 600) / 2; right = left + 600; }
+    CGFloat top = CGRectGetMinY(safe) + (low ? 10 : 20), end = H - MAX(self.view.safeAreaInsets.bottom, low ? 10 : 18);
+    CGFloat w = (wide ? book ? CGRectGetMinX(fold) - 16 : W * (low ? .44 : .46) : right) - left;
+    _wash.frame = all;
+
+    CGSize hint = _hints.size, main = [_main sizeThatFits:CGSizeMake(w, 0)], skip = _skip.hidden ? CGSizeZero : [_skip sizeThatFits:CGSizeMake(w, 0)];
+    BOOL beside = !_skip.hidden && main.width + 12 + skip.width <= w;
+    CGFloat foot = main.height + (_skip.hidden || beside ? 0 : skip.height + 10) + (hint.height ? hint.height + 10 : 0);
+    CGFloat title = ceil([_title sizeThatFits:CGSizeMake(w, 0)].height), say = ceil([_say sizeThatFits:CGSizeMake(w, 0)].height), text = title + 10 + say, gap = low ? 16 : 24;
+    CGFloat room = end - top - foot - gap;                  // over the buttons
+    CGFloat y = 0, begin = top;
+    UIView *hero = _steps ? (UIView *)_list : _fan;
+    [(_steps ? (UIView *)_fan : _list) removeFromSuperview];
+    UIView *in = wide ? _steps ? _side : self.view : _words;
+    if (hero.superview != in) { if (in == self.view) [in insertSubview:hero aboveSubview:_wash]; else [in addSubview:hero]; }
+    CGFloat list = _steps ? tall(_list, wide ? right - (book ? CGRectGetMaxX(fold) + 16 : left + w + 32) : w) : 0;
+    if (wide) {
+        begin = top + MAX(0, (room - text) / 2);
+        CGFloat x = book ? CGRectGetMaxX(fold) + 16 : left + w + 32;
+        _side.hidden = !_steps;
+        _side.frame = CGRectMake(x - 8, 0, right - x + 16, H);
+        CGFloat space = MAX(top, (H - list) / 2);
+        if (_steps) { _list.frame = CGRectMake(8, space, right - x, list); _side.contentSize = CGSizeMake(0, list + 2 * space); }
+        else _fan.frame = CGRectMake(x - 16, 0, W - x + 16, H);
+    } else {
+        _side.hidden = YES;
+        if (!_steps) {                                      // the covers take what the words leave, and go before them
+            CGFloat fan = across ? CGRectGetMinY(fold) - top : MAX(MIN(room - text - 20, W * .95), 170);
+            _fan.frame = CGRectMake(-left, 0, W, fan);
+            y = across ? CGRectGetMaxY(fold) - top + 12 : MAX(fan + 20, room - text - (H > 1000 ? 60 : 0));
+            if (!across) _fan.frame = CGRectMake(-left, MAX(0, (y - 20 - fan) / 2), W, fan);
+        }
+    }
+    _words.frame = CGRectMake(left, begin, w, MIN(room, wide ? text : room));
+    _title.frame = CGRectMake(0, y, w, title);
+    _say.frame = CGRectMake(0, y + title + 10, w, say);
+    y += text;
+    if (_steps && !wide) { _list.frame = CGRectMake(0, y + 24, w, list); y += 24 + list + 12; }
+    _words.contentSize = CGSizeMake(0, y);
+    _words.clipsToBounds = y > _words.bounds.size.height + 1;       // what scrolls does not run under the buttons
+    CGFloat at = wide ? CGRectGetMaxY(_words.frame) + gap : end - foot;
+    _main.frame = CGRectMake(left, at, MIN(main.width, w), main.height);
+    _skip.frame = beside ? CGRectMake(left + main.width + 12, at + (main.height - skip.height) / 2, skip.width, skip.height) : CGRectMake(left, at + main.height + 10, MIN(skip.width, w), skip.height);
+    _hints.frame = CGRectMake(left, at + foot - hint.height, hint.width, hint.height);
+    if (_steps) [_list layoutIfNeeded];                     // the rings need the sizes of the buttons
+    for (UIButton *b in @[_main, _skip]) ring(b, b == _on, UIColor.whiteColor);
+    for (DaisyStepCard *k in _cards) for (UIButton *b in k.acts) ring(b, b == _on, UIColor.whiteColor);
+}
+
+- (void)mainPressed {
+    if (_steps) { [self finish]; return; }
+    [prefs() setInteger:MAX(1, [prefs() integerForKey:guideKey]) forKey:guideKey];       // iOS can end the app while SideStore is in front: then it goes on here
+    _steps = YES;
+    _next = _open = nextStep();
+    _on = nil;
+    if (UIAccessibilityIsReduceMotionEnabled()) [UIView transitionWithView:self.view duration:.25 options:UIViewAnimationOptionTransitionCrossDissolve animations:^{ [self look]; [self.view layoutIfNeeded]; } completion:nil];
+    else {
+        UIView *gone = [_fan snapshotViewAfterScreenUpdates:NO];
+        gone.frame = [self.view convertRect:_fan.bounds fromView:_fan];
+        [self.view insertSubview:gone aboveSubview:_wash];
+        [self look];
+        [self.view layoutIfNeeded];
+        [_cards enumerateObjectsUsingBlock:^(DaisyStepCard *c, NSUInteger i, BOOL *stop) {
+            (void)stop;
+            c.alpha = 0;
+            c.transform = CGAffineTransformMakeTranslation(0, 60);
+            [UIView animateWithDuration:.6 delay:.1 + .07 * i usingSpringWithDamping:.86 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{ c.alpha = 1; c.transform = CGAffineTransformIdentity; } completion:nil];
+        }];
+        [UIView animateWithDuration:.32 animations:^{ gone.alpha = 0; gone.transform = CGAffineTransformMakeTranslation(0, -80); } completion:^(BOOL done) { (void)done; [gone removeFromSuperview]; }];
+    }
+    UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, _title);
+    [self padsChanged];
+}
+- (void)finish {
+    if (!_again) [prefs() setInteger:2 forKey:guideKey];
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+- (BOOL)accessibilityPerformEscape { [self finish]; return YES; }
+
+- (NSArray<UIButton *> *)stops {
+    NSMutableArray *all = [NSMutableArray array];
+    for (DaisyStepCard *c in _steps ? _cards : @[]) if (c.open && c.acts.count && !c.done) [all addObjectsFromArray:c.acts]; else [all addObject:c.head];
+    [all addObject:_main];
+    if (!_skip.hidden) [all addObject:_skip];
+    return all;
+}
+- (UIButton *)usual { DaisyStepCard *c = _steps && _open < StepNone ? _cards[_open] : nil; return c.acts.firstObject ?: _main; }
+- (void)choose:(UIButton *)b {
+    _on = b;
+    for (DaisyStepCard *c in _cards) if (c.chosen != (c.head == b)) c.chosen = c.head == b;
+    [self.view setNeedsLayout];
+    [self.view layoutIfNeeded];
+    for (UIScrollView *s in @[_words, _side]) if ([b isDescendantOfView:s]) [s scrollRectToVisible:CGRectInset([s convertRect:b.bounds fromView:b], 0, -24) animated:!UIAccessibilityIsReduceMotionEnabled()];
+}
+- (void)padPress:(DaisyPress)press {
+    if (press == PressB) { [self finish]; return; }
+    NSArray<UIButton *> *all = self.stops;
+    NSUInteger i = _on ? [all indexOfObject:(UIButton *)_on] : NSNotFound;
+    if (i == NSNotFound) { [self choose:self.usual]; if (press != PressA) return; i = [all indexOfObject:self.usual]; }
+    if (press == PressA) [all[i] sendActionsForControlEvents:UIControlEventTouchUpInside];
+    else if ((press == PressUp || press == PressLeft) && i) [self choose:all[i - 1]];
+    else if ((press == PressDown || press == PressRight) && i + 1 < all.count) [self choose:all[i + 1]];
+}
+@end
+static void openGuide(UIViewController *over, BOOL steps) {
+    DaisyGuide *g = [DaisyGuide new];
+    g.steps = steps;
+    g.again = ![over isKindOfClass:DaisyShelf.class];
+    [over presentViewController:g animated:g.again || steps completion:nil];
+}
+
+/* Before the first game: how to play, leave, and where the saves are. Every way out of it plays, since that is what was pressed. */
+@interface DaisyFirstGame : UIViewController <DaisyPadMenu, UIAdaptivePresentationControllerDelegate>
+@property(nonatomic) DaisyGame *game;                       /* nil: opened from the settings, to read it again */
+@property(nonatomic, copy) dispatch_block_t play;
+@end
+@implementation DaisyFirstGame { UIScrollView *_scroll; UIStackView *_list; UIButton *_go; }
+- (BOOL)canBecomeFirstResponder { return YES; }
+- (NSArray<UIKeyCommand *> *)keyCommands { return daisy_pad_keys(); }
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    // Its own two colors: iOS turns the system's background into glass in a sheet, and the words on it and on the button fade.
+    UIColor *paper = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) { return t.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:.11 alpha:1] : [UIColor colorWithWhite:.99 alpha:1]; }];
+    UIColor *print = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) { return [UIColor colorWithWhite:t.userInterfaceStyle == UIUserInterfaceStyleDark ? .98 : .06 alpha:1]; }];
+    self.view.backgroundColor = paper;
+    UIColor *ink = UIColor.whiteColor, *field = _game ? daisy_field(_game.cover, &ink) : ownField();
+    BOOL pad = daisy_pad_here();
+    UILabel *title = words(scaled(heavy(28), UIFontTextStyleTitle1, 44), UIColor.labelColor);
+    title.text = _game ? @"Your first game" : @"Playing a game";
+    title.accessibilityTraits = UIAccessibilityTraitHeader;
+    _list = [[UIStackView alloc] initWithArrangedSubviews:@[title]];
+    _list.axis = UILayoutConstraintAxisVertical;
+    _list.spacing = 20;
+    NSString *here = device();
+    for (NSArray *r in @[
+        pad ? @[@"gamecontroller.fill", @"Your controller is ready", @"For touch, tap the gear at the top of the game. You can show, move or change the controls there."] :
+              @[@"hand.tap.fill", @"Play by touch", @"Controls lie over the game. Tap the gear at the top to move them, hide them, or change to a trackpad and keys. A controller works too."],
+        @[@"pause.fill", @"Pause or leave", pad ? @"Hold View and Menu together, then choose Back to Library. The game waits where you left it." : @"Tap the gear, then Back to Library. The game waits where you left it."],
+        @[@"externaldrive.fill.badge.checkmark", @"Where your saves are", [NSString stringWithFormat:@"They stay on this %@, and paired devices keep the same ones. To make a backup, open the game’s page, then Saves and Backups.", here]]]) {
+        UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:r[0] withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold]]];
+        icon.contentMode = UIViewContentModeCenter;
+        icon.tintColor = ink;
+        icon.backgroundColor = field;
+        icon.layer.cornerRadius = 13;
+        icon.layer.cornerCurve = kCACornerCurveContinuous;
+        [NSLayoutConstraint activateConstraints:@[[icon.widthAnchor constraintEqualToConstant:46], [icon.heightAnchor constraintEqualToConstant:46]]];
+        UILabel *name = words([UIFont preferredFontForTextStyle:UIFontTextStyleHeadline], UIColor.labelColor), *what = words([UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline], [print colorWithAlphaComponent:.72]);
+        name.text = r[1];
+        what.text = r[2];
+        UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[name, what]];
+        text.axis = UILayoutConstraintAxisVertical;
+        text.spacing = 3;
+        UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[icon, text]];
+        row.spacing = 14;
+        row.alignment = UIStackViewAlignmentTop;
+        if (UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory)) { row.axis = UILayoutConstraintAxisVertical; row.alignment = UIStackViewAlignmentLeading; }
+        [_list addArrangedSubview:row];
+    }
+    _scroll = [UIScrollView new];
+    [_scroll addSubview:_list];
+    [self.view addSubview:_scroll];
+    _go = button(self, @selector(go));
+    _go.configuration = solid(_game ? @"Play" : @"Done", _game ? @"play.fill" : nil, paper, print);
+    [self.view addSubview:_go];
+}
+- (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; [self becomeFirstResponder]; }
+- (CGFloat)heightFor:(CGFloat)width { return 32 + tall(_list, MIN(width - 48, 560)) + 20 + [_go sizeThatFits:CGSizeZero].height + 16; }
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    CGFloat W = self.view.bounds.size.width - safe.left - safe.right, H = self.view.bounds.size.height, w = MIN(W - 48, 560), x = safe.left + (W - w) / 2, h = [_go sizeThatFits:CGSizeZero].height, list = tall(_list, w);
+    CGFloat foot = H - MAX(safe.bottom, 16) - h;
+    _go.frame = CGRectMake(x, foot, w, h);
+    _scroll.frame = CGRectMake(0, 0, self.view.bounds.size.width, foot - 12);
+    _list.frame = CGRectMake(x, 32, w, list);
+    _scroll.contentSize = CGSizeMake(0, list + 40);
+    _scroll.alwaysBounceVertical = NO;
+    ring(_go, daisy_pad_here(), UIColor.labelColor);
+}
+- (void)go { dispatch_block_t play = _play; _play = nil; [self dismissViewControllerAnimated:YES completion:play]; }
+- (void)presentationControllerDidDismiss:(UIPresentationController *)c { (void)c; dispatch_block_t play = _play; _play = nil; if (play) play(); }
+- (BOOL)accessibilityPerformEscape { [self go]; return YES; }
+- (void)padPress:(DaisyPress)press {
+    if (press == PressA || press == PressB || press == PressMenu) { [self go]; return; }
+    CGFloat most = MAX(0, _scroll.contentSize.height - _scroll.bounds.size.height);
+    if (press == PressUp || press == PressDown) [_scroll setContentOffset:CGPointMake(0, MIN(most, MAX(0, _scroll.contentOffset.y + (press == PressDown ? 120 : -120)))) animated:YES];
+}
+@end
+static void showFirstGame(UIViewController *over, DaisyGame *game, dispatch_block_t play) {
+    if (game) [prefs() setBool:YES forKey:firstKey];
+    DaisyFirstGame *f = [DaisyFirstGame new];
+    f.game = game;
+    f.play = play;
+    f.modalPresentationStyle = UIModalPresentationPageSheet;
+    f.preferredContentSize = CGSizeMake(520, 560);
+    __weak DaisyFirstGame *weak = f;
+    UISheetPresentationController *s = f.sheetPresentationController;
+    s.detents = @[[UISheetPresentationControllerDetent customDetentWithIdentifier:@"first" resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> c) {
+        CGFloat w = weak.view.bounds.size.width;
+        return MIN([weak heightFor:w > 200 ? w : 380], c.maximumDetentValue); }]];
+    s.prefersEdgeAttachedInCompactHeight = YES;
+    s.prefersGrabberVisible = YES;
+    f.presentationController.delegate = f;
+    [over presentViewController:f animated:YES completion:nil];
+}
+
+// ---------------------------------------------------------------- from one game to another
 
 /* A process runs one game (ios/Library.h), so another one needs a new process. The app asks iOS for its own link more than once.
  * The first goes to this process, which ends on the answer; the next then finds no app that runs, and iOS starts it again. With
@@ -1651,6 +2252,7 @@ static BOOL canReopen(void) {
 static void reopen(DaisyGame *next) {
     if (next) {
         [prefs() setObject:next.ident forKey:nextKey];
+        [prefs() setBool:YES forKey:firstKey];              // whoever changes games knows how to play: nothing comes before the next one
         [prefs() setObject:next.ident forKey:chosenKey];
     }
     [prefs() synchronize];
@@ -2146,14 +2748,6 @@ static UIWindow *window;                                    // the library's, wh
 }
 @end
 
-/* The mark, large and faint, where a game's picture would be. */
-static UIImage *nothingYet(UIColor *ink) {
-    return [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(600, 600)] imageWithActions:^(UIGraphicsImageRendererContext *x) {
-        (void)x;
-        [daisy_mark(300, [ink colorWithAlphaComponent:.13]) drawAtPoint:CGPointMake(170, 150)];
-    }];
-}
-
 @implementation DaisyShelf {
     NSArray<DaisyGame *> *_games;
     NSInteger _at;                              // in _games, or its count for the tile that adds one
@@ -2170,6 +2764,7 @@ static UIImage *nothingYet(UIColor *ink) {
     BOOL _busy, _sends, _awake, _asked;                     // a game comes in; one goes out; the screen stayed on before that; the person said to play anyway
     DaisyArrival *_arrival;
     NSString *_synced;
+    DaisyStep _step;                                        // what an empty library asks for
     NSString *_got;                                         // the last file, to see that there is another
 }
 - (BOOL)canBecomeFirstResponder { return YES; }
@@ -2259,6 +2854,7 @@ static UIImage *nothingYet(UIColor *ink) {
         _got = n.last;
         if (n.last && busy && _busy) { _games = nil; [self look]; }
     }
+    if (_games && !_games.count && !busy) [self show:NO];    // paired, or not to be found
     if (busy != _busy) {
         if (busy && !_sends) _awake = UIApplication.sharedApplication.idleTimerDisabled;
         UIApplication.sharedApplication.idleTimerDisabled = busy || _awake || sends;
@@ -2291,18 +2887,22 @@ static UIImage *nothingYet(UIColor *ink) {
     _said = nil;
     _next = nil;
     if (said) daisy_tell(self, @"The game closed", said);
-    else if (play) for (DaisyGame *g in _games) if ([g.ident isEqual:play]) { [self play:g over:self]; break; }
+    else if (play) { for (DaisyGame *g in _games) if ([g.ident isEqual:play]) { [self play:g over:self]; break; } }
+    else if (!_games.count && [prefs() integerForKey:guideKey] < 2 && demoDone < 0 && !TARGET_OS_MACCATALYST && !getenv("PE2_PAD") && !self.navigationController.presentedViewController)
+        openGuide(self, [prefs() integerForKey:guideKey] == 1);
 }
 /* Reads the library again and keeps the same game chosen. */
 - (void)look {
     NSString *was = self.game.ident ?: [prefs() stringForKey:chosenKey];
     BOOL onAdd = _games && !self.game;
-    _games = daisy_games([prefs() boolForKey:samplesKey]);
+    signedNow = SignedUnasked;
+    _games = demoDone >= 0 ? @[] : daisy_games([prefs() boolForKey:samplesKey]);
     _at = onAdd ? (NSInteger)_games.count : 0;
     for (NSUInteger i = 0; i < _games.count && !onAdd; i++) if ([_games[i].ident isEqual:was]) _at = (NSInteger)i;
     [_covers reloadData];
     [self show:NO];
     [nearby() coversChanged];                               // of a game that was added too
+    [NSNotificationCenter.defaultCenter postNotificationName:shelfLooked object:nil];
     syncGames();
     NSArray<DaisyGame *> *all = _games;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{      // files and drives take a moment to look at
@@ -2318,8 +2918,7 @@ static UIImage *nothingYet(UIColor *ink) {
 - (void)show:(BOOL)moved {
     DaisyGame *g = self.game;
     UIColor *ink = nil;
-    UIColor *own = [UIColor colorWithRed:.07 green:.30 blue:.25 alpha:1];
-    _field = g ? daisy_field(g.cover, &ink) : own;
+    _field = g ? daisy_field(g.cover, &ink) : ownField();
     _ink = ink ?: UIColor.whiteColor;
     if (g) [prefs() setObject:g.ident forKey:chosenKey];
     self.overrideUserInterfaceStyle = [_ink isEqual:UIColor.blackColor] ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
@@ -2328,23 +2927,33 @@ static UIImage *nothingYet(UIColor *ink) {
     void (^paint)(void) = ^{
         self.view.backgroundColor = self->_field;
         [self->_wash picture:g.backdrop field:self->_field];
-        self->_art.image = g ? g.backdrop : nothingYet(self->_ink);
+        self->_art.image = g ? g.backdrop : daisy_drawn_cover(@"Night Harbor", NO);      // as in the guide
     };
     if (moved && !UIAccessibilityIsReduceMotionEnabled()) [UIView transitionWithView:self.view duration:.28 options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction animations:paint completion:nil];
     else paint();
     _mark.image = daisy_mark(19, _ink);
     for (UILabel *l in @[_brand, _title]) l.textColor = _ink;
     _say.textColor = [_ink colorWithAlphaComponent:.88];
-    _title.text = g ? g.name : _games.count ? @"Add a Game" : @"Your Games Go Here";
-    _say.text = g ? (g.sample ? [@"Sample game. " stringByAppendingString:stateText(g)] : stateText(g)) :
-        @"Bring over a game you own that you prepared with Transplant on your Mac, or from your other iPhone or iPad.";
-    _play.configuration = solid(g ? playText(g) : @"Add Game", g ? playSymbol(playText(g)) : @"plus", _field, _ink);
-    BOOL offer = !g && !_games.count;
-    _page.configuration = second(offer ? @"Show Sample Games" : @"Game Page", _ink);
-    _page.hidden = !g && !offer;
+    BOOL empty = !g && !_games.count;
+    NSString *say = @"Send one from the Transplant app on your Mac, or add a game file.", *main = @"Add Game";
+    _title.text = g ? g.name : @"Add a game";
+    if (empty) {                                            // the step that the guide would show too
+        _step = MIN(nextStep(), StepSend);
+        NSString *mac = macName();
+        BOOL unseen = nearby().unseen && demoDone < 0;
+        _title.text = @[@"Pair your Mac", @"Sign your games", @"Send a game"][(NSUInteger)_step];
+        say = unseen ? nearby().problem : _step == StepPair ? @"The Transplant app on your Mac prepares games you own and sends them here over Wi‑Fi." :
+            _step == StepSign ? @"Apple lets a game run only when it is signed. Your certificate is that signature. You add it once." :
+            mac ? [NSString stringWithFormat:@"Waiting for a game from %@. In Transplant there, choose a game and press Send to iPhone or iPad.", mac] : say;
+        main = unseen ? @"Open Settings" : @[@"Pair Now", @"Add Certificate", @"Add a Game File"][(NSUInteger)_step];
+    }
+    _say.text = g ? (g.sample ? [@"Sample game. " stringByAppendingString:stateText(g)] : stateText(g)) : say;
+    _play.configuration = solid(g ? playText(g) : main, g ? playSymbol(playText(g)) : !empty ? @"plus" : nil, _field, _ink);
+    _page.configuration = second(empty ? @"How It Works" : @"Game Page", _ink);
+    _page.hidden = !g && !empty;
     _hints.hints.ink = _ink;
     _hints.hints.hints = g ? @[@[@(PressA), playText(g)], @[@(PressY), @"Game Page"], @[@(PressMenu), @"Settings"]] :
-        offer ? @[@[@(PressA), @"Add Game"], @[@(PressY), @"Samples"], @[@(PressMenu), @"Settings"]] : @[@[@(PressA), @"Add Game"], @[@(PressMenu), @"Settings"]];
+        empty ? @[@[@(PressA), main], @[@(PressY), @"How It Works"], @[@(PressMenu), @"Settings"]] : @[@[@(PressA), @"Add Game"], @[@(PressMenu), @"Settings"]];
     void (^mark)(void) = ^{
         for (DaisyCoverCell *cell in self->_covers.visibleCells) { cell->_ink = self->_ink; [cell choose:[self->_covers indexPathForCell:cell].item == self->_at]; }
     };
@@ -2467,12 +3076,16 @@ static UIImage *nothingYet(UIColor *ink) {
     else if (press == PressY) { if (!_page.hidden) [self pagePressed]; }
     else if (press == PressMenu) [self settings];
 }
-- (void)mainPressed { if (self.game) [self play:self.game over:self]; else [self add]; }
+- (void)mainPressed {
+    if (self.game) [self play:self.game over:self];
+    else if (_games.count) [self add];
+    else if (nearby().unseen && demoDone < 0) openSettings();
+    else if (_step == StepPair) pairNow(self);
+    else if (_step == StepSign) { __weak typeof(self) weak = self; askCertificate(self, _play, ^{ [weak look]; }); }
+    else [self add];
+}
 - (void)pagePressed {
-    if (self.game) { [self openPage]; return; }
-    [prefs() setBool:YES forKey:samplesKey];
-    _games = nil;                                           // the first of them, not the tile that adds one
-    [self look];
+    if (self.game) [self openPage]; else openGuide(self, NO);
 }
 - (DaisyGamePage *)pageOf:(DaisyGame *)game {
     DaisyGamePage *p = [DaisyGamePage new];
@@ -2502,16 +3115,10 @@ static UIImage *nothingYet(UIColor *ink) {
             [UIAction actionWithTitle:@"Game Page" image:[UIImage systemImageNamed:@"info.circle"] identifier:nil handler:^(UIAction *a) { (void)a; [weak choose:i]; [weak openPage]; }]]];
     }];
 }
-- (void)add {
-    DaisyAddGame *a = [DaisyAddGame new];
-    __weak typeof(self) weak = self;
-    a.added = ^(NSString *ident) {
-        typeof(self) me = weak;
-        if (!me) return;
-        if (ident) { [prefs() setObject:ident forKey:chosenKey]; me->_games = nil; }
-        [me look];
-    };
-    sheet(self, a);
+- (void)add { addGame(self); }
+- (void)added:(NSString *)ident {
+    if (ident) { [prefs() setObject:ident forKey:chosenKey]; _games = nil; }
+    [self look];
 }
 - (void)settings {
     DaisyAppSettings *s = [DaisyAppSettings new];
@@ -2535,11 +3142,7 @@ static UIImage *nothingYet(UIColor *ink) {
     if ([run isEqual:game.ident] && !daisy_running_ended()) { if (_resume) _resume(); return; }
     if (game.problem) { daisy_tell(over, [game.name stringByAppendingString:@" needs an update"], game.problem); return; }
     if (!game.ready && unsignedApp()) {
-        daisy_ask(over, @"Add your certificate first", @"iOS runs a game only when it is signed. Use the certificate you signed Transplant with, from SideStore or as a .p12 file.", @[
-            [DaisyAnswer named:@"Add Certificate" kind:AnswerPlain does:^{
-                if (over != self) [self.navigationController popToViewController:self animated:NO];
-                [self settings]; }],
-            [DaisyAnswer named:@"Not Now" kind:AnswerCancel does:nil]]);
+        askCertificate(over, nil, ^{ [self look]; if ([over isKindOfClass:DaisyGamePage.class]) [(DaisyGamePage *)over look]; });
         return;
     }
     BOOL again = [run isEqual:game.ident] && daisy_running_spent();     // its runtime runs once in a process
@@ -2553,6 +3156,11 @@ static UIImage *nothingYet(UIColor *ink) {
             [NSString stringWithFormat:@"%@ closes, and anything it has not saved is lost. Transplant closes with it. Open it again and %@ starts.", other, game.name], @[
             [DaisyAnswer named:daisy_running_ended() ? @"Not Now" : [@"Keep Playing " stringByAppendingString:other] kind:AnswerCancel does:nil],
             [DaisyAnswer named:[canReopen() ? @"Switch to " : again ? @"Close and Play " : @"Close and Switch to " stringByAppendingString:game.name] kind:AnswerRemoves does:^{ reopen(game); }]]);
+        return;
+    }
+    if (game.state == GameReady && !TARGET_OS_MACCATALYST && ![prefs() boolForKey:firstKey] && !getenv("PE2_PAD")) {      // a test presses the buttons itself
+        __weak typeof(self) weak = self;
+        showFirstGame(over, game, ^{ [weak play:game over:over]; });
         return;
     }
     if (!_asked) {
@@ -2589,8 +3197,12 @@ static UIImage *nothingYet(UIColor *ink) {
 
 static dispatch_block_t whenChosen;
 static NSString *howItEnded;
-static __weak DaisyShelf *shelfHere;
 static NSArray<DaisyGame *> *shelfGames(void) { return shelfHere.games; }
+static void addGame(UIViewController *over) {
+    DaisyAddGame *a = [DaisyAddGame new];
+    a.added = ^(NSString *ident) { [shelfHere added:ident]; };
+    sheet(over, a);
+}
 static DaisyShelf *shelfOver(UIWindow *over) {
     DaisyShelf *shelf = [DaisyShelf new];
     __weak UIWindow *game = over;
@@ -2625,7 +3237,6 @@ void daisy_library_ended(NSString *how) {
     if (window) { window.hidden = YES; window = nil; }      // it ended behind the library
 }
 void daisy_library(UIWindow *over, dispatch_block_t chosen) {
-    daisy_library_learn();
     daisy_pad_start();
     daisy_library_begin();
     whenChosen = chosen;
@@ -2639,12 +3250,20 @@ void daisy_library(UIWindow *over, dispatch_block_t chosen) {
         if (daisy_game_ready(g, ^BOOL(NSString *s, unsigned long long d, unsigned long long t) { (void)s; (void)d; (void)t; return YES; }, &e) && daisy_game_load(g, &e)) { chosen(); return; }
     }
     tested = YES;
+    /* For pictures: welcome, steps, empty or firstgame, with made-up data. PE2_ONBOARD_DONE says how many of the three steps are done. */
+    NSString *demo = getenv("PE2_ONBOARD") ? @(getenv("PE2_ONBOARD")) : nil;
+    if ([demo isEqual:@"firstgame"]) [prefs() registerDefaults:@{samplesKey: @YES}];
+    else if (demo) demoDone = getenv("PE2_ONBOARD_DONE") ? atoi(getenv("PE2_ONBOARD_DONE")) : [demo isEqual:@"steps"];
     DaisyShelf *shelf = shelfOver(over);
     shelf.next = [prefs() stringForKey:nextKey];            // the game that the player closed the last one for
     [prefs() removeObjectForKey:nextKey];
     shelf.said = howItEnded;
     howItEnded = nil;
     [window makeKeyAndVisible];
+    if (demo) dispatch_async(dispatch_get_main_queue(), ^{
+        if ([demo isEqual:@"welcome"] || [demo isEqual:@"steps"]) openGuide(shelf, [demo isEqual:@"steps"]);
+        else if ([demo isEqual:@"firstgame"]) showFirstGame(shelf, shelf.games.firstObject, nil);
+    });
     if (getenv("PE2_SIDESTORE")) askSideStore(shelf, nil);     // a test: the rows are only there in an app that is signed for a team
 }
 /* The app's own link: reopen's, which needs nothing, or SideStore's answer. */
@@ -2675,11 +3294,11 @@ void daisy_library_link(NSURL *url) {
     if (at.length) { password = [q substringFromIndex:NSMaxRange(at)]; password = password.stringByRemovingPercentEncoding ?: password; q = [q substringToIndex:at.location]; }
     NSString *text = [q hasPrefix:@"data="] ? [q substringFromIndex:5].stringByRemovingPercentEncoding : nil;
     NSData *p12 = text.length ? [[NSData alloc] initWithBase64EncodedString:text options:0] : nil;
-    if (!p12.length) { daisy_tell(over, @"SideStore sent no certificate", @"Sign in to SideStore first, or choose the certificate as a .p12 file."); return; }
+    if (!p12.length) { daisy_tell(over, @"SideStore sent no certificate", @"Sign in to SideStore first, then try again. You can also choose the certificate as a file that ends in .p12."); return; }
     during(over, @"Adding the certificate", ^NSError *{ NSError *e = nil; return daisy_sign_keep(p12, password, &e) ? nil : e; }, ^(BOOL ok) {
         if (!ok) return;
         if (then) then();
         [shelfHere look];
-        daisy_tell(over, @"Certificate added", @"Transplant signs your games with it. Its key stays in this device’s keychain.");
+        daisy_tell(over, @"Certificate added", @"Transplant signs your games with it. It stays on this device.");
     });
 }

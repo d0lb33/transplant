@@ -1,4 +1,5 @@
 """A vertex shader that reads signed integers can be fed unsigned ones, and the other way round, as in Direct3D (w64/d3d11.m vfas)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

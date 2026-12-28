@@ -1,4 +1,5 @@
 """A translated part is taken from the build cache only when the compiler would see exactly what it saw before (tools/buildcache.py)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
 from pathlib import Path
 import subprocess

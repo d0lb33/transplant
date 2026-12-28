@@ -39,12 +39,11 @@ extension FileSet {
     // user opens the list of files, especially when the game is on a removable drive.
     @MainActor static func kept(at place: URL, scan: Scan, settings: Settings) -> FileSet? {
         struct Saved: Decodable {
-            let active: String?
             let variants: [String: Selection]
         }
         guard let data = try? Data(contentsOf: place.appending(path: "variants64.json")),
               let state = try? JSONDecoder().decode(Saved.self, from: data) else { return nil }
-        let selected = Port.savedJSON(place, "port.json")?["activeFileSet"] as? String ?? state.active ?? ""
+        let selected = Port.savedJSON(place, "port.json")?["activeFileSet"] as? String ?? ""
         let active = selected == "Original" ? "" : selected
         let v = state.variants[active]
         let cached = (try? Data(contentsOf: place.appending(path: "candidates64.json")))

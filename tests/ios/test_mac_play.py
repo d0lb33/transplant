@@ -1,5 +1,6 @@
 """A game on a Mac: its launch options come from the Transplant app (ios/LaunchOptions.h), and a mod can name the game it is for although
 the Transplant app adds it (ios/ModPackage.m). The app's list of mods is checked with mac_mods.sh."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

@@ -99,6 +99,7 @@ extern NSNotificationName const DaisyNearbyChanged;         /* posted on the mai
 @property(nonatomic, readonly) double left;                 /* seconds until all of it is here, or 0: not known yet */
 @property(nonatomic, readonly) NSString *last;              /* the last file that was taken in */
 @property(nonatomic, readonly) NSString *problem;           /* why the last one was not, or why nothing can be found */
+@property(nonatomic, readonly) BOOL unseen;                 /* that is it: iOS lets no device find this one */
 @property(nonatomic, readonly) NSDictionary *item;          /* the file that comes in, or the last one until clear */
 @property(nonatomic, readonly) NSString *held;              /* why item does not come in right now, though more of it will */
 @property(nonatomic, readonly) BOOL paused;                 /* by the person here */

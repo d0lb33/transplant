@@ -1,4 +1,5 @@
 """What a Mac game writes into its own folder: ios/MacFiles.m keeps it with the saves, over updates of the game. Needs macOS."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
 import plistlib
 import shutil

@@ -1,4 +1,5 @@
 """Link many PE64 fault tables, then check each recovered PC and module-relative offset."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import platform
 import subprocess

@@ -76,7 +76,7 @@ static uint32_t st_low32(void *p) {
 }
 static uint32_t st_wrap32(const char *ver, void *u);
 #define STEAM_BRIDGE_32
-#include "../w64/steam_gen.h"
+#include "steam_gen.h"
 
 static uint32_t st_wrap32(const char *ver, void *u) {
     if (!u || !ver) return 0;

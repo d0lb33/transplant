@@ -42,12 +42,6 @@ extension Port {
     }
     func set(_ f: Libraries.File, _ on: Bool) { setLibrary(f.id, f.path, on, suggested: f.on) }
 
-    /// Needed and found, but this game was set up before Transplant looked for them, so its builds go without.
-    var behind: [Libraries.File] { settings.libraries == nil ? (scan.libraries?.files ?? []).filter { $0.on && !$0.auto } : [] }
-    /// A game that was built and does not need them to start is left in peace.
-    var behindMatters: Bool { behind.contains(where: \.fixed) || !behind.isEmpty && !hasResult }
-    func includeBehind() { settings.libraries = [:] }
-
     /// Switched off by the person, while something that is on asks for it.
     var wantedOff: [Libraries.File] {
         let on = Set(includedLibraries.map(\.name) + [(settings.exe as NSString).lastPathComponent])
@@ -62,13 +56,6 @@ extension Port {
 struct LibraryNotices: View {
     var port: Port
     var body: some View {
-        if port.behindMatters, !port.building {
-            let n = port.behind.count
-            Notice(symbol: "exclamationmark.triangle.fill", color: .orange, title: "This game needs \(n) more \(n == 1 ? "library" : "libraries")",
-                   text: "\(n == 1 ? "It was" : "They were") found since you set it up. Without \(n == 1 ? "it" : "them"), the game may not start or may close later. The next build is larger and takes longer.") {
-                Button(n == 1 ? "Include It" : "Include Them") { port.includeBehind() }.disabled(port.configurationLocked)
-            }
-        }
         if !port.wantedOff.isEmpty, !port.building {
             let off = port.wantedOff, one = off.count == 1
             Notice(symbol: "exclamationmark.triangle.fill", color: .orange,
@@ -110,12 +97,6 @@ struct LibrariesSection: View {
     var body: some View {
         if port.hasLibraryChoices {
             Section {
-                if !port.behind.isEmpty {
-                    LabeledContent { Button("Include Them") { port.includeBehind() } } label: {
-                        Text("\(port.behind.count) needed libraries are left out")
-                        Text("This game was set up before Transplant looked for them")
-                    }
-                }
                 LibraryList(port: port, title: "Included", detail: "Translated or added when you build", files: port.includedLibraries)
                 LibraryList(port: port, title: "Left out", detail: "Not in the app, with the reason for each", files: port.otherLibraries)
             } header: {

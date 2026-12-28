@@ -47,10 +47,6 @@ struct GamePage: View {
                 Button { library.sheet = .init(kind: .send, port: port) } label: { Label("Send", systemImage: "square.and.arrow.up") }.help("Send to an iPhone or iPad")
             }
         }
-        .task {        // added before this was looked for. A game that is only in its zip would be unzipped for it, so that waits
-            let old = port.isMacGame ? false : port.scan.bits == 32 ? port.scan.runtime == nil : port.scan.libraries == nil && port.away == nil && !port.zipOnly && !Demo.on
-            if old, !port.building { await port.look() }
-        }
 #if SNAPSHOT
         .onAppear { advanced = Snapshot.advanced }
 #endif
@@ -97,7 +93,7 @@ struct MacGameSettings: View {
                     }
                 }
                 if !port.scan.preset.isEmpty {
-                    Label("Started from the settings tested in games/mac/\(port.scan.preset).json", systemImage: "checkmark.seal").foregroundStyle(.secondary)
+                    Label("Uses settings that were tested with this game", systemImage: "checkmark.seal").foregroundStyle(.secondary)
                 }
                 ForEach(port.scan.notes, id: \.self) { Label($0, systemImage: "info.circle").foregroundStyle(.secondary) }
             }
@@ -194,11 +190,11 @@ struct Hero: View {
                     HeroButton(title: "Build", symbol: "hammer.fill", main: true, field: field) { Task { await port.build() } }.disabled(!port.canBuild)
                 } else {
                     if port.target == "mac" {
-                        HeroButton(title: port.playing ? "Playing" : "Open", symbol: "play.fill", main: true, field: field) { Task { await port.open() } }.disabled(port.playing)
+                        HeroButton(title: port.playing ? "Playing" : "Play", symbol: "play.fill", main: true, field: field) { Task { await port.open() } }.disabled(port.playing)
                     } else if port.target == "library" {
                         HeroButton(title: "Send…", symbol: "paperplane.fill", main: true, field: field) { library.sheet = .init(kind: .send, port: port) }
                     } else if let f = port.finished("iphone") {
-                        HeroButton(title: "Show IPA", symbol: "folder.fill", main: true, field: field) { NSWorkspace.shared.selectFile(f.ipa, inFileViewerRootedAtPath: "") }
+                        HeroButton(title: "Show in Finder", symbol: "folder.fill", main: true, field: field) { NSWorkspace.shared.selectFile(f.ipa, inFileViewerRootedAtPath: "") }
                     }
                     HeroButton(title: "Build Again", field: field) { Task { await port.build() } }.disabled(!port.canBuild)
                 }
@@ -316,6 +312,7 @@ struct Notices: View {
     var port: Port, library: Library
     var body: some View {
         PlaceNotices(port: port)
+        FirstBuild(port: port)
         if port.configuring { ProgressView("Updating configuration…").controlSize(.small) }
         if !port.readOnly.isEmpty { Notice(symbol: "lock.fill", color: .orange, title: "Read-only configuration", text: port.readOnly) }
         if !port.buildProblem.isEmpty { Notice(symbol: "xmark.octagon.fill", color: .red, title: "This game cannot be built", text: port.buildProblem) }
@@ -342,6 +339,17 @@ struct Notices: View {
         if case .done(let f) = port.phase { Done(port: port, f: f) }
         SavesNotice(port: port, library: library)
         SendingNotice(port: port, library: library)
+    }
+}
+
+/// What to do next, on the page of a game that was never built.
+struct FirstBuild: View {
+    var port: Port
+    var body: some View {
+        if port.made.isEmpty, port.macApp == nil, !port.building, port.canBuild, case .idle = port.phase {
+            Notice(symbol: "sparkles", color: .accentColor, title: "Ready to build",
+                   text: "Transplant picked these settings for you, so you can press Build now. The first build is the longest: \(port.scan.bytes < 1_000_000_000 ? "for a game of this size, usually minutes" : port.scan.bytes < 15_000_000_000 ? "for a game of this size, expect up to an hour or more" : "a game this large can take several hours"). You can use your Mac meanwhile.")
+        }
     }
 }
 
@@ -377,13 +385,13 @@ struct Done: View {
     }
     private var title: String {
         let name = (f.file as NSString).lastPathComponent
-        return ["mac": "The Mac app is ready", "library": "\(name) is ready to send"][f.target] ?? "\(name) is ready to sign and install"
+        return ["mac": "\(port.title) is ready to play on this Mac", "library": "\(name) is ready to send"][f.target] ?? "\(name) is ready to sign and install"
     }
     private var details: [String] {
         var out = [String]()
         if let n = f.packageBytes, f.target == "library" { out.append("\(n.formatted(.byteCount(style: .file))). Transplant on your iPhone or iPad signs it when it arrives") }
         if let variant = f.variant, !port.plain(variant) { out.append("With the added files of “\(port.setTitle(variant))”") }
-        if !f.steam.isEmpty { out.append("Steam: \(f.steam)") }
+        if !f.steam.isEmpty, !f.steam.hasPrefix("No Steam") { out.append("Steam: \(f.steam)") }
         if f.zipBytes > 0 { out.append("Game zip: \(f.zipBytes.formatted(.byteCount(style: .file))), from \(port.scan.bytes.formatted(.byteCount(style: .file))) of files") }
         if f.gameFiles == "none" { out.append(f.target == "library" ? "It still needs a zip of the game’s files" : "The first time you open it, it takes the game’s files from an earlier zip or from the folder") }
         if !f.added.isEmpty { out.append("Microsoft files in the app: \(f.added.formatted())") }

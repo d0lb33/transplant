@@ -1,5 +1,6 @@
 """Loops written as one function, and vector data without fences (pe2mac/lift_a64.py): the same results, and the same
 registers at a fault in the middle of a round, as one function per block with every access ordered."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
 import re
 from pathlib import Path

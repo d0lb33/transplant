@@ -175,7 +175,7 @@ def translate(out, state, pfx, base, path):
     dev, t = env.get("DEVELOPER_DIR"), triple(state)
     flags = ["-O2", "-fno-strict-aliasing", "-I", str(HERE), "-I", str(HERE / "w64"), "-I", str(HERE / "runtime/arm64")]
     jobs = [(c, str(tmp / f"{pfx}_{n:05d}.o"), state["sdk"], sdk, t, dev, flags) for n, c in enumerate(cs)]
-    jobs.append((asm, str(tmp / f"{pfx}.s.o"), state["sdk"], sdk, t, dev, [f"-Wa,-I{tmp}"]))
+    jobs.append((asm, str(tmp / f"{pfx}.s.o"), state["sdk"], sdk, t, dev, ["-I", str(tmp)]))
     with ProcessPoolExecutor(max_workers=build_jobs.start("compile", len(jobs), state["sdk"])) as ex:
         for c, rc, se in ex.map(build_ios._compile_obj64, jobs):
             if rc:
@@ -493,6 +493,8 @@ def refresh(out, art=None, host=None):
 def build(out, state, ipa, number, art=None):
     """state: of a 64-bit build, or None."""
     proj = project(out)
+    if (out / "helper/SteamProfile.plist").is_file():       # the Cache folder can have been emptied since
+        build_ios.steam_tables()
     if state:
         sdk = state["sdk"]
         refresh(out, art)
@@ -515,9 +517,6 @@ def build(out, state, ipa, number, art=None):
         (out / "Info.plist").write_bytes(plistlib.dumps(info))
         pbx = proj / "project.pbxproj"
         pbx.write_text(re.sub(r"(CURRENT_PROJECT_VERSION = )[^;]+;", rf"\g<1>{number};", pbx.read_text()))
-    info = plistlib.loads((out / "Info.plist").read_bytes())
-    if not info.get("DaisyProgram"):        # a build from before it was noted
-        (out / "Info.plist").write_bytes(plistlib.dumps(info | {"DaisyProgram": program(out)}))
     env, _ = build_ios.xcode_env(sdk)
     build_ios.run_xcode(out, proj.stem, (out / "data").resolve(), sdk, env, (out / build_ios.game_data.MANIFEST).exists(), ipa, quiet=True)
 

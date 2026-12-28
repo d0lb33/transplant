@@ -3,6 +3,7 @@
 # moment, pauses on both sides, damage, and a file of 40 GB in little memory. nearby.sh has pairing, refusals and the log.
 # transfer.sh runs all of it; "transfer.sh ends" and "transfer.sh huge" are its two halves, which may run at the same time.
 set -eu
+. "$(cd "$(dirname "$0")" && pwd)/sandbox.sh"
 part="${1:-all}"
 cd "$(dirname "$0")"; top="$(cd ../.. && pwd)"
 d=$(mktemp -d); pid=; mac=

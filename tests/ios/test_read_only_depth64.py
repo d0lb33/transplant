@@ -1,4 +1,5 @@
 """What a Direct3D 11 read-only depth view promises: nothing is written through it, and a shader may read the buffer it tests against (w64/d3d11.m)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

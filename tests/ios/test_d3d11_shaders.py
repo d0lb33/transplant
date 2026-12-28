@@ -1,4 +1,5 @@
 """Direct3D 11 shaders come out of a game's files and into a library for iPhone."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import json
 import lzma
 from pathlib import Path

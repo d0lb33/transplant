@@ -1,4 +1,5 @@
 """Moving a game's files on a device: ios/GameMove.m, with a made-up game. The drives are disk images. Needs macOS."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import hashlib
 import os
 from pathlib import Path
@@ -130,6 +131,19 @@ class GameMove(unittest.TestCase):
         saves("restore", old)
         d.plug()
         self.whole()
+
+    def test_restored_settings_outlive_the_next_start(self):
+        def saves(what, *more):
+            return subprocess.run([self.saves, what, self.root, self.manifest, *map(str, more)], capture_output=True, text=True, check=True).stdout.strip()
+        self.install(True)
+        old = saves("backup", self.tmp)
+        saves("delete", "originals")
+        self.assertFalse((self.root / "data/settings.ini").exists())
+        saves("restore", old)
+        self.run_("import", self.zip, 1)                                # as each start does: it brings what is missing
+        for rel in ("Saves/slot1.sav", "settings.ini", "Data/two.pak"):
+            self.assertEqual((self.root / "data" / rel).read_bytes(), self.wrote[rel], rel)
+            self.assertIn("data/" + rel, saves("files").split("\n"))
 
     def test_unpacked_files_go_in_a_zip(self):
         self.install(False)

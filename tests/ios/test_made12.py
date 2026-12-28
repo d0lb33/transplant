@@ -1,5 +1,6 @@
 """Direct3D 12 shaders that the device makes itself (w64/dxil_metal.cpp, w64/d3d12_made.h, tools/dxil_kit.py) do what
 those from Apple's converter do."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
 from pathlib import Path
 import struct

@@ -553,8 +553,7 @@ int main(void) {
 #if TARGET_OS_MACCATALYST
         DaisyTouchPad *first = [[DaisyTouchPad alloc] initWithFrame:CGRectMake(0,0,951,669)];
         assert([[first valueForKey:@"_mode"] selectedSegmentIndex] == Hidden);                // hidden on a Mac until the player wants them
-        [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"DaisyPadShow"];     // as an earlier version saved it
-        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"DaisyControlProfiles"];
+        [NSUserDefaults.standardUserDefaults setObject:@{@"global": @{@"mode": @(Fades), @"base": @"preset.gamepad"}} forKey:@"DaisyControlProfiles"];     // the player wants them
         daisy_controls_kept = nil;
 #endif
         DaisyTouchPad *hud = [[DaisyTouchPad alloc] initWithFrame:CGRectMake(0,0,951,669)];

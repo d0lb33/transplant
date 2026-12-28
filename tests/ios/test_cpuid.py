@@ -1,4 +1,5 @@
 """The processor that a game sees says how long a line of its cache is: Unreal Engine divides by it."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

@@ -1,4 +1,5 @@
 """ResizeBuffers is refused while the program holds the back buffer, which then stays the one the window shows (w64/d3d11.m)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

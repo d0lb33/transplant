@@ -3,7 +3,7 @@
 import AppKit
 
 struct Need: Identifiable, Equatable, Sendable {
-    enum Kind: String, Sendable { case tools, daisy, xcode, metal, steam, room }
+    enum Kind: String, Sendable { case daisy, xcode, metal, steam, room }
     enum State: Sendable { case good, missing, note }        // note: only some games or settings want it
     enum Action: Equatable, Sendable { case page(String, URL), open(String, URL) }       // a button: its words, and what it opens
     var kind: Kind, title: String, detail: String, state: State, action: Action? = nil
@@ -12,7 +12,8 @@ struct Need: Identifiable, Equatable, Sendable {
 
 /// Where things are looked for. A test gives folders of its own.
 struct MacPlaces: Sendable {
-    var checkout = Bundle.main.object(forInfoDictionaryKey: "TransplantCheckout") as? String ?? ""
+    var home = Places.now.home
+    var ownKit = FileManager.default.fileExists(atPath: Places.engine.path + "/kit/sc")      // a build with everything inside (bundle.py)
     var applications = ["/Applications", NSHomeDirectory() + "/Applications"]
     var selected: String? = MacPlaces.output("/usr/bin/xcode-select", ["-p"])       // says where, and never asks to install anything
     var others: [String] = NSWorkspace.shared.urlsForApplications(withBundleIdentifier: "com.apple.dt.Xcode").map(\.path)
@@ -21,13 +22,13 @@ struct MacPlaces: Sendable {
     var room: Int64?
 
     init() {
-        let v = try? URL(fileURLWithPath: checkout.isEmpty ? NSHomeDirectory() : checkout).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        var at = URL(fileURLWithPath: home.isEmpty ? NSHomeDirectory() : home)
+        while at.path != "/", !FileManager.default.fileExists(atPath: at.path) { at.deleteLastPathComponent() }     // it is made with the first game
+        let v = try? at.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         room = v?.volumeAvailableCapacityForImportantUsage
     }
 
-    var python: String? {
-        applications.map { $0 + "/DAISY.app/Contents/Resources/py/arm64/bin/python3" }.first { FileManager.default.isExecutableFile(atPath: $0) }
-    }
+    var daisy: Bool { applications.contains { FileManager.default.fileExists(atPath: $0 + "/DAISY.app/Contents/Resources/kit/sc") } }
     /// The Developer folder of a whole Xcode: the selected one, else any that is installed. Apple's command line tools alone cannot
     /// build an app, and stay selected when Xcode is installed after them.
     var developer: String? {
@@ -52,18 +53,16 @@ struct MacPlaces: Sendable {
     func needs() -> [Need] {
         func page(_ words: String, _ s: String) -> Need.Action { .page(words, URL(string: s)!) }
         var all = [Need]()
-        if !FileManager.default.fileExists(atPath: checkout + "/tools/port_setup.py") {
-            all.append(.init(kind: .tools, title: "Transplant's folder", detail: "The folder this app was made in has moved. Put it back at \(checkout), or run app/transplant/build.sh in its new place", state: .missing))
-        }
-        all.append(python != nil ? .init(kind: .daisy, title: "DAISY", detail: "Its tools turn Windows programs into Mac and iPhone ones", state: .good)
-            : .init(kind: .daisy, title: "DAISY", detail: "A free app whose tools Transplant uses. Download it and move it to Applications", state: .missing,
-                    action: page("Get DAISY", "https://github.com/nullmoth/daisy/releases/latest")))
         all += xcode(page)
         if let steam, !steamOpen {
             all.append(.init(kind: .steam, title: "Steam", detail: "Open it and sign in before you build a Steam game, so it can confirm that you own it", state: .note, action: .open("Open Steam", steam)))
         } else {
             all.append(steam != nil ? .init(kind: .steam, title: "Steam", detail: "Open. It confirms that you own a Steam game when you build it", state: .good)
                 : .init(kind: .steam, title: "Steam", detail: "Only for Steam games: it confirms that you own them when you build", state: .note, action: page("Get Steam", "https://store.steampowered.com/about/")))
+        }
+        if !ownKit, !daisy {
+            all.append(.init(kind: .daisy, title: "Extra graphics tools", detail: "Only for some newer games, with DirectX 11 or 12. They come with DAISY, the free app Transplant is based on. Move it to Applications", state: .note,
+                             action: page("Get DAISY", "https://github.com/nullmoth/daisy/releases/latest")))
         }
         if let room {
             let free = room.formatted(.byteCount(style: .file))
@@ -74,11 +73,11 @@ struct MacPlaces: Sendable {
 
     private func xcode(_ page: (String, String) -> Need.Action) -> [Need] {
         guard let developer else {
-            return [.init(kind: .xcode, title: "Xcode", detail: "Apple's free app for making apps. It is a large download, and you need to open it once", state: .missing, action: page("Get Xcode", "https://apps.apple.com/app/xcode/id497799835"))]
+            return [.init(kind: .xcode, title: "Xcode", detail: "Free from Apple, in the App Store. It is a large download. Open it once when it is there", state: .missing, action: page("Get Xcode", "https://apps.apple.com/app/xcode/id497799835"))]
         }
         let tool = developer + "/usr/bin/xcodebuild", app = URL(fileURLWithPath: developer).deletingLastPathComponent().deletingLastPathComponent()
         if Self.output(tool, ["-license", "check"], developer: developer) == nil || Self.output(tool, ["-checkFirstLaunchStatus"], developer: developer) == nil {
-            return [.init(kind: .xcode, title: "Xcode", detail: "Installed, but not set up. Open it once, agree to its license and let it finish installing", state: .missing, action: .open("Open Xcode", app))]
+            return [.init(kind: .xcode, title: "Xcode", detail: "Almost there. Open it once, agree to its license and let it finish installing", state: .missing, action: .open("Open Xcode", app))]
         }
         let good = Need(kind: .xcode, title: "Xcode", detail: "\(Self.output(tool, ["-version"], developer: developer) ?? "Installed"), ready to use", state: .good)
         if Self.output("/usr/bin/xcrun", ["metal", "--version"], developer: developer) != nil { return [good] }

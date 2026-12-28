@@ -1,4 +1,5 @@
 """A recording of a running game's frames, and the comparison that finds the draw that made one of them differ (w64/d3d11_record.h, tools/record_frames.py)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import contextlib
 import io

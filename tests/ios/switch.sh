@@ -4,6 +4,7 @@
 # and shaders, runs and draws. RUNS=n: how often it is started (5), as macOS places its own memory elsewhere at each start.
 # FIRST=mac builds for the Mac first. KEEP=folder keeps the builds there.
 set -euo pipefail
+. "$(cd "$(dirname "$0")" && pwd)/sandbox.sh"
 cd "$(dirname "$0")/../.."
 py="${PYTHON:-/Applications/DAISY.app/Contents/Resources/py/arm64/bin/python3}"
 hlslc="${HLSLC:-/Applications/DAISY.app/Contents/Resources/bin/hlslc}"
@@ -44,13 +45,13 @@ P
 }
 one=library two=mac; [ "${FIRST:-}" = mac ] && one=mac two=library
 build $one first
-before="$(ls -lT "$port/shaders11/shaders.metallib")"
+before="$(ls -lT "$port/Builds/Shared/shaders11/shaders.metallib")"
 build $two reused; build $one reused; build $two reused
-[ "$(ls -lT "$port/shaders11/shaders.metallib")" = "$before" ] && [ ! -e "$port/shaders11-mac" ] || { echo "FAILED: the shaders were made again"; exit 1; }
+[ "$(ls -lT "$port/Builds/Shared/shaders11/shaders.metallib")" = "$before" ] || { echo "FAILED: the shaders were made again"; exit 1; }
 name="$("$py" -c 'import json,sys; print(json.load(open(sys.argv[1]))["app"])' "$port/done-mac.json")"
 id="$(plutil -extract CFBundleIdentifier raw "$name/Contents/Info.plist")"
 log="$HOME/Library/Containers/$id/Data/Documents/DAISY Logs/Current.log"
-nm "$port"/catalyst/obj64_maccatalyst/*.s.o > /dev/null
+nm "$port"/Builds/macOS/App/obj64_maccatalyst/*.s.o > /dev/null
 grep -q "Addresses of the modules: the same for a Mac and an iPhone" "$port/mac.log"
 for _ in $(seq "${RUNS:-5}"); do
     rm -f "$log"

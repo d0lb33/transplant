@@ -1,4 +1,5 @@
 """Run with the build interpreter and a booted simulator UDID. No personal games or network peers."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
 from pathlib import Path
 import subprocess
@@ -23,7 +24,7 @@ def project(*args, **kwargs):
 
 
 def main(udid):
-    bundle = f"local.transplant.sharetest{os.getpid()}"
+    bundle = f"io.github.d0lb33.transplant.test.sharetest{os.getpid()}"
 
     def sim(action, *args):
         return subprocess.check_output(["xcrun", "simctl", action, udid, *args], text=True).strip()

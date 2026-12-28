@@ -1,4 +1,5 @@
 """A failure on the GPU names its pass, and Direct3D 11 goes on in a new queue (w64/d3d11.m)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

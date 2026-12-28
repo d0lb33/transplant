@@ -1,4 +1,5 @@
 """Backups of saves: ios/Saves.m finds what a game wrote, zips it, and puts it back in another copy of the game. Needs macOS."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import json
 import os
 import plistlib
@@ -128,6 +129,26 @@ class Saves(unittest.TestCase):
         self.run_("delete", root, "originals")
         self.assertFalse((root / "data/settings.ini").exists())
         self.assertNotIn("settings.ini", plistlib.loads((root / ".daisy-import.plist").read_bytes()))
+
+    def test_restored_files_are_the_players(self):
+        """Settings as large as the game's own, and of the same second, are in the next backup, also after all was deleted."""
+        root = self.game("ipad")
+        notes = plistlib.loads((root / ".daisy-import.plist").read_bytes())
+        notes["settings.ini"] = ["0", 7, 1700000000, 0]                       # as from a zip, whose times are whole seconds
+        (root / ".daisy-import.plist").write_bytes(plistlib.dumps(notes))
+        self.write(root, "data/settings.ini", b"sound=0", 1700000000.5)
+        made = self.run_("backup", root, self.at / "out")
+        for more in ([], ["originals"]):
+            with self.subTest(more):
+                self.run_("delete", root, *more)
+                self.run_("restore", root, made)
+                self.assertEqual((root / "data/settings.ini").read_bytes(), b"sound=0")
+                self.assertEqual(self.run_("files", root).splitlines(), ["data/settings.ini"])
+                self.run_("backup", root, self.at / "again")
+        row = plistlib.loads((root / ".daisy-import.plist").read_bytes())["settings.ini"]
+        self.assertEqual((row[0], row[3]), ("0", -1))
+        self.run_("delete", root, "originals")
+        self.assertFalse((root / "data/settings.ini").exists())
 
     def rewritten(self, made, change=lambda name, data: (name, data), info=lambda i: None, more=()):
         bad = self.at / "bad.zip"

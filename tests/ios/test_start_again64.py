@@ -1,4 +1,5 @@
 """A 64-bit program on a Mac can start itself again, as games do after a change of display settings, and no other program (w64/k32.c)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

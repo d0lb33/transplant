@@ -1,4 +1,5 @@
 """Calls from our code into a 64-bit program never jump to its pages, which ends the app on an iPhone or iPad (w64/a64entry.h)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import re
 import subprocess

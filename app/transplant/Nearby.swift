@@ -12,7 +12,7 @@ struct Device: Codable, Identifiable, Hashable {
     /// Only this account can read the file. The keychain would ask for a password after every build of an app without a team.
     static let file: URL = {
         if let test = ProcessInfo.processInfo.environment["TRANSPLANT_DEVICES"] { return URL(fileURLWithPath: test) }
-        return URL.applicationSupportDirectory.appending(path: "Transplant/Paired Devices.plist")
+        return URL(fileURLWithPath: Places.now.support).appending(path: "Paired Devices.plist")
     }()
     static func kept() -> [Device] { (try? Data(contentsOf: file)).flatMap { try? PropertyListDecoder().decode([Device].self, from: $0) } ?? [] }
     static func keep(_ all: [Device]) throws {
@@ -207,14 +207,14 @@ struct Sums: Codable {
 }
 
 enum Delivery {
-    /// Sends one file from where the device has it. news: bytes the device has, or nil once it is adding the file. pieces: the device checks them.
-    static func send(_ p: Parcel, sums: Sums, title: String = "", part: Int = 1, of: Int = 1, room: Int64 = 0, pieces: Bool = true, over wire: Wire, news: (Int64?) -> Void) async throws {
+    /// Sends one file from where the device has it. news: bytes the device has, or nil once it is adding the file. The device checks each piece.
+    static func send(_ p: Parcel, sums: Sums, title: String = "", part: Int = 1, of: Int = 1, room: Int64 = 0, over wire: Wire, news: (Int64?) -> Void) async throws {
         let f = try FileHandle(forReadingFrom: p.file)
         defer { try? f.close() }
         let size = Int64(try f.seekToEnd())
         _ = fcntl(f.fileDescriptor, F_NOCACHE, 1)
         var put: [String: Any] = ["op": "put", "kind": p.kind.rawValue, "name": p.file.lastPathComponent, "size": size, "sha256": sums.whole, "game": p.game, "abi": p.version, "title": title, "part": part, "of": of]
-        if pieces { put["piece"] = sums.piece; put["pieces"] = sums.pieces.base64EncodedString() }
+        put["piece"] = sums.piece; put["pieces"] = sums.pieces.base64EncodedString()
         if room > size { put["room"] = room }
         try await wire.send(put)
         let m = try await wire.message()
@@ -547,7 +547,7 @@ enum Unpacked {
                         var first: (at: ContinuousClock.Instant, bytes: Int64)?
                         job?.name = parcels[n].file.lastPathComponent; job?.total = max(1, Unpacked.size(parcels[n].file)); job?.done = 0; job?.rate = 0
                         let room = stocks[device.id]?.room(parcels[n]) ?? 0
-                        try await Delivery.send(parcels[n], sums: sums[n - next], title: title, part: n + 1, of: parcels.count, room: room, pieces: its["pieces"] != nil, over: w) { at in
+                        try await Delivery.send(parcels[n], sums: sums[n - next], title: title, part: n + 1, of: parcels.count, room: room, over: w) { at in
                             guard !stopped else { return }
                             moved = .now
                             guard let at else { job?.phase = .checking; return }
@@ -680,8 +680,7 @@ enum Unpacked {
 
     init(_ d: Device, _ n: Nearby) { device = d; nearby = n }
 
-    static let folder: URL = ProcessInfo.processInfo.environment["TRANSPLANT_LOGS"].map { URL(fileURLWithPath: $0) }
-        ?? URL.libraryDirectory.appending(path: "Logs/Transplant")
+    static var folder: URL { ProcessInfo.processInfo.environment["TRANSPLANT_LOGS"].map { URL(fileURLWithPath: $0) } ?? URL(fileURLWithPath: Places.now.logs) }
 
     var on: Bool { task != nil }
     func follow(_ yes: Bool, at fixed: NWEndpoint? = nil) {

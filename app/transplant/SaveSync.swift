@@ -51,9 +51,9 @@ import SwiftUI
         func get() -> [String: [String: Any]] { lock.withLock { all } }
     }
 
-    nonisolated static let folder = ProcessInfo.processInfo.environment["TRANSPLANT_SYNC"].map { URL(fileURLWithPath: $0) } ?? URL.applicationSupportDirectory.appending(path: "Transplant")
+    nonisolated static let folder = ProcessInfo.processInfo.environment["TRANSPLANT_SYNC"].map { URL(fileURLWithPath: $0) } ?? URL(fileURLWithPath: Places.now.support)
     nonisolated static func backups(_ game: String) -> URL { folder.appending(path: "Save Backups/" + game) }
-    private nonisolated static let containers = ProcessInfo.processInfo.environment["TRANSPLANT_CONTAINERS"].map { URL(fileURLWithPath: $0) } ?? URL.libraryDirectory.appending(path: "Containers")
+    private nonisolated static let containers = URL(fileURLWithPath: Places.now.containers)
 
     /// Once, when the app opens.
     func start(_ library: Library) {

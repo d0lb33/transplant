@@ -1,4 +1,5 @@
 """TLS as Windows offers it to 64-bit games (w64/schannel.c, w64/cert.c), against servers of our own on this computer."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import ssl
 import socketserver

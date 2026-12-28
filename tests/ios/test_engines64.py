@@ -1,4 +1,5 @@
 """The Windows functions that large 64-bit games' engines ask for (w64/engines.c), found by name as a game finds them."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

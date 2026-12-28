@@ -4,10 +4,8 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import tempfile
 import time
-import zipfile
 
 import game_place
 from game_place import Problem
@@ -18,8 +16,6 @@ SETS = "variants64.json"
 FILES = ("modules.args", "options.args", "scan.json", SETS, PORT)
 PENDING = ".configuration-pending"
 OPTIONAL = ("launcher", "launcher_files", "skip_launcher", "prepared_shaders", "libraries")
-KNOWN = {"schemaVersion", "architecture", "activeFileSet", "moduleOrder", "title", "folder", "exe", "steam",
-         "steam_app_id", "files", "launch", "menu_escape", "touch", "game_files", *OPTIONAL}
 
 
 def read(path):
@@ -33,40 +29,33 @@ def read(path):
 
 
 def version(value, file):
-    v = value.get("schemaVersion", value.get("version", 1) if file == SETS else 1)
-    if type(v) is not int or v < 1:
-        raise Problem(f"Invalid schema version in {file}")
-    if v > SCHEMA:
+    v = value.get("schemaVersion")
+    if type(v) is int and v > SCHEMA:
         raise Problem(f"{file} uses schema {v}. This version of Transplant supports up to {SCHEMA}. Open with a newer version to edit.")
+    if type(v) is not int or v != SCHEMA:
+        raise Problem(f"{file} is not from this version of Transplant, which cannot use it. Add the game again")
     return v
 
 
 def inspect(dest):
-    """Reject future schemas before changing either file, even for a 32-bit port."""
+    """Reject other schemas before changing either file, even for a 32-bit port."""
     return {file: version(read(dest / file), file) for file in (PORT, SETS) if (dest / file).exists()}
 
 
-def upgrade(port, sets):
-    """Migrate in memory. v1 used external_data, v2 had named sets, v3 has one selection in port.json."""
+def from_form(values):
+    """port.json from the flat form that the app sends. It says nothing of file sets."""
+    p = dict(values)
+    p["architecture"] = {32: "x86", 64: "x64"}.get(p.pop("bits", None))
+    if p.get("mac_profile") and p["architecture"] == "x64":
+        p["architecture"] = "mac-" + p.pop("mac_arch", "arm64")
+    return {**p, "schemaVersion": SCHEMA, "steam": {"mode": p.get("steam")}, "activeFileSet": "Original"}
+
+
+def valid(port, sets):
+    """Copies of both, or a Problem."""
     p, s = dict(port), dict(sets)
-    pv, sv = version(p, PORT), version(s, SETS)
-    if sv == 1:
-        s.pop("version", None)
-        s.setdefault("active", "")
-        sv = 2
-    if pv == 1:
-        p.setdefault("game_files", "blocks" if p.pop("external_data", True) else "inside")
-        pv = 2
-    if pv == 2:
-        p["architecture"] = {32: "x86", 64: "x64"}.get(p.pop("bits", None))
-        if p.get("mac_profile") and p["architecture"] == "x64":
-            p["architecture"] = "mac-" + p.pop("mac_arch", "arm64")
-        p["steam"] = {"mode": p.get("steam")}
-        p["activeFileSet"] = s.get("active") or "Original"
-        p["schemaVersion"] = 3
-    if sv == 2:
-        s.pop("active", None)
-        s["schemaVersion"] = 3
+    version(p, PORT)
+    version(s, SETS)
     if not isinstance(p.get("steam"), dict) or p.get("architecture") not in ("x86", "x64", "mac-arm64", "mac-x86_64"):
         raise Problem("Invalid Steam settings or game architecture")
     name, variants = p.get("activeFileSet"), s.get("variants")
@@ -91,7 +80,7 @@ def upgrade(port, sets):
 
 def flat(p):
     """The builder and the desktop form still use the compact values."""
-    if version(p, PORT) < 3:
+    if "schemaVersion" not in p:
         return dict(p)
     out = {k: v for k, v in p.items() if k not in ("schemaVersion", "architecture", "activeFileSet", "moduleOrder")}
     if not isinstance(p.get("steam"), dict):
@@ -102,8 +91,12 @@ def flat(p):
     return out
 
 
+def no_sets():
+    return {"schemaVersion": SCHEMA, "variants": {}}
+
+
 def load(dest):
-    return upgrade(read(dest / PORT), read(dest / SETS) if (dest / SETS).exists() else {"variants": {}})
+    return valid(read(dest / PORT), read(dest / SETS) if (dest / SETS).exists() else no_sets())
 
 
 def merge(old, incoming):
@@ -183,45 +176,3 @@ def commit(dest, files, backup=None):
     except BaseException:
         recover(dest)
         raise
-
-
-def legacy(dest, files, out):
-    """Export a standalone copy for the last unversioned desktop app, without game content."""
-    p = json.loads(files[PORT])
-    s = json.loads(files[SETS]) if SETS in files else {"variants": {}}
-    if p.pop("libraries", None):
-        raise Problem("The older engine cannot choose a game's libraries. Nothing was exported.")
-    if (p.keys() - KNOWN or p["steam"].keys() - {"mode"} or s.keys() - {"schemaVersion", "variants"}
-            or any(v.keys() - {"exe", "steam", "appID", "files", "choices", "label"} for v in s["variants"].values())):
-        raise Problem("The older engine may not understand additional settings. Nothing was exported.")
-    if p["architecture"] == "x86" and s["variants"]:
-        raise Problem("The older engine has file sets for 64-bit games only. Nothing was exported.")
-    if any(v["files"] for v in s["variants"].values()):
-        raise Problem("Imported files need this port’s private copies. They cannot be included in a settings export.")
-    files[PORT] = encode(flat(p))
-    if SETS in files:
-        files[SETS] = encode(dict(version=1, active="" if p["activeFileSet"] == "Original" else p["activeFileSet"],
-                                  variants=s["variants"]))
-    out = Path(out).expanduser().resolve()
-    if out.suffix.lower() != ".zip" or out.is_relative_to(Path(p["folder"]).resolve()) or out.is_relative_to(dest):
-        raise Problem("Choose a new .zip outside the game and port folders")
-    if out.exists():
-        raise Problem("Choose a new name for the configuration export")
-    with tempfile.NamedTemporaryFile(dir=out.parent, delete=False) as tmp:
-        try:
-            with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as z:
-                for name, body in files.items():
-                    z.writestr(name, body)
-            tmp.close()
-            # Removable drives may not support hard links. Never overwrite an existing export.
-            with open(out, "xb") as target:
-                try:
-                    with open(tmp.name, "rb") as source:
-                        shutil.copyfileobj(source, target)
-                    target.flush()
-                    os.fsync(target.fileno())
-                except BaseException:
-                    out.unlink(missing_ok=True)
-                    raise
-        finally:
-            Path(tmp.name).unlink(missing_ok=True)

@@ -9,7 +9,7 @@ static DaisyControls *start(void) { return [[DaisyControls alloc] initWithDefaul
 static void clear(void) { for (NSString *k in defaults.dictionaryRepresentation) [defaults removeObjectForKey:k]; }
 
 int main(void) { @autoreleasepool {
-    NSString *suite = [@"local.transplant.profiles." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSString *suite = [@"io.github.d0lb33.transplant.test.profiles." stringByAppendingString:NSUUID.UUID.UUIDString];
     defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
     deck = @{@"version": @1, @"items": @[@{@"kind": @"trackpad", @"x": @.7}]};
 
@@ -20,19 +20,8 @@ int main(void) { @autoreleasepool {
     DaisyProfile *wasd = [all profile:@"preset.wasd"];
     assert(!wasd.pad && wasd.mode == 0 && [wasd.deck isEqual:deck] && [wasd.name isEqual:@"Mouse and Keyboard"]);
 
-    // What was set before there were profiles, and the older two switches
-    clear();
-    NSDictionary *layout = @{@"wide": @{@"Left Stick": @{@"x": @.25, @"y": @.5, @"size": @1.5}, @"View": @{@"hidden": @YES}}, @"narrow": @{@"Menu": @{@"x": @.1, @"y": @.9}}};
-    [defaults setObject:layout forKey:@"DaisyPadLayout"];
-    [defaults setInteger:2 forKey:@"DaisyPadMode"]; [defaults setBool:NO forKey:@"DaisyPadFloat"]; [defaults setBool:NO forKey:@"DaisyPadHaptics"]; [defaults setFloat:.4f forKey:@"DaisyPadOpacity"];
-    all = start();
-    assert([all.global.layout isEqual:layout] && all.global.mode == 2 && !all.global.floats && !all.global.haptics && fabs(all.global.opacity - .4) < 1e-6);
-    [defaults setInteger:0 forKey:@"DaisyPadMode"];
-    assert(start().global.mode == 2 && [defaults objectForKey:@"DaisyPadLayout"]);          // once; the old ones stay where they were
-    clear(); [defaults setBool:NO forKey:@"DaisyPadShow"]; assert(start().global.mode == 3);
-    clear(); [defaults setBool:NO forKey:@"DaisyPadAuto"]; assert(start().global.mode == 0);
-
     // Made, renamed, shared, changed, deleted; and all of it again after a restart
+    NSDictionary *layout = @{@"wide": @{@"Left Stick": @{@"x": @.25, @"y": @.5, @"size": @1.5}, @"View": @{@"hidden": @YES}}, @"narrow": @{@"Menu": @{@"x": @.1, @"y": @.9}}};
     clear(); all = start();
     __block int news = 0;
     [NSNotificationCenter.defaultCenter addObserverForName:DaisyControlsChanged object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; news++; }];
@@ -94,8 +83,8 @@ int main(void) { @autoreleasepool {
 
     // Damaged: nothing of this may end the app, and what can be read is kept
     NSArray *junk = @[@"text", @42, @[], @[@1, @{}], @{}, NSDate.date, [NSData data], @{@"wide": @7, @"narrow": @[@1]}, @{@"wide": @{@"Menu": @"x"}}, @(NAN), @(INFINITY), @-1e300, @{@"global": @3, @"profiles": @[], @"games": @"x", @"titles": @9}];
-    for (id j in junk) for (NSString *k in @[@"DaisyControlProfiles", @"DaisyPadLayout", @"DaisyPadMode", @"DaisyPadShow", @"DaisyPadOpacity", @"DaisyPadFloat"]) {
-        clear(); [defaults setObject:j forKey:k];
+    for (id j in junk) {
+        clear(); [defaults setObject:j forKey:@"DaisyControlProfiles"];
         DaisyProfile *p = start().global;
         assert(p.mode >= 0 && p.mode <= 3 && p.opacity >= .05 && p.opacity <= 1);
     }

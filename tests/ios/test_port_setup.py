@@ -1,5 +1,6 @@
 """tools/port_setup.py, behind the Transplant Mac app: what it finds in a game folder, the .args files it writes, and that
 the game folder stays as it is. Needs capstone, no Xcode."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import io
 import json
 import os
@@ -20,6 +21,7 @@ import build as daisy_build  # noqa: E402
 import build_ios  # noqa: E402
 import game_data  # noqa: E402
 import ms_runtime  # noqa: E402
+import places  # noqa: E402
 import port_setup  # noqa: E402
 
 try:
@@ -77,6 +79,32 @@ class ScanTest(Case):
         self.assertEqual({f["name"]: f["on"] for f in found["steam"]["files"]}, {"steam_api.dll": True, "steamclient.dll": False})
         self.assertEqual(set(found["steam"]["choices"].values()), {""})
 
+    def test_bring(self):
+        """What the app starts for a folder that is dropped on it. Two games with one name are two games."""
+        def run(folder, *more):
+            r = subprocess.run([sys.executable, "-B", ROOT / "tools/port_setup.py", "bring", folder, *more], capture_output=True, text=True,
+                               env={**os.environ, "TRANSPLANT_HOME": str(self.tmp / "My Games, all")})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            found = json.loads(r.stdout)
+            port_setup.save(found["port"], settings(found["folder"], title=found["title"], exe=found["exe"], files=[]), found)
+            return found
+        games = self.tmp / "My Games, all/Games"
+        dropped = self.tmp / "in/Probe One"
+        shutil.copytree(self.game, dropped)
+        first = run(dropped)
+        self.assertEqual((first["brought"], Path(first["port"]).parent.parent), ("copied", games))
+        self.assertTrue(Path(first["folder"], first["exe"]).is_file())
+        self.assertEqual({k: run(dropped)[k] for k in ("brought", "port", "folder")}, {**{k: first[k] for k in ("port", "folder")}, "brought": "known"})
+        (dropped / "more.txt").write_text("1")
+        self.assertEqual([run(dropped, *a)["brought"] for a in ((), ("--update",))], ["newer", "copied"])
+        other = self.tmp / "in 2/Probe One"
+        shutil.copytree(dropped, other)
+        (other / "bin").mkdir()
+        (other / first["exe"]).rename(other / "bin" / first["exe"])
+        second = run(other)
+        self.assertEqual((second["title"], second["brought"]), (first["title"], "copied"))
+        self.assertEqual(Path(second["port"]).parent, Path(first["port"]).parent.with_name(first["title"] + " 2"))
+
     def test_no_steam_file_no_choice(self):
         found = port_setup.scan(self.game)
         self.assertIn("no steam_api.dll", found["steam"]["choices"]["game"])
@@ -132,7 +160,7 @@ class ScanTest(Case):
         self.assertIn("SteamStub", found["steam"]["choices"]["none"])
         self.assertIn("SteamStub v3.1.2", " ".join(found["notes"]))
 
-        dest = port_setup.save(self.tmp / "port" / "work" / "app", settings(
+        dest = port_setup.save(self.tmp / "port" / "Settings", settings(
             self.game, exe=PROBE64.name, bits=64, files=[], steam="none"))
         with mock.patch.object(port_setup.steamstub, "inspect", return_value=stub):
             with self.assertRaisesRegex(port_setup.Problem, "Choose Transplant's Steam"):
@@ -445,7 +473,7 @@ class SaveTest(Case):
         self.assertIn("steam_api.dll", self.files(settings(self.game, steam="game", **with_one))[1])
         modules, options = self.files(settings(self.game, skip_launcher=True, **with_one))
         self.assertEqual(modules[0], "Game.exe")
-        self.assertEqual(port_setup.own_lines("\n".join(options)), port_setup.own_lines("\n".join(plain[1])))      # but for the program's name
+        self.assertEqual(options[options.index("--steam"):], plain[1][plain[1].index("--steam"):])      # but for the program's name
         self.assertEqual(json.loads((self.tmp / "port" / "port.json").read_text())["launcher"], "Fun Launcher.exe")
         for bad in (dict(launcher="loader-test.exe"), dict(launcher="../x.exe"), dict(launcher="-x.exe"), dict(launcher=1),
                     dict(launcher="x.exe", launcher_files=["../a.dll"]), dict(launcher="x.exe", bits=64), dict(launcher="x.exe", skip_launcher="no")):
@@ -500,27 +528,22 @@ class BuildTest(Case):
         (self.tmp / "done-mac.json").write_text(json.dumps({"app": "/x/Old.app"}))
         self.assertEqual(port_setup.ran_as(self.tmp, port), "Old")                 # until it is built again
 
-    def test_another_name_is_no_change_by_hand(self):
-        lines = port_setup.own_lines
-        self.assertEqual(lines("--name\nA\n--steam\nnone\n"), lines("--name\nB\n--steam\nnone\n"))
-        self.assertNotEqual(lines("--name\nA\n--steam\nnone\n"), lines("--name\nA\n--steam\ngame\n"))
-
     def test_zip_is_kept_until_the_game_changes(self):
-        dest = port_setup.save(self.tmp / "title" / "work" / "app", settings(self.game))
+        dest = port_setup.save(self.tmp / "title" / "Settings", settings(self.game))
         port = settings(self.game)
         path, make = port_setup.game_zip(dest, port, self.game)
-        self.assertEqual((path, make), (self.tmp / "title" / "zips" / "ProbeOneloadertest-files.zip", True))
+        self.assertEqual((path, make), (self.tmp / "title" / "Original" / "Zips" / "ProbeOneloadertest-files.zip", True))
         path.write_bytes(b"zip")
-        (dest / "zip.json").write_text(json.dumps({"zip": str(path), "game": port_setup.fingerprint(self.game)}))
+        (dest / "zip.json").write_text(json.dumps({"blocks": {"zip": str(path), "game": port_setup.fingerprint(self.game)}}))
         self.assertEqual(port_setup.game_zip(dest, port, self.game), (path, False))
         (self.game / "new.txt").write_text("x")
         path, make = port_setup.game_zip(dest, port, self.game)
         self.assertEqual((path.name, make), ("ProbeOneloadertest-files-2.zip", True))
 
     def test_each_kind_of_zip_is_kept(self):
-        dest = port_setup.save(self.tmp / "title" / "work" / "app", settings(self.game))
-        mark, zips = port_setup.fingerprint(self.game), self.tmp / "title" / "zips"
-        zips.mkdir()
+        dest = port_setup.save(self.tmp / "title" / "Settings", settings(self.game))
+        mark, zips = port_setup.fingerprint(self.game), self.tmp / "title" / "Original" / "Zips"
+        zips.mkdir(parents=True)
         (zips / "a.zip").touch()
         (dest / "zip.json").write_text(json.dumps({"blocks": {"zip": str(zips / "a.zip"), "game": mark}}))
         self.assertEqual(port_setup.game_zip(dest, settings(self.game), self.game), (zips / "a.zip", False))
@@ -539,15 +562,12 @@ class BuildTest(Case):
             self.assertEqual(port_setup.last_zip(self.tmp, "blocks", "one"), want and made[want]["zip"])
         self.assertEqual(port_setup.last_zip(self.tmp, "plain"), made["plain"]["zip"])
 
-    def test_settings_from_before_the_choice_of_zip(self):
-        for old, new in ((True, "blocks"), (False, "inside")):
-            port = settings(self.game, external_data=old)
-            del port["game_files"]
-            dest = port_setup.save(self.tmp / "old", port)
-            self.assertEqual(json.loads((dest / "port.json").read_text())["game_files"], new)
-            self.assertEqual("--external-data" in (dest / "options.args").read_text().split(), old)
+    def test_what_the_game_files_choice_makes(self):
+        for kind, apart in (("blocks", True), ("inside", False)):
+            dest = port_setup.save(self.tmp / "port", settings(self.game, game_files=kind))
+            self.assertEqual("--external-data" in (dest / "options.args").read_text().split(), apart)
         with self.assertRaises(port_setup.Problem):
-            port_setup.save(self.tmp / "old", settings(self.game, game_files="rar"))
+            port_setup.save(self.tmp / "port", settings(self.game, game_files="rar"))
 
     def test_plain_zip_opens_anywhere(self):
         (self.game / "big.pak").write_bytes(b"0123456789abcdef" * 100_000)
@@ -566,14 +586,14 @@ class BuildTest(Case):
         met = self.tmp / "data/Library/Application Support/MyGame/learn/d3d9"
         with mock.patch.object(port_setup, "container", lambda name: self.tmp / "data"):
             self.assertEqual(port_setup.kept_shaders(self.tmp, port), 0)
-            self.assertFalse((self.tmp / "shaders").exists())
+            self.assertFalse((places.shared(self.tmp) / "shaders").exists())
             met.mkdir(parents=True)
             (met / "vs_1.recipe").write_bytes(b"a")
             (met / "vs_1.metal").write_bytes(b"b")
             self.assertEqual(port_setup.kept_shaders(self.tmp, port), 1)
             (met / "vs_1.recipe").rename(met / "ps_2.recipe")       # the app's data was removed and it met another one
             self.assertEqual(port_setup.kept_shaders(self.tmp, port), 2)
-            self.assertEqual(sorted(f.name for f in (self.tmp / "shaders").iterdir()), ["ps_2.recipe", "vs_1.recipe"])
+            self.assertEqual(sorted(f.name for f in (places.shared(self.tmp) / "shaders").iterdir()), ["ps_2.recipe", "vs_1.recipe"])
             self.assertEqual(port_setup.kept_shaders(self.tmp, {**port, "bits": 64}), 0)
 
     def test_the_game_is_searched_for_shaders_once(self):
@@ -619,35 +639,16 @@ class BuildTest(Case):
             (self.game / "b.pak").write_bytes(b"2")
             port_setup.game_shaders(self.tmp, port)
             self.assertEqual((library / "shaders.metallib").read_text(), "ps_1 ps_2")
-            count, (own, note) = len(ran), (self.tmp / n for n in ("shaders11-mac", "shaders-mac.json"))
-            port_setup.game_shaders(self.tmp, port, target="mac")       # the Mac app loads the same library
-            self.assertEqual((len(ran), own.exists(), port_setup.library_place(self.tmp, "mac")), (count, False, library))
-            # A game whose Mac build is from before: its library stays in use, and nothing is made again,
-            own.mkdir()
-            note.write_text((self.tmp / "shaders.json").read_text())
-            (self.tmp / "shaders.json").rename(self.tmp / "away")
-            port_setup.game_shaders(self.tmp, port, target="mac")
-            self.assertEqual((len(ran), port_setup.library_place(self.tmp, "mac")), (count, own))
-            self.assertEqual(port_setup.library_place(self.tmp, "library"), library)
-            # until there is one for both,
-            (self.tmp / "away").rename(self.tmp / "shaders.json")
-            port_setup.game_shaders(self.tmp, port, target="mac")
-            self.assertEqual((len(ran), port_setup.library_place(self.tmp, "mac")), (count, library))
-            # or the game changes.
-            note.write_text("[]")
-            (self.tmp / "shaders.json").unlink()
-            port_setup.game_shaders(self.tmp, port, target="mac")
-            self.assertEqual((len(ran), port_setup.library_place(self.tmp, "mac")), (count + 2, library))
+            count = len(ran)
             port_setup.game_shaders(self.tmp, port)
-            self.assertEqual(len(ran), count + 2)
+            self.assertEqual(len(ran), count)
             found.clear()
             (self.game / "b.pak").write_bytes(b"33")
             port_setup.game_shaders(self.tmp, port)
             self.assertFalse(library.exists())
             count = len(ran)
-            (self.tmp / "options.args").write_text("--d3d11-shaders\n/made/by/hand\n")
             (self.game / "b.pak").write_bytes(b"444")
-            port_setup.game_shaders(self.tmp, port)
+            port_setup.game_shaders(self.tmp, port, own=True)       # made by hand
             self.assertEqual(len(ran), count)
 
     def test_direct3d_12_shaders_of_the_archives_are_prepared_once_for_each_system(self):
@@ -697,9 +698,9 @@ class BuildTest(Case):
         self.assertEqual({f.name: f.read_text() for f in (mac / "shaders-air").iterdir()}, {"a-1.air": "mac", "b-2.air": "phone"})
 
     def test_ipa_numbers_go_up(self):
-        dest = self.tmp / "title" / "work" / "app"
-        (self.tmp / "title" / "ipas").mkdir(parents=True)
-        (self.tmp / "title" / "ipas" / "ProbeOneloadertest-7.ipa").touch()
+        dest = self.tmp / "title" / "Settings"
+        places.builds(dest, places.IOS).mkdir(parents=True)
+        (places.builds(dest, places.IOS) / "ProbeOneloadertest-7.ipa").touch()
         self.assertEqual(port_setup.next_ipa(dest, settings(self.game))[1], 8)
 
     def test_explains_a_failure(self):
@@ -739,8 +740,8 @@ class ProgressTest(Case):
             (fake / "find_d3d9_shaders.py").write_text(FINDER)
             (fake / "intake.py").write_text(f"import runpy, sys\nsys.path.insert(0, {str(ROOT / 'tools')!r})\n"
                                             f"runpy.run_path({str(ROOT / 'tools' / 'intake.py')!r}, run_name='__main__')\n")
-            port_setup.save(self.tmp / "title" / "work" / "app", settings(self.game, files=[], game_files="none"))
-        self.dest = self.tmp / "title" / "work" / "app"
+            port_setup.save(self.tmp / "A Title, 40,000" / "Settings", settings(self.game, files=[], game_files="none"))
+        self.dest = self.tmp / "A Title, 40,000" / "Settings"
         p = subprocess.Popen([sys.executable, "-B", "-c", BUILD, str(ROOT / "tools"), str(fake.parent), str(self.dest), target],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env={**os.environ, **env})
         self.addCleanup(p.stdout.close)
@@ -807,14 +808,13 @@ class ProgressTest(Case):
             p.line("Checking 4990 compiled parts of earlier builds, once, for all builds to use…")
             for now, text in ((0, "saved 0 4990"), (30, "saved 300 4990"), (60, "saved 4990 4990")):
                 p.step("@S " + text, now)
-            p.line("4990 of them can be used")
             for now, text, line in ((100, "modules 0 9000 9000", ""), (130, "modules 1000 9000 32000", "a.dll: base 0x7178000000, lifted 24 insns in 5 blocks"),
                                     (140, "modules 9000 9000 0", "game.exe: reused translation")):
                 p.step("@S " + text, now)
                 p.line(line)
         saved = "Checking the saved parts"
         self.assertEqual(said, ["Translating the game", (saved, 0, 4990, None, "count"), (saved, 300, 4990, 469, "count"), (saved, 4990, 4990, None, "count"),
-                                "Translating the game", ("Translated a.dll", 1, 3, 960, "count"), ("Reusing the translations", 2, 3, None, "count")])
+                                ("Translated a.dll", 1, 3, 960, "count"), ("Reusing the translations", 2, 3, None, "count")])
 
     def test_the_time_left_counts_down_by_itself(self):
         said, clock = [], [1000.0]
@@ -876,8 +876,8 @@ class ProgressTest(Case):
 
     def test_prepared_shaders_can_be_left_out_and_come_back(self):
         self.start().communicate(timeout=60)
-        kept, settings_file = self.dest / "shaders" / "vs_1.recipe", self.dest / "port.json"
-        kept.parent.mkdir(exist_ok=True)
+        kept, settings_file = places.shared(self.dest) / "shaders" / "vs_1.recipe", self.dest / "port.json"
+        kept.parent.mkdir(parents=True, exist_ok=True)
         kept.write_bytes(b"1")
         for on in (True, False, True):
             settings_file.write_text(json.dumps({**json.loads(settings_file.read_text()), "prepared_shaders": on, "device_shaders": True}))
@@ -896,7 +896,7 @@ class ProgressTest(Case):
         package = Path(done["package"])
         self.assertEqual(self.read()["done"], done)
         self.assertEqual((done["for"], done["ipa"], done["package_id"], done["package_version"]), ("library", "", "local.daisy.Test", "abc"))
-        self.assertEqual((package.parent.parent, list(package.parent.iterdir())), (self.tmp / "title", [package]))      # one, and always the newest
+        self.assertEqual((package.parent, list(package.parent.glob("*.transplant"))), (places.builds(self.dest, places.IOS), [package]))      # one, and always the newest
         before = package.read_bytes()
         p = self.start("library", FAKE_PACK_FAILS="1")
         self.assertIn("disk is full", p.communicate(timeout=60)[0])
@@ -907,7 +907,7 @@ class ProgressTest(Case):
         home, code = self.tmp / "phone-app", self.tmp / "Checkout"
         for d in ("ios", "runtime", "w64", "tools"):
             (code / d).mkdir(parents=True)
-        for n in ("build_ios.py", "package_ios.py", "dxil_kit.py"):
+        for n in ("build_ios.py", "package_ios.py", "dxil_kit.py", "steam_sdk.py", "gen_steam.py", "places.py"):
             (code / "tools" / n).touch()
         (code / "ios/a.m").write_text("one")
         (code / "tools/build_library.py").write_text(
@@ -923,8 +923,6 @@ class ProgressTest(Case):
             self.assertEqual(port_setup.phone_state(home), {"ipa": "", "bytes": 0, "number": 0, "current": False})
             first = make()
             self.assertEqual(first, {"ipa": str(home / "Transplant-1.ipa"), "bytes": 3, "number": 1, "current": True})
-            (code / "w64/steam_answers.h").touch()      # made by a build, so not a change
-            self.assertTrue(port_setup.phone_state(home)["current"])
             (code / "ios/a.m").write_text("two")
             self.assertFalse(port_setup.phone_state(home)["current"])
             with mock.patch.dict(os.environ, FAKE_FAILS="1"), self.assertRaisesRegex(SystemExit, "The disk is full"):
@@ -939,7 +937,7 @@ class ProgressTest(Case):
             self.assertEqual(port_setup.phone_state(home)["ipa"], "")
 
     def test_package_name(self):
-        self.assertEqual(port_setup.package_of(self.tmp / "t" / "work" / "app", {"title": "../A: B/C\\D"}), self.tmp / "t" / "packages" / "-A- B-C-D.transplant")
+        self.assertEqual(port_setup.package_of(self.tmp / "t" / "Settings", {"title": "../A: B/C\\D"}), self.tmp / "t" / "Builds" / "iOS" / "-A- B-C-D.transplant")
 
     def test_cover_goes_to_the_launcher(self):
         p = self.start()
@@ -976,7 +974,7 @@ class ProgressTest(Case):
 
     def test_stop_ends_the_search_for_shaders(self):
         p = self.start(FAKE_SEARCH="1")
-        note = self.dest / "shaders.pid"
+        note = places.shared(self.dest) / "shaders.pid"
         for _ in range(300):
             if note.exists() and note.read_text():
                 break
@@ -996,7 +994,7 @@ class ProgressTest(Case):
 class ExportTest(Case):
     def setUp(self):
         super().setUp()
-        self.dest = port_setup.save(self.tmp / "title" / "work" / "app", settings(self.game, files=[]))
+        self.dest = port_setup.save(self.tmp / "title" / "Settings", settings(self.game, files=[]))
         self.out = self.tmp / "report.zip"
 
     def read(self):

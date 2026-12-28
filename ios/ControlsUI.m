@@ -35,8 +35,8 @@ DaisyControlGame *daisy_controls_playing(void) {
     g.ident = b.bundleIdentifier ?: @"game";
     g.title = daisy_launch_name ?: [b objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: @"This Game";
     const char *built = daisy_built_options();
-    NSString *why = nil, *exe = [b objectForInfoDictionaryKey:DaisyProgramKey] ?: [daisy_game_defaults() stringForKey:DaisyProgramKey];
-    g.start = daisy_controls_start(exe, [b objectForInfoDictionaryKey:DaisyControlsStartKey], daisy_own_options() ?: built ? @(built) : nil, &why);
+    NSString *why = nil;
+    g.start = daisy_controls_start([b objectForInfoDictionaryKey:DaisyProgramKey], [b objectForInfoDictionaryKey:DaisyControlsStartKey], daisy_own_options() ?: built ? @(built) : nil, &why);
     if (![daisy_controls() profile:g.start]) g.start = why = nil;
     g.why = why;
     return g;

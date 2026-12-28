@@ -1,4 +1,5 @@
 """A 64-bit program that asks for Windows' own folders or the current one with too little room gets the size it needs."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

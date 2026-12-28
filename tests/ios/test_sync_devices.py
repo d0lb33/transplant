@@ -1,5 +1,6 @@
 """Two iPads as two commands on this Mac: they pair with each other, keep saves, launch options and covers the same, and send a
 game's files (ios/Nearby.m, ios/NearbyOut.m, ios/SyncLink.m). Finding each other with Bonjour needs real devices."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import json
 import os
 import plistlib

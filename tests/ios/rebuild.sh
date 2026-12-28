@@ -3,6 +3,7 @@
 # module replaces only its own, a missing DLL is added, and a changed CPU header is refused. Works in a copy of the
 # checkout. "rebuild.sh 32" or "rebuild.sh 64" runs one. PYTHON needs 3.11+ and Capstone.
 set -euo pipefail
+. "$(cd "$(dirname "$0")" && pwd)/sandbox.sh"
 cd "$(dirname "$0")/../.."
 if [[ $# = 0 ]]; then
     bash tests/ios/rebuild.sh 32 & one=$!; bash tests/ios/rebuild.sh 64 & two=$!

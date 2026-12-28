@@ -83,7 +83,7 @@ files = {f.lower(): os.path.join(SYS, f) for f in os.listdir(SYS)}; files.update
 # run-time code generators (tools/codegen.py, docs/CODEGEN.md): LuaJIT 2.1 swapped for the Mac build with its JIT compiled
 # out (its DLL is not built; tools/luajit_bridge.c answers it), CEF named with its version, any other generator named
 # here and stopped by name if it asks for executable memory while running (w64/codegen.c)
-sys.path.insert(0, H + '/tools'); import codegen as _codegen, sign_masks, buildcache, build_jobs
+sys.path.insert(0, H + '/tools'); import codegen as _codegen, places, sign_masks, buildcache, build_jobs
 _cg = _codegen.decide(folder) if not plan and os.environ.get('DAISY_LUAJIT', 'swap') != 'off' else dict(luajit=None, cef=None, generic=[])
 _lj = _cg.get('luajit') if (_cg.get('luajit') or {}).get('route') == 'swap' and os.environ.get('DAISY_LUAJIT', 'swap') == 'swap' else None
 if _cg.get('luajit'): print(f'LuaJIT {_cg["luajit"].get("version") or "?"} ({_cg["luajit"]["dll"]}): {_cg["luajit"]["route"]} - {_cg["luajit"]["why"]}', flush=True)
@@ -138,7 +138,7 @@ def visit(f):
                 if pe64.PE64(files[x]).is64: visit(x)
                 else: print('not built (32-bit, a 64-bit program cannot load it):', x)
             except Exception as e: print('not built', x, e)
-import re as _re
+import re as _re, shlex as _shlex
 sys.path.insert(0, H + '/tools'); from anticheat import AC, found as _found   # left out, and the app gets no network (single player only)
 _atop = opt('--top') or folder; _atop = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(_atop)))) if os.path.abspath(_atop).endswith('Binaries/Win64') else _atop
 _ac = _found(_atop); skip |= {f for f in files if AC.search(f)}; offline = '--offline' in sys.argv or bool(_ac)
@@ -286,10 +286,11 @@ else:
 skip |= {'steamclient64.dll', 'steamclient.dll'}   # Steam's client is the bridge (w64/steam64.m), never the game's copy
 _steam = plan['steam'] == 'bridge' if plan else 'steam_api64.dll' in {f.lower() for f in os.listdir(folder)}
 if _steam:   # the bridge's tables are made on this Mac from Valve's own download (tools/steam_sdk.py), never shipped
-    _r = subprocess.run([sys.executable, '-I', '-B', '-B', H + '/tools/steam_sdk.py', H], capture_output=True, text=True)
+    _r = subprocess.run([sys.executable, '-I', '-B', '-B', H + '/tools/steam_sdk.py'], capture_output=True, text=True)
     print('steam bridge:', (_r.stdout.strip() or _r.stderr.strip() or 'FAILED: no answer').splitlines()[-1]); _steam = _r.returncode == 0
     if _steam:
-        for _o in ('steam_gen.h', 'steam_structs.h'): shutil.copy(H + '/w64/' + _o, B + '/src/w64/' + _o)
+        import steam_sdk
+        for _o in ('steam_gen.h', 'steam_structs.h'): shutil.copy(steam_sdk.folder() + '/' + _o, B + '/src/w64/' + _o)
 if plan and plan['steam'] == 'bridge' and not _steam: sys.exit('Cannot build the selected Steam client bridge')
 if not _steam: os.remove(B + '/src/w64/steam64.m')   # the bridge only for a Steam game whose tables could be made
 shutil.copytree(H + '/m32/shim', B + '/src/m32/shim')   # the plug-in protocol the window layer's plug-in editor uses (w64/plugwin.h)
@@ -344,7 +345,7 @@ def shader_helpers(L, name, order, files):
         os.chmod(sh, 0o755)
     if 'hlslc' in wants:
         res = os.path.dirname(os.path.dirname(os.path.realpath(sys.prefix)))
-        hlslc = next((p for p in (res + '/bin/hlslc', '/Applications/DAISY.app/Contents/Resources/bin/hlslc') if os.path.isfile(p)), 0)
+        hlslc = next((p for p in (res + '/bin/hlslc', str(places.part('bin/hlslc'))) if os.path.isfile(p)), 0)
         if not hlslc: sys.exit('daisy64: D3DCompile needs Contents/Helpers/hlslc, but the compiler is missing')
         shutil.copy2(hlslc, h + '/hlslc'); os.chmod(h + '/hlslc', 0o755)
         lic = hlslc + '-LICENSE.txt'
@@ -429,11 +430,11 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
         import fault_rows
         objs = fault_rows.link_inputs('obj', zip(srcs, objs))
     lk = ['-Wl,-no_pie', '-Wl,-no_fixup_chains', '-Wl,-w', '-Wl,-no_compact_unwind', '-Wl,-pagezero_size,0x10000', '-Wl,-image_base,0x100000000'] if ARCH == 'x86_64' else ['-Wl,-w']
-    r = subprocess.run(['clang', '-arch', ARCH, '-g', f'-Wl,-oso_prefix,{L}/'] + lk + [
+    r = subprocess.run(['clang', '-arch', ARCH, '-g', '-Xlinker', '-oso_prefix', '-Xlinker', L + '/'] + lk + [
                         '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'IOSurface', '-framework', 'OpenGL', '-framework', 'AudioToolbox', '-framework', 'CoreAudio', '-framework', 'GameController', '-framework', 'Security', '-o', 'bin'] + objs + open('src/flags').read().split(), capture_output=True, text=True)
     if r.returncode: print('\n'.join([l for l in (r.stdout + r.stderr).splitlines() if 'error' in l or 'Undefined' in l or '"_' in l or 'referenced from' in l][:20])); sys.exit('link failed')
     progress('compile', 1, 1); shutil.rmtree('obj', ignore_errors=True)
-    subprocess.run(['bash', '-s'], input=f'cd "{L}" && ' + script.split('\n', 1)[1], text=True, check=True)
+    subprocess.run(['bash', '-s'], input=f'cd {_shlex.quote(L)} && ' + script.split('\n', 1)[1], text=True, check=True)
     if ARCH == 'arm64': shader_helpers(L, name, order, files)
     if _cefb:   # the CEF framework and the helper bundles its subprocesses start from
         _cefgen.helpers(f'{L}/{name}.app', name, ARCH, _cefb['dist'])

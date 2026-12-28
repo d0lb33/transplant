@@ -1,4 +1,5 @@
 """Check Win64 event lifetime and signaling with the actual runtime under sanitizers."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

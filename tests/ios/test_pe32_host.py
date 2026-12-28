@@ -1,4 +1,5 @@
 """Exercise the PE32 mouse packet ABI and D3D9 clipped Metal clears."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

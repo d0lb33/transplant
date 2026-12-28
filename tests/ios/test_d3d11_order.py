@@ -1,4 +1,5 @@
 """Direct3D 11 results stay the same while clears join the next pass, staging writes do not wait for the GPU and discarded buffers are used again (w64/d3d11.m)."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

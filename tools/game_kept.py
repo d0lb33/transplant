@@ -23,6 +23,7 @@ import hashlib
 
 import game_data
 import game_place
+import places
 from game_place import CHUNK, SPARE, Problem, stop_here
 
 NOTE = game_place.KEPT
@@ -143,7 +144,8 @@ def trash(path):
 
 def apps_using(dest, folder):
     """Built Mac apps that read the game out of this folder. Those that Transplant makes have the game inside, or get it from the zip."""
-    for app in [*Path(dest).glob("mac/*.app"), *Path(dest).glob("*/Derived/Build/Products/*/*.app")]:
+    top, made = places.game(dest) / places.BUILDS, "Derived/Build/Products/*/*.app"
+    for app in [p for at in ("*/Desktop/*.app", "*/*/" + made, "*/Sets/*/Desktop/*.app", "*/Sets/*/*/*/*/" + made) for p in top.glob(at)]:
         for root, below, names in os.walk(app):
             for n in below + names:
                 path = os.path.join(root, n)
@@ -204,7 +206,7 @@ def keep(dest, say=lambda fraction, words: None):
         for title, theirs in game_place.other_ports(dest):
             if game_place.inside(theirs, folder) or game_place.inside(folder, theirs):
                 raise Problem(f"The folder was not removed. {title} uses it too")
-        if game_place.inside(dest, folder) or any(game_place.inside(folder, dest / b) for b in ("mac", "catalyst")):
+        if game_place.inside(dest, folder) or game_place.inside(folder, places.game(dest) / places.BUILDS):
             raise Problem("The folder was not removed. It has a build in it, or is in one, and a build can hold saves")
         zipped = zip_of(dest)
         if not zipped:
@@ -240,9 +242,8 @@ def keep(dest, say=lambda fraction, words: None):
             with contextlib.suppress(ValueError):
                 signal.signal(s, signal.SIG_IGN)
         mark = game_place.fingerprint(folder)          # without Finder's files, which the zip does not have
-        game_place.rewrite(dest, {}, game_place.marks(folder), mark)
         made = game_place.read(dest / "zip.json")
-        (made if "zip" in made else made["blocks"])["game"] = mark
+        made["blocks"]["game"] = mark
         game_place.write(dest / "zip.json", made)
         game_place.write(dest / NOTE, {"files": {rel: [*files[rel], modes[rel], sums[rel]] for rel in files}, "dirs": dirs})
         stop_here("noted")
@@ -396,6 +397,6 @@ def settle(dest):
         if there == {same_name(rel): f[0] for rel, f in note["files"].items()}:
             counted = [f for rel, f in note["files"].items() if not os.path.basename(rel).startswith("._")]
             was = [len(counted), sum(f[0] for f in counted), max((f[1] for f in counted), default=0)]
-            game_place.rewrite(dest, {}, [was], game_place.fingerprint(folder))        # a drive can keep dates less exactly
+            game_place.rewrite(dest, {}, was, game_place.fingerprint(folder))        # a drive can keep dates less exactly
             (dest / NOTE).unlink()
     return game_place.whereabouts(dest)

@@ -253,8 +253,8 @@ void pe2_ios_steam_finish(void) {
 }
 
 /* ---- Guest COM/vtable proxy builders ---- */
-#if __has_include("../w64/steam_widths.h")
-#include "../w64/steam_widths.h"
+#if __has_include("steam_widths.h")
+#include "steam_widths.h"
 #endif
 NATIVE(daisy_steam, Nop0, 0) { return 0; }
 NATIVE(daisy_steam, True0, 0) { return 1; }
@@ -482,11 +482,11 @@ static uint32_t resolveBase(const char *ver) {
 static uint32_t emptyPersona;
 static void resetProxyCache(void) {
     emptyPersona = 0;
-#if __has_include("../w64/steam_widths.h")
+#if __has_include("steam_widths.h")
     for (size_t i = 0; i < sizeof(shapes)/sizeof(shapes[0]); ++i) shapes[i].obj = 0;
 #endif
 }
-#if __has_include("../w64/steam_widths.h")
+#if __has_include("steam_widths.h")
 // Return a guest string when no persona is available.
 static uint32_t absentName(void) {
     if (!emptyPersona) emptyPersona = A32(lo_strdup(""));
@@ -498,7 +498,7 @@ NATIVE(daisy_steam, NoFriendName, 2) { return absentName(); }
 static uint32_t resolveInterfaceByName(const char *ver) {
     uint32_t obj = resolveBase(ver);
     if (!obj) return 0;
-#if __has_include("../w64/steam_widths.h")
+#if __has_include("steam_widths.h")
     for (unsigned k=0; k<sizeof(shapes)/sizeof(shapes[0]); ++k) {
         struct CallShape *shape = &shapes[k];
         if (strcasecmp(ver,shape->name)) continue;

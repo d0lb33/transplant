@@ -1,4 +1,5 @@
 """VerifyVersionInfo of 64-bit programs compares, and agrees with the version that GetVersionExW names."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
 import tempfile

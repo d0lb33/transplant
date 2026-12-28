@@ -28,10 +28,11 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_ios  # noqa: E402
+import places  # noqa: E402
 import rebuild_ios  # noqa: E402
 
 HERE = Path(build_ios.HERE)
-LIBRARY_ID = "local.transplant.library"
+ICON = HERE / "app/transplant/Transplant.icon"      # layers that the system makes every look from (icon.py beside it)
 # what the app and a game's libraries have to agree on
 SHARED = [*rebuild_ios.ABI32, *(HERE / f for f in ("runtime/game_library.h", "w64/w64.h", "ios/GuestHost.h", "runtime/guest_launch.h"))]
 KEYS = ("CFBundleIdentifier", "CFBundleDisplayName", "CFBundleShortVersionString", "CFBundleVersion", "CFBundleName",
@@ -85,8 +86,7 @@ def engine64(out, sdk, min_ios, defines):
     """The runtime of 64-bit games as one object with a single name in it, daisy_engine64 (ios/Engine64.h)."""
     w64, thk, objs = HERE / "w64", out / "w64_thk", out / f"w64_{sdk}"
     env, path = build_ios.xcode_env(sdk)
-    if not (w64 / "steam_answers.h").is_file():         # made on this Mac from Valve's own download, as for one game
-        subprocess.run([sys.executable, "-I", "-B", str(HERE / "tools/steam_sdk.py"), str(HERE)], check=True)
+    tables = build_ios.steam_tables()
     for d in (thk, objs):
         shutil.rmtree(d, ignore_errors=True)
         d.mkdir()
@@ -100,7 +100,7 @@ def engine64(out, sdk, min_ios, defines):
         cc = build_ios._ios_cc((sdk, path), min_ios) + [
             "-Os", "-g", "-w", "-fmodules", "-fvisibility=hidden", "-fno-common", "-include", str(HERE / "runtime/game_library.h"),
             *(f"-D{d}" for d in build_ios.HOST_DEFINES + ["DAISY_EXTERNAL_W64_IMAGES=1"] + defines),
-            *(f"-I{HERE / d}" for d in (".", "w64", "runtime/arm64", "runtime", "ios"))]
+            *(f"-I{HERE / d}" for d in (".", "w64", "runtime/arm64", "runtime", "ios")), f"-I{tables}"]
         sources = [(w64 / "a64glue.c", ["-O2"]), (HERE / "ios/AppHost64.m", ["-fobjc-arc"])] + [(Path(j[1]), []) for j in jobs]
         made = [objs / (p.name + ".o") for p, _ in sources]
         bad = [text for rc, text in ex.map(compile_one, [(cc + flags + ["-c", str(p), "-o", str(o)], env) for (p, flags), o in zip(sources, made)]) if rc]
@@ -124,36 +124,40 @@ def build_app(args):
                                            catalyst=args.sdk == "maccatalyst"))
     plist = plistlib.loads(info.read_bytes())
     plist["UTExportedTypeDeclarations"] = [{
-        "UTTypeIdentifier": "local.transplant.game", "UTTypeDescription": "Transplant game", "UTTypeConformsTo": ["public.data"],
+        "UTTypeIdentifier": places.ID + ".package", "UTTypeDescription": "Transplant game", "UTTypeConformsTo": ["public.data"],
         "UTTypeTagSpecification": {"public.filename-extension": [ENDING[1:]]}}]
     plist["NSLocalNetworkUsageDescription"] = "Transplant gets games from your Mac, and keeps saves the same on your devices."
     plist["NSBonjourServices"] = ["_transplant._tcp", "_transplant-pair._tcp"]       # ios/Nearby.h
-    plist["CFBundleURLTypes"] = [{"CFBundleURLName": "local.transplant.reopen", "CFBundleURLSchemes": [
-        "transplant-library" if args.bundle_id == LIBRARY_ID else args.bundle_id.lower()]}]     # reopen in ios/LibraryUI.m. A second app has its own
+    plist["CFBundleURLTypes"] = [{"CFBundleURLName": places.ID + ".reopen", "CFBundleURLSchemes": [
+        "transplant-library" if args.bundle_id == places.ID else args.bundle_id.lower()]}]     # reopen in ios/LibraryUI.m. A second app has its own
     if args.name:
         plist["CFBundleDisplayName"] = args.name
     plist["CFBundleDocumentTypes"] = [{"CFBundleTypeName": "Saves of a game", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Alternate",
                                        "LSItemContentTypes": ["public.zip-archive"]}]       # a backup of ios/Saves.m, from AirDrop or Files
     plist["UILaunchScreen"] = {"UIColorName": "Launch"}      # dark, like the library and the games: the app restarts to change games
     info.write_bytes(plistlib.dumps(plist))
-    catalog = out / "Assets.xcassets"
+    catalog, icon = out / "Assets.xcassets", out / "AppIcon.icon"       # the build setting for the icon has this name
+    layered = not args.asset_catalog and ICON.is_dir()
+    shutil.rmtree(icon, ignore_errors=True)
+    if layered:
+        shutil.copytree(ICON, icon)
     shutil.rmtree(catalog, ignore_errors=True)
     if args.asset_catalog:
         build_ios.extra_resources(None, args.asset_catalog)     # says what is wrong with it
         shutil.copytree(args.asset_catalog, catalog)
-    else:
+    elif not layered:
         (catalog / "AppIcon.appiconset").mkdir(parents=True)        # Xcode asks for one
     (catalog / "Launch.colorset").mkdir(parents=True)
     mark = {"info": {"author": "xcode", "version": 1}}
     (catalog / "Contents.json").write_text(json.dumps(mark))
-    if not args.asset_catalog:
+    if not args.asset_catalog and not layered:
         (catalog / "AppIcon.appiconset/Contents.json").write_text(json.dumps(mark | {"images": []}))
     (catalog / "Launch.colorset/Contents.json").write_text(json.dumps(mark | {"colors": [{"idiom": "universal", "color": {
         "color-space": "srgb", "components": {"red": "0.035", "green": "0.035", "blue": "0.047", "alpha": "1.000"}}}]}))
     ios = HERE / "ios"
     sources = build_ios.host32(False) + [(str(ios / f), "-O2") for f in ("Library.m", "LibraryUI.m", "GameMove.m", "Saves.m", "MacFiles.m", "GameSign.m", "Nearby.m", "NearbyOut.m", "SaveSync.m", "SyncLink.m")]
     defines = ["DAISY_LIBRARY_HOST=1", *abi_defines()]
-    resources = apple_issuers(out / "AppleIssuers.der") + build_ios.extra_resources(None, catalog)
+    resources = apple_issuers(out / "AppleIssuers.der") + build_ios.extra_resources(None, catalog) + ([(str(icon), False)] if layered else [])
     maker = []
     if args.device_shaders and args.sdk != "maccatalyst":
         more, flags, words = build_ios.shader_maker(str(out), [args.sdk])
@@ -226,7 +230,7 @@ def link(build, game, to, images=None, names=False):
     if wide and (build / build_ios.variants64.MANIFEST).is_file():
         cc += ["-DDAISY_PROVIDERS64=1"]
     # Every byte of it takes one of the few addresses of an iPhone, twice while it loads. Nothing unwinds through translated code
-    take, small = [f"-Wl,-force_load,{archives[0]}"], ["-Wl,-no_compact_unwind", *([] if names else ["-Wl,-x"])]
+    take, small = ["-force_load", archives[0]], ["-Wl,-no_compact_unwind", *([] if names else ["-Wl,-x"])]
     if images:
         own.append(to.with_suffix(".images.s"))
         if images_apart(build, images, own[-1]):
@@ -343,12 +347,12 @@ def main():
     a.add_argument("out", type=Path)
     a.add_argument("--sdk", choices=["iphoneos", "iphonesimulator", "maccatalyst"], default="iphoneos")
     a.add_argument("--ipa", type=Path)
-    a.add_argument("--bundle-id", default=LIBRARY_ID, type=build_ios.check_bundle_id)
+    a.add_argument("--bundle-id", default=places.app_id(), type=build_ios.check_bundle_id)
     a.add_argument("--name", help="The name on the Home Screen, for a second app beside the first")
     a.add_argument("--min-ios", default="18.0")
     a.add_argument("--app-version", default="1.0")
     a.add_argument("--build-number", type=int, default=1)
-    a.add_argument("--asset-catalog", help="An .xcassets folder containing AppIcon")
+    a.add_argument("--asset-catalog", help="An .xcassets folder containing AppIcon, in place of Transplant's own icon")
     a.add_argument("--device-shaders", action="store_true", help="The app makes Direct3D 12 shaders that a game's package lacks (docs/IOS.md). Experimental")
     g = sub.add_parser("game")
     g.add_argument("build", type=Path)

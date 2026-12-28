@@ -1,4 +1,5 @@
 """64-bit builds: module addresses, Unity's shaders out of its files, stage combinations, Direct3D 11 resources."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import json
 import os
 from pathlib import Path
@@ -71,26 +72,27 @@ def asset_bundle(name, content):
 class Addresses(unittest.TestCase):
     def test_hundreds_of_plugin_modules_fit_the_device(self):
         sizes = [0x5000, 0xfff000, 0x100000, 0x4000] * 114
-        at = build_ios.bases64(sizes, "iphoneos")
+        at, sizes = build_ios.bases64(sizes, "iphoneos")[::-1], sizes[::-1]          # from the top down
         self.assertGreaterEqual(at[0], build_ios.DEVICE_FLOOR64)
         self.assertTrue(all(a % 0x100000 == 0 for a in at))
         for a, n, end in zip(at, sizes, at[1:] + [build_ios.DEVICE_TOP64]):
             self.assertLessEqual(a + n + 0x10000, end)
         for sdk, base in (("maccatalyst", None), ("iphonesimulator", None), ("iphoneos", 1 << 40)):
             old = build_ios.bases64(sizes, sdk, base)
-            self.assertEqual(old[1] - old[0], 0x3000000)
+            self.assertEqual(old[1] - old[0], (sizes[0] + 0x2ffffff) & ~0xffffff)
 
     def test_many_small_modules_fit_the_device(self):
         sizes = [0x10000, 0xfff000, 0x1000000, 0x4000] * 48
-        at = build_ios.bases64(sizes, "iphoneos")
+        at, sizes = build_ios.bases64(sizes, "iphoneos")[::-1], sizes[::-1]          # from the top down
         self.assertGreaterEqual(at[0], build_ios.DEVICE_FLOOR64)
         self.assertTrue(all(a % 0x1000000 == 0 for a in at))
         for a, n, end in zip(at, sizes, at[1:] + [build_ios.DEVICE_TOP64]):
             self.assertLessEqual(a + n + 0x10000, end)
         # Mac, explicit layouts and smaller device builds keep the old spacing.
-        for sdk, base, modules in (("maccatalyst", None, sizes), ("iphoneos", 1 << 40, sizes), ("iphoneos", None, sizes[:4])):
+        for sdk, base, modules in (("maccatalyst", None, sizes), ("iphoneos", 1 << 40, sizes)):
             old = build_ios.bases64(modules, sdk, base)
-            self.assertEqual(old[1] - old[0], 0x3000000)
+            self.assertEqual(old[1] - old[0], ((modules[0] + 0x2ffffff) & ~0xffffff))
+        self.assertEqual(build_ios.bases64([0x10000] * 2, "iphoneos"), [build_ios.DEVICE_TOP64 - 0x3000000, build_ios.DEVICE_TOP64 - 0x6000000])
         with self.assertRaises(SystemExit):
             build_ios.bases64([0x2000000] * 192, "iphoneos")
 
@@ -98,9 +100,9 @@ class Addresses(unittest.TestCase):
         sizes = [0x80000, 0x220F000, 0x1BB1000, 0xA5000]
         for sdk, low, high in (("iphoneos", 0x7040000000, 0x7180000000), ("iphonesimulator", 1 << 40, 1 << 41),
                                ("maccatalyst", 1 << 40, 1 << 41)):
-            at = build_ios.bases64(sizes, sdk)
-            self.assertTrue(all(low <= a and a + n <= high for a, n in zip(at, sizes)), [hex(a) for a in at])
-            self.assertTrue(all(a + n <= b for a, n, b in zip(at, sizes, at[1:])))
+            at = sorted(zip(build_ios.bases64(sizes, sdk), sizes))
+            self.assertTrue(all(low <= a and a + n <= high for a, n in at), [hex(a) for a, _ in at])
+            self.assertTrue(all(a + n <= b for (a, n), (b, _) in zip(at, at[1:])))
         self.assertEqual(build_ios.bases64([1, 1], "iphoneos", 0x900000000), [0x900000000, 0x903000000])
         with self.assertRaises(SystemExit):
             build_ios.bases64([6 << 30], "iphoneos")

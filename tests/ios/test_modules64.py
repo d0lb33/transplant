@@ -1,4 +1,5 @@
 """Games of more than 256 modules in the app that holds many, and module images that lie beside a game's library."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import struct
 import subprocess

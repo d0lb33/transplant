@@ -1,4 +1,5 @@
 """Exercise the XInput snapshot without requiring UIKit or a controller."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import platform
 import shutil

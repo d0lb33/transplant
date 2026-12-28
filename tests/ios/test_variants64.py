@@ -1,4 +1,5 @@
 """Build plans and private copies, without a game, an account, or Xcode."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import json
 import os
 from pathlib import Path
@@ -132,8 +133,8 @@ class Variants(unittest.TestCase):
         self.assertEqual(added[7:12], ["game.exe", "second.dll", "first.dll", "extra.dll", "steam_api.dll"])
         self.assertEqual(added[added.index("--steam") + 1], "game")
         self.assertNotIn("--providers64", added)
-        self.assertIn("builds64", added[6])
-        self.assertEqual(original[5:11], [str(self.game), str(self.port / "iphone"), "game.exe", "second.dll", "first.dll", f"@{args[1]}"])
+        self.assertIn("/Builds/iOS/Sets/", added[6])
+        self.assertEqual(original[5:11], [str(self.game), str(self.port / "Builds/iOS/App"), "game.exe", "second.dll", "first.dll", f"@{args[1]}"])
 
     def test_steam_choice_makes_one_set(self):
         """From Original, the same Steam choice is the same set each time, and the one with builds if there are more."""
@@ -145,12 +146,12 @@ class Variants(unittest.TestCase):
         self.assertNotEqual(off, first)
         self.assertEqual(self.edit("steam", "game")["active"], first)
         self.assertEqual(set(self.edit("show")["sets"]), {first, off})
-        # As older versions left them: three that are the same, and the last one was built
+        # Three that are the same, and the last one was built
         p, sets = port_setup.config.load(self.port)
         sets["variants"] = {n: dict(sets["variants"][first]) for n in ("Custom", "Custom 2", "Custom 3")}
         p["activeFileSet"] = "Original"
         port_setup.config.commit(self.port, port_setup.rendered(self.port, p, sets))
-        (self.port / "builds64" / variants64.variant_id("Custom 3")).mkdir(parents=True)
+        (self.port / "Builds/iOS/Sets" / variants64.variant_id("Custom 3")).mkdir(parents=True)
         self.assertEqual(self.edit("steam", "game")["active"], "Custom 3")
         # One with a file of the person's own is not taken over
         note = self.base / "note.ini"
@@ -228,7 +229,7 @@ class Variants(unittest.TestCase):
         (self.port / "scan.json").write_text("{}")
 
         def cancel(*args):
-            self.assertTrue(list(self.port.glob("view64-*")))
+            self.assertTrue(list((self.port / "Builds").glob("view64-*")))
             signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
 
         with mock.patch.object(port_setup, "intake", return_value=(0, "", "")), \
@@ -237,7 +238,7 @@ class Variants(unittest.TestCase):
                 self.assertRaises(SystemExit) as result:
             port_setup.build(self.port, "mac")
         self.assertEqual(result.exception.code, 130)
-        self.assertFalse(list(self.port.glob("view64-*")))
+        self.assertFalse(list((self.port / "Builds").glob("view64-*")))
 
     @unittest.skipUnless(capstone, "needs capstone")
     def test_no_part_of_an_earlier_translation_is_built(self):
@@ -398,7 +399,7 @@ class Variants(unittest.TestCase):
         with mock.patch.object(port_setup, "build_port", check), self.assertRaisesRegex(game_place.Problem, "fixture stopped"):
             port_setup.build(self.port, "library")
         self.assertFalse((self.port / "unzipped").exists())
-        self.assertFalse(list(self.port.glob("view64-*")))
+        self.assertFalse(list((self.port / "Builds").glob("view64-*")))
         self.assertEqual(game_data.sha256(path), digest)
         self.assertFalse(self.game.exists())
 

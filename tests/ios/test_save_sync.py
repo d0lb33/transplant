@@ -1,4 +1,5 @@
 """ios/SaveSync.m: which device's saves are later, and that none are lost, whatever the devices do. Needs macOS."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 import json
 import os
 import plistlib

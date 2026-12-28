@@ -14,7 +14,6 @@ struct GameFile: Codable, Hashable, Identifiable {
 struct FileGroup: Codable, Hashable, Identifiable { var id: String, title: String, detail: String, files: [GameFile] }
 
 struct Scan: Codable {
-    // Optional: not in a scan.json from before launchers
     struct Program: Codable, Hashable {
         var exe: String, why: String
         var opens: [String]?    // the programs it names, the likeliest game first
@@ -40,13 +39,13 @@ struct Scan: Codable {
 
     var macProfile: String?
     var macArch: String?
-    var runtime: Runtime?       // not in a scan.json from before it was looked for
+    var runtime: Runtime?       // of a 32-bit game
     var folder: String, title: String, bits: Int, engine: String, bytes: Int64, count: Int, exe: String
     var programs: [Program], groups: [FileGroup], stop: String, notes: [String], preset: String
     var steam: Steam, suggested: Suggested, port: String
     var launcher: String?, launcherFiles: [GameFile]?   // what this scan looked at as the launcher, and its libraries
     var starterOptions: [String]?   // what an Unreal game's starter gives it (tools/unreal_starter.py)
-    var libraries: Libraries?   // of a 64-bit game (Libraries.swift). Not in a scan.json from before they were looked for
+    var libraries: Libraries?   // of a 64-bit game (Libraries.swift).
     enum CodingKeys: String, CodingKey {
         case folder, title, bits, engine, bytes, count, exe, programs, groups, stop, notes, preset, steam, suggested, port, launcher
         case launcherFiles = "launcher_files", starterOptions = "starter_options", runtime, libraries, macProfile = "mac_profile", macArch = "mac_arch"
@@ -64,7 +63,7 @@ struct Settings: Codable, Equatable {
     var macArch: String?
     var preparedShaders: Bool?      // left out: yes
     var deviceShaders: Bool?        // left out: no
-    var libraries: [String: Bool]?  // of a 64-bit game: what differs from the suggestion. Left out: it is built as before there was one
+    var libraries: [String: Bool]?  // of a 64-bit game: what differs from the suggestion.
     enum CodingKeys: String, CodingKey {
         case folder, exe, title, bits, files, steam, steamAppID = "steam_app_id", launch, touch
         case menuEscape = "menu_escape", gameFiles = "game_files"
@@ -94,23 +93,17 @@ struct Ending: Codable, Equatable { var title: String, detail: String, advice: S
 
 struct Failure: LocalizedError { var errorDescription: String? }
 
-/// Runs tools/port_setup.py from the checkout this app was built in.
+/// Runs the tools that came with this app.
 enum Tool {
-    static let checkout = Bundle.main.object(forInfoDictionaryKey: "TransplantCheckout") as? String ?? ""
-
-    static func process(_ arguments: [String]) throws -> Process {
-        let script = checkout + "/tools/port_setup.py"
-        guard FileManager.default.fileExists(atPath: script) else {
-            throw Failure(errorDescription: "Transplant's tools are not at \(checkout). Build this app again with app/transplant/build.sh")
+    static func process(_ arguments: [String], tool: String = "port_setup.py", before: [String] = []) throws -> Process {
+        let script = Places.engine.path + "/tools/" + tool
+        guard FileManager.default.fileExists(atPath: script), FileManager.default.isExecutableFile(atPath: Places.python.path) else {
+            throw Failure(errorDescription: "A part of Transplant is missing. Delete the app, then download it and drag it to Applications again.")
         }
-        let places = MacPlaces()
-        guard let python = places.python else { throw Failure(errorDescription: "Install the DAISY app in Applications first. Transplant uses its tools") }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: python)
-        p.arguments = ["-I", "-B", "-u", script] + arguments
-        var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
-        env["PYTHONUTF8"] = "1"
+        let places = MacPlaces(), p = Process()
+        p.executableURL = Places.python
+        p.arguments = ["-I", "-B", "-u", script] + before + arguments
+        var env = Places.environment
         if env["DEVELOPER_DIR"] == nil, let xcode = places.developer, xcode != places.selected { env["DEVELOPER_DIR"] = xcode }     // Apple's command line tools are selected
         p.environment = env
         return p
@@ -229,7 +222,7 @@ struct Progress: Decodable {
         place = URL(fileURLWithPath: scan.port)
         let old = Port.kept(place)
         settings = old?.folder == scan.folder && old?.exe == scan.exe ? old! : Port.first(scan)
-        target = scan.bits == 64 ? "library" : "mac"
+        target = Port.usual(scan)
         checkConfiguration()
         readActiveSet()
         lookForCover()
@@ -249,18 +242,20 @@ struct Progress: Decodable {
         else { return nil }
         self.scan = scan; settings = Port.kept(saved) ?? Port.first(scan); place = saved
         checkConfiguration()
-        target = scan.bits == 64 ? "library" : "mac"
+        target = Port.usual(scan)
         readActiveSet()
         lookForBuilds()
         lookForFiles()
-        if !isMacGame, scan.bits == 64, made["library"] == nil, made["iphone"] != nil { target = "iphone" }      // built before the library took these
-        else if !isMacGame, scan.bits == 64, made["library"] == nil, macApp != nil { target = "mac" }
+        if made[target] == nil, let built = targets.first(where: { made[$0] != nil }) { target = built }
         lookForCover()
         lookForName()
     }
 
+    /// This Mac first: it is there, and a build can be tried at once. A Mac game is for a device.
+    static func usual(_ scan: Scan) -> String { scan.macProfile != nil ? "library" : "mac" }
+
     private func lookForBuilds() {
-        for t in (scan.bits == 64 ? targets : ["library", "iphone"]) {
+        for t in targets {
             if let d = try? Data(contentsOf: place.appending(path: "done-\(t).json")), let f = try? JSONDecoder().decode(Finished.self, from: d), f.isThere { made[t] = f }
         }
     }
@@ -311,16 +306,15 @@ struct Progress: Decodable {
     }
 
     private func checkConfiguration() {
-        var update = FileManager.default.fileExists(atPath: place.appending(path: ".configuration-pending").path)
+        let update = FileManager.default.fileExists(atPath: place.appending(path: ".configuration-pending").path)
         for file in ["port.json", "variants64.json"] where FileManager.default.fileExists(atPath: place.appending(path: file).path) {
             guard let json = Port.savedJSON(place, file) else { readOnly = "Cannot read \(file)."; return }
-            let version = json["schemaVersion"] as? Int ?? (file == "variants64.json" ? json["version"] as? Int : nil) ?? 1
+            let version = json["schemaVersion"] as? Int ?? 1
             if version > Port.schema {
                 configurationVersion = version
                 readOnly = "\(file) uses schema \(version). This app supports up to \(Port.schema). Open in a newer version of Transplant to edit."
                 return
             }
-            if version < Port.schema { update = true }
         }
         readHistory()
         if update {
@@ -331,7 +325,7 @@ struct Progress: Decodable {
         }
     }
 
-    func configure(restore: String? = nil, legacy: URL? = nil) async {
+    func configure(restore: String? = nil) async {
         guard !Demo.on, readOnly.isEmpty else { return }
         configuring = true
         defer { configuring = false }
@@ -340,15 +334,12 @@ struct Progress: Decodable {
         do {
             var args = ["configuration", place.path]
             if let restore { args += ["--restore", restore] }
-            if let legacy { args += ["--legacy", legacy.path] }
             _ = try await Tool.run(args)
-            if legacy == nil {
-                filesMoved()
-                if restore != nil { phase = .idle; problem = ""; setError = "" }
-                readHistory()
-            } else if let legacy { NSWorkspace.shared.activateFileViewerSelecting([legacy]) }
+            filesMoved()
+            if restore != nil { phase = .idle; problem = ""; setError = "" }
+            readHistory()
         } catch {
-            if restore == nil && legacy == nil { readOnly = error.localizedDescription }
+            if restore == nil { readOnly = error.localizedDescription }
             else { problem = error.localizedDescription }
         }
     }
@@ -361,7 +352,6 @@ struct Progress: Decodable {
             values["bits"] = ["x64": 64, "x86": 32, "mac-arm64": 64, "mac-x86_64": 64][arch]
             if arch == "mac-x86_64" { values["mac_arch"] = "x86_64" }
         }
-        if values["game_files"] == nil { values["game_files"] = values["external_data"] as? Bool == false ? "inside" : "blocks" }   // saved before there was a choice
         guard let c = try? JSONSerialization.data(withJSONObject: values) else { return nil }
         return try? JSONDecoder().decode(Settings.self, from: c)
     }
@@ -628,8 +618,7 @@ struct Progress: Decodable {
             return URL(fileURLWithPath: done.app)
         }
         if Demo.on { return finished("mac").map { URL(fileURLWithPath: $0.app) } }
-        // tools/port_setup.py keeps the older desktop app of a 64-bit game in mac/
-        let products = place.appending(path: (scan.bits == 64 ? "catalyst" : "mac") + "/Derived/Build/Products/Release-maccatalyst")
+        let products = game.appending(path: "Builds/macOS/App/Derived/Build/Products/Release-maccatalyst")
         return (try? FileManager.default.contentsOfDirectory(at: products, includingPropertiesForKeys: nil))?.first { $0.pathExtension == "app" }
     }
     var playing = false     // the game that open() started
@@ -731,7 +720,6 @@ struct Progress: Decodable {
 
     /// Run a program before the game, or none (""). The game stays the one picked if the launcher names it, or names none.
     func start(with first: String) async {
-        if !first.isEmpty, scan.programs.first(where: { $0.exe == first })?.opens == nil { await look() }   // a scan from before launchers
         let names = scan.programs.first { $0.exe == first }?.opens ?? []
         await look(program: first.isEmpty || names.isEmpty || names.contains(settings.exe) ? nil : names[0], launcher: first)
     }
@@ -914,10 +902,11 @@ struct Progress: Decodable {
         } catch { problem = "The export failed: \(error.localizedDescription)"; return false }
     }
 
-    /// Whether the port folder can go: never while the game itself is inside it.
-    var hasBuild: Bool { FileManager.default.fileExists(atPath: place.path) && !(settings.folder + "/").hasPrefix(place.path + "/") }
+    /// Everything of this game in the shared folder: its copy, settings and builds.
+    var game: URL { place.lastPathComponent == "Settings" ? place.deletingLastPathComponent() : place }
+    var hasBuild: Bool { FileManager.default.fileExists(atPath: game.path) }
 
-    /// Off the list. Its settings and builds stay, or go to the Trash together. The game folder, zips and IPAs are never touched.
+    /// Off the list. Everything stays, or goes to the Trash together. The folder the game came from is never touched.
     func remove(trash: Bool) async throws {
         guard !configurationLocked else { throw Failure(errorDescription: "The configuration is read-only.") }
         if Demo.on { return }
@@ -926,7 +915,7 @@ struct Progress: Decodable {
         await saving?.value
         do {
             let list = place.appending(path: "scan.json")   // what puts a game on the list. Adding the game makes it again
-            if trash && hasBuild { try FileManager.default.trashItem(at: place, resultingItemURL: nil) }
+            if trash && hasBuild { try FileManager.default.trashItem(at: game, resultingItemURL: nil) }
             else if FileManager.default.fileExists(atPath: list.path) { try FileManager.default.removeItem(at: list) }
         } catch { removed = false; throw error }
     }
@@ -961,16 +950,20 @@ struct Progress: Decodable {
     var removing: Port?      // the one being asked about
     var sheet: Sheet?
     var choosing: SaveSync.Choice?       // the saves that the person is asked about
-    var locating = false     // the sheet with where the games' files are
+    var welcoming = false    // the first pages again, from the Help menu
+    struct Newer { var url: URL, title: String }
+    var newer: Newer?        // a different version of a game that is here was dropped
     var gettingApp = false   // the sheet with the app for iPhone and iPad
     var adding: String?      // the folder being looked through
-    var problem: String?
-    private let games: URL
+    var problem: String? { didSet { problemTitle = "Something Went Wrong" } }
+    private(set) var problemTitle = "Something Went Wrong"
+    private var games: URL { URL(fileURLWithPath: Places.now.games) }
 
     init() {
-        games = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TRANSPLANT_GAMES"] ?? Tool.checkout + "/private/games")
         if Demo.on { ports = Demo.ports(); return }
         look()
+        SharedFolder.shared.busy = { [weak self] in Mover.shared.busy || PhoneApp.shared.making || self?.ports.contains(where: \.building) == true || self?.adding != nil }
+        SharedFolder.shared.changed = { [weak self] in self?.selected = nil; self?.ports = []; self?.look() }
         let near = Nearby.shared
         near.covers = { [weak self] in Dictionary((self?.ports ?? []).compactMap { p in p.appID.map { ($0, p.coverAt) } }) { a, _ in a } }
         near.cover = { [weak self] id in self?.ports.first { $0.appID == id }?.coverData }
@@ -985,7 +978,7 @@ struct Progress: Decodable {
                 SaveSync.shared.tick()
                 try? await Task.sleep(for: .seconds(1))
                 count += 1
-                if count % 3 == 0 { self.look(); self.ports.forEach { $0.lookForCover(); $0.lookForFiles() } }
+                if count % 3 == 0, !SharedFolder.shared.moving { self.look(); self.ports.forEach { $0.lookForCover(); $0.lookForFiles() } }
             }
         }
         Task { for p in ports where p.unsettled { await p.settle() } }
@@ -1003,35 +996,39 @@ struct Progress: Decodable {
 
     /// Lists the games that are set up, also those that a terminal or an agent added since.
     private func look() {
-        guard adding == nil else { return }
+        guard adding == nil, Places.now.problem.isEmpty, !SharedFolder.shared.moving else { return }
         let titles = (try? FileManager.default.contentsOfDirectory(at: games, includingPropertiesForKeys: nil)) ?? []
         let known = Set(ports.map { $0.place.standardizedFileURL.path })
-        let new = titles.map { $0.appending(path: "work/app") }.filter { !known.contains($0.standardizedFileURL.path) }.compactMap { Port(saved: $0) }
+        let new = titles.map { $0.appending(path: "Settings") }.filter { !known.contains($0.standardizedFileURL.path) }.compactMap { Port(saved: $0) }
         if new.isEmpty { return }
         ports = (ports + new).sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
-    func add(_ url: URL) async {
+    /// The small game that comes with the app.
+    private static let sample = Places.engine.appending(path: "games/sample/Little Sprout")
+    var hasSample: Bool { Demo.on || FileManager.default.fileExists(atPath: Self.sample.path) }
+    func addSample() { Task { await add(Self.sample) } }
+
+    /// Takes a dropped game into the shared folder (tools/bring.py). It is only read where it was.
+    func add(_ url: URL, update: Bool = false) async {
         guard adding == nil else { return }
         adding = url.lastPathComponent
         defer { adding = nil }
         if Demo.on { try? await Task.sleep(for: .seconds(2)); let port = Demo.port(url.lastPathComponent); ports.append(port); selected = port; return }
-        guard await ThisMac.shared.ready(xcode: false) else { return }
         do {
-            let found = try JSONDecoder().decode(Scan.self, from: try await Tool.run(["scan", url.path]))
+            struct Brought: Decodable { var brought: String }
+            let data = try await Tool.run(["bring", url.path] + (update ? ["--update"] : []))
+            let found = try JSONDecoder().decode(Scan.self, from: data), how = try JSONDecoder().decode(Brought.self, from: data).brought
             if let known = ports.first(where: { $0.place.path == found.port }) {
+                if how == "newer" { newer = Newer(url: url, title: known.title) }
+                else if update { known.settings.folder = found.folder; known.settings.exe = found.exe; await known.look() }
                 selected = known
-                if known.settings.folder != found.folder, known.isMacGame, found.macProfile != nil {
-                    if known.building { problem = "\(known.title) is being built. Add the new copy after that."; return }
-                    known.settings.folder = found.folder; known.settings.exe = found.exe        // a newer copy: the settings stay
-                    await known.look()
-                } else if known.settings.folder != found.folder { problem = "\(known.title) is already here, from \(known.settings.folder)" }
                 return
             }
             let port = Port(scan: found)
             if port.launcher != found.launcher ?? "" { await port.look() }   // settings kept from before it left the list
-            ports.append(port); selected = port
-        } catch { problem = error.localizedDescription }
+            ports.append(port); sort(); selected = port
+        } catch { problem = error.localizedDescription; problemTitle = "\(url.lastPathComponent) Could Not Be Added" }
     }
 
     func remove(_ port: Port, trash: Bool) async {
@@ -1047,7 +1044,7 @@ struct Progress: Decodable {
         guard adding == nil else { return }
         let p = NSOpenPanel()
         p.canChooseDirectories = true; p.canChooseFiles = true
-        p.message = "Choose a Windows game folder, or a Mac game as an app, folder, ZIP or DMG"; p.prompt = "Add Game"
+        p.message = "Choose the folder of a Windows game, or a Mac game as an app, folder, ZIP or DMG"; p.prompt = "Add Game"
         if p.runModal() == .OK, let url = p.url { Task { await add(url) } }
     }
 }

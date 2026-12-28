@@ -42,6 +42,7 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE / "tools"))
+import bring  # noqa: E402
 import build as daisy_build  # noqa: E402
 import build_ios  # noqa: E402
 import build_jobs  # noqa: E402
@@ -57,6 +58,7 @@ import libraries64  # noqa: E402
 import mac_port  # noqa: E402
 import movies  # noqa: E402
 import ms_runtime  # noqa: E402
+import places  # noqa: E402
 import port_config as config  # noqa: E402
 import steamstub  # noqa: E402
 import variants64  # noqa: E402
@@ -418,7 +420,7 @@ def name_of(port):
 
 
 def ran_as(dest, port):
-    """The name of the Mac app that was built last. One from before the program was in the name has another."""
+    """The name of the Mac app that was built last. The title or the program can have changed since."""
     app = (game_place.read(Path(dest) / "done-mac.json", {}) or {}).get("app")
     return Path(app).stem if app else name_of(port)
 
@@ -480,8 +482,6 @@ def checked(port):
     """The settings with every value of the kind the build needs, or a Problem."""
     want = {"folder": str, "exe": str, "title": str, "bits": int, "files": list, "steam": str, "steam_app_id": int,
             "launch": str, "touch": str, "menu_escape": bool, "game_files": str}
-    if "game_files" not in port and "external_data" in port:   # saved before there was a choice of zip
-        port["game_files"] = "blocks" if port.pop("external_data") else "inside"
     for key, kind in want.items():
         if not isinstance(port.get(key), kind):
             raise Problem(f"The settings have no usable {key}")
@@ -502,7 +502,7 @@ def checked(port):
                 port.get("launcher") or port.get("launcher_files")):
             raise Problem("A Mac game takes launch options only. Its package holds everything else")
     launch_args(port["launch"])
-    # Left out by games without a launcher, and by those from before there was a choice
+    # Left out by games without a launcher
     for key, kind in (("launcher", str), ("skip_launcher", bool), ("launcher_files", list)):
         if not isinstance(port.get(key, kind()), kind):
             raise Problem(f"The settings have no usable {key}")
@@ -529,17 +529,13 @@ def checked(port):
     return port
 
 
-def rendered(dest, p, sets, source=None, scan=None):
-    """Regenerate both argument files from the validated settings. The old module order
-    matters for guest addresses. Once migrated, the JSON owns that order too."""
-    source = source or dest
-    p, sets = config.upgrade(p, sets)
+def rendered(dest, p, sets, scan=None):
+    """Regenerate both argument files from the validated settings. The order of the modules so far
+    matters for guest addresses, so port.json keeps it."""
+    p, sets = config.valid(p, sets)
     port = checked(config.flat(p))
     p["title"] = port["title"]
-    before = p.get("moduleOrder")
-    if before is None:
-        old = source / "modules.args"
-        before = old.read_text().splitlines()[1:] if old.is_file() else []
+    before = p.get("moduleOrder") or []
     if not isinstance(before, list) or not all(isinstance(n, str) for n in before):
         raise Problem("Invalid module order")
     if port.get("mac_profile"):
@@ -558,46 +554,37 @@ def rendered(dest, p, sets, source=None, scan=None):
     return files
 
 
-def own_lines(text):
-    """The lines of an argument file without the app's name, which this program chooses."""
-    lines = text.splitlines()
-    return [line for before, line in zip(["", *lines], lines) if before != "--name"]
+def saved(dest):
+    """The settings of a game, in the flat form."""
+    p = config.read(dest / PORT)
+    config.version(p, PORT)
+    return checked(config.flat(p))
 
 
-def migrate(dest):
-    """Caller holds game_place.held. Back up before converting, even when validation fails."""
+def ready(dest):
+    """Caller holds game_place.held. Undoes a save that was cut off, and refuses settings of another version of Transplant."""
     config.recover(dest)
-    versions = config.inspect(dest)
-    if PORT not in versions:
-        return
-    if min(versions.values()) < config.SCHEMA:
-        backup = config.snapshot(dest)
-        p, sets = config.load(dest)
-        files = rendered(dest, p, sets)
-        for f in ("options.args", "modules.args"):
-            path = dest / f
-            if path.exists() and own_lines(path.read_text()) != own_lines(files[f].decode()):
-                raise Problem(f"{f} has manual changes. Check them before migrating. The original configuration is unchanged.")
-        config.commit(dest, files, backup)
+    config.inspect(dest)
 
 
 def save(dest, port, scan=None):
     dest = Path(dest).expanduser().resolve()
-    config.version(port, PORT)
+    if "schemaVersion" in port:              # else the app's form, which has none
+        config.version(port, PORT)
     values = checked(config.flat(port))
     if dest.is_relative_to(Path(values["folder"]).resolve()):
         raise Problem("Keep the port's files outside the game folder")
     dest.mkdir(parents=True, exist_ok=True)
     with game_place.held(dest):
-        migrate(dest)
+        ready(dest)
         if (dest / game_place.JOURNAL).exists():
             game_kept.settle(dest)
         values["folder"] = game_place.current(dest, values["folder"])
         if game_place.state(dest, values["folder"])[0] not in ("away", "zip"):
             game_folder(values["folder"])
-        old, sets = config.load(dest) if (dest / PORT).exists() else ({}, {"variants": {}})
-        incoming, _ = config.upgrade(values, sets)
-        if port.get("schemaVersion") == config.SCHEMA:
+        old, sets = config.load(dest) if (dest / PORT).exists() else ({}, config.no_sets())
+        incoming = config.from_form(values)
+        if "schemaVersion" in port:
             incoming["steam"].update(port["steam"])
             incoming["activeFileSet"] = port["activeFileSet"]
         elif old:
@@ -608,10 +595,10 @@ def save(dest, port, scan=None):
     return dest
 
 
-def configuration(dest, restore=None, legacy=None):
+def configuration(dest, restore=None):
     dest = Path(dest).expanduser().resolve()
     with game_place.held(dest):
-        migrate(dest)
+        ready(dest)
         p, sets = config.load(dest)
         checked(config.flat(p))
         if restore:
@@ -623,34 +610,29 @@ def configuration(dest, restore=None, legacy=None):
             scan = config.read(source / "scan.json") if (source / "scan.json").exists() else None
             if scan is None and previous["exe"] != p["exe"] and (dest / "scan.json").exists():
                 raise Problem("This snapshot lacks the scan for its program")
-            config.commit(dest, rendered(dest, previous, saved, source, scan))
-        elif legacy:
-            files = rendered(dest, p, sets)
-            if (dest / "scan.json").exists():
-                files["scan.json"] = (dest / "scan.json").read_bytes()
-            config.legacy(dest, files, legacy)
+            config.commit(dest, rendered(dest, previous, saved, scan))
         return {"schemaVersion": config.SCHEMA, "history": config.snapshots(dest)}
 
 
 def games_folder():
-    return Path(os.environ.get("TRANSPLANT_GAMES") or HERE / "private" / "games").resolve()   # another place, for tests
+    return places.games().resolve()
 
 
 def port_folder(folder, name, mac=""):
-    """Where a new port of this game goes: in its folder under private/games if it has one, else a new one there. mac: what
-    tells a Mac game from others (mac_game in its scan). A newer copy of it has the same place, and another game with its name,
-    or its Windows version, another one."""
+    """Where the settings of a new game go: in its folder in the library if it has one, else a new one there. mac: what
+    tells a Mac game from others (mac_game in its scan). A newer copy of a Mac game has the same place. Another game with
+    its name, or its Windows version, has another one: nothing says that two Windows folders are one game (tools/bring.py asks)."""
     games = games_folder()
     folder = Path(folder).resolve()
     top = folder.relative_to(games).parts[0] if folder.is_relative_to(games) and folder != games else "."
-    home = games / (slug(name) if top.startswith(".") else top)        # .unpacked: where tools/mac_port.py puts archives
+    home = games / (places.name_for(name) if top.startswith(".") else top)        # .unpacked: where tools/mac_port.py puts archives
     for n in range(1, 100):
-        dest = home.with_name(home.name + ("" if n == 1 else "-mac" if n == 2 and mac else f"-{n}")) / "work" / "app"
+        dest = home.with_name(home.name + ("" if n == 1 else " (Mac)" if n == 2 and mac else f" {n}")) / places.SETTINGS
         try:
             there = json.loads((dest / "scan.json").read_text())
         except (OSError, ValueError):
             return dest
-        if there.get("folder") == str(folder) or (there.get("mac_game", "") == mac if "mac_profile" in there else not mac):
+        if there.get("folder") == str(folder) or (mac and there.get("mac_game", "") == mac):
             return dest
     return dest
 
@@ -889,7 +871,7 @@ def stoppable():
 def provide(dest, source):
     """Take what the game lacks out of a file the person has: Microsoft's installer, a cabinet or the DLL itself."""
     dest, source = Path(dest).expanduser().resolve(), Path(source).expanduser().resolve()
-    port = checked(config.flat(config.read(dest / PORT)))
+    port = saved(dest)
     here(dest, port)
     if not source.is_file():
         raise Problem(f"{source.name} cannot be read")
@@ -916,8 +898,7 @@ fingerprint = game_place.fingerprint
 def zips_made(dest):
     """zip.json: for each kind of zip, the last one made and the fingerprint of the game it holds."""
     try:
-        made = json.loads((dest / "zip.json").read_text())
-        return {"blocks": made} if "zip" in made else made
+        return json.loads((dest / "zip.json").read_text())
     except (OSError, ValueError, TypeError):
         return {}
 
@@ -929,17 +910,17 @@ def zip_key(kind, variant=""):
 def game_zip(dest, port, folder, variant=""):
     """(zip, True if the build must write it). Kept from build to build while the game folder and the kind of zip stay the same.
     variant: a file set's ID. port["overlay"] has the hashes of its imported files, and the zip must hold the same ones."""
-    home = dest.parent.parent if dest.parent.name == "work" else dest
-    home = Path(game_place.note_of(dest).get("place") or home)      # with the rest of the game's files, if they were moved
+    moved = game_place.note_of(dest).get("place")          # with the rest of the game's files, if they were moved
+    home = Path(moved) / places.ZIPS if moved else places.zips(dest)
     last = zips_made(dest).get(zip_key(port["game_files"], variant), {})
     same = last.get("files") == port.get("overlay", {}) if variant else True
-    if same and last.get("game") in game_place.marks(folder) and Path(last["zip"]).is_file():
+    if same and last.get("game") == fingerprint(folder) and Path(last["zip"]).is_file():
         return Path(last["zip"]), False
     name, n = name_of(port) + ("-plain" if port["game_files"] == "plain" else ""), 1
     if variant:
         name += "-" + variant
     while True:
-        path = home / "zips" / (f"{name}-files.zip" if n == 1 else f"{name}-files-{n}.zip")
+        path = home / (f"{name}-files.zip" if n == 1 else f"{name}-files-{n}.zip")
         if not os.path.lexists(path):
             path.parent.mkdir(parents=True, exist_ok=True)
             return path, True
@@ -955,8 +936,7 @@ def last_zip(dest, kind, variant=""):
 
 def package_of(dest, port):
     """The game's .transplant file. A new one takes its place: an older one may not fit the Transplant app any more."""
-    home = dest.parent.parent if dest.parent.name == "work" else dest
-    return home / "packages" / (re.sub(r"[/:\\]", "-", port["title"]).lstrip(".") + ".transplant")
+    return places.builds(dest, places.IOS) / (re.sub(r"[/:\\]", "-", port["title"]).lstrip(".") + ".transplant")
 
 
 def package_info(package):
@@ -967,8 +947,7 @@ def package_info(package):
 
 
 def next_ipa(dest, port):
-    home = dest.parent.parent if dest.parent.name == "work" else dest
-    name, folder = name_of(port), home / "ipas"
+    name, folder = name_of(port), places.builds(dest, places.IOS)
     folder.mkdir(parents=True, exist_ok=True)
     used = [int(m[1]) for f in os.listdir(folder) if (m := re.match(re.escape(name) + r"-(\d+)\.ipa", f))]
     n = max(used, default=0) + 1
@@ -1021,8 +1000,6 @@ class Progress:
                 words = f"Translated {name}"
             done = min(self.lifted, self.modules)
             bar(0.02 + 0.28 * done / self.modules, words, done, self.modules, "programs", left=self.left)
-        elif re.match(r"\d+ of them can be used", text):
-            say("translate", 0.02, "Translating the game")
         elif m := re.match(r"Compiling (\d+) (?:lifted C files|parts of the 64-bit guest code)", text):
             self.total = int(m[1])
             say("compile", 0.30, "Compiling and reusing game code")
@@ -1074,9 +1051,9 @@ def variant(dest, request):
     """The desktop editor can change a file set while the game's drive is away."""
     dest = Path(dest).expanduser().resolve()
     with game_place.held(dest), stoppable():
-        migrate(dest)
+        ready(dest)
         game_kept.settle(dest)
-        port = checked(config.flat(config.read(dest / PORT)))
+        port = saved(dest)
         if request.get("op") == "report" and port["bits"] == 32:
             raise Problem("Only 64-bit games log which files they load")
         if request.get("op") == "report":
@@ -1181,7 +1158,7 @@ def build(dest, target):
         raise Problem(f"The port's settings cannot be read: there is no {PORT} in {dest}")
     try:
         with game_place.held(dest):
-            migrate(dest)
+            ready(dest)
             game_kept.settle(dest)
             p, sets = config.load(dest)
             config.commit(dest, rendered(dest, p, sets))
@@ -1240,40 +1217,27 @@ def build(dest, target):
         Status.now = None
 
 
-def library_place(dest, target):
-    """The Direct3D 11 and 12 library of a game's files. One is made, for iOS, and Mac Catalyst loads that. A Mac library from
-    before there was one for both is used for as long as it fits the game's files (game_shaders)."""
-    return dest / ("shaders11-mac" if target == "mac" and (dest / "shaders-mac.json").exists() and (dest / "shaders11-mac").is_dir() else "shaders11")
+def library_place(dest):
+    """The Direct3D 11 and 12 library of a game's files. One is made, for iOS, and Mac Catalyst loads that too."""
+    return dest / "shaders11"
 
 
-def game_shaders(dest, port, started=lambda p: None, target="iphone"):
+def game_shaders(dest, port, started=lambda p: None, own=False):
     """The Direct3D 9, 11 and 12 shaders in the game's own files go in the build, so nobody has to play first. Searched once,
-    and again when the game folder or the search changes. started: is given each program, so it can be stopped."""
+    and again when the game folder or the search changes. started: is given each program, so it can be stopped. own: the person
+    made the library by hand."""
     tools, note = HERE / "tools", dest / "shaders.json"
     used = [tools / "find_d3d9_shaders.py"]
     if port["bits"] == 64:
-        if own_library(dest):
+        if own:
             return
         used += [tools / "find_d3d11_shaders.py", tools / "unity_shaders.py", tools / "dx12_shaders.py",
                  tools / "build_dx11lib.py", HERE / "pe2mac" / "dxbc.py"]
     mark = [fingerprint(port["folder"]), hashlib.sha256(b"".join(f.read_bytes() for f in used)).hexdigest()]
     if "overlay" in port:
         mark[1] += hashlib.sha256(json.dumps(port["overlay"], sort_keys=True).encode()).hexdigest()
-
-    def fits(note):
-        try:
-            return json.loads(note.read_text()) in [[m, mark[1]] for m in game_place.marks(port["folder"])]
-        except (OSError, ValueError):
-            return False
-    old = dest / "shaders-mac.json"
-    if fits(note):
-        if target == "mac":
-            old.unlink(missing_ok=True)         # the library for both takes over
+    if game_place.read(note) == mark:
         return
-    if target == "mac" and port["bits"] == 64:
-        if fits(old):
-            return
-        old.unlink(missing_ok=True)
 
     def run(*command):
         p = subprocess.Popen([sys.executable, "-I", "-B", *map(str, command)], stdout=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
@@ -1288,7 +1252,7 @@ def game_shaders(dest, port, started=lambda p: None, target="iphone"):
         return p.wait() == 0
     say("start", 0.01, "Looking for shaders in the game's files")
     try:
-        ok = library_11(dest, port, tools, run, target) if port["bits"] == 64 else run(used[0], port["folder"], dest / "shaders")
+        ok = library_11(dest, port, tools, run) if port["bits"] == 64 else run(used[0], port["folder"], dest / "shaders")
     finally:
         started(None)
     if ok:
@@ -1309,7 +1273,7 @@ def library_12(dest, port, library, sdk, started=lambda p: None):
         return
     mark, failed = [fingerprint(port["folder"]), hashlib.sha256(b"".join(f.read_bytes() for f in used) + repr((sdk, unpacks, loose)).encode()).hexdigest()], False
     try:
-        if json.loads(note.read_text()) in [[m, mark[1]] for m in game_place.marks(port["folder"])]:
+        if json.loads(note.read_text()) == mark:
             return
     except (OSError, ValueError):
         pass
@@ -1345,9 +1309,9 @@ def own_library(dest):
         return False
 
 
-def library_11(dest, port, tools, run, target="iphone"):
+def library_11(dest, port, tools, run):
     """Keep the D3D11 library and the self-contained DXIL inputs from the same scan."""
-    out, part = library_place(dest, target), dest / "shaders11.part"
+    out, part = library_place(dest), dest / "shaders11.part"
     shutil.rmtree(part, ignore_errors=True)
     try:
         if not run(tools / "find_d3d11_shaders.py", port["folder"], part / "dxbc", "--dxil", part / "dxil"):
@@ -1379,12 +1343,12 @@ def kept_shaders(dest, port):
     Copies stay in the port folder, for when that app or its data is gone. Returns how many there are."""
     if port["bits"] != 32:
         return 0
-    name, kept = ran_as(dest, port), dest / "shaders"
+    name, kept = ran_as(dest, port), places.shared(dest) / "shaders"
     try:
         met = sorted((container(name) / "Library/Application Support" / name / "learn/d3d9").glob("*.recipe"))
         for f in met:
             if not (kept / f.name).exists():
-                kept.mkdir(exist_ok=True)
+                kept.mkdir(parents=True, exist_ok=True)
                 part = kept / (f.name + ".part")
                 part.write_bytes(f.read_bytes())
                 os.replace(part, kept / f.name)
@@ -1403,20 +1367,14 @@ def other_airs(other, out):
             buildcache._copy(f, kept)
 
 
-def build_cache(dest):
-    """Where a game's builds keep its compiled parts (tools/buildcache.py): one folder for the Mac and for iOS."""
-    old = dest.parent / "mac64-build-cache"
-    return str(old if old.is_dir() else dest.parent / "build-cache")
-
-
 def build_port_mac64(dest, port, settings, started, plan=None):
     """Build a 64-bit game as a desktop Mac app with tools/daisy64.py, with the game's own windows and Steam library. It
     makes its shaders as it runs. `build --for mac` makes the Mac Catalyst app, which has them. The same progress.json and log that the
     Transplant app follows are written here, so a build started from a terminal appears in its window."""
     name, folder = name_of(port), port["folder"]
-    out = dest / "mac"
+    out = places.builds(dest, places.MAC) / "Desktop"      # the player's saves are in it
     if plan:
-        out = dest / "builds64" / variant_id(plan["name"]) / "desktop"
+        out = places.build_set(dest, places.MAC, variant_id(plan["name"])) / "Desktop"
         out.mkdir(parents=True, exist_ok=True)
         game_place.write(out / "selection.json", plan)
     exe = Path(folder) / port["exe"]
@@ -1431,8 +1389,9 @@ def build_port_mac64(dest, port, settings, started, plan=None):
     if (own := dest / "mac.args").is_file():        # options of daisy64.py for this game, one on a line, as in options.args
         command += [line.strip() for line in own.read_text().splitlines() if line.strip()]
     env = dict(os.environ, DAISY_ARCH="arm64", DAISY_OUT=str(out))
-    env.setdefault("DAISY_SYS", "/Applications/DAISY.app/Contents/Resources/kit/sys")
-    env.setdefault("DAISY_BUILD_CACHE", build_cache(dest))
+    env.setdefault("DAISY_SYS", str(places.part("kit/sys")))
+    if not os.path.isdir(env["DAISY_SYS"]):
+        raise Problem("This kind of Mac app needs Microsoft's libraries, which are missing. Installing the free DAISY app adds them")
     print("$ " + shlex.join(command), flush=True)
     note = dest / "built-mac.json"
     record = {"for": "mac", "started": now(), "transplant": transplant_version(), "settings": settings,
@@ -1490,6 +1449,13 @@ def build_port_mac64(dest, port, settings, started, plan=None):
     print("@DONE " + json.dumps(done), flush=True)
 
 
+def app_folder(dest, target, sdk=""):
+    """Where the app of a target is made. A package for the Transplant app and a separate app share their translated code."""
+    if target in ("mac", "desktop"):
+        return places.builds(dest, places.MAC) / ("App" if target == "mac" else "Desktop")
+    return places.builds(dest, places.IOS) / ("App" if sdk in ("", "iphoneos") else "Simulator")
+
+
 def renamed(out, name):
     """Takes away what a build under another name generated here: the tools expect one project and one library of code."""
     for old in [p for p in out.glob("*.xcodeproj") if p.stem != name]:
@@ -1502,7 +1468,7 @@ def renamed(out, name):
 def build_port(dest, target, folder=None, plan=None):
     """folder: a copy out of the game's zip for this build, if only that is kept."""
     try:
-        settings = checked(config.flat(config.read(dest / PORT)))
+        settings = saved(dest)
     except (OSError, ValueError) as e:
         raise Problem(f"The port's settings cannot be read: {e}")
     here(dest, settings)
@@ -1586,11 +1552,9 @@ def build_port(dest, target, folder=None, plan=None):
     added = [os.path.basename(a) for a in runtime]
     videos, silent = videos_for(dest, port)
     sdk = os.environ.get("TRANSPLANT_LIBRARY_SDK", "iphoneos") if target == "library" else ""      # another one, for tests
-    # the folder a 64-bit desktop app is in has the player's saves, so the Catalyst app is beside it. A package has the IPA's translated code
-    out = dest / ("catalyst" if target == "mac" and port["bits"] == 64 else target if target in ("mac", "desktop") else
-                  "iphone" if sdk in ("", "iphoneos") else sdk)
+    out = app_folder(dest, target, sdk)
     if plan:
-        out = dest / "builds64" / variant_id(plan["name"]) / target / port["game_files"] / out.name
+        out = places.build_set(dest, out.parent.name, variant_id(plan["name"])) / target / port["game_files"] / out.name
         out.mkdir(parents=True, exist_ok=True)
         game_place.write(out / "selection.json", plan)
     if (out / "data").is_symlink() and os.path.realpath(out / "data") != os.path.realpath(folder):
@@ -1612,18 +1576,19 @@ def build_port(dest, target, folder=None, plan=None):
     if art := cover_of(dest):
         command += ["--launcher-art", str(art)]
     name = name_of(port)
-    command += ["--name", name]           # options.args can be from before a change of it
     renamed(out, name)
 
     def started(search):
         nonlocal child
         child = search
     prepared = port.get("prepared_shaders", True)
-    shader_home = dest       # one folder has all the shaders of a 32-bit game
-    if plan and port["bits"] == 64:         # and one those of a file set, but for a set that had them beside each app
-        shader_home = out if any((out / n).exists() for n in ("shaders.json", "shaders-mac.json")) else dest / "builds64" / variant_id(plan["name"])
+    shared = shader_home = places.shared(dest)       # one folder has all the shaders of a 32-bit game
+    if plan and port["bits"] == 64:                  # and one those of a file set
+        shader_home = shared / "Sets" / variant_id(plan["name"])
+    shader_home.mkdir(parents=True, exist_ok=True)
+    own = not plan and own_library(dest)
     if prepared:
-        game_shaders(shader_home, port, started, target)
+        game_shaders(shader_home, port, started, own)
     else:       # what is prepared stays in the port folder, for when this is on again
         command.append("--no-prepared-shaders")
         print("Prepared shaders are off. Direct3D 12 rendering requires prepared shaders"
@@ -1635,14 +1600,14 @@ def build_port(dest, target, folder=None, plan=None):
     shaders = kept_shaders(dest, port) if prepared else 0
     if shaders:
         if not plan:
-            other_airs(dest / ("iphone" if target == "mac" else "mac"), out)
-        command += ["--shader-recipes", str(dest / "shaders")]
+            other_airs(app_folder(dest, "iphone" if target == "mac" else "mac"), out)
+        command += ["--shader-recipes", str(shared / "shaders")]
         print(f"Shaders from the game and from playing it on this Mac, ready in this app: {shaders}", flush=True)
-    library = library_place(shader_home, target) / "shaders.metallib"
-    if prepared and port["bits"] == 64 and not own_library(shader_home):
+    library = library_place(shader_home) / "shaders.metallib"
+    if prepared and port["bits"] == 64 and not own:
         ran = ran_as(dest, port)
         learned = container(ran) / "Library/Application Support" / ran / "learn/d3d12"
-        kept = dest / "shaders12"
+        kept = shared / "shaders12"
         try:
             dx12_shaders.keep(learned, kept)
             dx12_merged.keep(learned, kept)
@@ -1671,6 +1636,7 @@ def build_port(dest, target, folder=None, plan=None):
                 print(f"Direct3D 12 shaders ready for {shader_sdk} with the game's own root signature: {stages}", flush=True)
             if library.is_file():
                 print(f"Shaders from the game's files, ready in this app: {len(json.loads((library.parent / 'shaders.json').read_text()))}", flush=True)
+    command += ["--bundle-id", places.bundle(name)]       # its files and saves are apart from what other tools make
     ipa = zipped = package = None
     make = False
     kind = port["game_files"]
@@ -1681,8 +1647,7 @@ def build_port(dest, target, folder=None, plan=None):
             if last := last_zip(dest, kind, variant_id(plan["name"]) if plan else ""):
                 command += ["--last-game-zip", last]
     if target == "mac":
-        # its own bundle ID, so its files and saves are apart from other builds
-        command += ["--sdk", "maccatalyst", "--bundle-id", f"local.daisy.{name}Mac", "--build"]
+        command += ["--sdk", "maccatalyst", "--build"]
     elif target == "library":
         package = package_of(dest, port)
         if plan:
@@ -1693,7 +1658,6 @@ def build_port(dest, target, folder=None, plan=None):
         ipa, number = next_ipa(dest, port)
         command += ["--sdk", "iphoneos", "--build-number", str(number), "--ipa", str(ipa)]
     env = dict(os.environ, DAISY_STEPS="1")
-    env.setdefault("DAISY_BUILD_CACHE", build_cache(dest))
     print("$ " + shlex.join(command), flush=True)
     mark = fingerprint(folder)
     tail = []
@@ -1773,14 +1737,11 @@ def finished(dest, target, done):
     print("@DONE " + json.dumps(done), flush=True)
 
 
-PHONE_APP = Path("build") / "phone-app"          # in the checkout
-MADE_HERE = re.compile(r"^steam_(gen|widths|answers|structs|tables)\.|\.o$|^\.")       # not part of the source
-
-
 def phone_sources():
     """One name for the code that the Transplant app for iPhone and iPad is made of. Another one means a new IPA has changes."""
-    files = [p for d in ("ios", "runtime", "w64") for p in (HERE / d).rglob("*") if p.is_file() and not MADE_HERE.search(p.name) and "__pycache__" not in p.parts]
-    files += [HERE / "tools" / n for n in ("build_library.py", "build_ios.py", "package_ios.py", "dxil_kit.py")]
+    files = [p for d in ("ios", "runtime", "w64") for p in (HERE / d).rglob("*") if p.is_file() and not p.name.startswith(".") and p.suffix != ".o" and "__pycache__" not in p.parts]
+    files += [p for p in (HERE / "app/transplant/Transplant.icon").rglob("*") if p.is_file() and not p.name.startswith(".")]
+    files += [HERE / "tools" / n for n in ("build_library.py", "build_ios.py", "package_ios.py", "dxil_kit.py", "steam_sdk.py", "gen_steam.py", "places.py")]
     mark = hashlib.sha256()
     for p in sorted(files):
         mark.update(f"{p.relative_to(HERE)}\0{hashlib.sha256(p.read_bytes()).hexdigest()}\n".encode())
@@ -1790,7 +1751,7 @@ def phone_sources():
 def phone_state(home=None):
     """The last IPA that was made here, and whether it still has this checkout's code. Without one: ipa is empty."""
     try:
-        kept = json.loads(((home or HERE / PHONE_APP) / "made.json").read_text())
+        kept = json.loads(((home or places.phone_app()) / "made.json").read_text())
         size = Path(kept["ipa"]).stat().st_size
     except (OSError, ValueError, KeyError):
         return {"ipa": "", "bytes": 0, "number": 0, "current": False}
@@ -1800,7 +1761,7 @@ def phone_state(home=None):
 def phone_app(home=None, device_shaders=False):
     """Make the IPA from this checkout. A game's package fits only the Transplant app made with the same runtime headers, so
     one from here fits the packages that are built here. Older IPAs stay, with the symbols that read their crash logs."""
-    home = home or HERE / PHONE_APP
+    home = home or places.phone_app()
     home.mkdir(parents=True, exist_ok=True)
     lock = open(home / "build.lock", "w")
     try:
@@ -1863,7 +1824,7 @@ SEND = "Use Export and send the report to someone who can help with Transplant"
 
 
 def container(name):
-    return Path.home() / "Library/Containers" / f"local.daisy.{name}Mac" / "Data"
+    return places.container(name)
 
 
 def own_words(data, since):
@@ -1940,7 +1901,7 @@ def reason(lines, port, build, words=""):
 def why(dest):
     """What the Mac app's last run says about how the game ended."""
     dest = Path(dest).expanduser().resolve()
-    port = checked(config.flat(config.read(dest / PORT)))
+    port = saved(dest)
     name = ran_as(dest, port)
     data, note = container(name), dest / "built-mac.json"
     log = data / "Documents/DAISY Logs/Current.log"
@@ -1972,6 +1933,8 @@ def answer(*command):
 
 
 def transplant_version():
+    if (own := HERE / "version.txt").is_file():      # tools/make_bundle.py: in the app there is no Git
+        return own.read_text().strip()
     commit = answer("git", "-C", str(HERE), "log", "-1", "--format=%h %cs")
     changed = answer("git", "-C", str(HERE), "status", "--porcelain", "--untracked-files=no")
     return (commit or "unknown") + (" with local changes" if changed else "")
@@ -2079,7 +2042,7 @@ def export(dest, out, replace=False):
     """A zip for someone who helps with a problem. It has no game files, saves or Steam sign-in, and nothing in it is changed on disk."""
     dest, out = Path(dest).expanduser().resolve(), Path(out).expanduser().resolve()
     try:
-        port = checked(config.flat(config.read(dest / PORT)))
+        port = saved(dest)
     except (OSError, ValueError) as e:
         raise Problem(f"The port's settings cannot be read: {e}")
     if out.suffix.lower() != ".zip" or out.is_relative_to(Path(port["folder"]).resolve()):
@@ -2201,13 +2164,14 @@ def main():
     s.add_argument("--exe")
     s.add_argument("--launcher", default="")
     s.add_argument("--port", help="its port folder, for libraries that were added to it")
+    s = sub.add_parser("bring", help="take a game into the library, as when it is dropped on the app")
+    s.add_argument("path")
+    s.add_argument("--update", action="store_true", help="in place of another version of it that is there")
     s = sub.add_parser("save")
     s.add_argument("port")
-    s = sub.add_parser("configuration", help="Migrate, list history, restore a snapshot or export legacy settings")
+    s = sub.add_parser("configuration", help="List history, or restore a snapshot")
     s.add_argument("port")
-    action = s.add_mutually_exclusive_group()
-    action.add_argument("--restore")
-    action.add_argument("--legacy")
+    s.add_argument("--restore")
     s = sub.add_parser("variant", help="Edit or check a 64-bit file set using a JSON request on stdin")
     s.add_argument("port")
     s = sub.add_parser("build")
@@ -2244,11 +2208,13 @@ def main():
                 config.recover(dest)
         config.inspect(dest)
     if args.cmd == "configuration":
-        print(json.dumps(configuration(args.port, args.restore, args.legacy)))
+        print(json.dumps(configuration(args.port, args.restore)))
     elif args.cmd == "scan":
         found = scan_port(args.folder, args.exe, args.launcher, args.port) if args.port else scan(args.folder, args.exe, args.launcher)
         found["port"] = args.port or str(port_folder(found["folder"], found["title"], found.get("mac_game", "")))
         print(json.dumps(found, ensure_ascii=False))
+    elif args.cmd == "bring":
+        print(json.dumps(bring.bring(args.path, scan, port_folder, args.update), ensure_ascii=False))
     elif args.cmd == "variant":
         print(json.dumps(variant(args.port, json.load(sys.stdin))))
     elif args.cmd == "save":

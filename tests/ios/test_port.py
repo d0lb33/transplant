@@ -1,4 +1,5 @@
 """Fast checks for the portable parts of iOS builds. See ports.sh for real SDK builds."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path

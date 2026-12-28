@@ -1,5 +1,6 @@
 """A mouse button does not stay down in a 64-bit game on a Mac when its release goes elsewhere, as it does for the click on the
 title bar that brings the game back to the front."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import re
 import subprocess

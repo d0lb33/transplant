@@ -1,4 +1,5 @@
 """The app's log keeps the program's output and what stopped it."""
+import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import re
 import subprocess
