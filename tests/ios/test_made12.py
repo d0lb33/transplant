@@ -159,6 +159,22 @@ class Made(unittest.TestCase):
         off = self.run_probe(tmp / "probe", tmp / "none", tmp / "in", tmp / "c", W64_MAKE12="0")
         self.assertEqual(off.stdout.count("is missing"), len(good) + 4)
 
+    def test_a_write_does_not_overtake_the_read_before_it(self):
+        """The GPU does that without a fence, a few hundred times in this shader. Apple's converter has the same fault, so this is not compared with it."""
+        tmp = Path(self.tmp.name) / "order"
+        for d in ("in", "none", "out", "learn"):
+            (tmp / d).mkdir(parents=True)
+        text = HEAD + """[numthreads(32, 32, 1)] void main(uint3 d : SV_DispatchThreadID) { if (d.x >= 32) return; uint e = 0, f = 0, at = d.y * 32 + d.x; ow[d.xy] = 0; ot[at] = 0;
+            for (uint j = 0; j < 200; j++) { float v = ow[d.xy].x; ow[d.xy] = j + 1; if (v != j) e++; uint w = ot[at]; ot[at] = j + 1; if (w != j) f++; }
+            o.InterlockedAdd(0, e); o.InterlockedAdd(4, f); o.InterlockedAdd(8, 1); }"""
+        (tmp / "in/cs_order.hlsl").write_text(text)
+        (tmp / "in/all.hlsl").write_text(f'#define RS "{RS}"\n')
+        subprocess.run([KIT / "bin/dxc", "-T", "cs_6_0", "-E", "main", "-Fo", tmp / "in/cs_order.dxc", tmp / "in/cs_order.hlsl"], check=True, capture_output=True)
+        subprocess.run([KIT / "bin/dxc", "-T", "rootsig_1_1", "-E", "RS", "-Fo", tmp / "in/all.rts", tmp / "in/all.hlsl"], check=True, capture_output=True)
+        program("d3d12_made.m", tmp / "probe", self.library)
+        self.run_probe(tmp / "probe", tmp / "none", tmp / "in", tmp / "out", learn=tmp / "learn")
+        self.assertEqual(struct.unpack("<3I", (tmp / "out/cs_order").read_bytes()[:12]), (0, 0, 1024))
+
     def test_every_kind_of_root_argument(self):
         tmp = Path(self.tmp.name) / "roots"
         for d in ("in", "none", "learn"):

@@ -74,7 +74,10 @@ template <typename T, access A = access::read> struct daisyTexels { texture_buff
 /* SPIRV-Cross writes a read of a texture or a typed buffer where its value is used, which can be after a later write to the same place: a shader that
    reads its counters and then clears them got what it wrote. Here each read gets a variable of its own, at the place the shader has it. */
 struct InOrder : CompilerMSL { using CompilerMSL::CompilerMSL;
-    void emit_instruction(const Instruction &i) override { if (i.op == spv::OpImageRead || i.op == spv::OpImageSparseRead) forced_temporaries.insert(stream(i)[1]); CompilerMSL::emit_instruction(i); } };
+    void emit_instruction(const Instruction &i) override { if (i.op == spv::OpImageRead || i.op == spv::OpImageSparseRead) forced_temporaries.insert(stream(i)[1]);
+        /* The GPU can let a write overtake a read of the same place before it (about one in 500 when a shader does nothing else). A fence comes before a write to what is also read */
+        if (i.op == spv::OpImageWrite) if (auto *v = maybe_get_backing_variable(stream(i)[0])) if (!has_decoration(v->self, spv::DecorationNonReadable)) { add_spv_func_and_recompile(SPVFuncImplImageFence); statement("spvImageFence(", to_expression(stream(i)[0]), ");"); }
+        CompilerMSL::emit_instruction(i); } };
 
 /* the function's resources come from the shader's own list instead of from arguments */
 string reroute(string s, Shader &sh) {
