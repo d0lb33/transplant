@@ -1313,8 +1313,14 @@ def shader_converter(outdir, files, sdk, kit=SHADER_KIT):
     subprocess.run(["clang", *(x for a in arch for x in ("-arch", a)), "-mmacosx-version-min=13.0", "-dynamiclib", "-undefined", "dynamic_lookup",
                     "-install_name", "@rpath/" + out[2].name, "-o", out[2], Path(HERE) / "tools" / "msc12" / "target_os.c"], check=True)
     subprocess.run(["install_name_tool", "-add_rpath", "@executable_path/../Frameworks", out[0]], check=True, stderr=subprocess.DEVNULL)
-    for path in out:            # it needs no rights of its own: what a sandboxed app starts is in that app's sandbox
-        subprocess.run(["codesign", "-s", "-", "-f", path], check=True, capture_output=True)
+    # What a sandboxed app starts is in that app's sandbox. Xcode signs these files again with the hardened runtime and
+    # keeps the rights that they have. Without these two that runtime ignores DYLD_INSERT_LIBRARIES (run12) and, in an app
+    # without a team, refuses the converter its own library.
+    rights = dest / "conv12.entitlements"
+    rights.write_bytes(plistlib.dumps({"com.apple.security.cs.disable-library-validation": True,
+                                       "com.apple.security.cs.allow-dyld-environment-variables": True}))
+    for path in out:
+        subprocess.run(["codesign", "-s", "-", "-f", *(["--entitlements", rights] if path == out[0] else []), path], check=True, capture_output=True)
     print("Direct3D 12 shaders that are not prepared are converted while the game runs", flush=True)
     return [(str(out[0]), "Helpers"), (str(out[1]), "Frameworks"), (str(out[2]), "Frameworks")]
 

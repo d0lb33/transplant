@@ -32,7 +32,9 @@ def catalyst_app(folder, helpers, rights=None):
                     Path(__file__).with_name("live_shaders12.m"), "-o", app / "Contents/MacOS/probe"], check=True, env=env)
     for path, place in helpers:
         (app / "Contents" / place).mkdir(exist_ok=True)
-        shutil.copy2(path, app / "Contents" / place)
+        copy = shutil.copy2(path, app / "Contents" / place)
+        # as Xcode signs what it copies: the hardened runtime, and the rights it already had
+        subprocess.run(["codesign", "-s", "-", "-f", "-o", "runtime", "--preserve-metadata=identifier,entitlements,flags", copy], check=True, capture_output=True)
     subprocess.run(["codesign", "-s", "-", "-f", *(["--entitlements", rights] if rights else []), app], check=True, capture_output=True)
     return app / "Contents/MacOS/probe"
 
