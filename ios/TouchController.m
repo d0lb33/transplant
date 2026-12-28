@@ -486,8 +486,10 @@ __attribute__((weak)) const char *daisy_built_options(void) { return NULL; }
 @property(nonatomic,copy) void (^changed)(void);          // opened or closed
 - (void)press:(int)vk;
 - (void)letGo;
+- (void)paste:(id)sender;
+- (void)control:(int)vk;                                  // Ctrl with it
 @end
-typedef struct { int vk, shift, ch; } Typed;
+typedef struct { int vk, shift, ch, ctrl; } Typed;
 enum { Ctrl, Shift, Alt, Modifiers };
 enum { Off, Once, Locked };
 static const int modifierKeys[] = {0x11, 0x10, 0x12};
@@ -497,11 +499,11 @@ static const int modifierKeys[] = {0x11, 0x10, 0x12};
     int _held[Modifiers];
     double _tapped[Modifiers];
     NSMutableArray<NSValue *> *_queue;
-    BOOL _busy, _ownShift;
+    BOOL _busy, _ownShift, _ownCtrl;
     unsigned _run;                // counts letGo, so that a wait from before it ends there
     Typed _now;
     NSString *_hard;              // typed on a hardware keyboard, which the game has had already
-    double _hardTime;
+    double _hardTime, _pasted;
 }
 @synthesize autocorrectionType, autocapitalizationType, spellCheckingType, smartQuotesType, smartDashesType, smartInsertDeleteType, inlinePredictionType, keyboardAppearance;
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -546,6 +548,8 @@ static const int modifierKeys[] = {0x11, 0x10, 0x12};
     [_queue removeObjectAtIndex:0];
     _ownShift = _now.shift && !_held[Shift];
     if (_ownShift) daisy_key(0x10,1,0);
+    _ownCtrl = _now.ctrl && !_held[Ctrl];
+    if (_ownCtrl) daisy_key(0x11,1,0);
     BOOL command = _held[Ctrl] || _held[Alt];              // Ctrl+C is a command, not a C
     daisy_key(_now.vk,1,command && _now.vk ? 0 : _now.ch);
     double start = CACurrentMediaTime();
@@ -554,7 +558,8 @@ static const int modifierKeys[] = {0x11, 0x10, 0x12};
 - (void)lift {
     if (_now.vk) daisy_key(_now.vk,0,0);
     if (_ownShift) daisy_key(0x10,0,0);
-    _ownShift = NO; _now.vk = 0;
+    if (_ownCtrl) daisy_key(0x11,0,0);
+    _ownShift = _ownCtrl = NO; _now.vk = 0;
     for (int i=0; i<Modifiers; i++) if (_held[i] == Once) [self hold:i as:Off];
     if (!_queue.count) { _busy = NO; return; }
     [self wait:CACurrentMediaTime() frames:daisy_frames() then:@selector(next)];    // up for as long: "ll" is two presses
@@ -572,6 +577,7 @@ static const int modifierKeys[] = {0x11, 0x10, 0x12};
     });
 }
 - (void)press:(int)vk { [self send:(Typed){vk,0,0}]; }
+- (void)control:(int)vk { [self send:(Typed){.vk = vk, .ctrl = 1}]; }
 
 - (void)insertText:(NSString *)text {
     if (_hard.length && [text isEqualToString:_hard] && CACurrentMediaTime()-_hardTime < .1) { _hard = nil; return; }
@@ -581,6 +587,14 @@ static const int modifierKeys[] = {0x11, 0x10, 0x12};
         int shift, vk = key_of_char(c,&shift);
         [self send:(Typed){vk, shift, c < 32 ? 0 : c}];    // Return and Tab: the runtime makes the character
     }
+}
+// What was copied is typed, so it reaches programs that know no clipboard too.
+- (BOOL)canPerformAction:(SEL)action withSender:(id)sender { return action == @selector(paste:) || [super canPerformAction:action withSender:sender]; }
+- (void)paste:(id)sender {
+    if (CACurrentMediaTime()-_pasted < .1) return;         // Command+V can come as the action and as a press
+    NSString *text = [UIPasteboard.generalPasteboard.string stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
+    _pasted = CACurrentMediaTime(); _hard = nil;           // after iOS has asked whether it may be read
+    if (text.length) [self insertText:text];
 }
 - (void)deleteBackward {
     if ([_hard isEqualToString:@"\b"] && CACurrentMediaTime()-_hardTime < .1) { _hard = nil; return; }
@@ -627,7 +641,8 @@ static const int modifierKeys[] = {0x11, 0x10, 0x12};
     _run++;
     if (_now.vk) daisy_key(_now.vk,0,0);
     if (_ownShift) daisy_key(0x10,0,0);
-    _now.vk = 0; _ownShift = NO; _busy = NO;
+    if (_ownCtrl) daisy_key(0x11,0,0);
+    _now.vk = 0; _ownShift = _ownCtrl = NO; _busy = NO;
     for (int i=0; i<Modifiers; i++) if (_held[i]) [self hold:i as:Off];
 }
 - (void)barKey:(UIButton *)button { [self press:(int)button.tag]; }
@@ -654,6 +669,7 @@ static const int modifierKeys[] = {0x11, 0x10, 0x12};
     SEL key = @selector(barKey:), modifier = @selector(modifier:);
     [keys addArrangedSubview:[self barButton:@"Esc" icon:nil label:@"Escape" tag:0x1b action:key]];
     [keys addArrangedSubview:[self barButton:@"Tab" icon:nil label:@"Tab" tag:9 action:key]];
+    [keys addArrangedSubview:[self barButton:nil icon:@"doc.on.clipboard" label:@"Paste" tag:0 action:@selector(paste:)]];
     NSArray *titles = @[@"Ctrl",@"Shift",@"Alt"], *labels = @[@"Control",@"Shift",@"Alt"];
     for (int i=0; i<Modifiers; i++) {
         _mods[i] = [self barButton:titles[i] icon:nil label:labels[i] tag:i action:modifier];
@@ -2192,3 +2208,20 @@ void daisy_touch_install(UIWindow *window) {
     [pad applyLines];
 }
 void daisy_touch_settings(UIViewController *over) { [installed settingsOver:over]; }
+NSSet<UIPress *> *daisy_touch_command(NSSet<UIPress *> *presses) {
+    const UIKeyModifierFlags others = UIKeyModifierControl | UIKeyModifierAlternate | UIKeyModifierShift;
+    for (UIPress *press in presses) {
+        if (!installed || !press.key || (press.key.modifierFlags & (UIKeyModifierCommand | others)) != UIKeyModifierCommand) continue;
+        DaisyKeyboard *keys = [installed valueForKey:@"_keyboard"];
+        switch (press.key.keyCode) {
+        case UIKeyboardHIDUsageKeyboardV: [keys paste:nil]; break;
+        case UIKeyboardHIDUsageKeyboardA: [keys control:'A']; break;
+        case UIKeyboardHIDUsageKeyboardC: [keys control:'C']; break;
+        case UIKeyboardHIDUsageKeyboardX: [keys control:'X']; break;
+        case UIKeyboardHIDUsageKeyboardZ: [keys control:'Z']; break;
+        default: continue;
+        }
+        NSMutableSet *left = [presses mutableCopy]; [left removeObject:press]; return left;
+    }
+    return presses;
+}

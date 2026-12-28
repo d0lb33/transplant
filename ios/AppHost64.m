@@ -144,6 +144,9 @@ static NSURL *gameRoot(void) {
 /* Key presses go to the first responder. The launcher is it until the game starts (daisy_launch). */
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+#ifdef DAISY_TOUCH_CONTROLLER
+    if (!self.presentedViewController && !(presses = daisy_touch_command(presses)).count) return;
+#endif
     if (self.presentedViewController /* they are for the sheet over the game */ || !w64_ios_handle_presses(presses, YES)) [super pressesBegan:presses withEvent:event];
 }
 - (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {

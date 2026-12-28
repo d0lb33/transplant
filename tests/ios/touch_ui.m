@@ -1,3 +1,4 @@
+#import <objc/runtime.h>
 // Run with tests/ios/touch_ui.sh <booted simulator UDID>, or touch_ui.sh mac to use Mac Catalyst instead.
 // Call UIKit's public tracking methods with local sample points to exercise
 // the real control-to-XInput path without a guest binary or a paired gamepad.
@@ -640,6 +641,32 @@ int main(void) {
         expectKeys("+41 '61 -41 +10 +42 '42 -42 -10 ", .6);
         [keyboard insertText:@"\n"]; [keyboard deleteBackward];
         expectKeys("+d -d +8 -8 ", .6);
+        Method board = class_getClassMethod(UIPasteboard.class,@selector(generalPasteboard)); IMP real = method_getImplementation(board);
+        method_setImplementation(board,imp_implementationWithBlock(^id(id me) { return @{@"string": @"a\r\nB"}.mutableCopy; }));
+        SEL string = @selector(string);                      // a clipboard of the test's own
+        class_addMethod(NSDictionary.class,string,imp_implementationWithBlock(^id(id me) { return me[@"string"]; }),"@@:");
+        assert([keyboard canPerformAction:@selector(paste:) withSender:nil]);
+        [keyboard paste:nil]; [keyboard paste:nil];          // Command+V as the action and as a press is one paste
+        expectKeys("+41 '61 -41 +d -d +10 +42 '42 -42 -10 ", .8);
+        method_setImplementation(board,real);
+        [keyboard control:'A']; [keyboard control:'C'];      // Ctrl is down before the key and until after it
+        expectKeys("+11 +41 -41 -11 +11 +43 -43 -11 ", .6);
+        [keyboard control:'X']; [keyboard letGo];
+        expectKeys("+11 +58 -58 -11 ", .3);
+        @autoreleasepool {                                   // Command's keys on a hardware keyboard, and one that is not ours
+            Class key = objc_allocateClassPair(UIKey.class,"TestKey",0), press = objc_allocateClassPair(UIPress.class,"TestPress",0);
+            __block UIKeyboardHIDUsage code = UIKeyboardHIDUsageKeyboardC; __block UIKeyModifierFlags flags = UIKeyModifierCommand;
+            class_addMethod(key,@selector(keyCode),imp_implementationWithBlock(^long(id me) { return code; }),"q@:");
+            class_addMethod(key,@selector(modifierFlags),imp_implementationWithBlock(^long(id me) { return flags; }),"q@:");
+            objc_registerClassPair(key); id made = [key new];
+            class_addMethod(press,@selector(key),imp_implementationWithBlock(^id(id me) { return made; }),"@@:");
+            objc_registerClassPair(press); NSSet *one = [NSSet setWithObject:[press new]];
+            __weak DaisyTouchPad *before = installed; installed = hud;
+            assert(!daisy_touch_command(one).count); expectKeys("+11 +43 -43 -11 ", .3);
+            code = UIKeyboardHIDUsageKeyboardQ; assert(daisy_touch_command(one).count == 1);
+            code = UIKeyboardHIDUsageKeyboardA; flags = 0; assert(daisy_touch_command(one).count == 1); expectKeys("", .1);
+            installed = before;
+        }
         [keyboard insertText:@"é😀"];                       // text only: no US key has them, and an emoji is two units
         expectKeys("'e9 'd83d 'de00 ", .8);
         UIView *bar = keyboard.inputAccessoryView;
@@ -652,7 +679,7 @@ int main(void) {
         [scroll layoutIfNeeded];
         NSMutableDictionary<NSString *,UIButton *> *keys = [NSMutableDictionary dictionary];
         for (UIButton *key in row.arrangedSubviews) if (key.accessibilityLabel) keys[key.accessibilityLabel] = key;
-        assert(keys.count == 21 && scroll.contentSize.width > scroll.bounds.size.width && scroll.contentSize.height <= 50);
+        assert(keys.count == 22 && keys[@"Paste"] && scroll.contentSize.width > scroll.bounds.size.width && scroll.contentSize.height <= 50);
         for (NSString *name in keys) assert(keys[name].bounds.size.width >= 44 && keys[name].bounds.size.height >= 36);
         [keyboard barKey:keys[@"Escape"]]; [keyboard barKey:keys[@"Up Arrow"]]; [keyboard barKey:keys[@"F12"]];
         expectKeys("+1b -1b +26 -26 +7b -7b ", .8);

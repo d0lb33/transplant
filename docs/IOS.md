@@ -736,7 +736,10 @@ the last input may need a first D-pad or stick movement.
   this form of capture. Opening settings or the keyboard temporarily releases it.
 - The keyboard button next to the gear opens the iOS keyboard. Characters reach the
   game as US-layout keys and as text; accented letters and emoji are text only. The
-  bar above it has Esc, Tab, Ctrl, Shift, Alt, arrows and F1 to F12. Ctrl, Shift and
+  bar above it has Esc, Tab, Paste, Ctrl, Shift, Alt, arrows and F1 to F12. Paste, and
+  Command+V on a hardware keyboard, type what was copied, so they work in games that know
+  no clipboard. Command+A, C, X and Z reach the game as Ctrl+A, C, X and Z. Ctrl+V is
+  left to the game. Ctrl, Shift and
   Alt hold for one key, or stay down after a double-tap. A tapped `Edit` or
   `RichEdit` field in a 64-bit program opens the keyboard by itself. Fields a game
   draws itself, such as Unity's, need the button. The picture may slide up but

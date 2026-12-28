@@ -231,7 +231,12 @@ static NSSet<UIPress *> *keysTo(NSSet<UIPress *> *presses, BOOL down) {
 /* Key presses go to the first responder. The launcher is it until the game starts (daisy_launch). */
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
-    if (!self.presentedViewController) presses = keysTo(presses, YES);      // else they are for the sheet over the game
+    if (!self.presentedViewController) {      // else they are for the sheet over the game
+#ifdef DAISY_TOUCH_CONTROLLER
+        presses = daisy_touch_command(presses);
+#endif
+        if (presses.count) presses = keysTo(presses, YES);
+    }
     if (presses.count) [super pressesBegan:presses withEvent:event];
 }
 - (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
