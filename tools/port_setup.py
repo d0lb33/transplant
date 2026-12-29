@@ -970,6 +970,12 @@ class Progress:
         Or about the parts of earlier builds ("saved", how many), or the programs to translate ("modules", their bytes and what is left)."""
         stage, done, total, *work = text.split()[1:]
         done, total, now = int(done), int(total), time.monotonic() if now is None else now
+        if stage == "mono":
+            say("start", 0.01, "Preparing the Unity Mono runtime for this Mac")
+            return
+        if stage == "unity":
+            bar(0.01 + 0.01 * done / max(1, total), "Preparing Unity assemblies for ARM64", done, total, "assemblies")
+            return
         if stage == "saved":
             bar(0.02, "Checking the saved parts", done, total, stage, left=PACE.left(stage, done, total, now=now))
             return

@@ -151,15 +151,20 @@ def unity_thunks(out, state, sdk, dev):
     if not (bridge / "unity_gen.json").is_file():
         return
     aot = os.environ.get("DAISY_UNITY_AOT")
-    if not aot:
+    if not aot and not (bridge / "images/key").is_file():
         print("Keeping the existing Unity bridge and images. Set DAISY_UNITY_AOT to refresh them.")
         return
     import unity_gen
-    detection = json.loads((Path(aot) / "detect.json").read_text())
-    exe = (Path(detection["folder"]) / detection["exe"]).resolve()
+    if aot:
+        detection = json.loads((Path(aot) / "detect.json").read_text())
+        exe = (Path(detection["folder"]) / detection["exe"]).resolve()
+    else:
+        exe = Path(build_ios.find_exe(str(out / "data"), program(out))).resolve()
     if exe.name.lower() != program(out).lower() or not exe.is_relative_to((out / "data").resolve()):
         raise SystemExit("The requested Unity AOT images belong to a different game")
-    libraries = build_ios.unity_images(str(exe), aot)
+    libraries = build_ios.unity_for_mac(str(exe), out, "maccatalyst", False, os.environ)
+    if not libraries:
+        raise SystemExit("Unity player changed. Use Build Again to regenerate the project.")
     pbx = project(out) / "project.pbxproj"
     old = pbx.read_text()
     updated = unity_references(old, out, libraries)

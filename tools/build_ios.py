@@ -1078,17 +1078,31 @@ def unity_images(exe, folder):
     return list(map(str, libs))
 
 
+def unity_for_mac(exe, outdir, sdk, providers, env):
+    """Only the Windows PE32+ Catalyst project links the native Mono bridge."""
+    explicit = env.get("DAISY_UNITY_AOT")
+    if explicit:
+        if sdk != "maccatalyst" or providers:
+            raise SystemExit("DAISY_UNITY_AOT requires a Mac build without custom DLL providers")
+        return unity_images(exe, explicit)
+    if sdk != "maccatalyst":
+        return []
+    import unity_cache
+    game = unity_cache.detect(exe)
+    if not game:
+        return []
+    if providers:
+        raise SystemExit("Unity Mono on this Mac needs the original file set. Custom DLL providers take precedence over the Mono bridge.")
+    return unity_cache.prepare(exe, outdir, game, env, unity_images, tell_step)
+
+
 def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_path):
     from pe2mac import pe64
     from anticheat import AC
 
     print("Detected 64-bit Windows executable (PE32+ / w64).")
-    embedded = []
-    aot = os.getenv("DAISY_UNITY_AOT")
-    if aot:
-        if args.sdk != "maccatalyst" or args.providers64:
-            raise SystemExit("DAISY_UNITY_AOT requires a Mac build without custom DLL providers")
-        embedded = unity_images(exe_path, aot)
+    embedded = unity_for_mac(exe_path, outdir, args.sdk, args.providers64, env)
+    if embedded:
         print("Unity AOT: LoadLibrary uses the native Mono bridge in place of Windows Mono. "
               "Keeping the guest module layout for translation reuse.", flush=True)
     d3d11 = d3d11_resources(args.d3d11_shaders, args.sdk)   # before the long part
