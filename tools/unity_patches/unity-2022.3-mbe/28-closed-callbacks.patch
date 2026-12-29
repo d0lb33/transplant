@@ -38,7 +38,7 @@
  		/* Produce a location which can be embedded in JITted code */
  		target_handle = mono_gchandle_new_weakref_from_handle (delegate_target);
  	}
-@@ -439,6 +463,71 @@
+@@ -439,6 +463,75 @@
  	}
  	mono_marshal_unlock ();
  }
@@ -71,7 +71,11 @@
 +	MonoDomain *prev = mono_threads_attach_coop (mono_object_domain (d), &home_cookie);
 +	gpointer args [] = { &a, &b };
 +	MonoObject *exc = NULL;
-+	mono_runtime_delegate_invoke (d, args, &exc);
++	ERROR_DECL (error);
++	mono_runtime_delegate_try_invoke (d, args, &exc, error);
++	if (!is_ok (error) && !exc)
++		exc = (MonoObject*)mono_error_convert_to_exception (error);
++	else mono_error_cleanup (error);
 +	if (exc)
 +		mono_unhandled_exception_internal (exc);
 +	mono_threads_detach_coop (prev, &home_cookie);
@@ -110,7 +114,7 @@
  
  /*
   * mono_marshal_use_aot_wrappers:
-@@ -563,6 +652,10 @@
+@@ -563,6 +656,10 @@
  
  	ptr = (gpointer)mono_atomic_xchg_ptr (&delegate->delegate_trampoline, NULL);
  
