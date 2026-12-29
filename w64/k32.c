@@ -713,6 +713,9 @@ static int peekw(void *h) { sobj *s = h; if (s->kind == 1) return __atomic_load_
 /* With g_sm, which is let go while the thread sleeps. *me goes back with park_give after g_sm. */
 static uint32_t wait_locked(uint32_t n, void **h, int all, uint32_t ms, sleeper **me) {
     uint64_t end = ms == ~0u ? ~0ull : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ull;
+#if W64_LIFTED
+    uint64_t report = 0;
+#endif
     /* the Mac main thread also runs its run loop while it waits (2 ms at a time): a program thread asking Cocoa for
        something (dispatch_sync to the main queue) while the main thread waits on that thread would otherwise wait
        forever. A mutex whose owner ended without releasing it is WAIT_ABANDONED (0x80 + index) for its next owner. */
@@ -722,7 +725,18 @@ static uint32_t wait_locked(uint32_t n, void **h, int all, uint32_t ms, sleeper 
         else { for (uint32_t i = 0; i < n && r == ~0u; i++) { int t = tryw(h[i]); if (t) r = t == 2 ? 0x80 + i : i; } if (r != ~0u) break; }
         uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now >= end) { r = 258; break; } uint64_t d = end - now; if (d > PARK_LOOK) d = PARK_LOOK; if (main_ && d > 2000000) d = 2000000;
         if (!*me) { *me = park_take(); for (uint32_t i = 0; i < n; i++) { wait_link **p = waiters(h[i]); while (*p) p = &(*p)->next; links[i] = (wait_link){*me, n > 1, 0, p}; *p = &links[i]; } }
+#if W64_LIFTED
+        if (!report) report = now + 3000000000ull;
+        int kind = ((sobj *)h[0])->kind;
+#endif
         pthread_mutex_unlock(&g_sm);
+#if W64_LIFTED
+        if (now >= report) {
+            extern void a64_wait_trace(void *, int, unsigned);
+            report = ~0ull;
+            a64_wait_trace(h[0], kind, n);
+        }
+#endif
         int posted = park_nap(*me, d); if (main_) { int w64_main_service(void); w64_main_service(); }
         pthread_mutex_lock(&g_sm);
         if ((*me)->woken) { if (!posted) { pthread_mutex_unlock(&g_sm); dispatch_semaphore_wait((*me)->sem, DISPATCH_TIME_FOREVER); pthread_mutex_lock(&g_sm); } (*me)->woken = 0; } }

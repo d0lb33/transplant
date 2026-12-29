@@ -434,6 +434,25 @@ static __attribute__((noreturn)) void resume(cpu_t *c) {
     t_lv = l; _longjmp(l->jb, 1);
 }
 
+/* When a translated thread blocks, the native stack stops at the dispatcher.
+   Limit the candidates to addresses in loaded guest modules. */
+void a64_wait_trace(void *object, int kind, unsigned count) {
+    if (!t_cpu || !t_lv || !getenv("W64_WAIT_LOG")) return;
+    uint64_t sp = t_cpu->r[4], words[512];
+    if (sp >= t_lv->entry_rsp) return;
+    vm_size_t size = t_lv->entry_rsp - sp, got = 0;
+    if (size > sizeof words) size = sizeof words;
+    if (vm_read_overwrite(mach_task_self(), sp, size, (vm_address_t)words, &got) != KERN_SUCCESS) return;
+    char line[1200];
+    int used = snprintf(line, sizeof line, "w64: long wait on %p (kind %d, %u objects), tid %#x, guest stack candidates:",
+                        object, kind, count, pthread_mach_thread_np(pthread_self()));
+    for (size_t i = 0; i < got / sizeof words[0] && used > 0 && used < (int)sizeof line - 1; i++) {
+        const w64_mod *m = w64_mod_at(words[i]);
+        if (m) used += snprintf(line + used, sizeof line - used, " %s+%#llx", m->name, (unsigned long long)(words[i] - m->base));
+    }
+    fprintf(stderr, "%s\n", line);
+}
+
 /* ---------------------------------------------------------------- the dispatcher */
 static __attribute__((noreturn)) void no_code(cpu_t *c, uint64_t a) {
 #if defined(DAISY_MAC_RESOURCE_IMAGES) && !TARGET_OS_IOS
