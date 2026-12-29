@@ -27,6 +27,11 @@ Each route has a design note in `docs/`:
 | [CODEGEN.md](docs/CODEGEN.md) | programs that make code at run time |
 | [SECURITY.md](docs/SECURITY.md) | how DAISY checks inputs for malware |
 
+## Open work
+
+Tasks are Markdown files in `backlog/`, kept with [Backlog.md](https://github.com/MrLesk/Backlog.md). `npm i -g backlog.md`, then `backlog board`
+or `backlog browser` shows them. Change them with the `backlog` command, and commit them with the change they belong to.
+
 ## Checking a change
 
 - **The tool's own selftest.** Most tools carry one: `python3 tools/<tool>.py --selftest` (for example `elf2mac.py`,

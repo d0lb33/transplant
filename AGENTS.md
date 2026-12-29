@@ -165,3 +165,31 @@ The SDK smoke test builds both PE formats for both SDKs, checks the device archi
 On an iPhone with an A20 Pro, the engine that keeps guest registers in host registers holds L.A. Noire at its own 30 fps limit in busy streets, and Lawn Mowing Simulator at 53 to 60 fps at 720p. Neither has been measured in a session long enough to warm the phone. Do that first: read the log with `tools/perf_report.py` and its build's symbols, and look for a rate that falls as the heat level rises.
 
 At 1080p graphics are the limit. Frame Rate Auto settles on 30 fps in Lawn Mowing Simulator, although the first frames after the drop had room for 40. GPU time then rose while the processor's work fell, so either the scene changed or iOS lowered the GPU's clock to fit the longer frame. If it is the clock, Auto reads that as no room and never tries 40 again. Test 40 by hand over the same scene before changing `daisy_next_rate`. Keep the experiment general and preserve a baseline for comparison.
+
+## Tasks
+
+Open work is tracked in `backlog/` with [Backlog.md](https://github.com/MrLesk/Backlog.md) (`npm i -g backlog.md`). Run `backlog board` in a terminal, or `backlog browser` for the board in a browser. Tasks are committed and public, like the code. Keep account details, local paths, game files and anything else about a private port in its port record. `remote_operations` is off because `origin` is the upstream project in the original workspace.
+
+<!-- BACKLOG.MD GUIDELINES START -->
+<!-- backlog.md-instructions-version: 1.55.3 -->
+<CRITICAL_INSTRUCTION>
+
+## Backlog.md Workflow
+
+This project uses Backlog.md for task and project management.
+
+**At the beginning of each conversation in this project, run `backlog instructions overview` before answering or taking action. Re-read it only if you have not read it yet in the current conversation.**
+
+Use the overview to decide whether to search, read, create, or update Backlog tasks.
+
+Before task lifecycle actions, read the matching detailed guide:
+- `backlog instructions task-creation` before creating or splitting tasks
+- `backlog instructions task-execution` before planning, changing status or assignee, adding a plan or implementation notes, or implementing task work
+- `backlog instructions task-finalization` before checking acceptance criteria, writing final summaries, or moving tasks to terminal statuses
+
+Use `backlog <command> --help` before running unfamiliar commands. Help shows options, fields, and examples.
+
+Do not edit Backlog task, draft, document, decision, or milestone markdown files directly. Use the `backlog` CLI so metadata, relationships, and history stay consistent.
+
+</CRITICAL_INSTRUCTION>
+<!-- BACKLOG.MD GUIDELINES END -->
