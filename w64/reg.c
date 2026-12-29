@@ -82,6 +82,10 @@ static void save(void) {
     if (fclose(f) || rename(t, p)) { fprintf(stderr, "w64: the registry could not be saved to %s\n", p); unlink(t); } }
 static void load(void) {
     if (g_loaded) return; g_loaded = 1;
+    /* Windows exposes the user and machine environment keys even when a
+       variable is absent. Only the guest registry supplies their values. */
+    make("HKCU\\Environment");
+    make("HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment");
     char p[1024]; store_path(p, sizeof p); FILE *f = fopen(p, "r"); if (!f) return;
     char *ln = 0; size_t cap = 0; ssize_t n; rkey *cur = 0;
     while ((n = getline(&ln, &cap, f)) > 0) {
