@@ -9,6 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import build_ios
+import rebuild_ios
 import unity
 
 
@@ -36,6 +37,21 @@ class UnityImages(unittest.TestCase):
 
     def test_only_images(self):
         self.assertEqual(build_ios.unity_images(self.exe, self.aot), [str(self.runtime), str(self.image)])
+
+    def test_refresh_preserves_unrelated_libraries(self):
+        def ref(folder, name):
+            return (f'isa = PBXFileReference; lastKnownFileType = compiled.mach-o.dylib; '
+                    f'name = {name}; path = "old images/{folder}/{name}"; sourceTree = "<group>";')
+        helper = ref("helper", "extra.dylib")
+        refs = "\n".join((ref("runtime", self.runtime.name), ref("managed", self.image.name), helper))
+        new = rebuild_ios.unity_references(refs, self.game, [self.runtime, self.image])
+        self.assertIn(helper, new)
+        self.assertIn('path = "AOT/runtime/libmono-2.0.dylib";', new)
+        self.assertIn("path = AOT/managed/Game.dll.dylib;", new)
+        with self.assertRaises(SystemExit):
+            rebuild_ios.unity_references(refs, self.game, [self.runtime])
+        with self.assertRaises(SystemExit):
+            rebuild_ios.unity_references(refs, self.game, [self.runtime, self.image, self.game / "new.dll.dylib"])
 
     def test_changed_assembly(self):
         self.assembly.write_bytes(b"update")

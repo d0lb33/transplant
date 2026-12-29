@@ -30,6 +30,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(HERE / "tools"), str(HERE)]
@@ -122,9 +123,66 @@ def runtime64():
     return [f for f in sorted(os.listdir(HERE / "w64")) if f.endswith((".c", ".m")) and f not in build_ios.W64_SKIP and f != "a64glue.c"]
 
 
+def unity_references(text, out, libraries):
+    """Retarget only an identical set of embedded Mono images, leaving other helpers alone."""
+    paths = {p.name: build_ios._pbx_str(os.path.relpath(p, out)) for p in map(Path, libraries)}
+    matched = set()
+
+    def replace(match):
+        raw = match[2]
+        path = Path(json.loads(raw) if raw.startswith('"') else raw)
+        if path.parent.name not in ("managed", "runtime"):
+            return match[0]
+        name = path.name
+        if name not in paths or name in matched:
+            raise SystemExit(f"Unity AOT libraries changed ({name}). Build the project again with tools/build_ios.py")
+        matched.add(name)
+        return match[1] + paths[name]
+
+    text = re.sub(r'(isa = PBXFileReference; lastKnownFileType = compiled\.mach-o\.dylib; name = [^\n]+?; path = )'
+                  r'("(?:\\.|[^"\\])*"|[^;\n]+)', replace, text)
+    if matched != set(paths):
+        raise SystemExit("Unity AOT library list changed. Build the project again with tools/build_ios.py")
+    return text
+
+
+def unity_thunks(out, state, sdk, dev):
+    bridge = out / "unity64"
+    if not (bridge / "unity_gen.json").is_file():
+        return
+    aot = os.environ.get("DAISY_UNITY_AOT")
+    if not aot:
+        print("Keeping the existing Unity bridge and images. Set DAISY_UNITY_AOT to refresh them.")
+        return
+    import unity_gen
+    detection = json.loads((Path(aot) / "detect.json").read_text())
+    exe = (Path(detection["folder"]) / detection["exe"]).resolve()
+    if exe.name.lower() != program(out).lower() or not exe.is_relative_to((out / "data").resolve()):
+        raise SystemExit("The requested Unity AOT images belong to a different game")
+    libraries = build_ios.unity_images(str(exe), aot)
+    pbx = project(out) / "project.pbxproj"
+    old = pbx.read_text()
+    updated = unity_references(old, out, libraries)
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        unity_gen.gen_all(str(exe), tmp)
+        for stem in ("mono_bridge", "mono_thunks"):
+            job = (str(Path(tmp) / f"{stem}.c"), str(Path(tmp) / f"{stem}.a64.c"), sdk, state["min_ios"], dev)
+            src, _, rc, so, se = build_ios._gen_thunk64(job)
+            if rc:
+                raise SystemExit(f"a64thunks failed on {src}:\n{so}\n{se}")
+        for path in Path(tmp).iterdir():
+            dest = bridge / path.name
+            if not dest.exists() or path.read_bytes() != dest.read_bytes():
+                path.replace(dest)
+    if old != updated:
+        pbx.write_text(updated)
+    print(f"Unity AOT: refreshed the bridge and verified {len(libraries)} libraries", flush=True)
+
+
 def thunks(out, state):
     """Regenerate every thunk file, and touch only those that differ so Xcode compiles only those."""
     env, sdk = build_ios.xcode_env("iphoneos")
+    unity_thunks(out, state, sdk, env.get("DEVELOPER_DIR"))
     thk, new = out / "w64_thk", out / "w64_thk.new"
     shutil.rmtree(new, ignore_errors=True)
     new.mkdir()
