@@ -175,8 +175,10 @@ say "fork $BRANCH at $COMMIT"
 # tools/unity_patches holds the ones every build needs (newer macOS SDKs); UNITY_MONO_PATCHES names another folder
 # the legacy runtime has its own (a different file layer: mono/io-layer)
 PATCHES="${UNITY_MONO_PATCHES:-$H/tools/unity_patches$( [ "$FLAVOUR" = legacy ] && echo _legacy || true )}"
+# Branch-specific wrapper formats must be identical in the compiler and the runtime.
+patches=("$PATCHES"/*.patch "$PATCHES/$BRANCH"/*.patch)
 # (|| true: an empty or missing folder is an empty set, not a silent stop under set -e and pipefail)
-PSUM=$( { cat "$PATCHES"/*.patch 2>/dev/null || true; } | shasum -a 256 | cut -c1-16)
+PSUM=$( { cat "${patches[@]}" 2>/dev/null || true; } | shasum -a 256 | cut -c1-16)
 # every patch applied to the clone is kept beside it (.daisy-applied/); when the set changes (a patch edited or
 # removed), those copies come off again newest first, so an old version of a patch never stays in the build and a
 # changed one is not refused for clashing with its old self. Only DAISY's own patches are taken off.
@@ -195,7 +197,7 @@ fi
 # (08 edits 06's function), so the earlier one then neither applies nor reverses on its own and must not be checked alone
 if [ -d "$PATCHES" ] && { [ "$DRY" = 1 ] || [ "$(cat "$AP/set" 2>/dev/null)" != "$PSUM" ]; }; then
     [ "$DRY" = 1 ] || mkdir -p "$AP"
-    for p in "$PATCHES"/*.patch; do
+    for p in "${patches[@]}"; do
         [ -e "$p" ] || continue
         if [ "$DRY" = 1 ] || ! git -C "$SRC" apply --reverse --check "$p" 2>/dev/null; then
             { run git -C "$SRC" apply --check "$p" && run git -C "$SRC" apply "$p"; } || [ "$DRY" = 1 ] \
@@ -243,7 +245,7 @@ COMMON="--disable-nls --disable-mcs-build --disable-btls --disable-dtrace --enab
 # adds a cross target to configure.ac) as they were when it was made: <branch>.inputs records them. Output made for
 # another set is not used (a configure without patch 15 would quietly build the wrong cross compiler), and a clone
 # whose configure came from another set gets the new output over it.
-INSUM=$( { for p in "$PATCHES"/*.patch; do [ -e "$p" ] || continue; grep -qE '^\+\+\+ b/(.*configure\.(ac|in)|.*Makefile\.am|.*\.m4)$' "$p" && cat "$p"; done; true; } | shasum -a 256 | cut -c1-16)
+INSUM=$( { for p in "${patches[@]}"; do [ -e "$p" ] || continue; grep -qE '^\+\+\+ b/(.*configure\.(ac|in)|.*Makefile\.am|.*\.m4)$' "$p" && cat "$p"; done; true; } | shasum -a 256 | cut -c1-16)
 if [ -f "$AUTOGEN" ] && [ -x "$SRC/configure" ] && [ "$(cat "$SRC/.daisy-autogen-inputs" 2>/dev/null)" != "$INSUM" ] && [ "$DRY" != 1 ]; then
     say "the clone's configure was made for other patches: the configure output is unpacked again"
     rm -f "$SRC/configure"
@@ -261,7 +263,7 @@ if [ ! -x "$SRC/configure" ]; then
             tar -tzf "$AUTOGEN" | while IFS= read -r g; do touch -c -r "$SRC/.daisy-autogen-time" "$SRC/$g"; done
             printf '%s\n' "$INSUM" > "$SRC/.daisy-autogen-inputs"
         fi
-    elif [ "$DRY" = 1 ] || { command -v autoreconf >/dev/null && command -v libtoolize >/dev/null; }; then
+    elif [ "$DRY" = 1 ] || { command -v autoreconf >/dev/null && { command -v libtoolize >/dev/null || command -v glibtoolize >/dev/null; }; }; then
         ( cd "$SRC" 2>/dev/null || [ "$DRY" = 1 ]; run env NOCONFIGURE=1 ./autogen.sh ) || die "autogen failed"
     else
         die "no configure output is shipped for $BRANCH and autoconf/automake/libtool are not installed"

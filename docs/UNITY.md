@@ -320,3 +320,26 @@ unity_aot.sh output: `<out>/runtime/` (the runtime and MonoPosixHelper, universa
 `<out>/managed/` (the assemblies and their `.dll.dylib` images), `<out>/manifest.txt` (branch, commit, flags,
 sha256 of every image), `<out>/skipped.txt` (the methods not compiled), `<out>/logs/`.
 
+
+## 9. Testing a 64-bit MonoBleedingEdge player on Apple silicon
+
+For a Mac Catalyst development build with the original file set, use a fresh output folder for each run
+of the compiler. Keep the cache and output outside the game folder.
+
+```sh
+bash tools/unity_aot.sh "$game" "$cache" "$out" --arch arm64
+DAISY_UNITY_AOT="$out" "$py" -I -B tools/port_setup.py build "$settings" --for mac
+```
+
+Keep the output for subsequent Xcode builds. The builder checks the Unity version, architecture, runtime flags,
+managed DLLs and library hashes before generating the bridge. Xcode signs the runtime and the ARM64 images in
+the app's Frameworks directory. The player can still use an external game folder or zip. The bridge extracts
+streamed assemblies into the sandbox before Mono initializes. The translated module layout stays the same.
+When Unity opens its Windows Mono DLL, the loader selects the native bridge. Use the same environment variable
+on each new build of the game. A normal build without it omits the bridge.
+
+The compiler and runtime use the same common patches followed by patches for their branch.
+The Unity 2022.3 fork needs a shared encoding for indirect native calls. Its AOT runtime also needs ordinary
+thread data allocations on Apple silicon. Check `skipped.txt` and the runtime log even when every assembly
+has an image. Missing methods, generated code and native plug-in callbacks still need testing in the game.
+This is a Mac experiment. The libraries produced here target macOS and cannot be used on an iPhone or iPad.

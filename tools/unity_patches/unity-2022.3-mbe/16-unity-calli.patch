@@ -1,0 +1,129 @@
+--- a/mono/mini/aot-compiler.c
++++ b/mono/mini/aot-compiler.c
+@@ -3720,6 +3720,10 @@
+ 			encode_value (info->subtype, p, &p);
+ 			if (info->subtype == WRAPPER_SUBTYPE_ICALL_WRAPPER) {
+ 				encode_value (info->d.icall.jit_icall_id, p, &p);
++			} else if (info->subtype == WRAPPER_SUBTYPE_NATIVE_FUNC_INDIRECT) {
++				/* An unmanaged calli has no MethodDef. Its wrapper is cached by image and signature. */
++				encode_klass_ref (acfg, method->klass, p, &p);
++				encode_signature (acfg, mono_method_signature_internal (method), p, &p);
+ 			} else if (info->subtype == WRAPPER_SUBTYPE_NATIVE_FUNC_AOT) {
+ 				encode_method_ref (acfg, info->d.managed_to_native.method, p, &p);
+ 			} else {
+@@ -5105,8 +5109,11 @@
+ 					exit (1);
+ 				}
+ 
+-				g_assert (sig->param_count == 1);
+-				g_assert (sig->params [0]->type == MONO_TYPE_CLASS && !strcmp (m_class_get_name (mono_class_from_mono_type_internal (sig->params [0])), "Type"));
++				/* Some plug-ins use a marker attribute without a type. Let the delegate
++				 * construction pass below discover the actual pair in that case. */
++				if (sig->param_count != 1 || sig->params [0]->type != MONO_TYPE_CLASS ||
++				    strcmp (m_class_get_name (mono_class_from_mono_type_internal (sig->params [0])), "Type"))
++					goto infer_delegate;
+ 
+ 				/* 
+ 				 * Decode the cattr manually since we can't create objects
+@@ -5165,12 +5172,20 @@
+ 					named += slen;
+ 				}
+ 
++				if (!export_name && mono_method_signature_internal (method)->param_count !=
++				    mono_method_signature_internal (mono_get_delegate_invoke_internal (klass))->param_count)
++					goto infer_delegate;
+ 				wrapper = mono_marshal_get_managed_wrapper (method, klass, 0, error);
+ 				mono_error_assert_ok (error);
+ 
+ 				add_method (acfg, wrapper);
+ 				if (export_name)
+ 					g_hash_table_insert (acfg->export_names, wrapper, export_name);
++				goto callback_done;
++			infer_delegate:
++				if (acfg->aot_opts.print_skipped_methods)
++					printf ("Skip (incompatible callback attribute, checking delegate uses): %s\n", mono_method_get_full_name (method));
++			callback_done: ;
+ 			}
+ 
+ #ifdef ENABLE_NETCORE
+@@ -5332,7 +5347,8 @@
+ 			MonoMethodSignature *tsig = mono_method_signature_checked (target, error);
+ 			if (!tsig)
+ 				mono_error_cleanup (error);
+-			if (!invoke || !tsig || !n2m_plain_sig (tsig) || !n2m_plain_sig (mono_method_signature_internal (invoke))) {
++			if (!invoke || !tsig || tsig->param_count != mono_method_signature_internal (invoke)->param_count ||
++			    !n2m_plain_sig (tsig) || !n2m_plain_sig (mono_method_signature_internal (invoke))) {
+ 				if (acfg->aot_opts.print_skipped_methods)
+ 					printf ("Skip (native-to-managed wrapper, signature needs conversions): %s as %s\n", mono_method_get_full_name (target), m_class_get_name (dklass));
+ 				continue;
+@@ -9761,6 +9777,9 @@
+ 	case WRAPPER_SUBTYPE_ICALL_WRAPPER:
+ 		label = "icall";
+ 		break;
++	case WRAPPER_SUBTYPE_NATIVE_FUNC_INDIRECT:
++		label = "native_func_indirect";
++		break;
+ 	case WRAPPER_SUBTYPE_NATIVE_FUNC_AOT:
+ 		label = "native_func_aot";
+ 		break;
+@@ -9983,6 +10002,8 @@
+ 				name += strlen (prefix);
+ 			g_string_append_printf (s, "%s", name);
+ 			append_sig = FALSE;
++		} else if (info->subtype == WRAPPER_SUBTYPE_NATIVE_FUNC_INDIRECT) {
++			success = success && append_mangled_klass (s, method->klass);
+ 		} else if (info->subtype == WRAPPER_SUBTYPE_NATIVE_FUNC_AOT) {
+ 			success = success && append_mangled_method (s, info->d.managed_to_native.method);
+ 		} else {
+--- a/mono/mini/aot-runtime.c
++++ b/mono/mini/aot-runtime.c
+@@ -1174,6 +1174,29 @@
+ 			if (subtype == WRAPPER_SUBTYPE_ICALL_WRAPPER) {
+ 				MonoJitICallInfo *info = mono_find_jit_icall_info ((MonoJitICallId)decode_value (p, &p));
+ 				ref->method = mono_icall_get_wrapper_method (info);
++			} else if (subtype == WRAPPER_SUBTYPE_NATIVE_FUNC_INDIRECT) {
++				MonoClass *caller = decode_klass_ref (module, p, &p, error);
++				if (!caller)
++					return FALSE;
++				if (target) {
++					WrapperInfo *wi = mono_marshal_get_wrapper_info (target);
++					if (!wi || wi->subtype != subtype || m_class_get_image (target->klass) != m_class_get_image (caller) ||
++					    !sig_matches_target (module, target, p, &p))
++						return FALSE;
++					ref->method = target;
++				} else {
++					/* Undo the extra function pointer argument added by marshal.c. */
++					MonoMethodSignature *sig = decode_signature (module, p, &p);
++					if (!sig || !sig->param_count) {
++						g_free (sig);
++						return FALSE;
++					}
++					sig->pinvoke = 1;
++					sig->param_count--;
++					memmove (sig->params, sig->params + 1, sizeof (MonoType*) * sig->param_count);
++					ref->method = mono_marshal_get_native_func_wrapper_indirect (caller, sig, TRUE);
++					g_free (sig);
++				}
+ 			} else {
+ 				m = decode_resolve_method_ref (module, p, &p, error);
+ 				if (!m)
+--- a/mono/metadata/marshal-ilgen.c
++++ b/mono/metadata/marshal-ilgen.c
+@@ -1153,9 +1153,14 @@
+ 			if (mono_class_is_explicit_layout (klass) && (usize == 0)) {
+ 				if (MONO_TYPE_IS_REFERENCE (info->fields [i].field->type) ||
+ 				    ((!last_field && MONO_TYPE_IS_REFERENCE (info->fields [i + 1].field->type))))
+-					g_error ("Type %s which has an [ExplicitLayout] attribute cannot have a "
+-						 "reference field at the same offset as another field.",
+-						 mono_type_full_name (m_class_get_byval_arg (klass)));
++				{
++					/* Report invalid layouts on use, like auto-layout types above. An
++					 * unused declaration must not abort compilation of the entire image. */
++					char *msg = g_strdup_printf ("Overlapping reference field in explicit layout type %s.",
++						mono_type_full_name (m_class_get_byval_arg (klass)));
++					mono_mb_emit_exception_marshal_directive (mb, msg);
++					return;
++				}
+ 			}
+ 		}
+ 		

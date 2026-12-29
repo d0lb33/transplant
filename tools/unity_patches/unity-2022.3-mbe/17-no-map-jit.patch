@@ -1,0 +1,9 @@
+--- a/mono/utils/mono-mmap.c
++++ b/mono/utils/mono-mmap.c
+@@ -291,3 +291,5 @@
+ 
+-#if defined(__APPLE__) && defined(MAP_JIT) && defined(TARGET_OSX)
++/* The AOT-only runtime uses ordinary data pages, including its thread tables.
++ * Only the build-time compiler can need writable code pages. */
++#if defined(__APPLE__) && defined(MAP_JIT) && defined(TARGET_OSX) && !defined(DISABLE_JIT)
+ 	if (get_darwin_version () >= DARWIN_VERSION_MOJAVE) {

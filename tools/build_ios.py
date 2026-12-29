@@ -1033,11 +1033,64 @@ def provider_source(plan):
     return "\n".join(lines) + "\n"
 
 
+def unity_images(exe, folder):
+    """Check a local unity_aot.sh output before signing code into a Catalyst app."""
+    import unity
+    game = unity.detect(exe)
+    if (game.get("route"), game.get("flavour"), game.get("bits")) != ("aot", "bleedingedge", 64):
+        raise SystemExit("DAISY_UNITY_AOT needs a 64-bit Unity MonoBleedingEdge player")
+    root = Path(folder).resolve()
+    manifest = root / "manifest.txt"
+    if not manifest.is_file():
+        raise SystemExit(f"Missing Unity AOT manifest: {manifest}")
+    lines = manifest.read_text().splitlines()
+    if (f"unity {game['version']}" not in lines
+            or not any("arm64" in s.split()[1:] for s in lines if s.startswith("arches "))
+            or not any("jit" in s.split("=", 1)[-1].strip().split(",")
+                       for s in lines if s.startswith("noexec --enable-minimal="))):
+        raise SystemExit("Unity AOT needs a matching ARM64 runtime built without JIT")
+    hashes = {s[66:]: s[:64] for s in lines if s[64:66] == "  "}
+    libs = [root / "runtime" / name for name in
+            ("libmono-2.0.dylib", "libmonobdwgc-2.0.dylib", "libmonoboehm-2.0.dylib")
+            if (root / "runtime" / name).is_file()]
+    if len(libs) != 1:
+        raise SystemExit("Unity AOT needs exactly one Mono runtime")
+    helper = root / "runtime/libMonoPosixHelper.dylib"
+    if helper.exists():
+        libs.append(helper)
+    managed = Path(game["folder"]) / game["managed"]
+    assemblies = sorted(managed.glob("*.dll"))
+    if not assemblies or {p.name for p in assemblies} != {p.name for p in (root / "managed").glob("*.dll")}:
+        raise SystemExit("Unity AOT assembly list differs from the game")
+
+    def digest(path):
+        with path.open("rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
+
+    for dll in assemblies:
+        copy = root / "managed" / dll.name
+        if digest(copy) != digest(dll):
+            raise SystemExit(f"Unity AOT assembly changed: {dll.name}")
+        libs.append(copy.with_suffix(".dll.dylib"))
+    for path in libs:
+        if not path.is_file() or digest(path) != hashes.get(str(path.relative_to(root))):
+            raise SystemExit(f"Unity AOT library missing or changed: {path.name}")
+    return list(map(str, libs))
+
+
 def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_path):
     from pe2mac import pe64
     from anticheat import AC
 
     print("Detected 64-bit Windows executable (PE32+ / w64).")
+    embedded = []
+    aot = os.getenv("DAISY_UNITY_AOT")
+    if aot:
+        if args.sdk != "maccatalyst" or args.providers64:
+            raise SystemExit("DAISY_UNITY_AOT requires a Mac build without custom DLL providers")
+        embedded = unity_images(exe_path, aot)
+        print("Unity AOT: LoadLibrary uses the native Mono bridge in place of Windows Mono. "
+              "Keeping the guest module layout for translation reuse.", flush=True)
     d3d11 = d3d11_resources(args.d3d11_shaders, args.sdk)   # before the long part
     source_exe_path = exe_path
     exe_dir = os.path.dirname(source_exe_path)
@@ -1290,6 +1343,15 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         stem, ext = os.path.splitext(f)
         thk_jobs.append((os.path.join(w64_dir, f), os.path.join(thk_dir, f"{stem}.a64{ext}"), ios_sdk_path, args.min_ios, dev_dir))
 
+    if embedded:
+        import unity_gen
+        bridge = Path(outdir) / "unity64"
+        report = unity_gen.gen_all(exe_path, str(bridge))
+        print("Unity AOT bridge:", json.dumps(report), flush=True)
+        for stem in ("mono_bridge", "mono_thunks"):
+            thk_jobs.append((str(bridge / f"{stem}.c"), str(bridge / f"{stem}.a64.c"),
+                             ios_sdk_path, args.min_ios, dev_dir))
+
     workers = max(1, min(len(thk_jobs), os.cpu_count() or 4))
     thk_outputs = []
     with ProcessPoolExecutor(max_workers=workers) as ex:
@@ -1400,6 +1462,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         sdk_guest_libs=(sdk_guest_libs if len(sdk_guest_libs) > 1 else None),
         sdkroot=sdkroot, build_number=args.build_number, app_version=args.app_version,
         helpers=shader_converter(outdir, [files[f] for f in order], args.sdk),
+        embedded=embedded,
         listens=args.sdk == "maccatalyst" and names_dll([files[f] for f in order], WINSOCK),
     )
     print(f"Generated 64-bit Xcode project: {proj_dir}")
