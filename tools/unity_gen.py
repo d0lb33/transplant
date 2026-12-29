@@ -48,6 +48,7 @@ SYNC = {    # callbacks the runtime calls before the function returns, on the ca
     'mono_unity_type_get_name_full_chunked': (1,), 'mono_profiler_get_coverage_data': (2,), 'mono_profiler_get_all_coverage_data': (1,),
 }
 KEEP = {    # callbacks the runtime keeps and calls later, from any thread
+    'mono_set_find_plugin_callback': (0,),
     'mono_trace_set_log_handler': (0,), 'mono_profiler_install': (1,), 'mono_profiler_install_gc': (0, 1),
     'mono_profiler_set_coverage_filter_callback': (1,),
     # (filter, max count, register callback, user data, reallocate callback): the 2021.3 fork's unity-liveness.c has
@@ -68,7 +69,6 @@ SPECIAL = {
     'mono_unity_unlock_dynamic_function_access_tables64': 'pairs with the above: nothing to unlock',
     'mono_dl_fallback_register': 'not forwarded: the bridge\'s fallback (w64_module + P/Invoke thunks) does what the engine\'s does',
     'mono_dl_fallback_unregister': 'pairs with the above',
-    'mono_set_find_plugin_callback': 'not forwarded: the engine answers with a Windows path to a PE file; the dl fallback finds plug-ins',
     'mono_unity_set_vprintf_func': 'the Mac va_list is formatted here; the engine gets "%s" and a Windows va_list of the finished text',
     'mono_unity_install_unitytls_interface': 'the runtime gets a table of Mac stand-ins for the engine\'s TLS functions (TLS_C); callbacks go back through Windows-convention stand-ins',
 }
@@ -554,8 +554,6 @@ def bridge_c(names, legacy=False, assemblies=()):
             body = ['return (uint64_t)(uintptr_t)&g_fallback_handle;   /* the bridge registered its own at init */']
         elif nm == 'mono_dl_fallback_unregister':
             body += ['if (a0 == (uint64_t)(uintptr_t)&g_fallback_handle) return 0;', 'return f_(P8_);']
-        elif nm == 'mono_set_find_plugin_callback':
-            body = ['if (logging()) fprintf(stderr, "mono_bridge: the engine\'s plug-in finder is not used (the dl fallback finds plug-ins)\\n");', 'return 0;']
         elif nm == 'mono_unity_set_vprintf_func':
             body += ['g_vpf = (const void *)(uintptr_t)a0;', 'return f_(a0 ? (uint64_t)(uintptr_t)vpf : 0, 0, 0, 0, 0, 0, 0, 0);']
         elif nm == 'mono_config_parse':
@@ -1035,6 +1033,9 @@ def selftest():
     b = bridge_c(names)
     nW = len(re.findall(r'^W64\(mono_bridge, ', b, re.M))
     arm(f'the bridge has one W64 entry per name ({len(names)})', nW == len(names), nW)
+    finder = b.split('W64(mono_bridge, mono_set_find_plugin_callback,')[1].split('\n}')[0]
+    arm('Mono asks the engine for the Windows plug-in path through a retained callback',
+        'a0 = keep(a0);' in finder and 'return f_(P8_);' in finder)
     arm('mono_jit_init_version sets full AOT (no interpreter) before init', b.index('m(3, 0') < b.index('uint64_t r = f_(a0', b.index('W64(mono_bridge, mono_jit_init_version')), '')
     arm('Catalyst defaults to the managed directory watcher before Mono starts',
         b.index('setenv("MONO_MANAGED_WATCHER", "1", 0)') < b.index('uint64_t r = f_(a0', b.index('W64(mono_bridge, mono_jit_init_version')), '')
