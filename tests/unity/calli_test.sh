@@ -4,6 +4,7 @@
 # Usage: bash tests/unity/calli_test.sh <cache>/build/unity-2022.3-mbe/prefix-compiler-arm64 <out>
 set -euo pipefail
 . "$(cd "$(dirname "$0")" && pwd)/../ios/sandbox.sh"
+root="$(cd "$(dirname "$0")/../.." && pwd)"
 prefix="$(cd "$1" && pwd)"
 out="$(cd "$2" && pwd)"
 tmp=$(mktemp -d)
@@ -11,6 +12,15 @@ trap 'rm -rf "$tmp"' EXIT
 sdk=$(dotnet --list-sdks | tail -1)
 csc=$(echo "$sdk" | sed -E 's/^([^ ]+) \[(.*)\]$/\2\/\1\/Roslyn\/bincore\/csc.dll/')
 cd "$tmp"
+# Use the same outgoing pool and reverse lookup as a game. The probe calls
+# these entries from native ARM64, so it needs no translated Windows caller.
+python3 -I -B - "$root/tools" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import unity_gen
+src, _ = unity_gen.thunks_c([], [], delegates=[("Call/Placeholder", "v(ii)")])
+open("thunks.c", "w").write(src)
+PY
 cp "$out"/managed/mscorlib.dll{,.dylib} .
 cat > Call.cs <<'CS'
 using System;
@@ -55,6 +65,10 @@ cat > probe.c <<'C'
 #include <mono/metadata/assembly.h>
 #include <pthread.h>
 #include <stdio.h>
+typedef const void *(*hook)(const char *, const void *);
+extern void mono_unity_set_ftnptr_hooks(hook, hook);
+extern const void *unity_ftnptr_to_native(const char *, const void *);
+extern const void *unity_ftnptr_from_native(const char *, const void *);
 static int add(int a, int b) { return a + b; }
 typedef void (*callback)(intptr_t, intptr_t);
 static void *worker(void *context) {
@@ -81,6 +95,7 @@ int main(int argc, char **argv) {
     compare same = *(compare *)mono_object_unbox(result);
     if (!same || !same(fn, fn) || same(fn, NULL)) return 5;
     puts("passed: reflected callback with a void placeholder returned true and false");
+    mono_unity_set_ftnptr_hooks(unity_ftnptr_to_native, unity_ftnptr_from_native);
     callback entries[1024];
     MonoMethod *collect = mono_class_get_method_from_name(klass, "Collect", 0);
     method = mono_class_get_method_from_name(klass, "Capture", 1);
@@ -91,6 +106,7 @@ int main(int argc, char **argv) {
             result = mono_runtime_invoke(method, NULL, capture_args, &exc);
             if (exc) { mono_print_unhandled_exception(exc); return 6; }
             if (!result || !(entries[i] = *(callback *)mono_object_unbox(result))) return 7;
+            if (unity_ftnptr_from_native(NULL, entries[i]) == entries[i]) return 11;
         }
         mono_runtime_invoke(collect, NULL, NULL, &exc);
         if (exc) return 8;
@@ -109,7 +125,7 @@ int main(int argc, char **argv) {
     puts("passed: live closures, native threads, pointer identity, collection and reuse across 6144 bindings");
 }
 C
-clang -arch arm64 -I"$prefix/include/mono-2.0" probe.c -L"$out/runtime" -lmono-2.0 -Wl,-rpath,"$out/runtime" -o probe
+clang -arch arm64 -DDAISY_MANAGED -I"$root/w64" -I"$prefix/include/mono-2.0" probe.c thunks.c -L"$out/runtime" -lmono-2.0 -Wl,-rpath,"$out/runtime" -o probe
 # Hardened runtime, ad-hoc test libraries, no entitlement to allocate executable memory.
 cat > entitlements.plist <<'PLIST'
 <plist version="1.0"><dict><key>com.apple.security.cs.disable-library-validation</key><true/></dict></plist>
