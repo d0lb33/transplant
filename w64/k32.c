@@ -41,6 +41,7 @@ void w64_wake(void);
 static __thread obj *g_self;
 #include "../runtime/threads.h"
 #include "../runtime/parking.h"
+#include "slim_lock.h"
 /* another thread's priority takes effect when it starts or next waits; the first thread keeps its class at normal */
 static __thread int t_prio; static void prio_self(void) { if (g_self && g_self->prio != t_prio) thread_qos(t_prio = g_self->prio); }
 static obj *tobj(obj *o);
@@ -914,13 +915,12 @@ K(CreateMutexW, uint64_t, void *s, int own, const void *n) { return named(3, n, 
 K(ReleaseMutex, int, sobj *o) { if (event_id((uint64_t)o)) { err(6); return 0; } sleeper *hit = 0; pthread_mutex_lock(&g_sm); int ok = o->depth && pthread_equal(o->owner, pthread_self()); if (ok && !--o->depth) signal_object(o, 1, &hit); pthread_mutex_unlock(&g_sm); park_post(hit); if (!ok) err(288); return ok; }
 K(InitializeCriticalSectionEx, int, pthread_mutex_t **c, uint32_t n, uint32_t f) { return w_KERNEL32_InitializeCriticalSectionAndSpinCount(c, n); }
 K(TryEnterCriticalSection, int, pthread_mutex_t **c) { return !pthread_mutex_trylock(*c); }
-/* slim locks: the program's 8 bytes hold a pointer, made on first use */
-static pthread_rwlock_t *srw(void **v) { static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; if (!__atomic_load_n(v, __ATOMIC_ACQUIRE)) { pthread_mutex_lock(&m); if (!*v) { pthread_rwlock_t *r = malloc(sizeof *r); pthread_rwlock_init(r, 0); __atomic_store_n(v, r, __ATOMIC_RELEASE); } pthread_mutex_unlock(&m); } return *v; }
-K(InitializeSRWLock, void, void **v) { *v = 0; }
-K(AcquireSRWLockExclusive, void, void **v) { pthread_rwlock_wrlock(srw(v)); }
-K(ReleaseSRWLockExclusive, void, void **v) { pthread_rwlock_unlock(srw(v)); }
-K(AcquireSRWLockShared, void, void **v) { pthread_rwlock_rdlock(srw(v)); }
-K(ReleaseSRWLockShared, void, void **v) { pthread_rwlock_unlock(srw(v)); }
+/* slim locks (slim_lock.h) */
+K(InitializeSRWLock, void, uint64_t *l) { *l = 0; }
+K(AcquireSRWLockExclusive, void, uint64_t *l) { slim_lock(l, 1); }
+K(ReleaseSRWLockExclusive, void, uint64_t *l) { slim_unlock(l, 1); }
+K(AcquireSRWLockShared, void, uint64_t *l) { slim_lock(l, 0); }
+K(ReleaseSRWLockShared, void, uint64_t *l) { slim_unlock(l, 0); }
 K(SwitchToThread, int, void) { sched_yield(); return 1; }
 K(SetThreadPriority, int, void *t, int p) { obj *o = tobj(t); if (p == 0x10000 || p == 0x20000) return 1; if (!o) { err(6); return 0; } o->prio = p; if (o == g_self) prio_self(); return 1; }   /* (background mode is no priority) */
 K(GetCurrentThread, void *, void) { return (void *)-2; }
@@ -1319,13 +1319,13 @@ K(GetUserDefaultLangID, uint16_t, void) { return 0x409; }
 K(GetUserDefaultLocaleName, int, uint16_t *o, int n) { const char *s = "en-US"; for (int i = 0; i < 6 && i < n; i++) o[i] = s[i]; return 6; }
 
 
-K(TryAcquireSRWLockExclusive, int, void **v) { return !pthread_rwlock_trywrlock(srw(v)); }
-K(TryAcquireSRWLockShared, int, void **v) { return !pthread_rwlock_tryrdlock(srw(v)); }
+K(TryAcquireSRWLockExclusive, int, uint64_t *l) { return slim_try(l, 1, 0); }
+K(TryAcquireSRWLockShared, int, uint64_t *l) { return slim_try(l, 0, 0); }
 /* a condition variable with a slim lock: bounded re-checks keep it simple; wake-ups may be spurious, as Windows allows */
-K(SleepConditionVariableSRW, int, void **v, void **l, uint32_t ms, uint32_t f) { cvobj *c = (cvobj *)cvp(v); int to = 0; pthread_mutex_lock(&g_cvm); uint64_t g = c->gen; pthread_rwlock_unlock(srw(l));
+K(SleepConditionVariableSRW, int, void **v, uint64_t *l, uint32_t ms, uint32_t f) { cvobj *c = (cvobj *)cvp(v); int to = 0; pthread_mutex_lock(&g_cvm); uint64_t g = c->gen; slim_unlock(l, !(f & 1));
     if (ms == ~0u) { while (c->gen == g) pthread_cond_wait(&c->c, &g_cvm); }
     else { uint64_t end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ull; while (c->gen == g) { uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now >= end) { to = 1; break; } uint64_t d = end - now; struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)}; pthread_cond_timedwait_relative_np(&c->c, &g_cvm, &ts); } }
-    pthread_mutex_unlock(&g_cvm); if (f & 1) pthread_rwlock_rdlock(srw(l)); else pthread_rwlock_wrlock(srw(l)); if (to) { err(1460); return 0; } return 1; }
+    pthread_mutex_unlock(&g_cvm); slim_lock(l, !(f & 1)); if (to) { err(1460); return 0; } return 1; }
 K(WaitOnAddress, int, const void *a, const void *c, uint64_t n, uint32_t ms) { if (n != 1 && n != 2 && n != 4 && n != 8) { err(87); return 0; } if (addr_sleep(a, c, n, ms)) return 1; err(1460); return 0; }
 K(WakeByAddressSingle, void, void *a) { addr_wake(a, 0); }
 K(WakeByAddressAll, void, void *a) { addr_wake(a, 1); }
