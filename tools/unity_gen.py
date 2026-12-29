@@ -187,6 +187,33 @@ static mfn rt(const char *name) {
     return (mfn)f;
 }
 #define REAL(nm) static mfn f_; if (!f_) f_ = rt(#nm)
+/* the method that Burst is asked for: 'Ns.Outer/Class::Method', or nothing. For a direct call Burst's managed side
+   passes an object with the method in its Method property, not a delegate */
+void unity_burst_method(uint64_t object, char *out, size_t size) {
+    static void *(*of)(void *), *(*field)(void *, const char *), *(*owner)(void *), *(*outer)(void *);
+    static void (*get)(void *, void *, void *); static const char *(*space)(void *), *(*cname)(void *), *(*mname)(void *);
+    *out = 0;
+    if (!mname) {
+        of = dlsym(rt_open(), "mono_object_get_class"); field = dlsym(rt_open(), "mono_class_get_field_from_name");
+        owner = dlsym(rt_open(), "mono_method_get_class"); outer = dlsym(rt_open(), "mono_class_get_nesting_type");
+        get = dlsym(rt_open(), "mono_field_get_value"); space = dlsym(rt_open(), "mono_class_get_namespace");
+        cname = dlsym(rt_open(), "mono_class_get_name"); mname = dlsym(rt_open(), "mono_method_get_name");
+    }
+    if (!object || !of || !field || !owner || !outer || !get || !space || !cname || !mname) return;
+    void *o = (void *)(uintptr_t)object, *f = field(of(o), "<Method>k__BackingField"), *info = 0, *method = 0;
+    if (!f) return;
+    get(o, f, &info);
+    if (!info || !(f = field(of(info), "mhandle"))) return;
+    get(info, f, &method); if (!method) return;
+    void *chain[8]; int n = 0;
+    for (void *k = owner(method); k && n < 8; k = outer(k)) chain[n++] = k;
+    if (!n) return;
+    const char *ns = space(chain[n - 1]);
+    size_t at = snprintf(out, size, "%s%s", ns ? ns : "", ns && *ns ? "." : "");
+    while (n-- && at < size) at += snprintf(out + at, size - at, "%s%s", cname(chain[n]), n ? "/" : "");
+    if (at < size) at += snprintf(out + at, size - at, "::%s", mname(method));
+    if (at >= size) *out = 0;
+}
 
 #if TARGET_OS_MACCATALYST
 typedef void *(*roots_lock)(void *(*)(void *), void *);
@@ -617,12 +644,12 @@ def bridge_c(names, legacy=False, assemblies=()):
 # Shapes (unity.py's census) and the thunks
 
 def parse_shape(s):
-    """'s12:ff~f3(i@[v(if)])' -> (ret item, [arg items]). Items: ('v',) ('i',) ('f',) ('d',) ('?',)
+    """'s12:ff~f3(i@[v(if)])' -> (ret item, [arg items]). Items: ('v',) ('i',) ('b',) ('h',) ('w',) ('f',) ('d',) ('?',)
     ('s', size, classes, hfa or '') ('m', size) ('@', inner shape or None)"""
     p = [0]
     def item():
         c = s[p[0]]; p[0] += 1
-        if c in 'vifd?': return (c,)
+        if c in 'vibhwfd?': return (c,)
         if c in 'sm':
             m = re.match(r'\d+', s[p[0]:]); n = int(m.group()); p[0] += len(m.group())
             if c == 'm': return ('m', n)
@@ -657,7 +684,7 @@ def decidable(sh):
 def tname(it):
     if it[0] == 's': return f'S{it[1]}_{it[2]}' + (f'_{it[3]}' if it[3] else '')
     if it[0] == 'm': return f'M{it[1]}'
-    return {'v': 'void', 'i': 'uint64_t', 'f': 'float', 'd': 'double', '@': 'uint64_t'}[it[0]]
+    return {'v': 'void', 'i': 'uint64_t', 'b': 'uint8_t', 'h': 'uint16_t', 'w': 'uint32_t', 'f': 'float', 'd': 'double', '@': 'uint64_t'}[it[0]]
 
 def tdef(it):
     """the C type of a value type passed by value: built so the Mac convention of each arch classifies it as the real
@@ -713,7 +740,7 @@ class Gen:
         x += f'    uint64_t v[{len(args) + 1}]; int k = 0; uint64_t t;\n'
         if hidden: x += f'    {R} r; v[k++] = (uint64_t)(uintptr_t)&r;\n'
         for j, a in enumerate(args):
-            if a[0] in 'i@': x += f'    v[k++] = {av[j]};\n'
+            if a[0] in 'ibhw@': x += f'    v[k++] = {av[j]};\n'
             elif a[0] == 'f': x += f'    t = 0; memcpy(&t, &a{j}, 4); v[k++] = t;\n'
             elif a[0] == 'd': x += f'    memcpy(&t, &a{j}, 8); v[k++] = t;\n'
             elif inreg(a): x += f'    t = 0; memcpy(&t, &a{j}, sizeof a{j}); v[k++] = t;\n'
@@ -733,7 +760,8 @@ class Gen:
         """a fixed pool of Windows-convention entries for one delegate shape: native code calls one, it calls the
         runtime's wrapper (Mac convention) it was bound to"""
         i = self.dshapes[key]; ret, args = parse_shape(key); R = tname(ret)
-        ps = ', '.join(f'{tname(a)} a{j}' for j, a in enumerate(args)) or 'void'
+        # Windows gives every argument 8 bytes; the runtime's wrapper takes a small one on the stack by its size
+        ps = ', '.join(f'{"uint64_t" if a[0] in "bhw" else tname(a)} a{j}' for j, a in enumerate(args)) or 'void'
         types = ', '.join(tname(a) for a in args) or 'void'; av = ', '.join(f'a{j}' for j in range(len(args)))
         x = f'/* delegate {key} */\nstatic const void *g_dp{i}[{n}];\n'
         x += f'#define DP{i}(k) static WINAPI64 {R} dp{i}_##k({ps}) {{ {"" if R == "void" else "return "}(({R} (*)({types}))g_dp{i}[k])({av}); }}\n'
@@ -827,6 +855,22 @@ def fmt_shape(sh):
         return x[0]
     return it(sh[0]) + '(' + ''.join(it(a) for a in sh[1]) + ')'
 
+BURST = re.compile(r'(.+)/([^/]+)_[0-9A-F]{8}\$PostfixBurstDelegate$')
+BURST_COMPILE = 'Unity.Burst.LowLevel.BurstCompilerService::CompileAsyncDelegateMethod'
+BURST_GET = 'Unity.Burst.LowLevel.BurstCompilerService::GetAsyncCompiledAsyncDelegateMethod'
+
+def burst_methods(dok):
+    """{'Ns.Outer/Class::Method': shape} of the methods with more than eight arguments that scripts call in Burst code
+    directly. Burst declares a delegate type for each, which has the whole signature. The usual entry for such a call
+    (a64_cbm) knows the first eight arguments. Overloads with different shapes are left out: the name cannot tell them
+    apart. Also returns those."""
+    found = {}
+    for tn, (_, s) in dok.items():
+        m = BURST.match(tn)
+        if m: found.setdefault(m.group(1) + '::' + m.group(2), set()).add(s)
+    long = {n: v for n, v in found.items() if any(len(parse_shape(s)[1]) > 8 for s in v)}
+    return {n: min(v) for n, v in long.items() if len(v) == 1}, sorted(n for n, v in long.items() if len(v) > 1)
+
 def pkey(module, entry):
     # Distinct path-qualified declarations need separate target slots.
     m = module.replace('\\', '/').lower()
@@ -875,6 +919,14 @@ def thunks_c(icalls, pinvokes, pool=64, delegates=()):
     # so it is sized for that. These entries are Mac code (no arm64 thunk each), so the size costs little.
     for s in rshapes: out.append(g.rpool(s, RPOOL))
     out.append(fp_c(g, dok))
+    direct, rep['burst_overloads'] = burst_methods(dok)
+    rep['burst_long'] = len(direct)
+    out.append('''
+/* Burst code that scripts call directly with more than eight arguments, by method name */
+static const struct { const char *name; uint64_t (*in)(uint64_t); } burst_tab[] = {'''
+               + ', '.join([f'{{{cstr(n)}, rpool_{g.shapes[s]}}}' for n, s in sorted(direct.items())] + ['{0, 0}']) + '''};
+static __thread struct { uint64_t id, (*in)(uint64_t); } burst_next;
+''' + ('void unity_burst_method(uint64_t object, char *out, size_t size);\n' if direct else '#define unity_burst_method(object, out, size) (void)0\n'))
     # one entry per name: the runtime calls it with the Mac convention, it calls the bound engine function
     for kind, tab, slot in (('ic', ic, 'g_ic'), ('pi', pi, 'g_pi')):
         names = sorted(tab); out.append(f'static const void *{slot}[{max(1, len(names))}];\n')
@@ -890,11 +942,23 @@ def thunks_c(icalls, pinvokes, pool=64, delegates=()):
         for n, nm in enumerate(names):
             s = tab[nm]
             if ok(s):
-                if kind == 'ic' and nm == 'Unity.Burst.LowLevel.BurstCompilerService::GetAsyncCompiledAsyncDelegateMethod' and s == 'i(i)':
+                if kind == 'ic' and nm == BURST_COMPILE and s == 'i(ii)':
+                    # Burst asks for the address with the number this returns, on the same thread
+                    lines.append(f'''static uint64_t ic_{n}(uint64_t method, uint64_t options) {{
+    char name[800] = ""; unity_burst_method(method, name, sizeof name);
+    uint64_t id = call_{g.shapes[s]}(g_ic[{n}], method, options);
+    burst_next.id = (uint32_t)id; burst_next.in = 0;
+    for (int i = 0; burst_tab[i].name; i++) if (!strcmp(burst_tab[i].name, name)) burst_next.in = burst_tab[i].in;
+    return id;
+}}''')
+                elif kind == 'ic' and nm == BURST_GET and s == 'i(i)':
                     # Burst direct calls use calli, skipping Marshal's delegate hooks.
                     # Bind the target while its Windows address is still identifiable.
                     lines.append(f'''static uint64_t ic_{n}(uint64_t id) {{
     uint64_t address = call_{g.shapes[s]}(g_ic[{n}], id);
+    uint64_t (*in)(uint64_t) = burst_next.id == (uint32_t)id ? burst_next.in : 0;
+    burst_next.in = 0;
+    if (address && in) return in(address);
 #if W64_LIFTED
     void *entry = a64_cbm((void *)(uintptr_t)address, A64_CB_SIG);
     if ((uintptr_t)entry != address && getenv("DAISY_UNITY_LOG"))
@@ -1028,7 +1092,7 @@ def selftest():
     ok = [0, 0]
     def arm(name, cond, got=''):
         ok[0 if cond else 1] += 1; print(('ok    ' if cond else 'FAIL  ') + name + ('' if cond else f'   (got {str(got)[:600]!r})'))
-    for s in ('v(ii)', 's12:ff~f3(is16:ff~f4)', 'd(s16:ifm64)', 'i(@[v(if)]i)', 'i(@[s8:f~f2(i)])'):
+    for s in ('v(ii)', 'v(iiiiiiiibwihbi)', 's12:ff~f3(is16:ff~f4)', 'd(s16:ifm64)', 'i(@[v(if)]i)', 'i(@[s8:f~f2(i)])'):
         arm(f'shape {s} reads back unchanged', fmt_shape(parse_shape(s)) == s, fmt_shape(parse_shape(s)))
     arm('a struct with floats whose size is not a multiple of 4 is undecidable', not decidable(parse_shape('v(s6:f)')))
     arm('a delegate whose signature is unknown is undecidable', not decidable(parse_shape('v(@[?])')))
@@ -1036,7 +1100,7 @@ def selftest():
     icalls = [('UnityEngine.A::Plain', 'v(ii)'), ('UnityEngine.A::Fl', 'f(if)'), ('UnityEngine.A::Dbl', 'd(d)'),
               ('UnityEngine.A::Vec', 's12:ff~f3(is16:ff~f4)'), ('UnityEngine.A::Mixed', 'd(s16:ifm64)'), ('UnityEngine.A::V2', 's8:f~f2(s8:f~f2)'),
               ('UnityEngine.A::Bytes', 's3:i(s3:i)'), ('UnityEngine.A::Ret16i', 's16:ii(i)'), ('UnityEngine.A::Many', 'i(iiiiiiiiiffd)'),
-              ('UnityEngine.A::Bad', '?'), ('UnityEngine.A::Dup', 'v(i)'), ('UnityEngine.A::Dup', 'v(ii)')]
+              ('UnityEngine.A::Small', 'v(iiiiiiiibwihbi)'), ('UnityEngine.A::Bad', '?'), ('UnityEngine.A::Dup', 'v(i)'), ('UnityEngine.A::Dup', 'v(ii)')]
     pinv = [('Steam_API64.dll', 'SteamAPI_Init', 'i()'), ('lib_burst_generated', 'burst.initialize', 'v(@[i(i)])'),
             ('fmod', 'FMOD_System_SetCallback', 'i(i@[i(iiiii)]u)'.replace('u', 'i')), ('x', 'y', 'v(@[?])')]
     dels = [('Game.Native/Callback', 'i(ii)'), ('Game.Log', 'v(ii)'), ('Game.Nested', 'v(@[v()])'), ('Game.Dup', 'v()'), ('Game.Dup', 'i()'), ('Game.Unknown', '?')]

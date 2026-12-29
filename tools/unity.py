@@ -301,6 +301,9 @@ def detect(path):
 # K (at most 4) floats or K doubles and nothing else (arm64 passes such a homogeneous aggregate in s/d registers, any
 # other one of 16 bytes or less in x registers), mN a value type over 16 bytes, @[shape] a delegate with its Invoke
 # shape (a P/Invoke argument the native side calls back; @[?] when its signature is not decidable), ? not decidable.
+# An integer argument that arm64 passes on the stack says its size: b, h or w for 1, 2 or 4 bytes, i for 8. Apple's
+# convention packs those by size, so a thunk that reads 8 bytes for each takes parts of the arguments after it. In a
+# register (and in a return) every size reads the same and stays i.
 
 PRIM = {0x02: (1, 'i'), 0x03: (2, 'i'), 0x04: (1, 'i'), 0x05: (1, 'i'), 0x06: (2, 'i'), 0x07: (2, 'i'), 0x08: (4, 'i'),
         0x09: (4, 'i'), 0x0a: (8, 'i'), 0x0b: (8, 'i'), 0x0c: (4, 'f'), 0x0d: (8, 'd'), 0x18: (8, 'i'), 0x19: (8, 'i')}
@@ -416,9 +419,38 @@ class Census:
     def _skip_tok(b, p):
         x = b[p]; return p + (1 if x & 0x80 == 0 else 2 if x & 0xc0 == 0x80 else 4)
 
-    def shape(self, m, sigblob, pinvoke=False, drop_this=False):
-        """the shape string of a method signature blob (see the comment above the class)"""
-        b = sigblob; p = [0]
+    @staticmethod
+    def native_types(m, mi):
+        """{parameter number from 1: the first byte of its MarshalAs type} of a method"""
+        n6 = m.rows[0x06]; np = m.rows.get(0x08, 0)
+        s = m.row(0x06, mi)[5]; e = m.row(0x06, mi + 1)[5] if mi < n6 else np + 1
+        if not hasattr(m, '_marshal'):
+            m._marshal = {}
+            for k in range(1, m.rows.get(0x0d, 0) + 1):
+                parent, blob = m.row(0x0d, k)
+                if parent & 1: m._marshal[parent >> 1] = m.blob(blob)[:1]   # HasFieldMarshal: 1 is a parameter
+        return {m.row(0x08, k)[1]: m._marshal[k][0] for k in range(s, e) if m._marshal.get(k)}
+
+    @staticmethod
+    def stack_sizes(args):
+        """the arguments of a shape from [(item, size)], with the size of each integer that arm64 passes on the stack"""
+        out, gr, fr = [], 0, 0
+        for it, size in args:
+            hfa = re.search(r'~[fd](\d)$', it) if it[0] == 's' else None
+            if it in 'fd': fr += 1
+            elif hfa: fr = fr + int(hfa.group(1)) if fr + int(hfa.group(1)) <= 8 else 8
+            elif it[0] == 's':
+                n = (int(re.match(r's(\d+)', it).group(1)) + 7) // 8; gr = gr + n if gr + n <= 8 else 8
+            else:
+                if it == 'i' and gr >= 8: it = {1: 'b', 2: 'h', 4: 'w'}.get(size, 'i')
+                gr += 1
+            out.append(it)
+        return ''.join(out)
+
+    def shape(self, m, sigblob, pinvoke=False, drop_this=False, native={}):
+        """the shape string of a method signature blob (see the comment above the class). native: the MarshalAs types
+        of a P/Invoke's or a delegate's parameters (native_types)"""
+        b = sigblob; p = [0]; width = [8]
         def u():
             x = b[p[0]]
             if x & 0x80 == 0: p[0] += 1; return x
@@ -436,7 +468,11 @@ class Census:
         def ty():
             e = u()
             if e == 0x01: return 'v'
-            if e in PRIM: return PRIM[e][1]
+            width[0] = 8
+            if e in PRIM:
+                # the marshaller hands a bool to native code as a 4-byte BOOL; an internal call gets the byte itself
+                width[0] = 4 if pinvoke and e == 0x02 else PRIM[e][0]
+                return PRIM[e][1]
             if e in (0x0e, 0x1c): return 'i'
             if e in (0x0f, 0x10, 0x1d): skip(); return 'i'
             if e == 0x14: skip(); u(); [u() for _ in range(u())]; [u() for _ in range(u())]; return 'i'
@@ -457,7 +493,7 @@ class Census:
                 # to native code. Passing the managed pair shifts every later argument.
                 if pinvoke and m2.typename(0, t2) == 'System.Runtime.InteropServices.HandleRef': return 'i'
                 s, a, lv = self.layout(m2, t2)
-                if len(lv) == 1 and lv[0][1] == s and self.basename(m2, t2) == 'System.Enum': return lv[0][2]
+                if len(lv) == 1 and lv[0][1] == s and self.basename(m2, t2) == 'System.Enum': width[0] = s; return lv[0][2]
                 if s > 16: return 'm%d' % s
                 cls = ''.join('f' if all(k in 'fd' for o, z, k in lv if c * 8 <= o < c * 8 + 8) and any(c * 8 <= o < c * 8 + 8 for o, z, k in lv) else 'i' for c in range((s + 7) // 8))
                 hfa = ''
@@ -472,8 +508,12 @@ class Census:
             raise Unknown('type %#x (generic parameter or typed reference)' % e)
         cc = u()
         if cc & 0x10: u()   # generic method: its arity
-        n = u(); ret = ty(); ps = (['i'] if cc & 0x20 and not drop_this else []) + [ty() for _ in range(n)]
-        return ret + '(' + ''.join(ps) + ')'
+        n = u(); ret = ty(); ps = [('i', 8)] if cc & 0x20 and not drop_this else []
+        for k in range(1, n + 1):
+            boolean = b[p[0]] == 0x02; it = ty(); size = width[0]
+            if boolean and pinvoke: size = {0x03: 1, 0x04: 1, 0x25: 2}.get(native.get(k), 4)   # I1, U1, VARIANT_BOOL
+            ps.append((it, size))
+        return ret + '(' + self.stack_sizes(ps) + ')'
 
     def delegate_shape(self, m, ti):
         """the shape of a delegate type's Invoke method: what the native side calls"""
@@ -482,7 +522,7 @@ class Census:
             r = m.row(0x06, k)
             if m.s(r[3]) == 'Invoke':
                 try:
-                    return self.shape(m, m.blob(r[4]), pinvoke=True, drop_this=True)   # the native side calls it without the delegate object
+                    return self.shape(m, m.blob(r[4]), pinvoke=True, drop_this=True, native=self.native_types(m, k))   # the native side calls it without the delegate object
                 except (Unknown, IndexError): return None
         return None
 
@@ -527,7 +567,7 @@ class Census:
                 internal = impl & 0x1000; pinvoke = flags & 0x2000
                 if not (internal or pinvoke): continue
                 ti = self.method_type(m, mi); name = m.typename(0, ti) + '::' + m.s(r[3])
-                try: sh = self.shape(m, m.blob(r[4]), pinvoke=bool(pinvoke))
+                try: sh = self.shape(m, m.blob(r[4]), pinvoke=bool(pinvoke), native=self.native_types(m, mi) if pinvoke else {})
                 except (Unknown, IndexError) as e: sh = '?'; unknown.append((an, name, str(e)))
                 if internal: icalls.append((an, name, sh))
                 elif mi in imap: pinv.append((an, name, imap[mi][0], imap[mi][1], sh))
@@ -661,6 +701,14 @@ def selftest():
         arm('a pointer+float struct classifies per 8 bytes (if) and a 64-byte struct goes to memory', s == 'd(s16:ifm64)', s)
         s = c.shape(fm, bytes([0x00, 1, 0x08, 0x12, 9 << 2]), pinvoke=True)
         arm('a delegate argument of a P/Invoke carries its Invoke shape: i(@[v(if)])', s == 'i(@[v(if)])', s)
+        # 8 register arguments, then bool, int, object, short, byte, long: the ones on the stack carry their size
+        many = bytes([0x00, 14, 0x01] + [0x08] * 8 + [0x02, 0x08, 0x1c, 0x06, 0x05, 0x0a])
+        arm('integers past the eighth carry their size, those in registers do not', c.shape(fm, many) == 'v(iiiiiiiibwihbi)', c.shape(fm, many))
+        arm('... a P/Invoke passes a bool as 4 bytes, or as its MarshalAs type says',
+            (c.shape(fm, many, pinvoke=True), c.shape(fm, many, pinvoke=True, native={9: 0x04}), c.shape(fm, many, pinvoke=True, native={9: 0x25})) ==
+            ('v(iiiiiiiiwwihbi)', 'v(iiiiiiiibwihbi)', 'v(iiiiiiiihwihbi)'), c.shape(fm, many, pinvoke=True))
+        s = c.shape(fm, bytes([0x20, 10, 0x01] + [0x0c] * 2 + [0x08] * 6 + [0x02, 0x02]))
+        arm('... this counts as a register and floating point does not', s == 'v(iffiiiiiiib)', s)
         try: c.shape(fm, bytes([0x00, 1, 0x08, 0x13, 0])); bad = False
         except Unknown: bad = True
         arm('a generic parameter is undecidable from metadata and says so (never guessed)', bad, 'no Unknown raised')

@@ -41,18 +41,18 @@ class UnityProviders(unittest.TestCase):
 
     def test_rebuild_uses_active_set(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for standalone in (True, False):
+            for standalone, files in ((True, "blocks"), (False, "blocks"), (False, "none")):      # none: built with --no-zip
                 dest = Path(tmp).resolve() / ("manual" if standalone else "Library/Settings")
-                dest.mkdir(parents=True)
+                dest.mkdir(parents=True, exist_ok=True)
                 (dest / "port.json").write_text("{}")
-                out = places.build_set(dest, places.MAC, variants64.variant_id("A")) / "mac/blocks/App"
+                out = places.build_set(dest, places.MAC, variants64.variant_id("A")) / "mac" / files / "App"
                 (out / "src64").mkdir(parents=True)
                 (out / "variant-build.json").write_text(json.dumps(dict(name="A", target="mac", sdk="")))
                 with mock.patch.object(sys, "argv", ["rebuild_ios.py", str(out), "build"]), \
                         mock.patch.object(variants64, "active", return_value=("A", {})) as active, \
                         mock.patch.object(port_setup, "build") as build:
                     rebuild_ios.main()
-                    build.assert_called_once_with(dest, "mac")
+                    build.assert_called_once_with(dest, "mac", no_zip=files == "none")
                     active.return_value = ("B", {})
                     with self.assertRaisesRegex(SystemExit, "Select this file set"):
                         rebuild_ios.main()

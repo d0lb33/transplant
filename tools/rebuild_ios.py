@@ -629,7 +629,8 @@ def main():
                 raise SystemExit("Select this file set and build it from its port in Transplant")
             if note["target"] == "library" and note["sdk"]:
                 os.environ["TRANSPLANT_LIBRARY_SDK"] = note["sdk"]
-            return port_setup.build(dest, note["target"])
+            # A project that was built without a zip (--no-zip) lies in "none" and stays one
+            return port_setup.build(dest, note["target"], no_zip=out.parent.name == "none")
         raise SystemExit("Regenerate the file set with tools/build_ios.py --providers64 and its current input folder")
     if a.ipa and any(os.path.lexists(str(a.ipa) + e) for e in ("", ".sha256", ".symbols")):
         raise SystemExit("Archive or sidecar already exists. Choose a new --ipa name")

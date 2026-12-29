@@ -228,7 +228,7 @@ class KeptTest(Case):
         seen, real_build = [], port_setup.build_port
         self.addCleanup(setattr, port_setup, "build_port", real_build)
 
-        def build(dest, target, folder):
+        def build(dest, target, folder, no_zip=False):
             seen.append(folder)
             self.assertEqual(tree(folder), self.files)
             if fails:

@@ -144,6 +144,14 @@ callback slots on arm64 (`a64_cbm`, `A64_CBN` = 4,096) are too few for 8,444 int
 Value types by value: the shape carries the size and the per-8-byte class, which is what the System V side needs;
 the Windows side passes anything not 1, 2, 4 or 8 bytes by address.
 
+Apple's arm64 convention packs arguments that go on the stack by their size: a `bool` after the eighth integer
+takes one byte, an `int` four. Windows gives each of them eight. The shape therefore names the size of an integer
+that lands on the stack (`b`, `h`, `w` for 1, 2 and 4 bytes; `i` for 8, and for any integer in a register, where
+the size does not matter). Without it every argument after the first narrow one is read from the wrong place, as in
+`Graphics.DrawMeshInstancedIndirect`, whose camera came out as an invalid pointer. A `bool` is 1 byte in an
+internal call and 4 in a P/Invoke or a delegate, unless `MarshalAs` says otherwise.
+`tests/ios/test_unity_stack_arguments.py` compiles these thunks and calls them both ways.
+
 **4.4 P/Invokes into the game's DLLs.** The runtime first tries the Mac's own dlopen: the class libraries' Mac paths
 (libc, CoreFoundation, libSystem) resolve to the real Mac libraries, System V both sides, no thunk. A Windows DLL
 name fails there and reaches the dl fallback; the bridge registers its own fallback in place of the engine's: load =
@@ -168,6 +176,12 @@ function and gets an entry of a Mac pool that calls it with the Windows conventi
 themselves goes back to its wrapper). The pools are per shape, for the scripts' own delegate types, and only when a
 script calls those methods (the census: `marshal_function_pointer_users`; in the corpus game Unity.Burst and
 UnityEngine.AudioModule do). A framework delegate type is left alone: its pointers go to Mac libraries.
+
+Burst's compiled functions come back from `BurstCompilerService` as plain function pointers that the scripts call
+directly. The general callback slot forwards eight arguments. A Burst method with more gets an entry of its own
+shape: the bridge remembers the method when Unity asks Burst to compile it and looks its shape up in a table made
+from the game's assemblies. The build report lists them (`burst_long`), and overloads that cannot be told apart
+(`burst_overloads`).
 
 Wrappers exist only for methods the compiler saw: `[MonoPInvokeCallback]` methods, and (patch 10) static methods an
 image turns into a delegate with `ldftn` + `newobj`, which a program written for a runtime with a JIT never marked:
