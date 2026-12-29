@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import shutil
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -14,6 +16,7 @@ import build_ios
 import port_setup
 import rebuild_ios
 import unity_cache
+import variants64
 
 
 class AutomaticUnity(unittest.TestCase):
@@ -144,14 +147,32 @@ class AutomaticUnity(unittest.TestCase):
         self.compiler.assert_not_called()
 
     def test_switch_providers(self):
-        mono = "monobleedingedge/embedruntime/mono-2.0-bdwgc.dll"
+        mono = "MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll"
+        plugin = "Player Two_Data/Plugins/render.dll"
+
+        def dll(path, *needs):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("tiny_dll.py")), path, *needs], check=True)
+        dll(self.root / "UnityPlayer.dll")
+        dll(self.root / "steam_api64.dll")
+        dll(self.root / mono)
+        dll(self.root / plugin, "missing-backend.dll")
+        dll(self.exe, "UnityPlayer.dll")
+        pe = bytearray(self.exe.read_bytes())
+        pe[64 + 23] &= ~0x20  # clear IMAGE_FILE_DLL
+        self.exe.write_bytes(pe)
         for i, mode in enumerate(("account", "none", "game", "none", "account")):
             directory = self.root / str(i)
-            plan = dict(steam=mode, choices={mono: "guest"}, unity_auto={mono: "early"},
-                        modules=[dict(path=mono), dict(path="UnityPlayer.dll")],
-                        host=[] if mode == "game" else ["steam_api64.dll"])
-            if mode == "game":
-                plan["modules"].append(dict(path="steam_api64.dll", supplied=True))
+            choice = dict(exe=self.exe.name, steam=mode, files={}, choices={mono.lower(): "guest", plugin.lower(): "guest"},
+                          unity_auto={mono.lower(): "early", plugin.lower(): "late"})
+            paths = [self.exe.name, "UnityPlayer.dll", "steam_api64.dll", mono, plugin]
+            view = {p.lower(): (p, self.root / p) for p in paths}
+            plan = variants64.resolve(view, "Test", choice)
+            expected = [mono, "UnityPlayer.dll", plugin] + (["steam_api64.dll"] if mode == "game" else [])
+            self.assertEqual([m["path"] for m in plan["modules"]], expected + [self.exe.name])
+            self.assertEqual("steam_api64.dll" in plan["host"], mode != "game")
+            self.assertIn("missing-backend.dll", " ".join(plan["limits"]))
+            self.assertEqual(variants64.resolve(view, "Test", plan), plan)
             selection = self.root / "selection.json"
             selection.write_text(json.dumps(plan))
             self.assertEqual(len(self.build(directory, providers=selection)), 3)

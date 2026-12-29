@@ -14,9 +14,9 @@ const char *w64_ole_ord(int i) { return NULL; }
 int w64_fullpath(const char *s, char *out, int n) { return snprintf(out, n, "%s", s); }
 static const char *const paths[] = {"MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll",
     "A/sample.dll", "B/sample.dll", "UnityPlayer.dll", "game.exe", NULL};
-static const char *const absent[] = {"absent.dll", NULL};
+static const char *const omitted[] = {"absent.dll", NULL};
 static const unsigned char proxy[5];
-static const w64_providers providers = {paths, absent, proxy};
+static const w64_providers providers = {paths, omitted, proxy};
 static _Alignas(8) unsigned char images[5][sizeof(w64_mod) + 32], mem[5][2048];
 static uint64_t slots[5];
 const w64_mod *const app_mods[] = {(void *)images[0], (void *)images[1], (void *)images[2],
