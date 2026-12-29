@@ -94,4 +94,10 @@ W64(steam_api64, SteamAPI_ISteamUser_GetHSteamUser, int32_t, void *self) { retur
 W64(steam_api64, SteamAPI_ISteamUtils_GetAppID, uint32_t, void *self) { return w64_profile_user(self) ? pe2_ios_steam_appid : 0; }
 /* An offline profile has no source for current server statistics. */
 W64(steam_api64, SteamAPI_ISteamUserStats_RequestCurrentStats, int8_t, void *self) { return 0; }
+/* Match the offline interface tables. No client emits warnings or publishes
+   presence, and no cloud files are available to enumerate. */
+W64(steam_api64, SteamAPI_ISteamClient_SetWarningMessageHook, void, void *self, void *hook) {}
+W64(steam_api64, SteamAPI_ISteamRemoteStorage_GetFileCount, int32_t, void *self) { return 0; }
+W64(steam_api64, SteamAPI_ISteamFriends_SetRichPresence, int8_t, void *self, const char *key, const char *value) { return 0; }
+W64(steam_api64, SteamAPI_ISteamFriends_ClearRichPresence, void, void *self) {}
 #endif

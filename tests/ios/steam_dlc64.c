@@ -34,6 +34,10 @@ int main(void) {
     assert(!w_steam_api64_SteamAPI_ISteamApps_BIsSubscribedApp(items, 103));
     assert(w_steam_api64_SteamAPI_ISteamApps_BIsDlcInstalled(items, 101));
     assert(!w_steam_api64_SteamAPI_ISteamUserStats_RequestCurrentStats(items));
+    w_steam_api64_SteamAPI_ISteamClient_SetWarningMessageHook(client, NULL);
+    assert(!w_steam_api64_SteamAPI_ISteamRemoteStorage_GetFileCount(items));
+    assert(!w_steam_api64_SteamAPI_ISteamFriends_SetRichPresence(items, "status", "Playing"));
+    w_steam_api64_SteamAPI_ISteamFriends_ClearRichPresence(items);
     w_steam_api64_SteamAPI_Shutdown();
     assert(!w_steam_api64_SteamAPI_ISteamUser_GetSteamID(user));
     assert(!w_steam_api64_SteamAPI_ISteamUtils_GetAppID(utils));
