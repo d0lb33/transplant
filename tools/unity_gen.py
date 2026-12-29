@@ -1035,7 +1035,7 @@ def selftest():
     arm(f'the bridge has one W64 entry per name ({len(names)})', nW == len(names), nW)
     finder = b.split('W64(mono_bridge, mono_set_find_plugin_callback,')[1].split('\n}')[0]
     arm('Mono asks the engine for the Windows plug-in path through a retained callback',
-        'a0 = keep(a0);' in finder and 'return f_(P8_);' in finder)
+        f'a0 = keep(a0);\n    return f_({P8});' in finder)
     arm('mono_jit_init_version sets full AOT (no interpreter) before init', b.index('m(3, 0') < b.index('uint64_t r = f_(a0', b.index('W64(mono_bridge, mono_jit_init_version')), '')
     arm('Catalyst defaults to the managed directory watcher before Mono starts',
         b.index('setenv("MONO_MANAGED_WATCHER", "1", 0)') < b.index('uint64_t r = f_(a0', b.index('W64(mono_bridge, mono_jit_init_version')), '')
