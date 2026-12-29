@@ -339,8 +339,14 @@ sha256 of every image), `<out>/skipped.txt` (the methods not compiled), `<out>/l
 
 ## 9. Testing a 64-bit MonoBleedingEdge player on Apple silicon
 
-For a Mac Catalyst development build with the original file set, use a fresh output folder for each run
-of the compiler. Keep the cache and output outside the game folder.
+With the original file set, a Mac Catalyst build detects supported 64-bit MonoBleedingEdge players
+and prepares ARM64 images under `unity64/images` in the project. Leave `DAISY_UNITY_AOT` unset for
+this path. The builder checks the managed assemblies, compiler and Mono patches before reusing a set.
+Use `tools/rebuild_ios.py <project> build` to refresh the bridge and images while keeping translated
+Windows modules. Use a new build when the game modules or translator change.
+
+To test a separately built set of images, use a fresh output folder for each run of the compiler.
+Keep the cache and output outside the game folder.
 
 ```sh
 bash tools/unity_aot.sh "$game" "$cache" "$out" --arch arm64
@@ -351,12 +357,12 @@ Keep the output for subsequent Xcode builds. The builder checks the Unity versio
 managed DLLs and library hashes before generating the bridge. Xcode signs the runtime and the ARM64 images in
 the app's Frameworks directory. The player can still use an external game folder or zip. The bridge extracts
 streamed assemblies into the sandbox before Mono initializes. The translated module layout stays the same.
-When Unity opens its Windows Mono DLL, the loader selects the native bridge. Use the same environment variable
-on each new build of the game. A normal build without it omits the bridge.
+When Unity opens its Windows Mono DLL, the loader selects the native bridge. Keep the environment variable
+set for builds that should use this separate set.
 
-To refresh the generated callbacks and signed libraries in an existing Catalyst project, set
-`DAISY_UNITY_AOT` to the complete output directory when running `tools/rebuild_ios.py <project> build`.
-This keeps the existing translations. Use a new build when the game modules or translator change.
+For a project built with separate images, set `DAISY_UNITY_AOT` to their complete output directory
+when running `tools/rebuild_ios.py <project> build`. Otherwise the rebuild keeps the existing bridge
+and separate images.
 
 The Catalyst bridge registers the Windows stacks and register files of threads calling Mono with the
 Boehm collector. Full collections also scan the native stacks. The 2022.3 runtime uses full collections
@@ -369,4 +375,8 @@ The compiler and runtime use the same common patches followed by patches for the
 The Unity 2022.3 fork needs a shared encoding for indirect native calls. Its AOT runtime also needs ordinary
 thread data allocations on Apple silicon. Check `skipped.txt` and the runtime log even when every assembly
 has an image. Missing methods, generated code and native plug-in callbacks still need testing in the game.
+For example, a generic method reached only through reflection can make a constrained interface call
+with a struct as its first argument. The 2022.3 compiler passes that struct by address like later
+struct arguments. Run `bash tests/unity/struct_test.sh <compiler-prefix> <images>` to check the shared
+body in a signed full-AOT process.
 This is a Mac experiment. The libraries produced here target macOS and cannot be used on an iPhone or iPad.
