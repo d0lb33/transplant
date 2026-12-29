@@ -624,7 +624,15 @@ M(ID3D11Device, CheckFormatSupport, uint32_t, obj *t, uint32_t f, uint32_t *o) {
     }
     return 0; }
 M(ID3D11Device, CheckMultisampleQualityLevels, uint32_t, obj *t, uint32_t f, uint32_t n, uint32_t *o) { *o = n && [g_dev supportsTextureSampleCount:n] && fi(f, 0).pf ? 1 : 0; return 0; }
-M(ID3D11Device, CheckFeatureSupport, uint32_t, obj *t, uint32_t f, void *d, uint32_t n) { memset(d, 0, n); if (f == 4) ((uint32_t *)d)[0] = 1;
+M(ID3D11Device, CheckFeatureSupport, uint32_t, obj *t, uint32_t f, void *d, uint32_t n) {
+    /* D3D11_OPTIONS3: vertex outputs select a viewport and render target
+       layer. Both DXBC paths emit these indices for Metal's rasterizer. */
+    if (f == 15) {
+        if (!d || n != sizeof(uint32_t)) return E_INVALIDARG;
+        *(uint32_t *)d = [g_dev supportsFamily:MTLGPUFamilyMac2] || [g_dev supportsFamily:MTLGPUFamilyApple6];
+        return 0;
+    }
+    memset(d, 0, n); if (f == 4) ((uint32_t *)d)[0] = 1;
     /* D3D11_FEATURE_THREADING: command lists of our own (d3d11_deferred.h). A program that hears of none takes the place of a part off the address of its data in a deferred
        UpdateSubresource, for what Windows does wrong there. Ours reads from the address it is given, so every part got the data of the first (the loading screen of a Scaleform game) */
     if (f == 0 && n >= 8) ((uint32_t *)d)[1] = 1;
