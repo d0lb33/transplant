@@ -29,6 +29,22 @@ public static unsafe class Call {
         keep = Delegate.CreateDelegate(typeof(Compare), typeof(Call).GetMethod("Same"));
         return Marshal.GetFunctionPointerForDelegate(keep);
     }
+    static readonly Placeholder[] callbacks = new Placeholder[1024];
+    public static int Total;
+    public static IntPtr Capture(int i) {
+        Placeholder d = (a, b) => Total += i + (int)a + (int)b;
+        callbacks[i] = d;
+        IntPtr p = Marshal.GetFunctionPointerForDelegate(d);
+        if (p != Marshal.GetFunctionPointerForDelegate(d) ||
+            !ReferenceEquals(d, Marshal.GetDelegateForFunctionPointer(p, typeof(Placeholder))))
+            return IntPtr.Zero;
+        return p;
+    }
+    public static int Collect() {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        return Total;
+    }
 }
 CS
 dotnet "$csc" -nologo -nostdlib -r:mscorlib.dll -unsafe -target:library Call.cs
@@ -59,6 +75,30 @@ int main(int argc, char **argv) {
     compare same = *(compare *)mono_object_unbox(result);
     if (!same || !same(fn, fn) || same(fn, NULL)) return 5;
     puts("passed: reflected callback with a void placeholder returned true and false");
+    typedef void (*callback)(intptr_t, intptr_t);
+    callback entries[1024];
+    MonoMethod *collect = mono_class_get_method_from_name(klass, "Collect", 0);
+    method = mono_class_get_method_from_name(klass, "Capture", 1);
+    int total = 0;
+    for (int batch = 0; batch < 6; batch++) {
+        for (int i = 0; i < 1024; i++) {
+            void *capture_args[] = {&i};
+            result = mono_runtime_invoke(method, NULL, capture_args, &exc);
+            if (exc) { mono_print_unhandled_exception(exc); return 6; }
+            if (!result || !(entries[i] = *(callback *)mono_object_unbox(result))) return 7;
+        }
+        mono_runtime_invoke(collect, NULL, NULL, &exc);
+        if (exc) return 8;
+        for (int i = 0; i < 1024; i++) {
+            entries[i](11, 31);
+            total += i + 42;
+            if (i == 0 || i == 1023) {
+                result = mono_runtime_invoke(collect, NULL, NULL, &exc);
+                if (exc || !result || *(int *)mono_object_unbox(result) != total) return 9;
+            }
+        }
+    }
+    puts("passed: live closures, pointer identity, collection and reuse across 6144 bindings");
 }
 C
 clang -arch arm64 -I"$prefix/include/mono-2.0" probe.c -L"$out/runtime" -lmono-2.0 -Wl,-rpath,"$out/runtime" -o probe

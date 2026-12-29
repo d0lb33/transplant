@@ -742,16 +742,16 @@ class Gen:
         x += f'static uint64_t rpool_{i}(uint64_t win) {{ return dpool_take(g_rp{i}, rp{i}_tab, {n}, win, {cstr(s)}); }}\n'
         return x
 
-def fp_c(g, dok, pool):
+def fp_c(g, dok):
     """Marshal.GetFunctionPointerForDelegate / GetDelegateForFunctionPointer in the scripts (the runtime's hooks, Mono
     patch 09): by delegate type name, the Windows-convention entry for a Mac wrapper and the Mac entry for a Windows
     function; a pointer the scripts made here goes back to the Mac function it was bound to"""
     ents = [f'{{{cstr(tn)}, dpool_{d}, rpool_{g.shapes[s]}}}' for tn, (d, s) in sorted(dok.items())]
-    pools = [f'{{g_dp{i}, dp{i}_tab}}' for i in g.dshapes.values()]
+    pools = [f'{{g_dp{i}, dp{i}_tab, sizeof g_dp{i} / sizeof *g_dp{i}}}' for i in g.dshapes.values()]
     return ('static const struct { const char *name; uint64_t (*out)(uint64_t); uint64_t (*in)(uint64_t); } fp_tab[] = {\n    '
             + ',\n    '.join(ents or ['{0, 0, 0}']) + '\n};\n'
-            + 'static const struct { const void **slots; const void *const *tab; } dp_all[] = {' + ', '.join(pools or ['{0, 0}']) + '};\n'
-            + f'#define FP_POOL {pool}\n' + r'''
+            + 'static const struct { const void **slots; const void *const *tab; size_t count; } dp_all[] = {' + ', '.join(pools or ['{0, 0}']) + '};\n'
+            + r'''
 static int fp_find(const char *type) {   /* the runtime joins nested types with '+', the census with '/' */
     char k[512]; size_t j = 0; for (; type[j] && j < sizeof k - 1; j++) k[j] = type[j] == '+' ? '/' : type[j]; k[j] = 0;
     int lo = 0, hi = (int)(sizeof fp_tab / sizeof *fp_tab) - 1; if (!fp_tab[0].name) return -1;
@@ -768,7 +768,7 @@ const void *unity_ftnptr_to_native(const char *type, const void *mac) {
 const void *unity_ftnptr_from_native(const char *type, const void *fn) {
     if (!fn) return fn;
     for (size_t p = 0; p < sizeof dp_all / sizeof *dp_all; p++)
-        for (int k = 0; dp_all[p].tab && k < FP_POOL; k++) if (dp_all[p].tab[k] == fn && dp_all[p].slots[k]) return dp_all[p].slots[k];
+        for (size_t k = 0; k < dp_all[p].count; k++) if (dp_all[p].tab[k] == fn && dp_all[p].slots[k]) return dp_all[p].slots[k];
     int i = type ? fp_find(type) : -1; if (i < 0) return fn;
     return (const void *)(uintptr_t)fp_tab[i].in((uint64_t)(uintptr_t)fn);
 }
@@ -849,14 +849,18 @@ def thunks_c(icalls, pinvokes, pool=64, delegates=()):
         else: rep['delegate_types_undecidable'].append(tn)
     rep['delegate_types'] = len(dok)
     out = [THUNK_HEAD, ''.join(g.types.values())]
-    for key, i in g.dshapes.items(): out.append(g.dpool(key, pool))
+    # The ARM64 runtime can expose 4096 distinct closed pair callbacks (patch 28).
+    # Reusing a released Mono entry also reuses its Windows entry. Reserve the
+    # usual pool alongside those entries for static callbacks of the same shape.
+    for key in g.dshapes:
+        out.append(g.dpool(key, pool + (4096 if key == 'v(ii)' else 0)))
     for s in g.shapes: out.append(g.caller(s))
     rshapes = sorted({s for _, s in dok.values()}, key=lambda s: g.shapes[s])
     # Windows functions turned into delegates are as many as the engine or Burst hands out of one shape (Burst: one per
     # compiled function), far more than the scripts' own callbacks; the pool stops the game by name when it runs out,
     # so it is sized for that. These entries are Mac code (no arm64 thunk each), so the size costs little.
     for s in rshapes: out.append(g.rpool(s, RPOOL))
-    out.append(fp_c(g, dok, pool))
+    out.append(fp_c(g, dok))
     # one entry per name: the runtime calls it with the Mac convention, it calls the bound engine function
     for kind, tab, slot in (('ic', ic, 'g_ic'), ('pi', pi, 'g_pi')):
         names = sorted(tab); out.append(f'static const void *{slot}[{max(1, len(names))}];\n')
@@ -1067,7 +1071,7 @@ def selftest():
         for f, want in (('mono_bridge.c', nW + len(re.findall(r'^static WINAPI64 ', TLS_C, re.M))), ('mono_thunks.c', None)):
             r = subprocess.run([sys.executable, '-I', '-B', H + '/tools/a64thunks.py', f'{T}/{f}', f'{T}/{f}.a64.c', '-I', T] + inc, capture_output=True, text=True)
             m = re.search(r': (\d+) thunks', r.stdout); n = int(m.group(1)) if m else -1
-            if want is None: want = len(re.findall(r'static WINAPI64 ', t.split('#define DP')[0])) + sum(64 for _ in re.finditer(r'^#define DP\d+\(k\)', t, re.M))
+            if want is None: want = len(re.findall(r'static WINAPI64 ', t.split('#define DP')[0])) + sum(map(int, re.findall(r'^static const void \*g_dp\d+\[(\d+)\]', t, re.M)))
             arm(f'a64thunks makes every arm64 entry of {f} ({want})', r.returncode == 0 and n == want, r.stdout + r.stderr)
             r = subprocess.run(['clang', '-fsyntax-only', '-arch', 'arm64', '-Wno-everything'] + inc + ['-I', T, f'{T}/{f}.a64.c'], capture_output=True, text=True)
             arm(f'{f} with its arm64 entries compiles', r.returncode == 0, (r.stderr or r.stdout)[:600])

@@ -1,0 +1,123 @@
+--- a/mono/metadata/marshal.c
++++ b/mono/metadata/marshal.c
+@@ -290,6 +290,26 @@
+ 	mono_marshal_unlock ();
+ }
+ 
++#if defined(__APPLE__) && defined(__arm64__)
++static gpointer bind_closed_pair (MonoDelegateHandle delegate, MonoError *error);
++
++static gboolean
++is_native_word (MonoType *t)
++{
++	return !t->byref && (t->type == MONO_TYPE_I || t->type == MONO_TYPE_U);
++}
++
++static gboolean
++is_closed_pair (MonoClass *klass)
++{
++	MonoMethod *invoke = mono_get_delegate_invoke_internal (klass);
++	MonoMethodSignature *sig = mono_method_signature_internal (invoke);
++	return sig->param_count == 2 && sig->ret->type == MONO_TYPE_VOID &&
++		is_native_word (sig->params [0]) && is_native_word (sig->params [1]) &&
++		!mono_method_has_marshal_info (invoke);
++}
++#endif
++
+ // This is a JIT icall, it sets the pending exception (in wrapper) and return NULL on error.
+ gpointer
+ mono_delegate_to_ftnptr_impl (MonoDelegateHandle delegate, MonoError *error)
+@@ -332,6 +352,10 @@
+ 	MonoObjectHandle delegate_target;
+ 	delegate_target = MONO_HANDLE_NEW_GET (MonoObject, delegate, target);
+ 	if (!MONO_HANDLE_IS_NULL (delegate_target)) {
++#if defined(__APPLE__) && defined(__arm64__)
++		if (use_aot_wrappers && is_closed_pair (klass))
++			return bind_closed_pair (delegate, error);
++#endif
+ 		/* Produce a location which can be embedded in JITted code */
+ 		target_handle = mono_gchandle_new_weakref_from_handle (delegate_target);
+ 	}
+@@ -439,6 +463,71 @@
+ 	}
+ 	mono_marshal_unlock ();
+ }
++
++#if defined(__APPLE__) && defined(__arm64__)
++/* A closure has no stable target handle at AOT time. Each precompiled entry
++ * passes its own address in x2, leaving x0 and x1 intact. Use the normal weak
++ * delegate table for identity, finalization and domain teardown. */
++#define CLOSED_PAIRS 4096
++#define PAIR_COUNT_STR_(n) #n
++#define PAIR_COUNT_STR(n) PAIR_COUNT_STR_(n)
++extern const guint8 mono_closed_pairs [CLOSED_PAIRS][8];
++__asm__ (".text\n.p2align 2\n.private_extern _mono_closed_pairs\n_mono_closed_pairs:\n"
++	".rept " PAIR_COUNT_STR(CLOSED_PAIRS) "\n"
++	"1: adr x2, 1b\n"
++	"b _mono_invoke_closed_pair\n"
++	".endr\n");
++
++static void __attribute__((used,noinline))
++mono_invoke_closed_pair (gpointer a, gpointer b, gpointer entry)
++{
++	gpointer cookie = NULL, home_cookie = NULL;
++	MonoDomain *orig = mono_threads_attach_coop (NULL, &cookie);
++	mono_marshal_lock ();
++	MonoGCHandle handle = (MonoGCHandle)g_hash_table_lookup (delegate_hash_table, entry);
++	MonoObject *d = handle ? mono_gchandle_get_target_internal (handle) : NULL;
++	mono_marshal_unlock ();
++	if (!d)
++		g_error ("Native code called a collected delegate");
++	MonoDomain *prev = mono_threads_attach_coop (mono_object_domain (d), &home_cookie);
++	gpointer args [] = { &a, &b };
++	MonoObject *exc = NULL;
++	mono_runtime_delegate_invoke (d, args, &exc);
++	if (exc)
++		mono_unhandled_exception_internal (exc);
++	mono_threads_detach_coop (prev, &home_cookie);
++	mono_threads_detach_coop (orig, &cookie);
++}
++
++static gpointer
++bind_closed_pair (MonoDelegateHandle d, MonoError *error)
++{
++	mono_marshal_lock ();
++	gpointer entry = MONO_HANDLE_GETVAL (d, delegate_trampoline);
++	if (entry) {
++		mono_marshal_unlock ();
++		return entry;
++	}
++	if (!delegate_hash_table)
++		delegate_hash_table = delegate_hash_table_new ();
++	for (int i = 0; i < CLOSED_PAIRS; ++i) {
++		gpointer candidate = (gpointer)mono_closed_pairs [i];
++		if (!g_hash_table_lookup (delegate_hash_table, candidate)) {
++			entry = candidate;
++			MonoGCHandle weak = mono_gchandle_new_weakref_from_handle (MONO_HANDLE_CAST (MonoObject, d));
++			g_hash_table_insert (delegate_hash_table, entry, weak);
++			MONO_HANDLE_SETVAL (d, delegate_trampoline, gpointer, entry);
++			break;
++		}
++	}
++	mono_marshal_unlock ();
++	if (entry)
++		mono_object_register_finalizer ((MonoObject*) MONO_HANDLE_RAW (d));
++	else
++		mono_error_set_not_supported (error, "No free AOT entries for closed native-word pair callbacks");
++	return entry;
++}
++#endif
+ 
+ /*
+  * mono_marshal_use_aot_wrappers:
+@@ -563,6 +652,10 @@
+ 
+ 	ptr = (gpointer)mono_atomic_xchg_ptr (&delegate->delegate_trampoline, NULL);
+ 
++#if defined(__APPLE__) && defined(__arm64__)
++	if ((gsize)ptr - (gsize)mono_closed_pairs < sizeof (mono_closed_pairs))
++		return;
++#endif
+ 	if (!delegate->target) {
+ 		/* The wrapper method is shared between delegates -> no need to free it */
+ 		return;
