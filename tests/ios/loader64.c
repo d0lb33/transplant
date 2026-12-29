@@ -113,7 +113,15 @@ void *a64_cb(void *p) {
     return p;
 }
 
-uint64_t a64_once(void *p, uint64_t a, uint64_t b, uint64_t c) { return (uint32_t)((int (*)(void *, uint32_t, void *))a64_cb(p))((void *)a, (uint32_t)b, (void *)c); }
+uint64_t a64_once(void *p, uint64_t a, uint64_t b, uint64_t c) {
+    if (p == mem[PLUGIN] + ENTRY + 16) {
+        assert(calls[PLUGIN] == 1 && !mem[PLUGIN][VALUE]);   /* after DllMain and only once */
+        assert(b == strlen("--jitless") && !strcmp((char *)a, "--jitless"));
+        mem[PLUGIN][VALUE] = 1;
+        return 0;
+    }
+    return (uint32_t)((int (*)(void *, uint32_t, void *))a64_cb(p))((void *)a, (uint32_t)b, (void *)c);
+}
 static void image(int i, const char *dependency, int delay) {
     unsigned char *b = mem[i];
     w64_mod *m = (void *)images[i];
@@ -137,6 +145,18 @@ static void image(int i, const char *dependency, int delay) {
         *(uint64_t *)(b + 0x300) = 0x320;
         strcpy((char *)b + 0x322, "value");
     }
+    if (i == PLUGIN) {
+        /* A V8 plug-in that offers the public flag setter, except in the delay case. */
+        *(uint32_t *)(b + DIR) = 0x140;
+        uint32_t *exp = (void *)(b + 0x140);
+        exp[4] = 1; exp[5] = exp[6] = delay ? 1 : 2;
+        exp[7] = 0x180; exp[8] = 0x188; exp[9] = 0x190;
+        *(uint32_t *)(b + 0x180) = VALUE; *(uint32_t *)(b + 0x184) = ENTRY + 16;
+        *(uint32_t *)(b + 0x188) = 0x600; *(uint32_t *)(b + 0x18c) = 0x640;
+        *(uint16_t *)(b + 0x192) = 1;
+        strcpy((char *)b + 0x600, "?FLAG_jitless@internal@v8@@3_NA");
+        strcpy((char *)b + 0x640, "?SetFlagsFromString@V8@v8@@SAXPEBD_K@Z");
+    }
     if (i > B) return;
     *(uint32_t *)(b + DIR) = 0x140;
     uint32_t *exp = (void *)(b + 0x140);
@@ -156,7 +176,7 @@ int main(int argc, char **argv) {
     deferred = strstr(argv[1], "defer") != NULL;
     image(A, "B.DLL", 0);
     image(B, "a.dll", strstr(argv[1], "delay") != NULL);
-    image(PLUGIN, "a.dll", 0);
+    image(PLUGIN, "a.dll", strstr(argv[1], "delay") != NULL);
     image(BROKEN, NULL, 0);
     image(EXE, deferred ? NULL : "a.dll", 0);
     w64_init();
@@ -172,6 +192,7 @@ int main(int argc, char **argv) {
     check_cycle();
     assert(w64_module("plugin.dll") == mem[PLUGIN]);
     assert(calls[A] == 1 && calls[B] == 1 && calls[PLUGIN] == 1);
+    assert(mem[PLUGIN][VALUE] == (strstr(argv[1], "delay") == NULL));
     assert(!calls[BROKEN]);
     assert(!w64_module("broken.dll") && !w64_module("broken.dll") && calls[BROKEN] == 1);
     check_lock(0);

@@ -552,6 +552,19 @@ static int bind_module(const w64_mod *m, module_load *load) {
     } else if (td) { pthread_mutex_unlock(&g_tlsm); fprintf(stderr, "w64: more than %d modules with thread storage; this one gets none\n", W64_MAXMODS); }
     return 0;
 }
+/* A Windows DLL that exports V8's flag and public setter can select Ignition before its
+   clients initialize the engine. Let V8 parse its own options. Never write the flag or
+   change the executable memory checks if the engine cannot run in this mode. */
+static void w64_v8_jitless(const w64_mod *m) {
+    const unsigned char *flag = w64_export(m, "?FLAG_jitless@internal@v8@@3_NA");
+    if (!flag || (uintptr_t)flag - m->base >= m->size || *flag) return;
+    void *set = w64_export(m, "?SetFlagsFromString@V8@v8@@SAXPEBD_K@Z");
+    if (!set || (uintptr_t)set - m->base >= m->size) return;
+    static const char option[] = "--jitless";
+    A64_ONCE(set, option, sizeof option - 1, 0);
+    fprintf(stderr, "w64: %s V8 --jitless %s\n", m->name, *flag ? "enabled" : "unavailable");
+}
+
 static int attach_module(const w64_mod *m, const module_load *load) {
     uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t), tls = nt[(24 + 112 + 72) / 4];
     uint64_t *td = tls ? AT(m, tls, uint64_t) : 0;
@@ -560,6 +573,7 @@ static int attach_module(const w64_mod *m, const module_load *load) {
     if (dll && m->entry) ok = (int)A64_ONCE(m->base + m->entry, m->base, 1, 0);
     fprintf(stderr, "w64: %s at %#llx, %u imports (%u missing), DllMain %s\n", m->name, m->base, load->imports, load->missing, ok ? "ok" : "FAILED");
     if (ok) {
+        if (dll) w64_v8_jitless(m);
         attached[nattached] = m;
         nattached++;
     }

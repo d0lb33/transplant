@@ -21,4 +21,5 @@ run-time side is `w64/codegen.c` (Windows programs) and `linux/lx_sys.c` (Linux 
 | LuaJIT 2.0, bytecode the Mac build cannot load, FFI calls to Windows functions | its own LuaJIT converted; the JIT is refused code memory, so LuaJIT runs its interpreter, as on a CPU without JIT support |
 | Chromium Embedded Framework (CEF) | the Mac CEF of the same major version, bridged |
 | PCRE2 JIT, SLJIT, MinHook, Detours | refused code memory; each falls back as it does on a system that refuses it |
+| 64-bit Windows V8 DLL with the exported jitless flag and string setter | Transplant passes `--jitless` through the public API after DLL startup, before dependent libraries initialize V8 |
 | V8, SpiderMonkey, JavaScriptCore, asmjit, Xbyak, LLVM, the Mono or CoreCLR JIT, HotSpot, emulator dynarecs | stopped by name when they ask for writable code memory |
