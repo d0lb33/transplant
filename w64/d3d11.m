@@ -614,10 +614,11 @@ M(ID3D11Query, GetDesc, void, obj *q, uint32_t *d) { d[0] = q->qtype; d[1] = 0; 
 M(ID3D11DepthStencilView, GetDesc, void, obj *v, uint32_t *d) { memset(d, 0, 24); d[0] = v->vfmt; int arr = v->vcount > 1; d[1] = arr ? 4 : 3; d[2] = v->keeps; d[3] = v->vmip; if (arr) { d[4] = v->vslice; d[5] = v->vcount; } }
 M(ID3D11Device, CreatePredicate, uint32_t, obj *t, const uint32_t *d, obj **o) { if (!o) return 1; *o = mk(K_QUERY, "ID3D11Predicate", "ID3D11DeviceChild ID3D11Asynchronous ID3D11Query"); (*o)->qtype = d[0]; (*o)->polls = -1; return 0; }
 M(ID3D11Device, CheckFormatSupport, uint32_t, obj *t, uint32_t f, uint32_t *o) { fmtinfo q = fi(f, 0); int vx = vf(f) != MTLVertexFormatInvalid; if (q.pf == MTLPixelFormatInvalid && !vx) { *o = 0; return E_FAIL; } int dep = f == 20 || f == 40 || f == 45 || f == 55; *o = (vx ? 2 : 0) | (q.pf ? 0x70 | 0x100 | 0x200 | 0x400 | 0x800 : 0) | (dep ? 0x10000 : q.blk == 1 && q.pf ? 0x4000 | 0x8000 | 0x200000 | 0x400000 | 0x1000 : 0) | (f == 57 || f == 42 ? 4 : 0) | (f == 10 || f == 24 || f == 28 || f == 29 || f == 87 || f == 91 ? 0x80000 : 0) /* on a screen: Unreal looks for one that can be */ | 0x800000;
-    /* Typed UAVs for single-channel, RGBA16 float and RGBA8 unorm textures
-       backed by shader-writable Metal formats. */
+    /* Typed UAVs backed by shader-writable Metal formats, including the
+       two-channel and packed HDR targets used by compute passes. */
     switch (f) {
-    case 10: case 28: case 41: case 42: case 43: case 54: case 61:
+    case 10: case 16: case 26: case 28: case 34: case 35:
+    case 41: case 42: case 43: case 54: case 61:
         *o |= 0x02000000u; break;
     }
     return 0; }
