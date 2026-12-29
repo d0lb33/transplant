@@ -1,0 +1,42 @@
+--- a/mono/metadata/w32file-unix.c
++++ b/mono/metadata/w32file-unix.c
+@@ -139,4 +139,10 @@
+ static UnityFileHook unity_file_hook;
+ static int unity_file_bias;
++gboolean mono_unity_windows_files (void);
++gboolean
++mono_unity_windows_files (void)
++{
++	return unity_file_hook != NULL;
++}
+ 
+ MONO_API void mono_unity_set_file_hook (UnityFileHook hook, int bias);
+--- a/mono/metadata/w32file.c
++++ b/mono/metadata/w32file.c
+@@ -869,7 +869,12 @@
+ 
+ #ifndef HOST_WIN32
++extern gboolean mono_unity_windows_files (void);
+ gunichar2 
+ ves_icall_System_IO_MonoIO_get_VolumeSeparatorChar (void)
+ {
++	/* Path.IsPathRooted compares this against DirectorySeparatorChar.
++	 * Keep Unix absolute paths usable for the host's assembly directory. */
++	if (mono_unity_windows_files ())
++		return (gunichar2) ':';
+ 	return (gunichar2) '/';	/* forward slash */
+ }
+@@ -884,4 +889,6 @@
+ ves_icall_System_IO_MonoIO_get_AltDirectorySeparatorChar (void)
+ {
++	if (mono_unity_windows_files ())
++		return (gunichar2) '\\';
+ #if TARGET_WASM
+ 	return (gunichar2) '\\';	/* backslash issue https://github.com/mono/mono/issues/18933 */ 
+@@ -897,4 +904,6 @@
+ ves_icall_System_IO_MonoIO_get_PathSeparator (void)
+ {
++	if (mono_unity_windows_files ())
++		return (gunichar2) ';';
+ 	return (gunichar2) ':';	/* colon */
+ }

@@ -85,11 +85,13 @@ W64(steam_api64, SteamAPI_ISteamClient_GetISteamUtils, void *, void *client, int
 /* These flat functions return scalar values. The C++ GetSteamID method
    instead receives a hidden return buffer for its CSteamID. */
 extern const uint32_t pe2_ios_steam_appid;
-static uint64_t profile_user(void *self) {
+uint64_t w64_profile_user(void *self) {
     return self && g_started ? pe2_ios_steam_id() : 0;
 }
-W64(steam_api64, SteamAPI_ISteamUser_GetSteamID, uint64_t, void *self) { return profile_user(self); }
-W64(steam_api64, SteamAPI_ISteamUser_BLoggedOn, int8_t, void *self) { return profile_user(self) != 0; }
-W64(steam_api64, SteamAPI_ISteamUser_GetHSteamUser, int32_t, void *self) { return profile_user(self) ? g_started : 0; }
-W64(steam_api64, SteamAPI_ISteamUtils_GetAppID, uint32_t, void *self) { return profile_user(self) ? pe2_ios_steam_appid : 0; }
+W64(steam_api64, SteamAPI_ISteamUser_GetSteamID, uint64_t, void *self) { return w64_profile_user(self); }
+W64(steam_api64, SteamAPI_ISteamUser_BLoggedOn, int8_t, void *self) { return w64_profile_user(self) != 0; }
+W64(steam_api64, SteamAPI_ISteamUser_GetHSteamUser, int32_t, void *self) { return w64_profile_user(self) ? g_started : 0; }
+W64(steam_api64, SteamAPI_ISteamUtils_GetAppID, uint32_t, void *self) { return w64_profile_user(self) ? pe2_ios_steam_appid : 0; }
+/* An offline profile has no source for current server statistics. */
+W64(steam_api64, SteamAPI_ISteamUserStats_RequestCurrentStats, int8_t, void *self) { return 0; }
 #endif

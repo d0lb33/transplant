@@ -53,6 +53,27 @@ static WINAPI64 uint32_t sa_folder(void *self, uint32_t app, char *to, uint32_t 
 static WINAPI64 uint64_t sa_dlc_at(void *self, int32_t i, uint32_t *to, int8_t *sold, char *name, int32_t room) {
     uint32_t app; const char *n; if (!pe2_ios_steam_dlc_at(i, &app, &n)) return 0;
     if (to) *to = app; if (sold) *sold = 1; if (name && room > 0) strlcpy(name, n, (size_t)room); return 1; }
+/* Flat Steamworks bindings use the same recorded installation and ownership
+   as the C++ interface. A stale interface cannot access a closed profile. */
+uint64_t w64_profile_user(void *self);
+W64(steam_api64, SteamAPI_ISteamApps_GetDLCCount, int32_t, void *self) {
+    return w64_profile_user(self) ? (int32_t)sa_dlc_count(self) : 0;
+}
+W64(steam_api64, SteamAPI_ISteamApps_BGetDLCDataByIndex, int8_t, void *self, int32_t i, uint32_t *app, int8_t *available, char *name, int32_t room) {
+    return w64_profile_user(self) && i >= 0 && sa_dlc_at(self, i, app, available, name, room);
+}
+W64(steam_api64, SteamAPI_ISteamApps_BIsDlcInstalled, int8_t, void *self, uint32_t app) {
+    return w64_profile_user(self) && sa_dlc_here(self, app);
+}
+W64(steam_api64, SteamAPI_ISteamApps_BIsSubscribedApp, int8_t, void *self, uint32_t app) {
+    return w64_profile_user(self) && sa_owned(self, app);
+}
+W64(steam_api64, SteamAPI_ISteamApps_BIsAppInstalled, int8_t, void *self, uint32_t app) {
+    return w64_profile_user(self) && sa_installed(self, app);
+}
+W64(steam_api64, SteamAPI_ISteamApps_GetAppBuildId, int32_t, void *self) {
+    return w64_profile_user(self) ? (int32_t)sa_build(self) : 0;
+}
 static void *const *with_addons(const char *version, void *const *from) {
     static const struct { char v; int methods; } known[] = {{'3', 8}, {'4', 14}, {'5', 20}, {'6', 22}, {'7', 24}, {'8', 33}, {'9', 35}}; static void *made[7][35];
     if (strncmp(version, "STEAMAPPS_INTERFACE_VERSION00", 29)) return from;

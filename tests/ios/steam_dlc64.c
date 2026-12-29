@@ -27,9 +27,17 @@ int main(void) {
     assert(w_steam_api64_SteamAPI_ISteamUser_GetSteamID(user) == profile);
     assert(w_steam_api64_SteamAPI_ISteamUser_BLoggedOn(user));
     assert(w_steam_api64_SteamAPI_ISteamUtils_GetAppID(utils) == pe2_ios_steam_appid);
+    void *items = w64_steam_interface(apps);
+    assert(w_steam_api64_SteamAPI_ISteamApps_GetDLCCount(items) == 3);
+    assert(w_steam_api64_SteamAPI_ISteamApps_BIsSubscribedApp(items, 102));
+    assert(!w_steam_api64_SteamAPI_ISteamApps_BIsDlcInstalled(items, 102));
+    assert(!w_steam_api64_SteamAPI_ISteamApps_BIsSubscribedApp(items, 103));
+    assert(w_steam_api64_SteamAPI_ISteamApps_BIsDlcInstalled(items, 101));
+    assert(!w_steam_api64_SteamAPI_ISteamUserStats_RequestCurrentStats(items));
     w_steam_api64_SteamAPI_Shutdown();
     assert(!w_steam_api64_SteamAPI_ISteamUser_GetSteamID(user));
     assert(!w_steam_api64_SteamAPI_ISteamUtils_GetAppID(utils));
+    assert(!w_steam_api64_SteamAPI_ISteamApps_GetDLCCount(items));
     assert(!w_steam_api64_SteamAPI_ISteamClient_GetISteamApps(client, 1, 1, apps));
     for (char v = '3'; v <= '9'; v++) {
         char name[] = "STEAMAPPS_INTERFACE_VERSION000"; name[29] = v; void *o = w64_steam_interface(name); assert(o && o == w64_steam_interface(name)); void **t = *(void ***)o;
