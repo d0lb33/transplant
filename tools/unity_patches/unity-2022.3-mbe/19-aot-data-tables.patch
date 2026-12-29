@@ -1,0 +1,20 @@
+--- a/mono/utils/mono-codeman.c
++++ b/mono/utils/mono-codeman.c
+@@ -666,7 +666,7 @@
+ void
+ mono_codeman_enable_write (void)
+ {
+-#if defined(HAVE_PTHREAD_JIT_WRITE_PROTECT_NP) && defined(TARGET_OSX)
++#if defined(HAVE_PTHREAD_JIT_WRITE_PROTECT_NP) && defined(TARGET_OSX) && !defined(DISABLE_JIT)
+ 	if (__builtin_available (macOS 11, *)) {
+ 		int level = GPOINTER_TO_INT (mono_native_tls_get_value (write_level_tls_id));
+ 		level ++;
+@@ -685,7 +685,7 @@
+ void
+ mono_codeman_disable_write (void)
+ {
+-#if defined(HAVE_PTHREAD_JIT_WRITE_PROTECT_NP) && defined(TARGET_OSX)
++#if defined(HAVE_PTHREAD_JIT_WRITE_PROTECT_NP) && defined(TARGET_OSX) && !defined(DISABLE_JIT)
+ 	if (__builtin_available (macOS 11, *)) {
+ 		int level = GPOINTER_TO_INT (mono_native_tls_get_value (write_level_tls_id));
+ 		g_assert (level);

@@ -471,6 +471,13 @@ def bridge_c(names, legacy=False, assemblies=()):
             body = ['if (logging()) fprintf(stderr, "mono_bridge: the engine\'s plug-in finder is not used (the dl fallback finds plug-ins)\\n");', 'return 0;']
         elif nm == 'mono_unity_set_vprintf_func':
             body += ['g_vpf = (const void *)(uintptr_t)a0;', 'return f_(a0 ? (uint64_t)(uintptr_t)vpf : 0, 0, 0, 0, 0, 0, 0, 0);']
+        elif nm == 'mono_config_parse':
+            # The default Windows config maps kernel32 to __Internal and
+            # selects host libraries for non-Windows systems. As in daisy64,
+            # leave these calls to the bridge. Keep explicit config files.
+            body += ['#if TARGET_OS_MACCATALYST',
+                     'if (!a0) { if (logging()) fprintf(stderr, "mono_bridge: using Windows providers without the default Mono DLL maps\\n"); return 0; }',
+                     '#endif', 'a0 = wpath(a0);', 'return f_(P8_);']
         elif nm == 'mono_dllmap_insert':
             # (image, dll, func, target dll, target func): the engine maps Windows DLLs (kernel32.dll) to "__Internal",
             # which on Windows searches every module of the process and on the Mac only this binary's exports. The
@@ -909,7 +916,7 @@ def selftest():
     names = ['mono_add_internal_call', 'mono_jit_init_version', 'mono_dl_fallback_register', 'mono_dl_fallback_unregister', 'mono_set_find_plugin_callback',
              'mono_unity_set_vprintf_func', 'mono_unity_install_unitytls_interface', 'mono_set_dirs', 'mono_set_assemblies_path_null_separated',
              'mono_stack_walk', 'mono_unity_domain_mempool_chunk_foreach', 'mono_trace_set_log_handler', 'mono_unity_liveness_allocate_struct',
-             'mono_domain_get', 'mono_runtime_invoke', 'mono_image_open_from_data_with_name']
+             'mono_domain_get', 'mono_runtime_invoke', 'mono_image_open_from_data_with_name', 'mono_config_parse']
     eng = None
     for cand in sys.argv[2:]:
         if os.path.isfile(cand): eng = cand
@@ -920,6 +927,9 @@ def selftest():
     arm('mono_jit_init_version sets full AOT (no interpreter) before init', b.index('m(3, 0') < b.index('uint64_t r = f_(a0', b.index('W64(mono_bridge, mono_jit_init_version')), '')
     arm('... and on the legacy runtime, which has only mono_jit_set_aot_only, sets that before init', b.index('mono_jit_set_aot_only"))) m(1, 0') < b.index('uint64_t r = f_(a0', b.index('W64(mono_bridge, mono_jit_init_version')), '')
     arm('mono_set_dirs translates both path arguments', 'a0 = wpath(a0);\n    a1 = wpath(a1);' in b[b.index('mono_set_dirs, '):], '')
+    config = b.split('W64(mono_bridge, mono_config_parse,')[1].split('\n}')[0]
+    arm('Catalyst leaves default DLL routing to the bridge and accepts explicit config files',
+        '#if TARGET_OS_MACCATALYST\n    if (!a0)' in config and '#endif\n    a0 = wpath(a0);' in config)
     # a legacy engine (Unity 5.6) on MBE: the nine functions MBE lacks and the ones whose arguments changed
     lnames = sorted(set(names) | set(LEGACY) | {'mono_runtime_invoke'})
     lb = bridge_c(lnames, legacy=True)

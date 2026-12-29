@@ -346,6 +346,9 @@ check_nojit() {
     if grep -q 'mono_arch_output_basic_block\|_mono_arch_emit_prolog' <<<"$syms"; then
         die "$lib still holds the JIT's code generator (mono_arch_output_basic_block): the runtime was not built with --enable-minimal=jit"
     fi
+    if [ "$BRANCH" = unity-2022.3-mbe ] && grep -q '_pthread_jit_write_protect_np' <<<"$syms"; then
+        die "$lib still calls pthread_jit_write_protect_np for AOT data"
+    fi
     if grep -q 'mono_interp_transform_method\|_mono_interp_exec_method\|mono_interp_init' <<<"$syms"; then
         die "$lib still holds the interpreter (mono_interp_*): the runtime was not built with --enable-minimal=interpreter"
     fi

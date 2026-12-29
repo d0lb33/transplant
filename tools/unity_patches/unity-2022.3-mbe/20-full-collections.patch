@@ -1,0 +1,28 @@
+--- a/mono/metadata/boehm-gc.c
++++ b/mono/metadata/boehm-gc.c
+@@ -249,4 +249,9 @@
+ 				continue;
+ 			} else if (g_str_has_prefix (opt, "incremental=")) {
++#ifdef DISABLE_JIT
++				/* Full AOT images built without incremental write barriers require
++				   full collections, even if the player requests a time slice. */
++				continue;
++#else
+ 				size_t time_limit;
+ 
+@@ -260,4 +265,5 @@
+ 				}
+ 				continue;
++#endif
+ 			} else if (g_str_has_prefix (opt, "strict-wbarriers")) {
+ 				gc_strict_wbarriers = TRUE;
+@@ -477,4 +483,9 @@
+ mono_gc_set_incremental(MonoBoolean value)
+ {
++	/* A later request from the player must observe the same restriction. */
++#ifdef DISABLE_JIT
++	if (value)
++		return;
++#endif
+ 	if (GC_is_incremental_mode() == value)
+ 		return;
