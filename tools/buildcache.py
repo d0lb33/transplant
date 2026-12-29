@@ -229,6 +229,11 @@ def _after():
     import sign_masks
     return (('file', sign_masks.__file__),)
 
+# How translated code is linked. Each of its files has a `ret` of its own that its returns jump to (runtime/arm64/pinned.h).
+# With -O the linker keeps one of all those that are the same, and in a large game each return then gets there in up to
+# eight jumps. Merging saves 54 KB of Satisfactory's 1 GB
+LINK_GUEST = ('-Wl,-no_deduplicate',)
+
 def compile_guest(cc, src, obj, env=None, wider=None):
     """compiles one C file of a translated program (tools/sign_masks.py), or takes the object of an earlier build that was
     made from exactly the same. For the Mac and for iOS alike: a change of what may be reused belongs here, not in a builder.

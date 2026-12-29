@@ -223,6 +223,7 @@ class LauncherTest(unittest.TestCase):
                 if "$(SRCROOT)" in one:
                     self.assertRegex(one, r'^"[^"]*"$')
             self.assertFalse([f for f in s["OTHER_LDFLAGS"] if "," in f and "SRCROOT" in f], "a comma ends an option of -Wl")
+            self.assertLessEqual(set(build_ios.buildcache.LINK_GUEST), {f.strip('"') for f in s["OTHER_LDFLAGS"]}, "returns of a game must stay near")
         self.assertEqual([o["lastKnownFileType"] for o in read if o.get("name") == "AppIcon.icon"], ["folder.iconcomposer.icon"])
 
     def test_only_a_mac_app_of_a_networked_game_may_listen(self):

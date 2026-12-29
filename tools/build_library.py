@@ -295,7 +295,7 @@ def link(build, game, to, images=None, names=False):
     if wide and (build / build_ios.variants64.MANIFEST).is_file():
         cc += ["-DDAISY_PROVIDERS64=1"]
     # Every byte of it takes one of the few addresses of an iPhone, twice while it loads. Nothing unwinds through translated code
-    take, small = ["-force_load", archives[0]], ["-Wl,-no_compact_unwind", *([] if names else ["-Wl,-x"])]
+    take, small = ["-force_load", archives[0]], [*build_ios.buildcache.LINK_GUEST, "-Wl,-no_compact_unwind", *([] if names else ["-Wl,-x"])]
     if images:
         own.append(to.with_suffix(".images.s"))
         if images_apart(build, images, own[-1]):

@@ -627,7 +627,7 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
         "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/Frameworks"],
         "LIBRARY_SEARCH_PATHS": ["$(inherited)", "$(SRCROOT)"],
         "MARKETING_VERSION": app_version,
-        "OTHER_LDFLAGS": ["$(inherited)"] + list(
+        "OTHER_LDFLAGS": ["$(inherited)", *buildcache.LINK_GUEST] + list(
             other_ldflags if other_ldflags is not None else ["-Wl,-U,_pe2_layer_trace", "-Wl,-U,_pe2_present_surface"]
         ),
         "PRODUCT_BUNDLE_IDENTIFIER": bundle_id,
@@ -657,7 +657,7 @@ def write_xcodeproj(outdir, app_name, bundle_id, min_ios, device_family, team_id
         for sdk_key, lib_path in sdk_guest_libs.items():
             rel_lib = os.path.relpath(lib_path, outdir)
             common_target[f"OTHER_LDFLAGS[sdk={sdk_key}*]"] = [
-                "$(inherited)",
+                "$(inherited)", *buildcache.LINK_GUEST,         # the project's, not those above: this is in place of them
                 "-force_load", f"$(SRCROOT)/{rel_lib}",         # not with -Wl, which a comma in the path would split
                 *(sdk_flags or {}).get(sdk_key, []),
             ]
@@ -1535,7 +1535,7 @@ def launcher_library(ldir, guest_lib, sdk, min_ios, dev_dir, again=True):
     lib, note = os.path.join(ldir, LAUNCHER_LIB), os.path.join(ldir, "runtime.json")
     parts = sorted(p for d in ("runtime", "runtime/arm64", "ios") for p in glob.glob(os.path.join(HERE, d, "*")) if os.path.isfile(p)) + [
         os.path.join(ldir, "ios_manifest.c"), guest_lib]
-    mark = hashlib.sha256()
+    mark = hashlib.sha256(repr(buildcache.LINK_GUEST).encode())
     for p in parts:
         with open(p, "rb") as f:
             mark.update(hashlib.file_digest(f, "sha256").digest())
@@ -1561,7 +1561,7 @@ def launcher_library(ldir, guest_lib, sdk, min_ios, dev_dir, again=True):
         raise SystemExit("The launcher's runtime did not compile:\n" + "\n".join(bad[:3]))
     r = subprocess.run(_ios_cc(sdk, min_ios) + [
         "-dynamiclib", "-o", lib, "-install_name", f"@rpath/{LAUNCHER_LIB}", "-Wl,-exported_symbol,_daisy_launcher_guest", "-Wl,-headerpad,0x1000",
-        "-Wl,-U,_pe2_layer_trace", "-Wl,-U,_pe2_present_surface", *[j[0][-1] for j in jobs], guest_lib, "-lz",
+        *buildcache.LINK_GUEST, "-Wl,-U,_pe2_layer_trace", "-Wl,-U,_pe2_present_surface", *[j[0][-1] for j in jobs], guest_lib, "-lz",
         *(["-iframework", os.path.join(sdk[1], "System/iOSSupport/System/Library/Frameworks")] if sdk[0] == "maccatalyst" else []),
         *[x for f in IOS_FRAMEWORKS for x in ("-framework", f)]], capture_output=True, text=True, env=_ios_env(dev_dir))
     if r.returncode:
