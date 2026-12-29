@@ -55,6 +55,15 @@ public static unsafe class Call {
         GC.WaitForPendingFinalizers();
         return Total;
     }
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    public delegate void Log(int severity, System.Text.StringBuilder text);
+    static void Message(int severity, System.Text.StringBuilder text) {
+        Total = text != null && text.ToString() == "test" ? severity : -1;
+    }
+    public static IntPtr BindLog() {
+        keep = new Log(Message);
+        return Marshal.GetFunctionPointerForDelegate(keep);
+    }
 }
 CS
 dotnet "$csc" -nologo -nostdlib -r:mscorlib.dll -unsafe -target:library Call.cs
@@ -123,6 +132,15 @@ int main(int argc, char **argv) {
         }
     }
     puts("passed: live closures, native threads, pointer identity, collection and reuse across 6144 bindings");
+    method = mono_class_get_method_from_name(klass, "BindLog", 0);
+    result = mono_runtime_invoke(method, NULL, NULL, &exc);
+    if (exc) { mono_print_unhandled_exception(exc); return 12; }
+    typedef void (*logger)(int, const char *);
+    if (!result || !*(logger *)mono_object_unbox(result)) return 13;
+    (*(logger *)mono_object_unbox(result))(42, "test");
+    result = mono_runtime_invoke(collect, NULL, NULL, &exc);
+    if (exc || !result || *(int *)mono_object_unbox(result) != 42) return 14;
+    puts("passed: a static callback received native text through StringBuilder");
 }
 C
 clang -arch arm64 -DDAISY_MANAGED -I"$root/w64" -I"$prefix/include/mono-2.0" probe.c thunks.c -L"$out/runtime" -lmono-2.0 -Wl,-rpath,"$out/runtime" -o probe

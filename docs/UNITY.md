@@ -171,9 +171,10 @@ UnityEngine.AudioModule do). A framework delegate type is left alone: its pointe
 Wrappers exist only for methods the compiler saw: `[MonoPInvokeCallback]` methods, and (patch 10) static methods an
 image turns into a delegate with `ldftn` + `newobj`, which a program written for a runtime with a JIT never marked:
 only when the delegate type reaches native code from that image (a P/Invoke parameter, `[UnmanagedFunctionPointer]`,
-or the image calls `GetFunctionPointerForDelegate`) and only when every value in the signature crosses without
-conversion (primitives, pointers, enums, blittable structs, a by-value bool). The rest (strings, SafeHandle, arrays,
-objects) is named under `print-skipped` and fails at the call.
+or the image calls `GetFunctionPointerForDelegate`). The signature can use primitives, pointers, enums,
+blittable structs and a by-value bool. The 2022.3 compiler also accepts a by-value `StringBuilder` input
+for narrow native text (patch 29). Unsupported types such as arrays and SafeHandle are listed under
+`print-skipped` and can still fail at the call.
 
 On Apple silicon the 2022.3 runtime also supports closed delegates returning void with two by-value
 `IntPtr` or `UIntPtr` arguments and no custom marshalling. This includes lambdas that capture state.
