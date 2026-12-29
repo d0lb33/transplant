@@ -537,7 +537,7 @@ K(SetFilePointer, uint32_t, uint64_t h, int32_t lo, int32_t *hi, uint32_t m) { i
 K(SetFilePointerEx, int, uint64_t h, int64_t o, int64_t *n, uint32_t m) { off_t r = lseek(FD(h), o, m); if (r < 0) { err(131); return 0; } if (n) *n = r; return 1; }
 K(DeleteFileW, int, const uint16_t *n) { char b[1024], p[1024]; if (!wide(n, b, 1024) || !hpath(b, p, 1024)) { if (getenv("W64_FTRACE")) fprintf(stderr, "w64: DeleteFileW(%s) bad path\n", n ? b : "(null)"); return 0; } int r = unlink(p); if (getenv("W64_FTRACE")) fprintf(stderr, "w64: DeleteFileW(%s -> %s) = %d errno %d\n", b, p, r, r ? errno : 0); if (r) { herr(); return 0; } return 1; }
 typedef struct { int kind, fd; uint64_t size; uint32_t prot; } mapobj;
-static uint64_t cmap(uint64_t h, uint32_t p, uint64_t n) { mapobj *o = calloc(1, sizeof *o); o->kind = 5; o->prot = p & 0xff; if (h == ~0ull) { char t[200]; snprintf(t, sizeof t, "%sw64mapXXXXXX", w64_tmpdir()); o->fd = mkstemp(t); unlink(t); if (ftruncate(o->fd, n)) { close(o->fd); free(o); err(8); return 0; } } else { struct stat s; o->fd = daisy_zip_map(FD(h)); if (o->fd < 0) { herr(); free(o); return 0; } fstat(o->fd, &s); if (!n) n = s.st_size; else if (n > (uint64_t)s.st_size && p == 4 && ftruncate(o->fd, n)) { herr(); return 0; } if (!n) { close(o->fd); free(o); err(1006); return 0; } } o->size = n; err(0); return (uint64_t)o; }
+static uint64_t cmap(uint64_t h, uint32_t p, uint64_t n) { mapobj *o = calloc(1, sizeof *o); o->kind = 5; o->prot = p & 0xff; if (h == ~0ull) { char t[1100]; snprintf(t, sizeof t, "%sw64mapXXXXXX", w64_tmpdir()); o->fd = mkstemp(t); unlink(t); if (ftruncate(o->fd, n)) { close(o->fd); free(o); err(8); return 0; } } else { struct stat s; o->fd = daisy_zip_map(FD(h)); if (o->fd < 0) { herr(); free(o); return 0; } fstat(o->fd, &s); if (!n) n = s.st_size; else if (n > (uint64_t)s.st_size && p == 4 && ftruncate(o->fd, n)) { herr(); return 0; } if (!n) { close(o->fd); free(o); err(1006); return 0; } } o->size = n; err(0); return (uint64_t)o; }
 K(CreateFileMappingA, uint64_t, uint64_t h, void *sa, uint32_t p, uint32_t hi, uint32_t lo, const void *n) { return cmap(h, p, (uint64_t)hi << 32 | lo); }
 K(CreateFileMappingW, uint64_t, uint64_t h, void *sa, uint32_t p, uint32_t hi, uint32_t lo, const void *n) { return cmap(h, p, (uint64_t)hi << 32 | lo); }
 static struct { void *p; uint64_t n; } g_mv[1024]; static pthread_mutex_t g_mvm = PTHREAD_MUTEX_INITIALIZER;
@@ -754,7 +754,7 @@ static int change_event(void *h, int set) {
 }
 K(SetEvent, int, void *h) { return change_event(h, 1); }
 K(ResetEvent, int, void *h) { return change_event(h, 0); }
-/* ---- named pipes. \\.\pipe\<name> is a Unix socket in /tmp named by a hash of the (case-blind) pipe name, so
+/* ---- named pipes. \\.\pipe\<name> is a Unix socket in this user's temporary folder (w64/pipe_place.h) named by a hash of the (case-blind) pipe name, so
    separate processes find each other. A server instance's handle starts on /dev/null and the accepted connection is
    put on the same descriptor, so the handle the program holds never changes. Overlapped connect and read finish on a
    helper thread that fills the OVERLAPPED (Internal = 0x103 while pending, then 0 or a Win32 error) and sets its
@@ -771,15 +771,17 @@ static int pipe_is(int fd) { return fd >= 0 && fd < 0x10000 - 0x100 && g_pp[fd].
    could otherwise read a program's temporary files, plant a file or link under the name it is about to use, or bind
    a pipe's name first and serve, or read, what the program sends through it. Ends in a slash. */
 const char *w64_tmpdir(void) {
-    static char dir[160]; if (!dir[0] && !confstr(_CS_DARWIN_USER_TEMP_DIR, dir, sizeof dir)) snprintf(dir, sizeof dir, "%s/", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
+    static char dir[1024]; size_t n = dir[0] ? 1 : confstr(_CS_DARWIN_USER_TEMP_DIR, dir, sizeof dir); if (!n || n > sizeof dir) snprintf(dir, sizeof dir, "%s/", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
     return dir;
 }
+#include "pipe_place.h"
 static void pipe_addr(const char *nm, struct sockaddr_un *a, char *key) {
     uint64_t h = 0xcbf29ce484222325ull; for (const char *q = nm; *q; q++) { int c = *q == '/' ? '\\' : tolower((unsigned char)*q); h ^= (uint8_t)c; h *= 0x100000001b3ull; }
     snprintf(key, 24, "%016llx", (unsigned long long)h);
-    memset(a, 0, sizeof *a); a->sun_family = AF_UNIX; snprintf(a->sun_path, sizeof a->sun_path, "%sdaisy-pipe-%s", w64_tmpdir(), key);
+    pipe_place(w64_tmpdir(), h, a);
 }
 static int pipe_try(const struct sockaddr_un *a) {
+    if (!a->sun_path[0]) return -1;
     int t = socket(AF_UNIX, SOCK_STREAM, 0); if (t < 0) return -1;
     if (connect(t, (const struct sockaddr *)a, sizeof *a)) { close(t); return -1; }
     uid_t u; gid_t g; if (getpeereid(t, &u, &g) || u != getuid()) { close(t); return -1; }   /* only our own user serves a pipe */
@@ -815,7 +817,7 @@ static uint64_t mkpipe(const char *nm, uint32_t om) {
         int t = pipe_try(&a); if (t >= 0) { close(t); pthread_mutex_unlock(&g_ppm); err(5); return ~0ull; }   /* another process serves it */
         unlink(a.sun_path);                                            /* a socket left by a process that ended */
         int l = socket(AF_UNIX, SOCK_STREAM, 0);
-        if (l < 0 || bind(l, (struct sockaddr *)&a, sizeof a) || listen(l, 32)) { if (l >= 0) close(l); pthread_mutex_unlock(&g_ppm); herr(); return ~0ull; }
+        if (l < 0 || !a.sun_path[0] || bind(l, (struct sockaddr *)&a, sizeof a) || listen(l, 32)) { if (l >= 0) close(l); pthread_mutex_unlock(&g_ppm); herr(); return ~0ull; }
         fcntl(l, F_SETFD, FD_CLOEXEC); slot = fr; snprintf(g_pl[slot].key, 24, "%s", key); g_pl[slot].fd = l; g_pl[slot].refs = 0;
     }
     int ph = open("/dev/null", O_RDWR);

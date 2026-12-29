@@ -224,7 +224,7 @@ C(_localtime64, void *, const int64_t *t) { time_t v = *t; return localtime(&v);
 C(_mktime64, int64_t, struct tm *t) { struct tm k = {0}; memcpy(&k, t, 36); int64_t r = mktime(&k); memcpy(t, &k, 36); return r; }
 C(strftime, uint64_t, char *o, uint64_t n, const char *f, const struct tm *t) { struct tm k = {0}; memcpy(&k, t, 36); return strftime(o, n, f, &k); }
 C(strerror, char *, int e) { return strerror(e); }
-C(tmpnam, char *, char *b) { static char s[200]; char *o = b ? b : s; snprintf(o, b ? 260 : sizeof s, "%sw64XXXXXX", w64_tmpdir()); int d = mkstemp(o); if (d >= 0) close(d); return o; }
+C(tmpnam, char *, char *b) { static char s[1100]; char *o = b ? b : s; snprintf(o, b ? 260 : sizeof s, "%sw64XXXXXX", w64_tmpdir()); int d = mkstemp(o); if (d >= 0) close(d); return o; }
 C(_strdup, char *, const char *s) { uint64_t n = strlen(s) + 1; char *o = w64_alloc(n, 0); return o ? memcpy(o, s, n) : 0; }
 C(_stricmp, int, const char *a, const char *b) { return strcasecmp(a, b); }
 C(strcpy_s, int, char *d, uint64_t n, const char *s) { if (strlen(s) >= n) { if (n) *d = 0; return 34; } strcpy(d, s); return 0; }
