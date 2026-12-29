@@ -213,7 +213,8 @@ from `rsp` to the top.
 
 Unity stops collection while workers trace the objects that must stay alive during asset unloading.
 The thread that stopped collection holds the allocation lock until those workers finish.
-The two liveness traversal calls therefore walk existing roots without registering new stacks.
+Workers therefore traverse existing roots, clear the marks and release the traversal buffers
+without registering new stacks.
 Any worker that later calls managed code registers its stack at that point.
 
 **4.9 Exceptions thrown by internal calls.** `mono_raise_exception` from inside an engine function unwinds to the

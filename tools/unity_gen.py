@@ -511,7 +511,8 @@ static const tls_iface *tls_wrap(const void *engine_table) {
 # here waits for the thread which stopped the world and is joining the walk.
 # Traversal holds no managed references beyond the stopped-world phase.
 LIVENESS_WALKS = {'mono_unity_liveness_calculation_from_root',
-                  'mono_unity_liveness_calculation_from_statics'}
+                  'mono_unity_liveness_calculation_from_statics',
+                  'mono_unity_liveness_finalize', 'mono_unity_liveness_free_struct'}
 
 
 def bridge_c(names, legacy=False, assemblies=()):
@@ -1035,6 +1036,7 @@ def selftest():
              'mono_unity_set_vprintf_func', 'mono_unity_install_unitytls_interface', 'mono_set_dirs', 'mono_set_assemblies_path_null_separated',
              'mono_stack_walk', 'mono_unity_domain_mempool_chunk_foreach', 'mono_trace_set_log_handler', 'mono_unity_liveness_allocate_struct',
              'mono_unity_liveness_calculation_from_root', 'mono_unity_liveness_calculation_from_statics',
+             'mono_unity_liveness_finalize', 'mono_unity_liveness_free_struct',
              'mono_domain_get', 'mono_runtime_invoke', 'mono_image_open_from_data_with_name', 'mono_config_parse']
     eng = None
     for cand in sys.argv[2:]:
