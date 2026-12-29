@@ -295,9 +295,23 @@ static void *dl_sym(void *handle, const char *name, char **err, void *ud) {
     const void *t = w64_proc(d->h, name); char w[300];
     if (!t) { snprintf(w, sizeof w, "%sW", name); t = w64_proc(d->h, w); }   /* CharSet.Unicode / Auto: the W export */
     if (!t) { snprintf(w, sizeof w, "%sA", name); t = w64_proc(d->h, w); }
-    if (!t) { if (logging()) fprintf(stderr, "mono_bridge: dl_sym %s!%s: no such export\n", d->mod, name); return 0; }
+    if (!t) {
+        if (logging()) fprintf(stderr, "mono_bridge: dl_sym %s!%s: no such export\n", d->mod, name);
+        if (err) *err = strdup("no such export");
+        return 0;
+    }
     const void *th = unity_pinvoke_bind(d->mod, name, t);
-    if (!th) fprintf(stderr, "mono_bridge: P/Invoke %s!%s has no thunk (its signature was not in the build's census)\n", d->mod, name);
+    /* Mono probes a suffixed export for an unsuffixed DllImport. Bind the
+       actual export to that declaration when no explicit W/A entry exists. */
+    size_t n = strlen(name);
+    if (!th && n > 1 && n < sizeof w && (name[n-1] == 'W' || name[n-1] == 'A')) {
+        memcpy(w, name, n-1); w[n-1] = 0;
+        th = unity_pinvoke_bind(d->mod, w, t);
+    }
+    if (!th) {
+        fprintf(stderr, "mono_bridge: P/Invoke %s!%s has no thunk (its signature was not in the build's census)\n", d->mod, name);
+        if (err) *err = strdup("no matching P/Invoke thunk");
+    }
     return (void *)th;
 }
 static void *dl_close(void *handle, void *ud) { free(handle); return 0; }

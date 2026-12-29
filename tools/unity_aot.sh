@@ -453,6 +453,11 @@ for a in $ARCHES; do
         # Mono 2.6 has neither gsharedvt nor print-skipped (what it leaves out it says in the log as it goes)
         if [ "$FLAVOUR" = legacy ]; then opt=(); aot="full,asmonly,outfile=$OUT/obj/$a/$x.s,nimt-trampolines=4096,ntrampolines=16384,nrgctx-trampolines=16384"
         else opt=(-O=gsharedvt); aot="full,asmonly,print-skipped,outfile=$OUT/obj/$a/$x.s,nimt-trampolines=4096,ntrampolines=16384,nrgctx-trampolines=16384,ngsharedvt-trampolines=8192"; fi
+        # Only corlib supplies trampolines for the entire domain. Large ARM64
+        # players can consume 16k specific calls just initializing input.
+        if [ "$a" = arm64 ] && [ "$x" = mscorlib.dll ] && [ "$FLAVOUR" != legacy ]; then
+            aot="full,asmonly,print-skipped,outfile=$OUT/obj/$a/$x.s,nimt-trampolines=32768,ntrampolines=262144,nrgctx-trampolines=65536,ngsharedvt-trampolines=32768"
+        fi
         if ! runlog "$log" env MONO_PATH="$MANAGED" "$MONO" ${opt[@]+"${opt[@]}"} --aot="$aot" "$MANAGED/$x"; then
             say "AOT $a $x: FAILED (see $log)"; FAILED=$((FAILED + 1)); continue
         fi

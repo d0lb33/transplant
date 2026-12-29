@@ -1,0 +1,19 @@
+--- a/mono/mini/aot-compiler.c
++++ b/mono/mini/aot-compiler.c
+@@ -5185,2 +5185,16 @@
+ 			infer_delegate:
++				/* Reflection can bind a static callback without an ldftn/newobj pair.
++				 * The marshaller can derive the ABI from the method when its signature
++				 * is blittable and it has no marshal attributes. Otherwise keep looking
++				 * for a concrete delegate below. */
++				if (n2m_plain_sig (mono_method_signature_internal (method))) {
++					ERROR_DECL (callback_error);
++					wrapper = mono_marshal_get_managed_wrapper (method, NULL, 0, callback_error);
++					gboolean valid = wrapper && is_ok (callback_error);
++					mono_error_cleanup (callback_error);
++					if (valid) {
++						add_method (acfg, wrapper);
++						goto callback_done;
++					}
++				}
+ 				if (acfg->aot_opts.print_skipped_methods)

@@ -1,0 +1,34 @@
+--- a/mono/metadata/marshal.c
++++ b/mono/metadata/marshal.c
+@@ -1378,7 +1378,4 @@
+ 	case PINVOKE_ATTRIBUTE_CHAR_SET_AUTO:
+-#ifdef TARGET_WIN32
++		/* The guest uses Windows CharSet.Auto even on an Apple host. */
+ 		return MONO_NATIVE_LPWSTR;
+-#else
+-		return MONO_NATIVE_LPSTR;
+-#endif
+ 	default:
+@@ -3109,2 +3106,3 @@
+ 	case PINVOKE_ATTRIBUTE_CHAR_SET_AUTO:
++		return TRUE;
+ 	default:
+--- a/mono/metadata/native-library.c
++++ b/mono/metadata/native-library.c
+@@ -1513,2 +1513,3 @@
+ 					switch (piinfo->piflags & PINVOKE_ATTRIBUTE_CHAR_SET_MASK) {
++					case PINVOKE_ATTRIBUTE_CHAR_SET_AUTO:
+ 					case PINVOKE_ATTRIBUTE_CHAR_SET_UNICODE:
+@@ -1517,12 +1518,2 @@
+ 							mangled_name = g_strconcat (import, "W", (const char*)NULL);
+-						break;
+-					case PINVOKE_ATTRIBUTE_CHAR_SET_AUTO:
+-#ifdef HOST_WIN32
+-						if (mangle_charset == 0)
+-							mangled_name = g_strconcat (import, "W", (const char*)NULL);
+-#else
+-						/* Try the mangled name last */
+-						if (mangle_charset == 1)
+-							mangled_name = g_strconcat (import, "A", (const char*)NULL);
+-#endif
+ 						break;
