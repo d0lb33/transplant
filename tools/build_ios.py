@@ -1078,12 +1078,34 @@ def unity_images(exe, folder):
     return list(map(str, libs))
 
 
+def check_unity_providers(plan):
+    """Leave discovered Windows Mono images in the layout, but never silently
+    override an explicit replacement or exclusion with the embedded runtime."""
+    if not plan:
+        return
+    if isinstance(plan, (str, os.PathLike)):
+        plan = json.loads(Path(plan).read_text())
+    reserved = {"mono-2.0-bdwgc.dll", "mono-2.0-sgen.dll", "mono.dll", "mono_bridge.dll"}
+    def check(path):
+        if variants64.key(path.replace("\\", "/")).split("/")[-1] in reserved:
+            raise SystemExit(f"Unity AOT needs the native Mono bridge. Remove the conflicting file or provider choice for {path}")
+    for path in (*plan.get("files", {}), *plan.get("absent", ()), *plan.get("host", ())):
+        check(path)
+    for path, mode in plan.get("choices", {}).items():
+        if mode != "data" and path not in plan.get("unity_auto", {}):
+            check(path)
+    for module in plan.get("modules", ()):
+        if module.get("supplied") or Path(module["path"]).name.lower() == "mono_bridge.dll":
+            check(module["path"])
+
+
 def unity_for_mac(exe, outdir, sdk, providers, env):
     """Only the Windows PE32+ Catalyst project links the native Mono bridge."""
     explicit = env.get("DAISY_UNITY_AOT")
     if explicit:
-        if sdk != "maccatalyst" or providers:
-            raise SystemExit("DAISY_UNITY_AOT requires a Mac build without custom DLL providers")
+        if sdk != "maccatalyst":
+            raise SystemExit("DAISY_UNITY_AOT requires a Mac build")
+        check_unity_providers(providers)
         return unity_images(exe, explicit)
     if sdk != "maccatalyst":
         return []
@@ -1091,8 +1113,7 @@ def unity_for_mac(exe, outdir, sdk, providers, env):
     game = unity_cache.detect(exe)
     if not game:
         return []
-    if providers:
-        raise SystemExit("Unity Mono on this Mac needs the original file set. Custom DLL providers take precedence over the Mono bridge.")
+    check_unity_providers(providers)
     return unity_cache.prepare(exe, outdir, game, env, unity_images, tell_step)
 
 
@@ -1101,10 +1122,6 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
     from anticheat import AC
 
     print("Detected 64-bit Windows executable (PE32+ / w64).")
-    embedded = unity_for_mac(exe_path, outdir, args.sdk, args.providers64, env)
-    if embedded:
-        print("Unity AOT: LoadLibrary uses the native Mono bridge in place of Windows Mono. "
-              "Keeping the guest module layout for translation reuse.", flush=True)
     d3d11 = d3d11_resources(args.d3d11_shaders, args.sdk)   # before the long part
     source_exe_path = exe_path
     exe_dir = os.path.dirname(source_exe_path)
@@ -1119,7 +1136,8 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         if plan["steam"] == "bridge":
             raise SystemExit("The Mac Steam bridge is available only with --for desktop")
         checked = variants64.resolve_folder(gamedir, plan["name"], plan)
-        if (checked != plan or plan["exe"] != os.path.relpath(exe_path, gamedir)
+        # Preview may append diagnostics about optional libraries it omitted.
+        if ({**checked, "limits": plan["limits"]} != plan or plan["exe"] != os.path.relpath(exe_path, gamedir)
                 or (plan["steam"] == "account") != (args.steam == "account")):
             raise SystemExit("64-bit file set changed after preview. Check the files and build again")
         files = {m["path"]: os.path.join(gamedir, m["path"]) for m in plan["modules"]}
@@ -1144,6 +1162,10 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
                 group.append(dn)
         for path in args.runtime_dll:       # the game's own copy wins, as in Windows
             files.setdefault(os.path.basename(path).lower(), os.path.realpath(path))
+    embedded = unity_for_mac(exe_path, outdir, args.sdk, plan, env)
+    if embedded:
+        print("Unity AOT: the native Mono bridge takes precedence over Windows Mono. "
+              "Keeping the guest module layout for translation reuse.", flush=True)
     original_files = dict(files)
     skip = set(STEAM64)
     skip |= {f for f in files if AC.search(f)}

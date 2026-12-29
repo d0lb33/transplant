@@ -164,6 +164,18 @@ def build_set(settings, platform, name):
     return builds(settings, platform) / "Sets" / name
 
 
+def settings_for_set(project, platform, name):
+    """Reverse build_set(...)/target/data-mode/project for a library or standalone port."""
+    if len(project.parents) > 6:
+        game_dir = project.parents[6]
+        settings = game_dir / SETTINGS
+        if not (settings / "port.json").is_file():
+            settings = game_dir
+        if (settings / "port.json").is_file() and project.parents[2] == build_set(settings, platform, name):
+            return settings
+    return None
+
+
 def zips(settings):
     return game(settings) / ORIGINAL / ZIPS
 

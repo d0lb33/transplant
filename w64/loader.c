@@ -236,6 +236,20 @@ static void *find_native(const char *dll, const char *fn) {
     if (!strcasecmp(want, "msvcrt.dll") && !strcmp(fn, "__C_specific_handler")) return find_native("KERNEL32.dll", fn);
     return 0;
 }
+/* The bridge exists only in a Unity AOT build. Keep the original Mono
+   image in app_mods for stable addresses, but never run its DllMain or
+   bind an import to it. All other names still follow the provider plan. */
+static int bridged_mono(const char *path) {
+    const char *b = path;
+    for (const char *p = path; *p; p++) if (w64_sep(*p)) b = p + 1;
+    if (strncasecmp(b, "mono", 4)) return 0;
+    return (!strcasecmp(b, "mono-2.0-bdwgc.dll") || !strcasecmp(b, "mono-2.0-sgen.dll") ||
+            !strcasecmp(b, "mono.dll") || !strcasecmp(b, "mono")) &&
+           find_native("mono_bridge.dll", "mono_jit_init_version");
+}
+static const char *import_name(const char *dll) {
+    return bridged_mono(dll) ? "mono_bridge.dll" : dll;
+}
 static int app_index(const char *dll);
 static void *export_at(const w64_mod *m, const char *name, int depth) {
     if (depth > 32) return 0;
@@ -247,6 +261,7 @@ static void *export_at(const w64_mod *m, const char *name, int depth) {
     for (uint32_t i = 0; i < (oi != 0xffffffffu ? 1 : d[6]); i++) if (oi != 0xffffffffu || !strcmp(AT(m, nm[i], char), name)) {
         uint32_t r = fn[oi != 0xffffffffu ? oi : od[i]], dr = nt[(24 + 112) / 4], dn = nt[(24 + 116) / 4]; if (!r) return 0; if (r - dr >= dn) return AT(m, r, void);
         char b[256]; snprintf(b, sizeof b, "%s", AT(m, r, char)); char *q = strrchr(b, '.'); if (!q) return 0; *q = 0; char d[270]; snprintf(d, sizeof d, "%s.dll", b);   /* the name lives in another library */
+        if (bridged_mono(d)) return find_native("mono_bridge.dll", q + 1);
         if (plan) {
             if (strlen(b) > 4 && !strcasecmp(b + strlen(b) - 4, ".dll")) snprintf(d, sizeof d, "%s", b);
             int i = plan_index(d);
@@ -378,7 +393,7 @@ const w64_mod *w64_mod_at(uint64_t);
    0x110). The libraries the program links to, directly or through each other, still load first, in order.
    W64_EAGER=1 starts everything at once, as before. */
 static uint8_t g_need[W64_MAXMODS], g_needok;
-static int app_index(const char *dll) { if (plan) return plan_index(dll); for (int i = 0; i < W64_MAXMODS && app_mods[i]; i++) if (!strcasecmp(app_mods[i]->name, dll)) return i; return -1; }
+static int app_index(const char *dll) { if (bridged_mono(dll)) return -1; if (plan) return plan_index(dll); for (int i = 0; i < W64_MAXMODS && app_mods[i]; i++) if (!strcasecmp(app_mods[i]->name, dll)) return i; return -1; }
 static void need_of(const w64_mod *m) {   /* mark every library m links to, normally or delay-loaded, and theirs */
     uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t); if (nt[0] != 0x4550) return; uint32_t imp = nt[(24 + 112 + 8) / 4], dly = nt[(24 + 112 + 104) / 4];
     uint64_t pref = *(uint64_t *)((uint8_t *)nt + 24 + 24);
@@ -449,6 +464,7 @@ static const w64_mod *load_index(int i) {
     return m;
 }
 int w64_load(const w64_mod *m) {
+    if (bridged_mono(m->name)) return 0;
     extern const w64_mod *w64_main;
     int i = 0;
     while (i < W64_MAXMODS && app_mods[i] && app_mods[i] != m) i++;
@@ -502,6 +518,7 @@ static int bind_module(const w64_mod *m, module_load *load) {
     for (uint32_t *d = AT(m, imp, uint32_t); imp && d[3]; d += 5) {
         const char *dll = AT(m, d[3], char); uint64_t *t = AT(m, d[0] ? d[0] : d[4], uint64_t), *iat = AT(m, d[4], uint64_t);
         const w64_mod *from;
+        dll = import_name(dll);
         if (!import_module(dll, &from)) return 1;
         for (; *t; t++, iat++, n++) {
             char ord[16]; const char *fn = ord; if (*t >> 63) snprintf(ord, 16, "#%d", (int)(*t & 0xffff)); else fn = AT(m, (uint32_t)*t + 2, char);
@@ -528,6 +545,7 @@ static int bind_module(const w64_mod *m, module_load *load) {
         int va = !(d[0] & 1);
         const char *dll = AT(m, va ? DLY_RVA(d[1]) : d[1], char); uint64_t *t = AT(m, va ? DLY_RVA(d[4]) : d[4], uint64_t), *iat = AT(m, va ? DLY_RVA(d[3]) : d[3], uint64_t);
         const w64_mod *from;
+        dll = import_name(dll);
         if (!import_module(dll, &from)) return 1;
         for (; *t; t++, iat++, n++) {
             char ord[16]; const char *fn = ord; if (*t >> 63) snprintf(ord, 16, "#%d", (int)(*t & 0xffff)); else fn = AT(m, (va ? DLY_RVA(*t) : (uint32_t)*t) + 2, char);
@@ -627,6 +645,7 @@ __attribute__((weak)) const char *const app_standins[] = {0};   /* the build's l
 static const char *standin(const char *b) { for (int i = 0; app_standins[i]; i++) if (!strcasecmp(app_standins[i], b)) return app_standins[i]; return 0; }
 static WINAPI64 uint64_t standin_zero(void) { return 0; }
 void *w64_module(const char *name) {
+    if (bridged_mono(name)) return nat_handle("mono_bridge.dll");
     void *h = w64_module_(name);
     if (!h) {
         if (plan) *(uint32_t *)(w64_teb() + 0x68) = plan_index(name) >= 0 ? 1114 : 126;
@@ -655,12 +674,6 @@ static void *w64_module_(const char *name) {
         return NULL;
     }
     { const char *q = standin(b); if (q) return (void *)q; }
-    /* Unity opens its Mono runtime by path (MonoBleedingEdge\EmbedRuntime\mono-2.0-bdwgc.dll; Mono\mono.dll before
-       2017.2) and takes every mono_* function with GetProcAddress. A Unity Mono build links the Mac build of the same
-       Mono fork, with its JIT compiled out, behind the bridge whose functions are registered as mono_bridge.dll
-       (docs/UNITY.md); the Windows runtime is never loaded. Without the bridge in the build nothing changes here. */
-    if (!strcasecmp(b, "mono-2.0-bdwgc.dll") || !strcasecmp(b, "mono-2.0-sgen.dll") || !strcasecmp(b, "mono.dll"))
-        if (find_native("mono_bridge.dll", "mono_jit_init_version")) return (void *)"mono_bridge.dll";
     static char *missd[64]; static int missn; for (int i = 0; i < missn && i < 64; i++) if (missd[i] && !strcasecmp(missd[i], b)) return 0; /* programs ask for the same absent library thousands of times */
     for (int i = 0; i < g_nmods; i++) if (!strcasecmp(g_mods[i]->name, b)) return (void *)g_mods[i]->base;
     int index = app_index(b);
@@ -720,6 +733,7 @@ void w64_prepare(const w64_mod *m, int argc, char **argv) { if (w64_main) return
 int w64_run(const w64_mod *m, int argc, char **argv) { w64_prepare(m, argc, argv); if (w64_load(m)) return 1; return ((WINAPI64 int (*)(void))A64_FN((void *)(m->base + m->entry)))(); }
 /* A raw guest address is valid in an import slot. An internal C call needs its ARM thunk. */
 static void *runtime_proc(const char *dll, const char *fn) {
+    dll = import_name(dll);
     int i = plan_index(dll);
     if (i == -1) return find_native(dll, fn);
     const w64_mod *m = load_index(i);

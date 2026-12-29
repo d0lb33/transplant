@@ -327,6 +327,14 @@ def resolve(view, name, choice, *, imports_only=()):
     if steam not in ("off", "game", "none", "account", "custom", "bridge"):
         raise Problem("Unknown Steam choice")
     supplied = {key(p) for p in choice["files"]}
+    auto = choice.get("unity_auto", {})
+    if any(modes.get(p) != "guest" or p in supplied or when not in ("early", "late")
+           for p, when in auto.items()):
+        raise Problem("Invalid automatic Unity library selection")
+    plugin_dir = str(Path(exe).with_suffix("")) + "_data/plugins/"
+    available = {Path(p).name for p in view} if auto else set()
+    unavailable = set()
+    imports = {}
     blocked = set(STEAM)
     host = set()
     if steam in ("none", "account"):
@@ -373,7 +381,7 @@ def resolve(view, name, choice, *, imports_only=()):
     order, seen, exports, edges, forwarding = [], {}, {}, [], {}
     protected, likely = [], set()
 
-    def provider(dll):
+    def provider(dll, optional=False):
         dll = key(logical(dll))
         base = Path(dll).name
         if base in blocked:
@@ -393,6 +401,13 @@ def resolve(view, name, choice, *, imports_only=()):
                 return p
         if windows(base):
             host.add(base)
+            return None
+        # Like the original player, keep discovered Unity plug-ins that
+        # import an unavailable API for a different graphics backend. The
+        # loader reports each unresolved import and traps if it is called.
+        # Explicit providers, exclusions and missing exports remain strict.
+        if optional and dll == base and base not in available:
+            unavailable.add(base)
             return None
         raise Problem(f"Missing dependency {dll}")
 
@@ -418,11 +433,13 @@ def resolve(view, name, choice, *, imports_only=()):
         seen[p] = reason
         for dll_name, fn, kind in needs:
             try:
-                dep = provider(dll_name)
+                dep = provider(dll_name, reason == "plug-in" and p in auto and p.startswith(plugin_dir))
             except Problem as e:
                 raise Problem(f"{rel} needs {dll_name}!{fn}. {e}") from e
             edges.append((p, dep, dll_name, fn))
             if dep:
+                if auto and kind == "import":
+                    imports.setdefault(p, {})[dll_name] = dep
                 visit(dep, kind)
         for fn, dest in exports[p].items():
             if not dest:
@@ -447,6 +464,26 @@ def resolve(view, name, choice, *, imports_only=()):
             if p not in imports_only:
                 visit(p, "plug-in")
     order.remove(exe)
+    if auto:
+        # Match build_ios_64's normal traversal. New providers go after
+        # the original plug-ins so they do not renumber every translation.
+        placed, original = set(), []
+        def place(p):
+            if p in placed or p not in seen:
+                return
+            placed.add(p)
+            for _, dep in sorted(imports.get(p, {}).items()):
+                if dep in auto or (dep not in supplied and Path(dep).name not in selected):
+                    place(dep)
+            if p != exe:
+                original.append(p)
+        for p, when in auto.items():
+            if when == "early":
+                place(p)
+        place(exe)
+        for p in auto:
+            place(p)
+        order = original + [p for p in order if p not in placed]
     order.append(exe)
     if len(order) > 1024:
         raise Problem("More than 1024 translated modules")
@@ -463,9 +500,12 @@ def resolve(view, name, choice, *, imports_only=()):
     suggestions = sorted(rel for p, (rel, _) in view.items() if p not in seen and Path(p).name in likely
                          and p not in modes and Path(p).name not in host | blocked)
     limits = ["Translated libraries stay loaded until this game exits."]
+    limits.extend(f"Unity plug-in imports from {dll} are unavailable. Calling one can stop the game."
+                  for dll in sorted(unavailable))
     if steam == "bridge":
         limits.append("The Mac Steam client bridge requires the desktop builder. It cannot run in Catalyst or on iOS.")
     return {"version": 1, "name": name, "steam": steam, "exe": view[exe][0], "absent": sorted(blocked),
+            **({"unity_auto": auto} if auto else {}),
             "host": sorted(host), "protected": protected,
             "modules": [{"path": view[p][0], "sha256": game_data.sha256(view[p][1]), "reason": seen[p],
                          "supplied": p in supplied, "forwards": {f: d for f, d in exports[p].items() if d}}

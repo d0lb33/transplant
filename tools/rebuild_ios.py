@@ -167,7 +167,8 @@ def unity_thunks(out, state, sdk, dev):
         exe = Path(build_ios.find_exe(str(out / "data"), program(out))).resolve()
     if exe.name.lower() != program(out).lower() or not exe.is_relative_to((out / "data").resolve()):
         raise SystemExit("The requested Unity AOT images belong to a different game")
-    libraries = build_ios.unity_for_mac(str(exe), out, "maccatalyst", False, os.environ)
+    manifest = out / build_ios.variants64.MANIFEST
+    libraries = build_ios.unity_for_mac(str(exe), out, "maccatalyst", manifest if manifest.exists() else None, os.environ)
     if not libraries:
         raise SystemExit("Unity player changed. Use Build Again to regenerate the project.")
     updated = unity_references(old, out, libraries)
@@ -617,9 +618,13 @@ def main():
             import port_setup
             # The derived view was removed after packaging. Resolve the current selection and use
             # the shared lift and compilation caches, including for a moved or zip-only game.
-            dest = out.parents[4]
             note = json.loads((out / "variant-build.json").read_text())
-            if (a.ipa or a.build_number or a.launcher_art or out.parents[3].name != "builds64"
+            places = build_ios.places
+            platform = places.MAC if note["target"] == "mac" else places.IOS
+            dest = places.settings_for_set(out, platform, build_ios.variants64.variant_id(note["name"]))
+            if (a.ipa or a.build_number or a.launcher_art or not dest or out.parents[1].name != note["target"]
+                    or note["target"] not in ("mac", "iphone", "library")
+                    or out.name != port_setup.app_folder(dest, note["target"], note["sdk"]).name
                     or note["name"] != build_ios.variants64.active(dest)[0]):
                 raise SystemExit("Select this file set and build it from its port in Transplant")
             if note["target"] == "library" and note["sdk"]:
