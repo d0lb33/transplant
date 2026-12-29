@@ -66,6 +66,8 @@ If you want to test the AOT memory layout, PE loader, and GUI/touch/storage pipe
 
 ## On a Mac
 
+For [64-bit Windows Unity Mono players](WINDOWS-GAME-PORTING.md#unity-mono-on-apple-silicon) the Catalyst builder can prepare managed ARM64 code automatically. The bridge routes requests for Windows Mono to the embedded runtime. The original DLL stays in the game and its place in the translated module list is preserved. On the Unity 2022.3 Mono branch the bridge registers the Windows layer's path and current-directory functions before managed startup. Managed code then sees Windows separators, drive-qualified working and temporary directories, and the same install path as native plug-ins. The build compiler and standalone Mono tools keep host path rules. Other fork versions need compatible hooks for this behavior.
+
 `--sdk maccatalyst --build` makes the iPhone and iPad app into a Mac app, with Mac Catalyst. It is new, and takes 32-bit and 64-bit programs. The game code, the settings, the mods and the logs are the ones of the iOS app, and everything is native ARM64: no Rosetta. The Mac app from `tools/build.py` stays the compatibility check, because it can run the game's x86 code as it is.
 
 ```bash

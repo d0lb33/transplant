@@ -21,6 +21,14 @@ DAISY translates the Windows executable and selected DLLs to native code ahead o
 
 The PE32+ generator rejects `--shader-library` and ignores the PE32 movie and Steam provisioning options. PE32 ignores the PE32+ `--base64`, `--offline` and `--d3d11-shaders` options. `--args=-one,-two` sets the options the program starts with in both. `--device-family universal` means iPhone and iPad. It does not produce a combined device and simulator IPA. A game requiring a Windows driver, unsupported online service or unsupported protection may have no usable route. Keep its requirements in the record.
 
+### Unity Mono on Apple silicon
+
+Drop the complete Windows installation into Transplant. Select the player next to its matching `_Data` directory and build for **This Mac** using the original file set. Transplant checks that player even when the directory holds several games. For a 64-bit MonoBleedingEdge player with an ARM64 route it prepares Unity Mono, compiles the managed assemblies and embeds the signed libraries in the Catalyst app. IL2CPP stays on the native route. Custom DLL providers take precedence over the Mono bridge, so the builder asks for the original file set when those conflict.
+
+The first build needs Xcode, Git and access to the matching Unity Mono source and submodules unless already cached. Branches without pre-generated configure files, including Unity 2022.3, also need autoconf, automake and GNU libtool. Allow several GB for the tools. Progress shows the runtime step and then the assembly count. The Mac runs the AOT compiler at build time. The runtime shipped with the game has neither a JIT nor an interpreter.
+
+The project keeps the images and the method report under `unity64/images`. Check `skipped.txt` if a call fails at runtime. A change to a managed DLL can affect calls in other assemblies, so the builder validates and caches the set together. It checks the Unity version, compiler, SDK, Mono revision, patches and assembly contents before reuse. A developer can still set `DAISY_UNITY_AOT` to a matching, independently prepared image folder. This automatic step applies only to the Mac Catalyst target.
+
 ## 1. Make an isolated working copy
 
 Use a copy you can run and an installer or installed folder you trust. Leave the original intact. Keep media, game files, generated code, profiles, logs, saves and signing material outside the Git checkout. Avoid a shared bundle ID or a shared DAISY title across unrelated games.

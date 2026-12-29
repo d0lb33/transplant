@@ -11,6 +11,7 @@ from unittest import mock
 
 import build_ios
 import port_setup
+import rebuild_ios
 import unity_cache
 
 
@@ -105,6 +106,28 @@ class AutomaticUnity(unittest.TestCase):
             self.build()
         self.assertEqual(old.read_bytes(), b"image first")
         self.assertFalse(list(old.parents[2].glob(".aot-*")))
+
+    def test_mid_build_change_is_never_reused(self):
+        def changed(*args):
+            self.compile(*args)
+            self.dll.write_bytes(b"changed while compiling")
+            (args[2] / "managed" / self.dll.name).write_bytes(self.dll.read_bytes())
+
+        self.compiler.side_effect = changed
+        with self.assertRaisesRegex(SystemExit, "inputs changed"):
+            self.build()
+        self.assertFalse((self.project / "unity64/images").exists())
+        self.assertFalse((self.cache / unity_cache.KIND).exists())
+
+    def test_manual_project_does_not_adopt_leftover_cache(self):
+        self.build()
+        (self.project / "unity64/unity_gen.json").write_text("{}")
+        project = self.project / "Game.xcodeproj"
+        project.mkdir()
+        (project / "project.pbxproj").write_text("path = manual/runtime/libmono-2.0.dylib;")
+        with mock.patch.dict(os.environ, DAISY_UNITY_AOT=""), mock.patch.object(build_ios, "unity_for_mac") as prepare:
+            rebuild_ios.unity_thunks(self.project, {}, None, None)
+            prepare.assert_not_called()
 
     def test_other_routes(self):
         self.assertEqual(self.build(sdk="iphoneos"), [])

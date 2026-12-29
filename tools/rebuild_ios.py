@@ -151,12 +151,17 @@ def unity_thunks(out, state, sdk, dev):
     if not (bridge / "unity_gen.json").is_file():
         return
     aot = os.environ.get("DAISY_UNITY_AOT")
-    if not aot and not (bridge / "images/key").is_file():
+    pbx = project(out) / "project.pbxproj"
+    old = pbx.read_text()
+    # An explicit build may still have an earlier automatic cache on disk.
+    # Refresh only images that this project actually embeds.
+    if not aot and "unity64/images/runtime/" not in old:
         print("Keeping the existing Unity bridge and images. Set DAISY_UNITY_AOT to refresh them.")
         return
     import unity_gen
-    if aot:
-        detection = json.loads((Path(aot) / "detect.json").read_text())
+    detection_file = (Path(aot) if aot else bridge / "images") / "detect.json"
+    if aot or detection_file.is_file():
+        detection = json.loads(detection_file.read_text())
         exe = (Path(detection["folder"]) / detection["exe"]).resolve()
     else:
         exe = Path(build_ios.find_exe(str(out / "data"), program(out))).resolve()
@@ -165,8 +170,6 @@ def unity_thunks(out, state, sdk, dev):
     libraries = build_ios.unity_for_mac(str(exe), out, "maccatalyst", False, os.environ)
     if not libraries:
         raise SystemExit("Unity player changed. Use Build Again to regenerate the project.")
-    pbx = project(out) / "project.pbxproj"
-    old = pbx.read_text()
     updated = unity_references(old, out, libraries)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         unity_gen.gen_all(str(exe), tmp)

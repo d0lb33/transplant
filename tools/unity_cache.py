@@ -64,7 +64,11 @@ def members(folder, dlls):
 def restore(folder, key, dlls):
     if not buildcache.get(KIND, key, {"manifest": folder / "manifest.txt"}):
         return False
-    if not buildcache.get(KIND, key, members(folder, dlls)):
+    try:
+        files = members(folder, dlls)
+    except (OSError, UnicodeError):
+        return False
+    if not buildcache.get(KIND, key, files):
         return False
     for f in dlls:
         shutil.copyfile(f, folder / "managed" / f.name)
@@ -116,7 +120,7 @@ def prepare(exe, out, game, env, verify, step):
     with buildcache._lock(cache, exclusive=True):
         k = key()
         dest = project / "images"
-        if k and (dest / "key").is_file() and (dest / "key").read_text() == k:
+        if k and (dest / "key").is_file() and (dest / "key").read_bytes() == k.encode():
             try:
                 found = verify(str(exe), dest)
             except (SystemExit, OSError, ValueError) as error:
@@ -131,7 +135,7 @@ def prepare(exe, out, game, env, verify, step):
             reused = False
             if k and restore(folder, k, dlls):
                 try:
-                    verify(str(exe), folder)
+                    found = verify(str(exe), folder)
                     reused = True
                 except (SystemExit, OSError, ValueError) as error:
                     print(f"Rebuilding invalid Unity cache: {error}", flush=True)
@@ -148,14 +152,26 @@ def prepare(exe, out, game, env, verify, step):
                         shutil.copytree(folder / "logs", logs, dirs_exist_ok=True)
                         raise SystemExit(f"Unity ARM64 compilation failed. See {logs}") from error
                     raise
-                verify(str(exe), folder)
-                k = key()
+                found = verify(str(exe), folder)
+                current = key()
+                if k and current != k:
+                    raise SystemExit("Unity build inputs changed during compilation. Build again.")
+                k = current
                 if k:
                     buildcache.put(KIND, k, members(folder, dlls))
                 shutil.rmtree(folder / "obj", ignore_errors=True)
             (folder / "detect.json").write_text(json.dumps(game, indent=1))
             (folder / "key").write_text(k or "")
+            root = folder.resolve()
+            libraries = [Path(p).relative_to(root) for p in found]
+            old = Path(tmp) / "old"
             if dest.exists():
-                dest.rename(Path(tmp) / "old")
-            folder.rename(dest)
-    return verify(str(exe), dest)
+                dest.rename(old)
+            try:
+                folder.rename(dest)
+            except OSError:
+                if old.exists():
+                    old.rename(dest)
+                raise
+            print(f"Unity AOT method report: {dest / 'skipped.txt'}", flush=True)
+            return [str(dest / p) for p in libraries]
