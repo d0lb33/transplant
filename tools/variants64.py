@@ -327,10 +327,12 @@ def resolve(view, name, choice, *, imports_only=()):
     if steam not in ("off", "game", "none", "account", "custom", "bridge"):
         raise Problem("Unknown Steam choice")
     supplied = {key(p) for p in choice["files"]}
-    auto = choice.get("unity_auto", {})
-    if any(modes.get(p) != "guest" or p in supplied or when not in ("early", "late")
-           for p, when in auto.items()):
-        raise Problem("Invalid automatic Unity library selection")
+    layout = choice.get("unity_layout", {})
+    if any(modes.get(p) != "guest" or not isinstance(row, dict)
+           or any(type(row.get(k)) is not bool for k in ("automatic", "late"))
+           or (row["automatic"] and p in supplied) for p, row in layout.items()):
+        raise Problem("Invalid Unity library selection")
+    auto = {p for p, row in layout.items() if row["automatic"]}
     plugin_dir = str(Path(exe).with_suffix("")) + "_data/plugins/"
     available = {Path(p).name for p in view} if auto else set()
     unavailable = set()
@@ -438,7 +440,7 @@ def resolve(view, name, choice, *, imports_only=()):
                 raise Problem(f"{rel} needs {dll_name}!{fn}. {e}") from e
             edges.append((p, dep, dll_name, fn))
             if dep:
-                if auto and kind == "import":
+                if layout and kind == "import":
                     imports.setdefault(p, {})[dll_name] = dep
                 visit(dep, kind)
         for fn, dest in exports[p].items():
@@ -464,7 +466,7 @@ def resolve(view, name, choice, *, imports_only=()):
             if p not in imports_only:
                 visit(p, "plug-in")
     order.remove(exe)
-    if auto:
+    if layout:
         # Match build_ios_64's normal traversal. New providers go after
         # the original plug-ins so they do not renumber every translation.
         placed, original = set(), []
@@ -473,15 +475,15 @@ def resolve(view, name, choice, *, imports_only=()):
                 return
             placed.add(p)
             for _, dep in sorted(imports.get(p, {}).items()):
-                if dep in auto or (dep not in supplied and Path(dep).name not in selected):
+                if dep in layout or (dep not in supplied and Path(dep).name not in selected):
                     place(dep)
             if p != exe:
                 original.append(p)
-        for p, when in auto.items():
-            if when == "early":
+        for p, row in layout.items():
+            if not row["late"]:
                 place(p)
         place(exe)
-        for p in auto:
+        for p in layout:
             place(p)
         order = original + [p for p in order if p not in placed]
     order.append(exe)
@@ -505,7 +507,7 @@ def resolve(view, name, choice, *, imports_only=()):
     if steam == "bridge":
         limits.append("The Mac Steam client bridge requires the desktop builder. It cannot run in Catalyst or on iOS.")
     return {"version": 1, "name": name, "steam": steam, "exe": view[exe][0], "absent": sorted(blocked),
-            **({"unity_auto": auto} if auto else {}),
+            **({"unity_layout": layout} if layout else {}),
             "host": sorted(host), "protected": protected,
             "modules": [{"path": view[p][0], "sha256": game_data.sha256(view[p][1]), "reason": seen[p],
                          "supplied": p in supplied, "forwards": {f: d for f, d in exports[p].items() if d}}

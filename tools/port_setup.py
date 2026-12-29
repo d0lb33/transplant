@@ -784,21 +784,31 @@ def with_libraries(dest, folder, choice, port):
     # Remember which guest choices came from discovery. A named file set
     # must distinguish these from a request to replace the Mono runtime.
     player = Path(folder) / exe
-    unity_auto = {}
+    layout = {}
+    supplied = {variants64.key(p) for p in choice["files"]}
     mono = ((player.parent / "MonoBleedingEdge/EmbedRuntime").is_dir()
             and player.with_name(player.stem + "_Data").joinpath("Managed").is_dir())
     for f in (sorted(found[1], key=lambda row: row.get("companion", False)) if mono else found[1]):
-        if f["auto"] or f["name"].lower() in own:
+        if f["auto"]:
+            continue
+        path = variants64.key(f["path"])
+        if f["name"].lower() in own:
+            # A replacement at the discovered path keeps its slot. It still
+            # has to pass all checks for an explicitly selected provider.
+            if mono and not f["product"] and (choice["choices"].get(path) == "guest"
+                    or (path in supplied and path not in choice["choices"])):
+                choice["choices"][path] = "guest"
+                layout[path] = dict(automatic=False, late=bool(f.get("late")))
             continue
         if f["product"]:
             variants64.add(dest, choice, found[0]["from"][f["name"]], (PurePosixPath(exe).parent / f["name"]).as_posix())
         else:
-            choice["choices"][variants64.key(f["path"])] = "guest"
-            added.append(variants64.key(f["path"]))
+            choice["choices"][path] = "guest"
+            added.append(path)
             if mono:
-                unity_auto[added[-1]] = "late" if f.get("late") else "early"
-    if unity_auto:
-        choice["unity_auto"] = unity_auto
+                layout[path] = dict(automatic=True, late=bool(f.get("late")))
+    if layout:
+        choice["unity_layout"] = layout
     return choice, added
 
 
@@ -1160,8 +1170,8 @@ def planned(dest, folder, name, choice, added, port, view=None):
             optional.add(path)
             limits.append(f"{view[path][0]} is left out of this file set: {e}")
     plan["choices"] = {p: m for p, m in choice["choices"].items() if p not in optional}
-    if auto := {p: v for p, v in plan.pop("unity_auto", {}).items() if p not in optional}:
-        plan["unity_auto"] = auto
+    if layout := {p: v for p, v in plan.pop("unity_layout", {}).items() if p not in optional}:
+        plan["unity_layout"] = layout
     plan["limits"] += limits
     return plan
 

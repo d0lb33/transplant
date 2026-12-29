@@ -1092,7 +1092,7 @@ def check_unity_providers(plan):
     for path in (*plan.get("files", {}), *plan.get("absent", ()), *plan.get("host", ())):
         check(path)
     for path, mode in plan.get("choices", {}).items():
-        if mode != "data" and path not in plan.get("unity_auto", {}):
+        if mode != "data" and not plan.get("unity_layout", {}).get(path, {}).get("automatic"):
             check(path)
     for module in plan.get("modules", ()):
         if module.get("supplied") or Path(module["path"]).name.lower() == "mono_bridge.dll":

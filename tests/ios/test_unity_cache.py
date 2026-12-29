@@ -149,6 +149,7 @@ class AutomaticUnity(unittest.TestCase):
     def test_switch_providers(self):
         mono = "MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll"
         plugin = "Player Two_Data/Plugins/render.dll"
+        extra = "Player Two_Data/Plugins/sound.dll"
 
         def dll(path, *needs):
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -157,29 +158,45 @@ class AutomaticUnity(unittest.TestCase):
         dll(self.root / "steam_api64.dll")
         dll(self.root / mono)
         dll(self.root / plugin, "missing-backend.dll")
+        dll(self.root / extra)
         dll(self.exe, "UnityPlayer.dll")
         pe = bytearray(self.exe.read_bytes())
         pe[64 + 23] &= ~0x20  # clear IMAGE_FILE_DLL
         self.exe.write_bytes(pe)
+        rows = [dict(name=Path(p).name, path=p, product="", auto=False, late=p != mono)
+                for p in (mono, plugin, extra)]
+        def selection(mode, **kwargs):
+            choice = dict(exe=self.exe.name, steam=mode, files={}, choices={})
+            choice.update(kwargs)
+            with mock.patch.object(port_setup, "libraries_of", return_value=({}, rows)):
+                return port_setup.with_libraries(self.project, self.root, choice, {})[0]
+
+        paths = [self.exe.name, "UnityPlayer.dll", "steam_api64.dll", mono, plugin, extra]
+        view = {p.lower(): (p, self.root / p) for p in paths}
         for i, mode in enumerate(("account", "none", "game", "none", "account")):
             directory = self.root / str(i)
-            choice = dict(exe=self.exe.name, steam=mode, files={}, choices={mono.lower(): "guest", plugin.lower(): "guest"},
-                          unity_auto={mono.lower(): "early", plugin.lower(): "late"})
-            paths = [self.exe.name, "UnityPlayer.dll", "steam_api64.dll", mono, plugin]
-            view = {p.lower(): (p, self.root / p) for p in paths}
+            choice = selection(mode)
             plan = variants64.resolve(view, "Test", choice)
-            expected = [mono, "UnityPlayer.dll", plugin] + (["steam_api64.dll"] if mode == "game" else [])
+            expected = [mono, "UnityPlayer.dll", plugin, extra] + (["steam_api64.dll"] if mode == "game" else [])
             self.assertEqual([m["path"] for m in plan["modules"]], expected + [self.exe.name])
             self.assertEqual("steam_api64.dll" in plan["host"], mode != "game")
             self.assertIn("missing-backend.dll", " ".join(plan["limits"]))
             self.assertEqual(variants64.resolve(view, "Test", plan), plan)
-            explicit = dict(choice, unity_auto={mono.lower(): "early"})
+            explicit = selection(mode, choices={plugin.lower(): "guest"})
             with self.assertRaisesRegex(variants64.Problem, "Missing dependency missing-backend"):
                 variants64.resolve(view, "Test", explicit)
-            selection = self.root / "selection.json"
-            selection.write_text(json.dumps(plan))
-            self.assertEqual(len(self.build(directory, providers=selection)), 3)
+            preview = self.root / "selection.json"
+            preview.write_text(json.dumps(plan))
+            self.assertEqual(len(self.build(directory, providers=preview)), 3)
             self.assertEqual(len(self.build(directory, providers=plan)), 3)
+        dll(self.root / "replacement.dll")
+        swapped = selection("account", files={plugin: hashlib.sha256((self.root / "replacement.dll").read_bytes()).hexdigest()})
+        other = {**view, plugin.lower(): (plugin, self.root / "replacement.dll")}
+        changed = variants64.resolve(other, "Test", swapped)
+        self.assertEqual([m["path"] for m in changed["modules"]], expected + [self.exe.name])
+        self.assertTrue(changed["modules"][2]["supplied"])
+        self.assertNotEqual(changed["modules"][2]["sha256"], plan["modules"][2]["sha256"])
+        self.build(directory, providers=changed)
         self.compiler.assert_called_once()
         self.dll.write_bytes(b"replacement")
         self.build(directory, providers=plan)
