@@ -24,8 +24,10 @@ static void check_layers(void) {
     MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
     desc.vertexFunction = [lib newFunctionWithName:@"v"];
     desc.fragmentFunction = [lib newFunctionWithName:@"f"];
+    desc.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;
     desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
     id<MTLRenderPipelineState> state = [g_dev newRenderPipelineStateWithDescriptor:desc error:&error];
+    if (!state) NSLog(@"%@", error);
     assert(state);
     MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:4 height:2 mipmapped:NO];
     td.textureType = MTLTextureType2DArray;
