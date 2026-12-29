@@ -229,13 +229,16 @@ static NSArray<NSData *> *certificatesIn(DaisySignature *signature) {
     for (BOOL ok = into(&x, &c); ok; ok = c.next < x.end && after(&c, &x, &c)) if (c.tag == 0x30) [out addObject:whole(&c)];
     return out;
 }
-/* This app's file, also when the process is another's (LiveContainer). */
+/* This app's program, also when the process is another's (LiveContainer). On a device this code is in the engine (ios/Engine.h), a
+ * library beside the program or one that came later. A library's signature has neither the app's ID nor its entitlements. */
 static DaisySignature *ownSignature(void) {
     static DaisySignature *own;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         Dl_info di = {0};
-        if (dladdr((const void *)daisy_sign_team, &di) && di.dli_fname) own = signatureIn(di.dli_fname);
+        if (!dladdr((const void *)daisy_sign_team, &di) || !di.dli_fname) return;
+        NSString *program = [@(di.dli_fname).lastPathComponent isEqual:@"engine.dylib"] ? NSBundle.mainBundle.executablePath : nil;
+        own = (program ? signatureIn(program.fileSystemRepresentation) : nil) ?: signatureIn(di.dli_fname);
     });
     return own;
 }
@@ -249,10 +252,8 @@ NSString *daisy_sign_team(void) {
 
 /* The name a library is signed under. iOS looks for a provisioning profile whose app ID is the team and this name, and a free
  * account's profile is for one app ID: this app's. A game's own name got "non-matching application-identifier" from amfid. */
-static NSString *signingName(NSString *game) {
-    if (!daisy_sign_team()) return game;
-    return appIdentifierIn(ownSignature().entitlements) ?: ownSignature().identifier ?: game;
-}
+NSString *daisy_sign_app(void) { return appIdentifierIn(ownSignature().entitlements) ?: ownSignature().identifier; }
+static NSString *signingName(NSString *game) { return daisy_sign_team() ? daisy_sign_app() ?: game : game; }
 
 // ---------------------------------------------------------------- the certificate that is kept
 
@@ -615,7 +616,7 @@ BOOL daisy_sign(NSURL *library, NSString *identifier, NSError **error) {
     // a file of its own: the kernel keeps what it knows of a signature with the file it was read from
     if (ok && rename(to.fileSystemRepresentation, library.fileSystemRepresentation)) { ok = NO; *error = fail(@"The signed game could not be kept: %s", strerror(errno)); }
     if (!ok) unlink(to.fileSystemRepresentation);
-    fprintf(stderr, "Transplant signing: %s, %lld bytes, %s in %.2f s\n", identifier.UTF8String, (long long)st.st_size,
+    fprintf(stderr, "Transplant signing: %s, as %s, %lld bytes, %s in %.2f s\n", identifier.UTF8String, signingName(identifier).UTF8String, (long long)st.st_size,
             ok ? team ? "signed" : "signed for a simulator" : (*error).localizedDescription.UTF8String, NSProcessInfo.processInfo.systemUptime - start);
     return ok;
 }

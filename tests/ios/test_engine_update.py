@@ -127,6 +127,15 @@ class EngineUpdate(unittest.TestCase):
         self.app(3, 300)                                                # the same app again, as a tool that renews its signature installs it
         self.assertEqual(self.start("check"), ["runs 4"])
 
+    def test_games_are_signed_under_the_name_of_the_app(self):
+        """A sideloader signs the engine as a library of its own name, and iOS loads a game only under the app's (errno 1)."""
+        c = self.tmp / "T.app/Contents"
+        for name, code in (("engine", c / "Frameworks/engine.dylib"), ("local.test.app", c / "MacOS/T")):
+            subprocess.run(["codesign", "-f", "-s", "-", "-i", name, code], check=True, capture_output=True)
+        self.assertEqual(self.start("app"), ["runs 1", "app local.test.app"])
+        self.start(self.package(2, 200))                                # and from an engine that came later
+        self.assertEqual(self.start("app", "lives"), ["runs 2", "app local.test.app"])
+
     def test_signed_again_when_the_signature_is_no_longer_good(self):
         self.start(self.package(2, 200))
         subprocess.run(["codesign", "--remove-signature", self.now / "engine.dylib"], check=True)

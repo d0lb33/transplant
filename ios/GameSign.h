@@ -5,6 +5,8 @@
 
 /* The team this app is signed for, or nil when it has none (a simulator, or signed for this Mac only). */
 NSString *daisy_sign_team(void);
+/* The app ID of this app, which everything here is signed under, or nil. */
+NSString *daisy_sign_app(void);
 /* The name on the certificate that is kept, or nil. */
 NSString *daisy_sign_name(void);
 /* The last day it is good for, or nil. */
