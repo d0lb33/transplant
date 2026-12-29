@@ -46,7 +46,8 @@ class _Stop(Exception):
 
 class Meta:
     def __init__(self, path):
-        d = open(path, 'rb').read(); self.d = d
+        with open(path, 'rb') as source:
+            d = self.d = source.read()
         pe = struct.unpack_from('<I', d, 0x3c)[0]; o = pe + 24
         dd = o + (112 if struct.unpack_from('<H', d, o)[0] == 0x20b else 96)
         n = struct.unpack_from('<H', d, pe + 6)[0]; so = o + struct.unpack_from('<H', d, pe + 20)[0]

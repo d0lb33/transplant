@@ -155,7 +155,9 @@ The 64-bit process environment block exposes the loader lock at `PEB+0x110`. Pro
 
 Unreal games can load modules by short names that never appear as DLL filenames in the program. For `Game.exe`, Transplant reads `Game.modules` beside it. When that file has a nonempty `BuildId`, Transplant also checks matching `Game.modules` files in the engine and project `Binaries/Win64` folders and in `Plugins/.../Binaries/Win64`. The build IDs must match. Each manifest suggests 64-bit DLLs in its own folder, along with their dependencies. The Libraries page lets you switch these suggestions off.
 
-In an Original build, `--late-dll` adds the EXE manifest's DLLs after the existing imports, followed by the other manifests' DLLs and finally the EXE. This preserves cached DLL translations when addresses stay the same.
+For a 64-bit Unity player, Transplant reads native imports in the selected game's `_Data/Managed` assemblies. It looks in `Plugins/x86_64` first, then `Plugins`, and follows the native dependencies of the plug-ins it finds. Unity Burst can also name its generated library in a string. The Libraries page identifies the assembly behind each suggestion. Finding these plug-ins alone does not compile the managed scripts.
+
+In an Original build, `--late-dll` adds these plug-ins or the manifests' DLLs after the existing imports and before the EXE. This preserves cached DLL translations when addresses stay the same.
 
 These stay out, and the build's log and `built-<target>.json` name each one: Steam's files (the Steam choice decides), anti-cheat, web browsers, libraries that Transplant has its own version of, helpers for NVIDIA and AMD cards, a second file with the same name, packed files, and those that nothing mentions.
 

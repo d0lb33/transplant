@@ -14,6 +14,7 @@ import re
 import struct
 
 import build_ios
+import clrmeta
 import ms_runtime
 import variants64
 from anticheat import AC
@@ -24,7 +25,7 @@ BROWSER = re.compile(r"^(libcef|chrome_elf|icudt\w*|libegl|libglesv2|widevinecdm
 HLSL = re.compile(r"d3dcompiler_\d+\.dll$")      # w64/d3d11.m answers for it, but only a program from DAISY has the compiler
 CARDS = re.compile(r"^(gfsdk_|nvapi|nvngx|nvlowlatency|amd_?ags|atiadl|sl\.|libxess|igxess|vulkan-1)")      # libraries of one maker's graphics cards
 INSTALLERS = {"_commonredist", "commonredist", "_redist", "redist", "redistributables", "__installer", "_installer", "installers"}
-KINDS = ("import", "delay", "name", "manifest", "set", "chosen")
+KINDS = ("import", "delay", "name", "manifest", "managed", "set", "chosen")
 OUT = {
     "steam": "Transplant answers for Steam. The Steam choice decides about it",
     "anticheat": "Anti-cheat, which Transplant always leaves out",
@@ -115,6 +116,35 @@ def unreal_companion(primary, candidate):
         if other[0] != "plugins" and (home[-3] == "engine" or other[0] in ("engine", home[-3])):
             return len(other) == 3 or (len(other) >= 5 and other[1] == "plugins")
     return len(other) >= 4 and other[0] == "plugins"
+
+
+def unity_plugins(folder, exe, at):
+    """Native plug-ins named by this player's C# assemblies. A DllImport often omits the .dll.
+    Burst finds its generated code by name instead of declaring a P/Invoke."""
+    data = Path(exe).with_name(Path(exe).stem + "_Data")
+    managed = folder / data / "Managed"
+    if not managed.is_dir() or managed.is_symlink() or (folder / data).is_symlink():
+        return
+    plugin = data / "Plugins"
+    for assembly in sorted(managed.iterdir()):
+        if assembly.suffix.lower() != ".dll" or assembly.is_symlink() or not assembly.is_file():
+            continue
+        try:
+            meta = clrmeta.Meta(assembly)
+            names = {name.lower() for name, _ in meta.imports()}
+        except (OSError, ValueError, TypeError, KeyError, IndexError, struct.error):
+            continue  # A native or incomplete assembly gives no suggestions.
+        if assembly.name.lower() == "unity.burst.dll" and "lib_burst_generated".encode("utf-16le") in meta.d:
+            names.add("lib_burst_generated")
+        for name in sorted(names):
+            if not name or any(c in name for c in "/\\:"):
+                continue
+            dll = name if name.endswith(".dll") else name + ".dll"
+            for home in (plugin / "x86_64", plugin):
+                path = at.get(dll, {}).get(str(home / dll).lower())
+                if path and not (folder / path).is_symlink():
+                    yield dll, path, assembly.name
+                    break
 
 
 def some(names):
@@ -261,6 +291,7 @@ def find(folder, exe, given=None, keep=None, choice=None):
         return len(listed_by) > count
 
     before_manifest = before_companions = None
+    scripts = {}
     while True:
         reached = follow([exe, *added])
         fresh = wanted - microsoft.keys()
@@ -298,6 +329,16 @@ def find(folder, exe, given=None, keep=None, choice=None):
             before_companions = reached
             if add_modules(others):
                 continue
+        if not scripts and any(Path(p).name.lower() == "unityplayer.dll" for p in reached):
+            for name, path, assembly in unity_plugins(folder, exe, at):
+                if path in reached or out(path) or chosen.get(name, near.get(name, path)) != path:
+                    continue
+                chosen[name] = path
+                managed.add(os.path.dirname(path))
+                scripts.setdefault(path, []).append(assembly)
+                edges[exe][path] = "managed"
+            if scripts:
+                continue
         break
     late = reached - before_manifest
 
@@ -328,7 +369,7 @@ def find(folder, exe, given=None, keep=None, choice=None):
         if path in broken_by_browser:
             continue
         for to, kind in edges[path].items():
-            askers.setdefault(to, {}).setdefault(kind, []).append(os.path.basename(path))
+            askers.setdefault(to, {}).setdefault(kind, []).extend(scripts[to] if kind == "managed" else [os.path.basename(path)])
 
     def row(path, **more):
         asked = askers.get(path, {})
@@ -337,6 +378,7 @@ def find(folder, exe, given=None, keep=None, choice=None):
         many = kind and len(set(asked[kind])) > 1
         why = {"import": f"{who} need{'' if many else 's'} it to start", "delay": f"{who} ask{'' if many else 's'} for it while the game runs",
                "name": f"{who} open{'' if many else 's'} it by name", "manifest": f"Listed in {listed_by.get(path)} for Unreal to load by name",
+               "managed": f"{who} name{'' if many else 's'} it as a Unity plug-in",
                "set": f"It is kept with {who}, which the game uses"}.get(kind, "")
         return {"path": path, "name": os.path.basename(path), "bytes": built_size(real.get(path, folder / path)), "on": True, "fixed": False, "auto": False,
                 "reason": kind, "why": why, "asked_by": [n for names in asked.values() for n in names if n], "parts": [], "product": "", "source": "", **more}

@@ -51,6 +51,21 @@ def library(path, need="", later=False, names=(), wide_names=(), program=False):
     path.write_bytes(image)
 
 
+def script(path, name):
+    """PE with just enough CLI metadata for a ModuleRef and its ImplMap."""
+    library(path)
+    image = bytearray(path.read_bytes())
+    struct.pack_into("<II", image, DIRS + 14 * 8, 0x1000, 72)
+    struct.pack_into("<I", image, 0x208, 0x1050)
+    root = 0x250
+    image[root:0x400] = bytes(0x400 - root)
+    struct.pack_into("<4sHHIIIHH", image, root, b"BSJB", 1, 1, 0, 4, 0, 0, 2)
+    struct.pack_into("<II4sII12s", image, root + 24, 64, 42, b"#~", 128, 64, b"#Strings")
+    struct.pack_into("<Q8xII5H", image, root + 72, (1 << 26) | (1 << 28), 1, 1, 1, 0, 3, 1, 1)
+    image[root + 129:root + 129 + len(name)] = name.encode()
+    path.write_bytes(image)
+
+
 @unittest.skipUnless(capstone, "needs capstone")
 class Libraries(unittest.TestCase):
     def setUp(self):
@@ -71,6 +86,30 @@ class Libraries(unittest.TestCase):
 
     def rows(self, choice=None):
         return {f["path"]: f for f in self.find(choice)["files"]}
+
+    def test_managed_plugin_and_burst(self):
+        self.program(need="UnityPlayer.dll")
+        library(self.game / "Bin/UnityPlayer.dll")
+        scripts = self.game / "Bin/play_Data/Managed"
+        plugins = self.game / "Bin/play_Data/Plugins/x86_64"
+        script(scripts / "UI.dll", "Draw")
+        script(scripts / "Unity.Burst.dll", "steam_api64")
+        with (scripts / "Unity.Burst.dll").open("ab") as data:
+            data.write("lib_burst_generated".encode("utf-16le"))
+        (scripts / "Broken.dll").write_bytes(b"short")
+        library(plugins / "Draw.dll", "Render.dll")
+        for dll in ("Render", "lib_burst_generated", "steam_api64", "Unrelated"):
+            library(plugins / (dll + ".dll"))
+        library(plugins.parent / "Draw.dll")
+        found = self.find()
+        rows = {r["path"]: r for r in found["files"]}
+        draw = "Bin/play_Data/Plugins/x86_64/Draw.dll"
+        self.assertEqual(rows[draw]["asked_by"], ["UI.dll"])
+        self.assertEqual({r["name"] for r in rows.values() if r["on"]},
+                         {"UnityPlayer.dll", "Draw.dll", "Render.dll", "lib_burst_generated.dll"})
+        self.assertFalse(rows["Bin/play_Data/Plugins/Draw.dll"]["on"])
+        self.assertNotIn(rows[draw], libraries64.included(found, {draw: False}))
+        self.assertTrue(rows[draw]["late"])
 
     def settings(self, **more):
         return {"folder": str(self.game), "exe": "Bin/play.exe", "title": "Made Up", "bits": 64, "files": [], "steam": "none",
