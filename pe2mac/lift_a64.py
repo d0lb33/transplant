@@ -3143,6 +3143,41 @@ class Disc64:
             if copy: out.append(copy)
         return out
 
+    def padded_leaves(self, funcs):
+        """Find groups of leaf routines omitted from the x64 unwind table.
+
+        Position-independent code can use indexes into a table built at startup,
+        without any relocation naming the individual targets. Require repeated
+        padding and alignment relative to the next known start, and validate
+        each candidate through its terminal instruction before decoding it.
+        """
+        img = self.pe.img
+        padding = re.compile(rb'\xcc{2,}')
+        for (_, lo), (hi, _) in zip(funcs, funcs[1:]):
+            if hi - lo < 32 or lo < 0 or hi > len(img) or not self.in_code(lo):
+                continue
+            spans = []
+            for pad in padding.finditer(img, lo, hi):
+                start = pad.end()
+                if start >= hi or (hi - start) % 16 or not self.in_code(start):
+                    continue
+                spans.append((pad.start(), start))
+            if len(spans) < 2:
+                continue
+            valid = []
+            for (_, start), (end, _) in zip(spans, spans[1:] + [(hi, hi)]):
+                if end - start > 512:
+                    continue
+                for pos, size, mnemonic, _ in self.cs.disasm_lite(bytes(img[start:end]), start):
+                    if flow_mn(mnemonic) in ('jmp', 'ret'):
+                        if pos + size == end or img[pos + size] == 0xcc:
+                            valid.append(start)
+                        break
+                    if mnemonic in ('int3', 'hlt', 'ud2'):
+                        break
+            if len(valid) >= 2:
+                yield from valid
+
     def discover(self):
         pe = self.pe
         seeds = [pe.entry]
@@ -3168,6 +3203,9 @@ class Disc64:
         self.entries.update(b for b, _ in funcs)
         for b, e in funcs:
             self.decode(b, e)
+        for start in self.padded_leaves(funcs):
+            self.entries.add(start)
+            self.decode(start)
         # A function's unwind range can end immediately before its final return: MSVC emits a two-byte `repz ret`
         # after the epilogue, outside .pdata. If the last instruction inside the range falls through to such a
         # return, it is part of the function and must be decoded too; otherwise the dispatcher reaches its address

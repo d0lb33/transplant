@@ -60,6 +60,34 @@ def interpreter(path, spoil=False):
 
 @unittest.skipUnless(lift_a64, "needs capstone")
 class HandlerOffsets(unittest.TestCase):
+    def test_unlisted_leaf_group_with_relative_alignment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "leaves.exe"
+            interpreter(exe)
+            image = bytearray(exe.read_bytes())
+            # Two unreferenced leaves between unwind rows. All starts are
+            # aligned relative to the following function, not the image.
+            image[0x400:0x450] = b"\xcc" * 80
+            image[0x400] = 0xc3
+            image[0x414:0x418] = bytes.fromhex("83 c0 01 c3")
+            image[0x424:0x428] = bytes.fromhex("31 c0 eb 0e")
+            image[0x434] = 0xc3
+            struct.pack_into("<I", image, 0x98 + 16, CODE + 0x34)
+            struct.pack_into("<6I", image, 0xc00, CODE, CODE + 1, PDATA + 64,
+                             CODE + 0x34, CODE + 0x35, PDATA + 64)
+            exe.write_bytes(image)
+            disc = lift_a64.Disc64(str(exe))
+            disc.discover()
+            for off in (0x14, 0x24):
+                self.assertIn(CODE + off, disc.insns)
+                self.assertIn(CODE + off, disc.entries)
+            # One valid leaf beside non-terminating data isn't a group.
+            image[0x426:0x428] = b"\x90\x90"
+            exe.write_bytes(image)
+            disc = lift_a64.Disc64(str(exe))
+            disc.discover()
+            self.assertNotIn(CODE + 0x14, disc.entries)
+
     def test_unwind_range_starts_in_breakpoint_padding(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "padded.exe"
