@@ -3223,6 +3223,13 @@ class Disc64:
             self.entries.update(new)
             for t in new: self.decode(t)
         self.entries.update(self.handler_offsets(funcs))
+        # Position-independent builtins can be reached through runtime offsets.
+        # Their unwind ranges can start in the preceding breakpoint padding.
+        # Keep the first real instruction after it independently dispatchable:
+        # otherwise partition() folds it into the block that traps.
+        self.entries.update(r + 1 for r, i in self.insns.items()
+                            if i.mnemonic == 'int3' and i.size == 1 and r + 1 in self.insns
+                            and self.insns[r + 1].mnemonic != 'int3')
         # an int3 run between functions is padding the sweep decoded; it is still lifted (it traps if reached)
         self.stats = dict(functions=len(funcs), relocs=len(relocs), cases=len(self.cases))
 

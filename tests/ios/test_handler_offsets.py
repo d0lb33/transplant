@@ -60,6 +60,17 @@ def interpreter(path, spoil=False):
 
 @unittest.skipUnless(lift_a64, "needs capstone")
 class HandlerOffsets(unittest.TestCase):
+    def test_unwind_range_starts_in_breakpoint_padding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "padded.exe"
+            interpreter(exe, False)
+            image = bytearray(exe.read_bytes())
+            image[0x400:0x408] = bytes.fromhex("cc cc cc cc 31 c0 c3 cc")
+            exe.write_bytes(image)
+            _, _, _, files = lift_a64.lift(str(exe), "pad", str(Path(tmp) / "out"))
+            text = "\n".join(Path(f).read_text() for f in files if f.endswith("_map.c"))
+            self.assertIn(f"pad_B{BASE + CODE + 4:x}", text)
+
     def blocks(self, spoil):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "lua.exe"

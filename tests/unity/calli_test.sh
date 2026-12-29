@@ -14,8 +14,21 @@ cd "$tmp"
 cp "$out"/managed/mscorlib.dll{,.dylib} .
 cat > Call.cs <<'CS'
 using System;
+using System.Runtime.InteropServices;
+sealed class MonoPInvokeCallbackAttribute : Attribute {
+    public MonoPInvokeCallbackAttribute(Type type) {}
+}
 public static unsafe class Call {
     public static int Run(IntPtr fn) => ((delegate* unmanaged[Cdecl]<int,int,int>)fn)(11, 31);
+    public delegate void Placeholder(IntPtr a, IntPtr b);
+    public delegate bool Compare(IntPtr a, IntPtr b);
+    [MonoPInvokeCallback(typeof(Placeholder))]
+    public static bool Same(IntPtr a, IntPtr b) => a == b;
+    static Delegate keep;
+    public static IntPtr Bind() {
+        keep = Delegate.CreateDelegate(typeof(Compare), typeof(Call).GetMethod("Same"));
+        return Marshal.GetFunctionPointerForDelegate(keep);
+    }
 }
 CS
 dotnet "$csc" -nologo -nostdlib -r:mscorlib.dll -unsafe -target:library Call.cs
@@ -39,6 +52,13 @@ int main(int argc, char **argv) {
     MonoObject *exc = NULL, *result = mono_runtime_invoke(method, NULL, args, &exc);
     if (exc || !result || *(int *)mono_object_unbox(result) != 42) return 3;
     puts("passed: full AOT indirect callback returned 42");
+    method = mono_class_get_method_from_name(klass, "Bind", 0);
+    result = mono_runtime_invoke(method, NULL, NULL, &exc);
+    if (exc || !result) return 4;
+    typedef int (*compare)(void *, void *);
+    compare same = *(compare *)mono_object_unbox(result);
+    if (!same || !same(fn, fn) || same(fn, NULL)) return 5;
+    puts("passed: reflected callback with a void placeholder returned true and false");
 }
 C
 clang -arch arm64 -I"$prefix/include/mono-2.0" probe.c -L"$out/runtime" -lmono-2.0 -Wl,-rpath,"$out/runtime" -o probe
