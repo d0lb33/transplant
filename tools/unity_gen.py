@@ -506,6 +506,14 @@ static const tls_iface *tls_wrap(const void *engine_table) {
 }
 '''
 
+# Unity holds Boehm's allocation lock while workers traverse existing roots.
+# A worker's first bridge call can be this walk. Trying to register its stack
+# here waits for the thread which stopped the world and is joining the walk.
+# Traversal holds no managed references beyond the stopped-world phase.
+LIVENESS_WALKS = {'mono_unity_liveness_calculation_from_root',
+                  'mono_unity_liveness_calculation_from_statics'}
+
+
 def bridge_c(names, legacy=False, assemblies=()):
     out = [BRIDGE_HEAD, TLS_C] + ([LEGACY_C] if legacy else [])
     for nm in names:
@@ -594,7 +602,8 @@ def bridge_c(names, legacy=False, assemblies=()):
             pre += (f'static __thread const void *tl_{nm}_{k};\n'
                     f'static uint64_t sy_{nm}_{k}(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t g) {{ return eng(tl_{nm}_{k}, a, b, c, d, e, g); }}\n')
         note = ('legacy engine on MBE (LEGACY)' if legacy and nm in LEGACY else None) or SPECIAL.get(nm) or ('unsure argument positions; check-headers settles them' if nm in UNSURE else '')
-        out.append(pre + (f'/* {note} */\n' if note else '') + f'W64(mono_bridge, {nm}, uint64_t, {A8}) {{\n    track_guest();\n    ' +
+        track = '' if nm in LIVENESS_WALKS else 'track_guest();\n    '
+        out.append(pre + (f'/* {note} */\n' if note else '') + f'W64(mono_bridge, {nm}, uint64_t, {A8}) {{\n    {track}' +
                    '\n    '.join(b.replace('P8_', P8) for b in body) + '\n}\n')
     return ''.join(out)
 
@@ -1025,6 +1034,7 @@ def selftest():
     names = ['mono_add_internal_call', 'mono_jit_init_version', 'mono_dl_fallback_register', 'mono_dl_fallback_unregister', 'mono_set_find_plugin_callback',
              'mono_unity_set_vprintf_func', 'mono_unity_install_unitytls_interface', 'mono_set_dirs', 'mono_set_assemblies_path_null_separated',
              'mono_stack_walk', 'mono_unity_domain_mempool_chunk_foreach', 'mono_trace_set_log_handler', 'mono_unity_liveness_allocate_struct',
+             'mono_unity_liveness_calculation_from_root', 'mono_unity_liveness_calculation_from_statics',
              'mono_domain_get', 'mono_runtime_invoke', 'mono_image_open_from_data_with_name', 'mono_config_parse']
     eng = None
     for cand in sys.argv[2:]:
@@ -1051,6 +1061,11 @@ def selftest():
                 'mono_unity_liveness_calculation_end', 'mono_unity_liveness_start_gc_world', 'mono_unity_liveness_stop_gc_world', 'mono_unity_seh_handler',
                 'mono_unity_set_unhandled_exception_handler')
     def entry(src, nm): i = src.index(f'W64(mono_bridge, {nm}, '); return src[i:src.index('\n}\n', i)]
+    arm('liveness workers can traverse while the collector holds the allocation lock',
+        all('track_guest();' not in entry(src, nm) for src in (b, lb) for nm in LIVENESS_WALKS))
+    arm('managed calls and liveness setup still register guest roots',
+        all('track_guest();' in entry(src, nm) for src in (b, lb)
+            for nm in ('mono_runtime_invoke', 'mono_unity_liveness_allocate_struct')))
     arm('legacy: none of the nine functions MBE lacks looks itself up in the runtime',
         all(f'REAL({n})' not in entry(lb, n) and f'rt("{n}")' not in entry(lb, n) for n in missing9), [n for n in missing9 if f'REAL({n})' in entry(lb, n)])
     arm('legacy: mono_jit_init_version asks MBE for its own runtime version, the 2.0 one never reaches it',
