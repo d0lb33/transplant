@@ -452,7 +452,11 @@ class Census:
                 return 'i'
             if e == 0x11:
                 v = u(); tag, i = v & 3, v >> 2
-                m2, t2 = self.resolve(m, tag, i); s, a, lv = self.layout(m2, t2)
+                m2, t2 = self.resolve(m, tag, i)
+                # Mono keeps the wrapper object alive and passes just the IntPtr
+                # to native code. Passing the managed pair shifts every later argument.
+                if pinvoke and m2.typename(0, t2) == 'System.Runtime.InteropServices.HandleRef': return 'i'
+                s, a, lv = self.layout(m2, t2)
                 if len(lv) == 1 and lv[0][1] == s and self.basename(m2, t2) == 'System.Enum': return lv[0][2]
                 if s > 16: return 'm%d' % s
                 cls = ''.join('f' if all(k in 'fd' for o, z, k in lv if c * 8 <= o < c * 8 + 8) and any(c * 8 <= o < c * 8 + 8 for o, z, k in lv) else 'i' for c in range((s + 7) // 8))
@@ -637,14 +641,18 @@ def selftest():
         c = Census.__new__(Census); c.metas = {}; c._lay = {}
         class FakeMeta: pass
         fm = FakeMeta()
+        fm.typename = lambda tag, ti: 'System.Runtime.InteropServices.HandleRef' if ti == 5 else 'Test'
         vec3 = (12, 4, [(0, 4, 'f'), (4, 4, 'f'), (8, 4, 'f')]); quat = (16, 4, [(0, 4, 'f'), (4, 4, 'f'), (8, 4, 'f'), (12, 4, 'f')])
         mixed = (16, 8, [(0, 8, 'i'), (8, 4, 'f')]); big = (64, 4, [(o, 4, 'f') for o in range(0, 64, 4)])
-        lay = {1: vec3, 2: quat, 3: mixed, 4: big}
+        lay = {1: vec3, 2: quat, 3: mixed, 4: big, 5: (16, 8, [(0, 8, 'i'), (8, 8, 'i')])}
         c.resolve = lambda m, tag, i, depth=0: (m, i)
         c.layout = lambda m, ti, depth=0: lay[ti]
         c.basename = lambda m, ti: 'System.ValueType'
         c.is_delegate = lambda m, ti, depth=0: ti == 9
         c.delegate_shape = lambda m, ti: 'v(if)'
+        handles = bytes([0, 2, 1, 0x11, 5 << 2, 0x0e])
+        arm('P/Invoke passes HandleRef as one pointer, internal calls keep the pair',
+            c.shape(fm, handles, pinvoke=True) == 'v(ii)' and c.shape(fm, handles) == 'v(s16:iii)', '')
         # default call, 3 params: (float, int32, ref Vector3) -> void
         arm('void(float, int, ref Vector3) reads v(fii)', c.shape(fm, bytes([0x00, 3, 0x01, 0x0c, 0x08, 0x10, 0x11, 1 << 2])) == 'v(fii)', c.shape(fm, bytes([0x00, 3, 0x01, 0x0c, 0x08, 0x10, 0x11, 1 << 2])))
         s = c.shape(fm, bytes([0x20, 1, 0x11, 1 << 2, 0x11, 2 << 2]))

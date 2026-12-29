@@ -509,7 +509,10 @@ static uint64_t cfile(const char *w, uint32_t acc, uint32_t disp, uint32_t sh) {
     if (!strncasecmp(w, "\\\\.\\pipe\\", 9) || !strncasecmp(w, "//./pipe/", 9)) return pipe_open(w + 9);
     char p[1024]; if (!hpath(w, p, 1024)) return ~0ull; int fl = access_flags(acc);
     int had = access(p, F_OK) == 0; if (disp == 1) fl |= O_CREAT | O_EXCL; else if (disp == 2) fl |= O_CREAT | O_TRUNC; else if (disp == 4) fl |= O_CREAT; else if (disp == 5) fl |= O_TRUNC;
-    int d = open(p, fl, 0644); if (d < 0) { herrp(p); return ~0ull; }
+    int d = open(p, fl, 0644);
+    int saved = errno;
+    if (getenv("W64_FTRACE")) fprintf(stderr, "w64: CreateFile(%s) fd %d errno %d\n", w, d, d < 0 ? saved : 0);
+    if (d < 0) { errno = saved; herrp(p); return ~0ull; }
     if (!share_open(d, acc, sh)) { close(d); err(32); return ~0ull; }
     keeplog_open(d, (fl & O_ACCMODE) != O_RDONLY);
     err(had && (disp == 2 || disp == 4) ? 183 : 0); return 0x100 + d; }
