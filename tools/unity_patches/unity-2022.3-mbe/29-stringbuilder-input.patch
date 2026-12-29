@@ -1,0 +1,42 @@
+--- a/mono/mini/aot-compiler.c
++++ b/mono/mini/aot-compiler.c
+@@ -4575,7 +4575,7 @@
+ 
+ /*
+  * Native-to-managed wrappers for static delegate targets that carry no [MonoPInvokeCallback] (see add_wrappers): only
+- * signatures whose every value crosses unconverted, or as a by-value bool, are taken. Strings, StringBuilder,
++ * signatures whose every value crosses unconverted, as a by-value bool, or as an input StringBuilder are taken. Strings,
+  * SafeHandle, arrays, objects, delegates and generic instances need the marshaller's conversions in the
+  * native-to-managed direction, which it does not have for all of them (SafeHandle crashed it on mscorlib); those
+  * methods are skipped and named under print-skipped.
+@@ -4584,6 +4584,9 @@
+ n2m_plain_type (MonoType *t, gboolean is_ret)
+ {
+ 	switch (t->type) {
++	case MONO_TYPE_CLASS:
++		return !is_ret && !t->byref && !(t->attrs & PARAM_ATTRIBUTE_OUT) &&
++			t->data.klass == mono_class_try_get_stringbuilder_class ();
+ 	case MONO_TYPE_VOID:
+ 		return is_ret && !t->byref;
+ 	case MONO_TYPE_BOOLEAN:
+--- a/mono/metadata/marshal-ilgen.c
++++ b/mono/metadata/marshal-ilgen.c
+@@ -5939,11 +5939,13 @@
+ 
+ 			encoding = mono_marshal_get_string_encoding (m->piinfo, spec);
+ 
+-			// FIXME:
+-			g_assert (encoding == MONO_NATIVE_LPSTR || encoding == MONO_NATIVE_UTF8STR);
+-
+-			g_assert (!t->byref);
+-			g_assert (encoding != -1);
++			/* The reverse conversion below accepts only a narrow input.
++			 * AOT scans delegates even if they are never called. */
++			if (t->byref || (t->attrs & PARAM_ATTRIBUTE_OUT) ||
++			    (encoding != MONO_NATIVE_LPSTR && encoding != MONO_NATIVE_UTF8STR)) {
++				mono_mb_emit_exception_marshal_directive (mb, g_strdup ("Expected an input StringBuilder with narrow encoding"));
++				break;
++			}
+ 
+ 			mono_mb_emit_ldarg (mb, argnum);
+ 			mono_mb_emit_icall (mb, mono_string_utf8_to_builder2);
