@@ -1,0 +1,13 @@
+--- a/mono/mini/method-to-ir.c
++++ b/mono/mini/method-to-ir.c
+@@ -3749,6 +3749,8 @@
+ 			supported = TRUE;
+ 		} else {
+-			/* Allow scalar parameters and a gsharedvt first parameter */
+-			supported = MONO_TYPE_IS_PRIMITIVE (fsig->params [0]) || MONO_TYPE_IS_REFERENCE (fsig->params [0]) || fsig->params [0]->byref || mini_is_gsharedvt_type (fsig->params [0]);
++			/* The argument packer passes a struct by address in any slot.
++			 * Only a shared generic parameter needs the special first-slot logic. */
++			supported = MONO_TYPE_IS_PRIMITIVE (fsig->params [0]) || MONO_TYPE_IS_REFERENCE (fsig->params [0]) || fsig->params [0]->byref ||
++				(MONO_TYPE_ISSTRUCT (fsig->params [0]) && fsig->params [0]->type != MONO_TYPE_TYPEDBYREF) || mini_is_gsharedvt_type (fsig->params [0]);
+ 			if (supported) {
+ 				for (int i = 1; i < fsig->param_count; ++i) {
