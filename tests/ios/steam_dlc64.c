@@ -38,6 +38,13 @@ int main(void) {
     assert(!w_steam_api64_SteamAPI_ISteamRemoteStorage_GetFileCount(items));
     assert(!w_steam_api64_SteamAPI_ISteamFriends_SetRichPresence(items, "status", "Playing"));
     w_steam_api64_SteamAPI_ISteamFriends_ClearRichPresence(items);
+    assert(!w_steam_api64_SteamAPI_ISteamUtils_IsOverlayEnabled(utils));
+    assert(!*w_steam_api64_SteamAPI_ISteamFriends_GetPersonaName(items));
+    assert(!w_steam_api64_SteamAPI_ISteamFriends_GetLargeFriendAvatar(items, profile));
+    assert(!w_steam_api64_SteamAPI_ISteamRemoteStorage_IsCloudEnabledForAccount(items));
+    assert(!w_steam_api64_SteamAPI_ISteamRemoteStorage_IsCloudEnabledForApp(items));
+    uint64_t total = 1, space = 1;
+    assert(!w_steam_api64_SteamAPI_ISteamRemoteStorage_GetQuota(items, &total, &space) && !total && !space);
     w_steam_api64_SteamAPI_Shutdown();
     assert(!w_steam_api64_SteamAPI_ISteamUser_GetSteamID(user));
     assert(!w_steam_api64_SteamAPI_ISteamUtils_GetAppID(utils));

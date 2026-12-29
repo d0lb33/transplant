@@ -100,4 +100,18 @@ W64(steam_api64, SteamAPI_ISteamClient_SetWarningMessageHook, void, void *self, 
 W64(steam_api64, SteamAPI_ISteamRemoteStorage_GetFileCount, int32_t, void *self) { return 0; }
 W64(steam_api64, SteamAPI_ISteamFriends_SetRichPresence, int8_t, void *self, const char *key, const char *value) { return 0; }
 W64(steam_api64, SteamAPI_ISteamFriends_ClearRichPresence, void, void *self) {}
+W64(steam_api64, SteamAPI_ISteamUtils_IsOverlayEnabled, int8_t, void *self) { return 0; }
+W64(steam_api64, SteamAPI_ISteamUtils_SetOverlayNotificationPosition, void, void *self, int32_t position) {}
+W64(steam_api64, SteamAPI_ISteamUtils_SetOverlayNotificationInset, void, void *self, int32_t x, int32_t y) {}
+W64(steam_api64, SteamAPI_ISteamFriends_GetPersonaName, const char *, void *self) { return ""; }
+W64(steam_api64, SteamAPI_ISteamFriends_GetSmallFriendAvatar, int32_t, void *self, uint64_t id) { return 0; }
+W64(steam_api64, SteamAPI_ISteamFriends_GetMediumFriendAvatar, int32_t, void *self, uint64_t id) { return 0; }
+W64(steam_api64, SteamAPI_ISteamFriends_GetLargeFriendAvatar, int32_t, void *self, uint64_t id) { return 0; }
+W64(steam_api64, SteamAPI_ISteamRemoteStorage_IsCloudEnabledForAccount, int8_t, void *self) { return 0; }
+W64(steam_api64, SteamAPI_ISteamRemoteStorage_IsCloudEnabledForApp, int8_t, void *self) { return 0; }
+W64(steam_api64, SteamAPI_ISteamRemoteStorage_GetQuota, int8_t, void *self, uint64_t *total, uint64_t *free_bytes) {
+    if (total) *total = 0;
+    if (free_bytes) *free_bytes = 0;
+    return 0;
+}
 #endif
