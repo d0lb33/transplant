@@ -1,0 +1,57 @@
+--- a/mono/mini/aot-compiler.c
++++ b/mono/mini/aot-compiler.c
+@@ -4394,6 +4394,44 @@
+ 		return TRUE;
+ 
+ 	return can_marshal;
++}
++
++/* Native function tables are also declared as sequential reference
++ * classes. Only accept a plain object with delegate fields and scalar or
++ * marshalable value-type metadata, with no custom field conversions. */
++static gboolean
++native_function_table (MonoClass *klass)
++{
++	if (m_class_get_parent (klass) != mono_defaults.object_class || mono_class_is_auto_layout (klass) ||
++	    mono_class_is_gtd (klass) || mono_class_is_ginst (klass))
++		return FALSE;
++	gpointer iter = NULL;
++	MonoClassField *field;
++	gboolean found = FALSE;
++	while ((field = mono_class_get_fields_internal (klass, &iter))) {
++		MonoType *t = field->type;
++		if (t->attrs & FIELD_ATTRIBUTE_STATIC)
++			continue;
++		if (t->attrs & FIELD_ATTRIBUTE_HAS_FIELD_MARSHAL)
++			return FALSE;
++		switch (t->type) {
++		case MONO_TYPE_CLASS:
++			if (!m_class_is_delegate (t->data.klass) || mono_class_is_gtd (t->data.klass))
++				return FALSE;
++			found = TRUE;
++			break;
++		case MONO_TYPE_VALUETYPE:
++			if (!m_class_is_enumtype (t->data.klass) && !can_marshal_struct (t->data.klass))
++				return FALSE;
++			break;
++		case MONO_TYPE_I: case MONO_TYPE_U: case MONO_TYPE_PTR:
++		case MONO_TYPE_I4: case MONO_TYPE_U4: case MONO_TYPE_I8: case MONO_TYPE_U8:
++			break;
++		default:
++			return FALSE;
++		}
++	}
++	return found;
+ }
+ 
+ static void
+@@ -5400,6 +5438,9 @@
+ 			mono_error_cleanup (error);
+ 			continue;
+ 		}
++
++		if (native_function_table (klass))
++			add_method (acfg, mono_marshal_get_ptr_to_struct (klass));
+ 
+ 		if (m_class_is_valuetype (klass) && !mono_class_is_gtd (klass) && can_marshal_struct (klass) &&
+ 			!(m_class_get_nested_in (klass) && strstr (m_class_get_name (m_class_get_nested_in (klass)), "<PrivateImplementationDetails>") == m_class_get_name (m_class_get_nested_in (klass)))) {

@@ -1,0 +1,95 @@
+--- a/mono/metadata/w32file-unix.c
++++ b/mono/metadata/w32file-unix.c
+@@ -3953,6 +3953,46 @@
+ 
+ 	g_free (utf8_path);
+ 	return result;
++}
++
++/* Windows Process.CreatePipe duplicates the parent's end of the pipe.
++ * File handles are biased descriptors, never MonoW32Handle pointers. */
++gboolean mono_unity_duplicate_pipe (gpointer source, gpointer *target, gint32 inherit, gint32 options, gint32 *error);
++gboolean
++mono_unity_duplicate_pipe (gpointer source, gpointer *target, gint32 inherit, gint32 options, gint32 *error)
++{
++	MonoFDHandle *original = NULL;
++	*target = NULL;
++	*error = ERROR_INVALID_HANDLE;
++	int fd = mono_unity_file_fd (source);
++	if (fd < 0 || !mono_fdhandle_lookup_and_ref (fd, &original))
++		return FALSE;
++	if (original->type != MONO_FDTYPE_PIPE || !(options & 2)) {
++		mono_fdhandle_unref (original);
++		*error = ERROR_NOT_SUPPORTED;
++		return FALSE;
++	}
++	int copy = dup (fd);
++	if (copy >= 0 && !inherit && fcntl (copy, F_SETFD, FD_CLOEXEC) == -1) {
++		int saved = errno;
++		close (copy);
++		errno = saved;
++		copy = -1;
++	}
++	if (copy >= 0) {
++		FileHandle *other = file_data_create (MONO_FDTYPE_PIPE, copy);
++		other->fileaccess = ((FileHandle*)original)->fileaccess;
++		mono_fdhandle_insert ((MonoFDHandle*)other);
++		*target = GINT_TO_POINTER (unity_file_bias + copy);
++		*error = 0;
++	} else {
++		_wapi_set_last_error_from_errno ();
++		*error = mono_w32error_get_last ();
++	}
++	mono_fdhandle_unref (original);
++	if (options & 1)
++		mono_fdhandle_close (fd);
++	return copy >= 0;
+ }
+ 
+ gboolean
+--- a/mono/metadata/w32file.c
++++ b/mono/metadata/w32file.c
+@@ -840,6 +840,11 @@
+ 		HANDLE target_process_handle, HANDLE *target_handle, gint32 access, gint32 inherit, gint32 options, gint32 *error)
+ {
+ #ifndef HOST_WIN32
++	extern gboolean mono_unity_windows_files (void);
++	extern gboolean mono_unity_duplicate_pipe (gpointer, gpointer*, gint32, gint32, gint32*);
++	if (mono_unity_windows_files () && (gsize)source_handle <= G_MAXINT)
++		return mono_unity_duplicate_pipe (source_handle, target_handle, inherit, options, error);
++
+ 	MonoW32Handle *source_handle_data;
+ 
+ 	if (!mono_w32handle_lookup_and_ref (source_handle, &source_handle_data)) {
+--- a/mono/metadata/w32process-unix.c
++++ b/mono/metadata/w32process-unix.c
+@@ -2000,6 +2000,14 @@
+ MonoBoolean
+ ves_icall_System_Diagnostics_Process_ShellExecuteEx_internal (MonoW32ProcessStartInfoHandle proc_start_info, MonoW32ProcessInfo *process_info, MonoError *error)
+ {
++	/* Guest names and biased handles must not be passed to the host
++	 * shell or resolved against the Mac's PATH. */
++	extern gboolean mono_unity_windows_files (void);
++	if (mono_unity_windows_files ()) {
++		process_info->pid = -ERROR_FILE_NOT_FOUND;
++		return FALSE;
++	}
++
+ 	MonoCreateProcessCoop coop;
+ 	mono_createprocess_coop_init (&coop, proc_start_info, process_info);
+ 
+@@ -2198,6 +2206,14 @@
+ ves_icall_System_Diagnostics_Process_CreateProcess_internal (MonoW32ProcessStartInfoHandle proc_start_info,
+ 	HANDLE stdin_handle, HANDLE stdout_handle, HANDLE stderr_handle, MonoW32ProcessInfo *process_info, MonoError *error)
+ {
++	/* Guest names and biased handles must not be passed to the host
++	 * shell or resolved against the Mac's PATH. */
++	extern gboolean mono_unity_windows_files (void);
++	if (mono_unity_windows_files ()) {
++		process_info->pid = -ERROR_FILE_NOT_FOUND;
++		return FALSE;
++	}
++
+ 	MonoCreateProcessCoop coop;
+ 	mono_createprocess_coop_init (&coop, proc_start_info, process_info);
+ 
