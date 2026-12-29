@@ -173,6 +173,9 @@ class AutomaticUnity(unittest.TestCase):
             self.assertEqual("steam_api64.dll" in plan["host"], mode != "game")
             self.assertIn("missing-backend.dll", " ".join(plan["limits"]))
             self.assertEqual(variants64.resolve(view, "Test", plan), plan)
+            explicit = dict(choice, unity_auto={mono.lower(): "early"})
+            with self.assertRaisesRegex(variants64.Problem, "Missing dependency missing-backend"):
+                variants64.resolve(view, "Test", explicit)
             selection = self.root / "selection.json"
             selection.write_text(json.dumps(plan))
             self.assertEqual(len(self.build(directory, providers=selection)), 3)
@@ -181,6 +184,15 @@ class AutomaticUnity(unittest.TestCase):
         self.dll.write_bytes(b"replacement")
         self.build(directory, providers=plan)
         self.assertEqual(self.compiler.call_count, 2)
+
+    def test_reject_interpreter(self):
+        self.build()
+        images = self.project / "unity64/images"
+        manifest = images / "manifest.txt"
+        manifest.write_text(manifest.read_text().replace("jit,interpreter", "jit"))
+        self.env["DAISY_UNITY_AOT"] = str(images)
+        with self.assertRaisesRegex(SystemExit, "without JIT or interpreter"):
+            self.build(providers={"files": {"audio.dll": "hash"}})
 
     def test_conflict_and_override(self):
         for plan in ({"choices": {"Bin/Mono.dll": "guest"}}, {"absent": ["MONO-2.0-SGEN.DLL"]},

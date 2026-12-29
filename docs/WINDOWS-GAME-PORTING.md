@@ -23,7 +23,9 @@ The PE32+ generator rejects `--shader-library` and ignores the PE32 movie and St
 
 ### Unity Mono on Apple silicon
 
-Drop the complete Windows installation into Transplant. Select the player next to its matching `_Data` directory and build for **This Mac** using the original file set. Transplant checks that player even when the directory holds several games. For a 64-bit MonoBleedingEdge player with an ARM64 route it prepares Unity Mono, compiles the managed assemblies and embeds the signed libraries in the Catalyst app. IL2CPP stays on the native route. Custom DLL providers take precedence over the Mono bridge, so the builder asks for the original file set when those conflict.
+Drop the complete Windows installation into Transplant. Select the player next to its matching `_Data` directory and build for **This Mac**. Transplant checks that player even when the directory holds several games. For a supported 64-bit MonoBleedingEdge player it prepares Unity Mono, compiles the managed assemblies and embeds the signed libraries in the Catalyst app. IL2CPP stays on the native route.
+
+Unity AOT works with the original files and with named file sets. Choose Steam and native plug-ins as usual. Leave the Mono runtime under automatic control. If a file set explicitly replaces or disables it, remove that choice before building. The native bridge handles Mono requests. Other DLLs still go through the selected providers and their normal compatibility and ownership checks.
 
 The first build needs Xcode, Git and access to the matching Unity Mono source and submodules unless already cached. Branches without pre-generated configure files, including Unity 2022.3, also need autoconf, automake and GNU libtool. Allow several GB for the tools. Progress shows the runtime step and then the assembly count. The Mac runs the AOT compiler at build time. The runtime shipped with the game has neither a JIT nor an interpreter.
 

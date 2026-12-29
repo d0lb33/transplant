@@ -261,9 +261,9 @@ static void *export_at(const w64_mod *m, const char *name, int depth) {
     for (uint32_t i = 0; i < (oi != 0xffffffffu ? 1 : d[6]); i++) if (oi != 0xffffffffu || !strcmp(AT(m, nm[i], char), name)) {
         uint32_t r = fn[oi != 0xffffffffu ? oi : od[i]], dr = nt[(24 + 112) / 4], dn = nt[(24 + 116) / 4]; if (!r) return 0; if (r - dr >= dn) return AT(m, r, void);
         char b[256]; snprintf(b, sizeof b, "%s", AT(m, r, char)); char *q = strrchr(b, '.'); if (!q) return 0; *q = 0; char d[270]; snprintf(d, sizeof d, "%s.dll", b);   /* the name lives in another library */
+        if (strlen(b) > 4 && !strcasecmp(b + strlen(b) - 4, ".dll")) snprintf(d, sizeof d, "%s", b);
         if (bridged_mono(d)) return find_native("mono_bridge.dll", q + 1);
         if (plan) {
-            if (strlen(b) > 4 && !strcasecmp(b + strlen(b) - 4, ".dll")) snprintf(d, sizeof d, "%s", b);
             int i = plan_index(d);
             if (i == -2) return 0;
             if (i >= 0 && (app_mods[i] != m || !plan->proxy[i])) {

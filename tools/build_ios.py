@@ -1137,7 +1137,8 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
             raise SystemExit("The Mac Steam bridge is available only with --for desktop")
         checked = variants64.resolve_folder(gamedir, plan["name"], plan)
         # Preview may append diagnostics about optional libraries it omitted.
-        if ({**checked, "limits": plan["limits"]} != plan or plan["exe"] != os.path.relpath(exe_path, gamedir)
+        if (plan["limits"][:len(checked["limits"])] != checked["limits"]
+                or {**checked, "limits": plan["limits"]} != plan or plan["exe"] != os.path.relpath(exe_path, gamedir)
                 or (plan["steam"] == "account") != (args.steam == "account")):
             raise SystemExit("64-bit file set changed after preview. Check the files and build again")
         files = {m["path"]: os.path.join(gamedir, m["path"]) for m in plan["modules"]}

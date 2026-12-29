@@ -49,8 +49,34 @@ int main(void) {
     w64_use_providers(&providers);
     w64_init();
     void *h = w64_module("C:\\daisy\\MonoBleedingEdge\\EmbedRuntime\\mono-2.0-bdwgc.dll");
+#ifdef WITHOUT_BRIDGE
+    assert(h == mem[0] && w64_proc(h, "answer") == mem[0] + 0x400);
+#else
     assert(h && h != mem[0] && w64_module("MONO-2.0-BDWGC.DLL") == h);
     assert(w64_proc(h, "mono_jit_init_version") == (void *)w_mono_bridge_mono_jit_init_version);
+    assert(w64_module("Mono.dll") == h && w64_module("mono-2.0-sgen.dll") == h);
+    /* Give the player a direct import, a delay import and a forwarded export. */
+    unsigned char *b = mem[3];
+    uint32_t *dirs = (void *)(b + 64 + 24 + 112);
+    dirs[2] = 0x200;
+    dirs[26] = 0x240;
+    uint32_t *imp = (void *)(b + 0x200), *delay = (void *)(b + 0x240);
+    imp[0] = delay[4] = 0x280;
+    imp[3] = delay[1] = 0x340;
+    imp[4] = 0x290;
+    delay[0] = 1;
+    delay[3] = 0x2a0;
+    *(uint64_t *)(b + 0x280) = 0x360;
+    strcpy((char *)b + 0x340, "mono-2.0-bdwgc.dll");
+    strcpy((char *)b + 0x362, "mono_jit_init_version");
+    dirs[1] = 0xc0;
+    *(uint32_t *)(b + 0x180) = 0x1a0;
+    strcpy((char *)b + 0x1a0, "mono-2.0-bdwgc.dll.mono_jit_init_version");
+    assert(w64_module("UnityPlayer.dll") == b);
+    assert(*(void **)(b + 0x290) == (void *)w_mono_bridge_mono_jit_init_version);
+    assert(*(void **)(b + 0x2a0) == (void *)w_mono_bridge_mono_jit_init_version);
+    assert(w64_proc(b, "answer") == (void *)w_mono_bridge_mono_jit_init_version);
+#endif
     assert(w64_module("UnityPlayer.dll") == mem[3]);
     assert(!dl_load("absent.dll", 0, NULL, NULL));
     assert(!dl_load("sample", 0, NULL, NULL));  /* ambiguous */

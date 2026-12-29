@@ -19,13 +19,20 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class UnityProviders(unittest.TestCase):
     def test_pinvoke(self):
+        self.run_loader(True)
+
+    def test_no_bridge(self):
+        self.run_loader(False)
+
+    def run_loader(self, bridge):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             probe = home / "probe"
-            (home / "bridge.c").write_text(unity_gen.bridge_c(["mono_jit_init_version"]))
+            (home / "bridge.c").write_text(unity_gen.bridge_c(["mono_jit_init_version"] if bridge else []))
             thunks, _ = unity_gen.thunks_c([], [(name, "answer", "i(i)") for name in ("a/sample.dll", "b/sample.dll")])
             (home / "thunks.c").write_text(thunks)
             subprocess.run(["clang", "-arch", "arm64", "-O1", "-I" + tmp,
+                            *([] if bridge else ["-DWITHOUT_BRIDGE"]),
                             *(f"-I{ROOT / d}" for d in ("w64", "runtime", "runtime/arm64")),
                             "-undefined", "dynamic_lookup", Path(__file__).with_name("unity_providers64.c"),
                             ROOT / "w64/loader.c", home / "thunks.c", "-o", probe], check=True)

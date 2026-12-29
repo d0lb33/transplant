@@ -339,11 +339,25 @@ sha256 of every image), `<out>/skipped.txt` (the methods not compiled), `<out>/l
 
 ## 9. Testing a 64-bit MonoBleedingEdge player on Apple silicon
 
-With the original file set, a Mac Catalyst build detects supported 64-bit MonoBleedingEdge players
+A Mac Catalyst build detects supported 64-bit MonoBleedingEdge players in any file set
 and prepares ARM64 images under `unity64/images` in the project. Leave `DAISY_UNITY_AOT` unset for
 this path. The builder checks the managed assemblies, compiler and Mono patches before reusing a set.
 Use `tools/rebuild_ios.py <project> build` to refresh the bridge and images while keeping translated
-Windows modules. Use a new build when the game modules or translator change.
+Windows modules. For a named file set, select that set in Transplant before rebuilding. The rebuild
+recreates its temporary game folder from the current selection and checks the translation and object
+caches. Use a new build when the game modules or translator change.
+
+Changing the Steam choice or a native plug-in alone can reuse the complete managed image set.
+Native modules have separate cache checks, including the module address and translation prefix.
+The builder keeps the discovered Windows Mono image in its usual slot when present. The loader
+routes Mono requests to the native bridge and skips Windows Mono initialization. An explicit
+replacement or exclusion of the runtime conflicts with AOT.
+
+P/Invoke uses the selected provider for each native plug-in. Use a game-relative path in a
+`DllImport` to distinguish libraries with the same name. Review the file set preview for
+unavailable imports in automatically discovered Unity plug-ins. A plug-in can load without
+an optional backend, but calling an unavailable function can stop the game. Explicitly selected
+plug-ins must have their dependencies.
 
 To test a separately built set of images, use a fresh output folder for each run of the compiler.
 Keep the cache and output outside the game folder.
