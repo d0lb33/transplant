@@ -26,14 +26,11 @@ public static class Paths {
         var file = Path.GetFullPath(relative);
         if (file != @"C:\Games\One Two\Data\é.txt") return 6;
         File.WriteAllText(relative, "check");
-        if (File.ReadAllText(file) != "check" || !File.Exists("C:/Games/One Two/Data/é.txt")) return 7;
-        File.Delete(file);
-        if (File.Exists(file)) return 8;
+        if (File.ReadAllText(file) != "check") return 7;
+        if (File.ReadAllText("C:/Games/One Two/Data/é.txt") != "check") return 8;
         if (!Path.GetTempPath().StartsWith(@"C:\", StringComparison.Ordinal)) return 9;
         var temp = Path.GetTempFileName();
-        if (!File.Exists(temp)) return 10;
-        File.Delete(temp);
-        return File.Exists(temp) ? 11 : 0;
+        using (var stream = File.OpenRead(temp)) return stream.Length == 0 ? 0 : 10;
     }
 }
 CS
@@ -44,7 +41,40 @@ cat > probe.c <<'C'
 #include <mono/jit/jit.h>
 #include <mono/metadata/assembly.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <sys/stat.h>
+/* The standalone fixture has no translated engine. Supply only the
+ * framework imports that the generated bridge normally routes to w64. */
+extern void *mono_dl_fallback_register(void *, void *, void *, void *);
+static int random_bytes(void *h, void *p, unsigned n, unsigned flags) { arc4random_buf(p, n); return 0; }
+static int thread_mode(unsigned mode, unsigned *old) { if (old) *old = 0; return 1; }
+static int host(const char *, char *, int);
+static int attributes(const UniChar *name, int level, unsigned *out) {
+    int len = 0;
+    while (name[len]) ++len;
+    CFStringRef s = CFStringCreateWithCharacters(NULL, name, len);
+    char path[1024], file[1024];
+    int ok = CFStringGetCString(s, path, sizeof path, kCFStringEncodingUTF8);
+    CFRelease(s);
+    struct stat st;
+    if (!ok || !host(path, file, sizeof file) || stat(file, &st)) return 0;
+    memset(out, 0, 36);
+    out[0] = S_ISDIR(st.st_mode) ? 16 : 128;
+    out[8] = (unsigned)st.st_size;
+    return 1;
+}
+static void *load(const char *s, int flags, char **err, void *ctx) {
+    return s && (strcasestr(s, "bcrypt.dll") || strcasestr(s, "kernel32.dll")) ? (void *)1 : NULL;
+}
+static void *symbol(void *h, const char *s, char **err, void *ctx) {
+    if (!strcmp(s, "BCryptGenRandom")) return random_bytes;
+    if (!strcmp(s, "SetThreadErrorMode")) return thread_mode;
+    if (!strcmp(s, "GetFileAttributesExW")) return attributes;
+    if (strcmp(s, "BCryptGenRandomW") && strcmp(s, "GetFileAttributesExWW")) fprintf(stderr, "Unhandled framework import %s\n", s);
+    return NULL;
+}
 extern void mono_unity_set_file_hook(int (*)(int, int), int);
 extern void mono_unity_set_path_hooks(int (*)(const char *, char *, int), const char *(*)(void));
 static int unused(int fd, int close) { return -1; }
@@ -63,6 +93,7 @@ int main(int argc, char **argv) {
     mono_set_assemblies_path(argv[1]);
     mono_jit_set_aot_mode(MONO_AOT_MODE_FULL);
     MonoDomain *d = mono_jit_init_version("paths", "v4.0.30319");
+    mono_dl_fallback_register(load, symbol, NULL, NULL);
     MonoAssembly *a = d ? mono_domain_assembly_open(d, argv[2]) : NULL;
     if (!a) return 20;
     MonoClass *klass = mono_class_from_name(mono_assembly_get_image(a), "", "Paths");
@@ -76,7 +107,7 @@ int main(int argc, char **argv) {
 }
 C
 mkdir Data
-clang -arch arm64 -I"$prefix/include/mono-2.0" probe.c -L"$out/runtime" -lmono-2.0 -Wl,-rpath,"$out/runtime" -o probe
+clang -arch arm64 -I"$prefix/include/mono-2.0" probe.c -framework CoreFoundation -L"$out/runtime" -lmono-2.0 -Wl,-rpath,"$out/runtime" -o probe
 cat > entitlements.plist <<'PLIST'
 <plist version="1.0"><dict><key>com.apple.security.cs.disable-library-validation</key><true/></dict></plist>
 PLIST

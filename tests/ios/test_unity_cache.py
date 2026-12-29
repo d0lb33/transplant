@@ -1,0 +1,141 @@
+"""Automatic Unity Mono builds with synthetic players and a stand-in compiler."""
+import sandbox  # noqa: F401  first: keep caches and projects in the test folder
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import struct
+import tempfile
+import unittest
+from unittest import mock
+
+import build_ios
+import port_setup
+import unity_cache
+
+
+class AutomaticUnity(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.exe = self.root / "Player Two.exe"
+        self.project = self.root / "Mac App"
+        self.managed = self.root / "Player Two_Data/Managed"
+        self.managed.mkdir(parents=True)
+        self.dll = self.managed / "A plugin.dll"
+        self.dll.write_bytes(b"first")
+        (self.managed / "mscorlib.dll").write_bytes(b"corlib")
+        (self.managed.parent / "globalgamemanagers").write_bytes(b"\0" + b"2022.3.2f1\0")
+        (self.root / "Another.exe").touch()
+        (self.root / "Another_Data").mkdir()
+        runtime = self.root / "MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll"
+        runtime.parent.mkdir(parents=True)
+        runtime.touch()
+        self.player(0x8664)
+        self.env = {"UNITY_MONO_PATCHES": str(self.root / "patches")}
+        self.cache = self.root / "cache"
+        self.compiler = mock.Mock(side_effect=self.compile)
+        self.xcode = mock.Mock(return_value="SDK 1")
+        for patch in (mock.patch.dict(os.environ, DAISY_BUILD_CACHE=str(self.cache)),
+                      mock.patch.object(unity_cache.places, "cache", return_value=self.root / "tools"),
+                      mock.patch.object(unity_cache.subprocess, "check_output", self.xcode),
+                      mock.patch.object(unity_cache, "compile_images", self.compiler)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def player(self, machine):
+        data = bytearray(512)
+        data[:2] = b"MZ"
+        struct.pack_into("<I", data, 60, 128)
+        struct.pack_into("<4sH", data, 128, b"PE\0\0", machine)
+        self.exe.write_bytes(data)
+
+    def compile(self, exe, cache, folder, branch, env, step, count):
+        self.assertEqual(Path(exe), self.exe)
+        self.assertEqual(branch, "unity-2022.3-mbe")
+        self.assertEqual(count, 2)
+        shutil.copytree(self.managed, folder / "managed")
+        runtime = folder / "runtime/libmono-2.0.dylib"
+        runtime.parent.mkdir()
+        runtime.write_bytes(b"runtime")
+        files = [runtime]
+        for dll in self.managed.glob("*.dll"):
+            image = folder / "managed" / (dll.name + ".dylib")
+            image.write_bytes(b"image " + dll.read_bytes())
+            files.append(image)
+        (folder / "skipped.txt").touch()
+        lines = ["unity 2022.3.2f1", "arches arm64", "noexec --enable-minimal=jit,interpreter"]
+        lines.extend(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.relative_to(folder)}" for f in files)
+        (folder / "manifest.txt").write_text("\n".join(lines))
+
+    def build(self, out=None, sdk="maccatalyst", providers=False):
+        return build_ios.unity_for_mac(str(self.exe), out or self.project, sdk, providers, self.env)
+
+    def test_selected_player_and_reuse(self):
+        images = self.build()
+        self.assertEqual(len(images), 3)
+        self.assertEqual(images, self.build())
+        self.assertEqual(Path(self.build(self.root / "other")[1]).read_bytes(), b"image first")
+        Path(images[1]).write_bytes(b"damaged")
+        self.assertEqual(Path(self.build()[1]).read_bytes(), b"image first")
+        self.compiler.assert_called_once()
+        entry = next((self.cache / unity_cache.KIND).iterdir())
+        (entry / "0").unlink()
+        self.build(self.root / "third")
+        self.assertEqual(self.compiler.call_count, 2)
+
+    def test_rebuild_when_inputs_change(self):
+        self.build()
+        self.dll.write_bytes(b"second")
+        self.assertEqual(Path(self.build()[1]).read_bytes(), b"image second")
+        patches = Path(self.env["UNITY_MONO_PATCHES"]) / "unity-2022.3-mbe"
+        patches.mkdir(parents=True)
+        (patches / "change.patch").write_text("changed")
+        self.build()
+        self.xcode.return_value = "SDK 2"
+        self.build()
+        self.assertEqual(self.compiler.call_count, 4)
+
+    def test_failure_preserves_project(self):
+        old = Path(self.build()[1])
+        self.dll.write_bytes(b"new")
+        self.compiler.side_effect = SystemExit("compiler failed")
+        with self.assertRaisesRegex(SystemExit, "compiler failed"):
+            self.build()
+        self.assertEqual(old.read_bytes(), b"image first")
+        self.assertFalse(list(old.parents[2].glob(".aot-*")))
+
+    def test_other_routes(self):
+        self.assertEqual(self.build(sdk="iphoneos"), [])
+        self.player(0x14c)
+        self.assertEqual(self.build(), [])
+        self.player(0x8664)
+        il2cpp = self.root / "GameAssembly.dll"
+        il2cpp.touch()
+        self.assertEqual(self.build(), [])
+        il2cpp.unlink()
+        self.exe = self.root / "Launcher.exe"
+        self.assertEqual(self.build(), [])
+        self.compiler.assert_not_called()
+
+    def test_conflict_and_override(self):
+        with self.assertRaisesRegex(SystemExit, "original file set"):
+            self.build(providers=True)
+        self.compiler.assert_not_called()
+        images = self.build()
+        self.env["DAISY_UNITY_AOT"] = str(self.project / "unity64/images")
+        self.assertEqual(self.build(self.root / "manual"), images)
+        with self.assertRaisesRegex(SystemExit, "Mac build"):
+            self.build(sdk="iphoneos")
+        self.dll.write_bytes(b"changed")
+        with self.assertRaisesRegex(SystemExit, "assembly changed"):
+            self.build()
+
+    def test_progress(self):
+        progress = port_setup.Progress(self.project, 1, False)
+        with mock.patch.object(port_setup, "say") as say, mock.patch.object(port_setup, "bar") as bar:
+            progress.step("@S mono 0 1")
+            progress.step("@S unity 1 2")
+            self.assertIn("Mono", say.call_args.args[2])
+            self.assertEqual(bar.call_args.args[2:], (1, 2, "assemblies"))
