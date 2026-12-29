@@ -34,7 +34,7 @@ Two apps do the work. The **Mac app** sets up, builds and sends your games. The 
   </tr>
   <tr>
     <td align="center"><b>L.A. Noire</b><br>32-bit · DirectX 9<br><sub>28 to 30 fps in busy streets<br>(the game stops at 30)</sub></td>
-    <td align="center"><b>Satisfactory</b><br>64-bit · Unreal Engine 5 · DirectX 12<br><sub>30 to 60 fps at up to 1310×900,<br>depending on the scene and settings</sub></td>
+    <td align="center"><b>Satisfactory</b><br>64-bit · Unreal Engine 5 · DirectX 12<br><sub>30 to 60 fps at up to 1536×1080,<br>depending on the scene and settings</sub></td>
     <td align="center"><b>Farming Simulator 22</b><br>64-bit · DirectX 12<br><sub>60 fps in its menu<br>(play not measured yet)</sub></td>
   </tr>
   <tr>

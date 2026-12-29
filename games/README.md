@@ -13,7 +13,7 @@ Build presets and test results for [Transplant](../README.md). The ten Windows g
 | Left 4 Dead 2 (32-bit, Source, Direct3D 9) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Plays on iPhone (A20 Pro), from the library of the Transplant app. The Mac Catalyst build plays a level. See [Left 4 Dead 2](#left-4-dead-2) | Frame rate not measured. Later levels, saves and online play are untested |
 | Farming Simulator 19 (64-bit, GIANTS Engine, Direct3D 11) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Plays on iPhone (A20 Pro) and in the Mac Catalyst build. See [Farming Simulator 19](#farming-simulator-19) | Frame rate not measured. An early iPhone build drew water in blocks; newer builds have a fix that has not been confirmed on a phone. Shadows can jump back and forth when time runs fast in the game |
 | Farming Simulator 22 (64-bit, GIANTS Engine, Direct3D 12) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Starts on iPhone (A20 Pro) and shows its main menu at 60 fps, with a modified copy. The first Direct3D 12 game to run on a device. See [Farming Simulator 22](#farming-simulator-22) | An unmodified Steam copy is untested. No frame rate from a farm yet |
-| Satisfactory (64-bit, Unreal Engine 5.6, Direct3D 12) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Plays on iPhone (A20 Pro), with a modified copy of version 1.2.3.1. One session held 59 fps on average for five minutes in the world, others an even 30 with more to draw, at 1152x810 to 1310x900. Also plays in the Mac Catalyst build. See [Satisfactory](#satisfactory) | Above the Low video quality, distant objects can turn black on the iPhone. An unmodified Steam copy, version 1.2.4.1 and online play are untested |
+| Satisfactory (64-bit, Unreal Engine 5.6, Direct3D 12) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Plays on iPhone (A20 Pro), with a modified copy of version 1.2.3.1. One session held 59 fps on average for five minutes in the world, others an even 30 with more to draw, at 1152x810 to 1310x900. The newest build held 37 to 50 fps at 1536x1080. Also plays in the Mac Catalyst build. See [Satisfactory](#satisfactory) | Short stops the first time something new is drawn. A large factory is untested. An unmodified Steam copy, version 1.2.4.1 and online play are untested |
 
 ## On a Mac
 
@@ -131,10 +131,13 @@ On an iPhone Duo (A20 Pro) it reaches its menu at 60 fps, loads the world in 7 t
 | Over 5 minutes, at 1152x810 to 1280x900 | 59 fps on average, 58 to 60 for most of it | 2.2 GB |
 | Over 4 minutes, at 1310x900 | 30 fps on average, held at 30 for most of it, 20 at its lowest | 2.4 GB |
 | 80 seconds, while the video quality was changed | 26 fps on average, with one stop of 5 seconds | 2.9 GB |
+| Newest build, 100 seconds at 1024x720 while much was drawn for the first time | 35 fps on average, 23 to 49 | 2.5 GB |
+| Newest build, 20 seconds at 1280x900 | 54 to 57 fps | 2.2 GB |
+| Newest build, 50 seconds at 1536x1080 | 44 fps on average, 37 to 50 | 2.2 GB |
 
 The game was not in the same place or at the same settings in each, so they do not compare settings. The phone got slightly warm at most.
 
-**Known problems:** at Medium video quality and above, objects far away can turn into black shapes on the iPhone. Low does not show them, and neither does a Mac. The cause is not known yet. Changing the video quality in the game could end it for lack of addresses. Newer builds have a fix that kept enough free on the phone.
+**Known problems:** the picture can stop for a moment the first time something new is drawn, most of all in the menu and right after the world loads. Older builds turned distant objects black on the iPhone at Medium video quality and above. That is fixed. Changing the video quality in the game could end it for lack of addresses. Newer builds have a fix that kept enough free on the phone.
 
 On an M5 Max Mac it plays too, with Direct3D 12. The frame rate there has not been measured. Its Direct3D 11 mode (`-dx11`) showed only a black screen. That build used a modified copy with its own Steam library, which is not part of these instructions. The game with a Steam account, online play, saves and longer play are untested.
 
