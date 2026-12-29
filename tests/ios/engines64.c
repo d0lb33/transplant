@@ -27,6 +27,20 @@ static void *need(const char *dll, const char *name) { void *f = find_native(dll
 static int same(const uint16_t *a, const uint16_t *b) { for (; *a == *b; a++, b++) if (!*a) return 1; return 0; }
 
 static void names(void) {
+    const char *cm = "CFGMGR32.dll";
+    uint32_t node = 0, parent = 99, len = 0;
+    char id[32] = "unchanged";
+    uint16_t wide[32];
+    assert(F(cm, "CM_Locate_DevNodeA", uint32_t, uint32_t *, const char *, uint32_t)(&node, NULL, 0) == 0 && node);
+    assert(F(cm, "CM_Get_Parent", uint32_t, uint32_t *, uint32_t, uint32_t)(&parent, node, 0) == 0xd && parent == 99);
+    assert(F(cm, "CM_Get_Device_ID_Size", uint32_t, uint32_t *, uint32_t, uint32_t)(&len, node, 0) == 0 && len < sizeof id);
+    assert(F(cm, "CM_Get_Device_IDA", uint32_t, uint32_t, char *, uint32_t, uint32_t)(node, id, len, 0) == 0x1a && !strcmp(id, "unchanged"));
+    assert(F(cm, "CM_Get_Device_IDA", uint32_t, uint32_t, char *, uint32_t, uint32_t)(node, id, len+1, 0) == 0 && !strcmp(id, "HTREE\\ROOT\\0"));
+    assert(F(cm, "CM_Get_Device_IDW", uint32_t, uint32_t, uint16_t *, uint32_t, uint32_t)(node, wide, len+1, 0) == 0);
+    assert(F(cm, "CM_Locate_DevNodeW", uint32_t, uint32_t *, uint16_t *, uint32_t)(&parent, wide, 0) == 0 && parent == node);
+    assert(F(cm, "CM_Locate_DevNodeA", uint32_t, uint32_t *, const char *, uint32_t)(&node, "USB\\missing", 0) == 0xd);
+    assert(F(cm, "CM_Get_Parent", uint32_t, uint32_t *, uint32_t, uint32_t)(NULL, node, 0) == 3);
+    assert(F(cm, "CM_Get_Parent", uint32_t, uint32_t *, uint32_t, uint32_t)(&parent, node, 1) == 4);
     const char *k32[] = {"EnumProcesses", "EnumProcessModules", "GetModuleBaseNameW", "GetModuleInformation"};
     for (int i = 0; i < 4; i++) { char k[64]; snprintf(k, 64, "K32%s", k32[i]); assert(need("PSAPI.DLL", k32[i]) == need("KERNEL32.dll", k)); }
     assert(!find_native("PSAPI.DLL", "NoSuchFunction") && !find_native("KERNEL32.dll", "EnumProcessModules"));

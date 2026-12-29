@@ -180,6 +180,57 @@ W64(advapi32, CheckTokenMembership, int, void *t, void *s, int *m) { *m = w64_si
 CRY(CertNameToStrW) CRY(CryptMsgClose) CRY(CryptMsgGetParam) CRY(CertGetEnhancedKeyUsage) CRY(CertGetIntendedKeyUsage)   /* stores, chains and the chain policy: cert.c */
 RET(wintrust, WinVerifyTrust, 0x800b0100)
 /* ---- devices: none listed (an empty set, not a failure: sys.m) */
+/* Configuration Manager still has a root. It has no parent and there
+   are no Windows device instances below it in our SetupDi inventory.
+   CONFIGRET values are returned directly, without setting LastError. */
+enum { CM_ROOT = 1, CM_BAD_POINTER = 3, CM_BAD_FLAGS = 4, CM_NO_NODE = 0xd, CM_SMALL = 0x1a };
+static const char cm_root_id[] = "HTREE\\ROOT\\0";
+W64(cfgmgr32, CM_Locate_DevNodeA, uint32_t, uint32_t *node, const char *id, uint32_t flags) {
+    if (!node) return CM_BAD_POINTER;
+    if (flags & ~7u) return CM_BAD_FLAGS;
+    if (id && *id && strcasecmp(id, cm_root_id)) return CM_NO_NODE;
+    *node = CM_ROOT;
+    return 0;
+}
+W64(cfgmgr32, CM_Locate_DevNodeW, uint32_t, uint32_t *node, const uint16_t *id, uint32_t flags) {
+    if (!node) return CM_BAD_POINTER;
+    if (flags & ~7u) return CM_BAD_FLAGS;
+    char narrow[sizeof cm_root_id];
+    if (!id || !*id) return w_cfgmgr32_CM_Locate_DevNodeA(node, NULL, flags);
+    for (size_t i = 0; i < sizeof narrow; i++) {
+        if (id[i] > 127) return CM_NO_NODE;
+        narrow[i] = (char)id[i];
+        if (!id[i]) return w_cfgmgr32_CM_Locate_DevNodeA(node, narrow, flags);
+    }
+    return CM_NO_NODE;
+}
+W64(cfgmgr32, CM_Get_Parent, uint32_t, uint32_t *parent, uint32_t node, uint32_t flags) {
+    if (!parent) return CM_BAD_POINTER;
+    return flags ? CM_BAD_FLAGS : CM_NO_NODE;
+}
+W64(cfgmgr32, CM_Get_Device_ID_Size, uint32_t, uint32_t *len, uint32_t node, uint32_t flags) {
+    if (!len) return CM_BAD_POINTER;
+    if (flags) return CM_BAD_FLAGS;
+    if (node != CM_ROOT) return CM_NO_NODE;
+    *len = sizeof cm_root_id - 1;
+    return 0;
+}
+W64(cfgmgr32, CM_Get_Device_IDA, uint32_t, uint32_t node, char *out, uint32_t len, uint32_t flags) {
+    if (!out) return CM_BAD_POINTER;
+    if (flags) return CM_BAD_FLAGS;
+    if (node != CM_ROOT) return CM_NO_NODE;
+    if (len < sizeof cm_root_id) return CM_SMALL;
+    memcpy(out, cm_root_id, sizeof cm_root_id);
+    return 0;
+}
+W64(cfgmgr32, CM_Get_Device_IDW, uint32_t, uint32_t node, uint16_t *out, uint32_t len, uint32_t flags) {
+    if (!out) return CM_BAD_POINTER;
+    if (flags) return CM_BAD_FLAGS;
+    if (node != CM_ROOT) return CM_NO_NODE;
+    if (len < sizeof cm_root_id) return CM_SMALL;
+    for (size_t i = 0; i < sizeof cm_root_id; i++) out[i] = cm_root_id[i];
+    return 0;
+}
 RET(cfgmgr32, CM_Get_DevNode_PropertyW, 0x25) RET(cfgmgr32, CM_MapCrToWin32Err, 1168) RET(setupapi, CM_Get_Device_IDW, 0xd) RET(setupapi, CM_Get_Device_ID_ListW, 0xd) RET(setupapi, CM_Locate_DevNodeW, 0xd) W64(setupapi, CM_Get_Device_ID_List_SizeW, uint32_t, uint32_t *n, void *f, uint32_t fl) { *n = 1; return 0; }
 RET(setupapi, SetupDiGetClassDevsExW, 0x5e70) RET(setupapi, SetupDiGetClassDevsW, 0x5e70) FAIL(setupapi, SetupDiGetDevicePropertyW, 1168) RET(setupapi, SetupDiOpenDevRegKey, ~0ull) FAIL(setupapi, SetupGetInfDriverStoreLocationW, 2) FAIL(setupapi, SetupDiGetDeviceInterfaceDetailW, 259)
 #define HID(n) FAIL(hid, n, 1)

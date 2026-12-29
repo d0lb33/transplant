@@ -9,6 +9,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class Engines(unittest.TestCase):
+    def test_configuration_manager_provider(self):
+        import variants64
+        self.assertTrue(variants64.windows("cfgmgr32.dll"))
+
     def test_each_function(self):
         with tempfile.TemporaryDirectory() as tmp:
             probe = Path(tmp) / "probe"
