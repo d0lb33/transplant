@@ -1046,9 +1046,9 @@ def unity_images(exe, folder):
     lines = manifest.read_text().splitlines()
     if (f"unity {game['version']}" not in lines
             or not any("arm64" in s.split()[1:] for s in lines if s.startswith("arches "))
-            or not any("jit" in s.split("=", 1)[-1].strip().split(",")
+            or not any({"jit", "interpreter"} <= set(s.split("=", 1)[-1].strip().split(","))
                        for s in lines if s.startswith("noexec --enable-minimal="))):
-        raise SystemExit("Unity AOT needs a matching ARM64 runtime built without JIT")
+        raise SystemExit("Unity AOT needs a matching ARM64 runtime built without JIT or interpreter")
     hashes = {s[66:]: s[:64] for s in lines if s[64:66] == "  "}
     libs = [root / "runtime" / name for name in
             ("libmono-2.0.dylib", "libmonobdwgc-2.0.dylib", "libmonoboehm-2.0.dylib")

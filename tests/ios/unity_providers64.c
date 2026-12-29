@@ -59,6 +59,11 @@ int main(void) {
     assert(plugin);
     uint64_t (*answer)(uint64_t) = dl_sym(plugin, "answer", NULL, NULL);
     assert(answer && answer(40) == 42);
+    void *another = dl_load("C:\\daisy\\A\\sample.dll", 0, NULL, NULL);
+    assert(another);
+    uint64_t (*other)(uint64_t) = dl_sym(another, "answer", NULL, NULL);
+    assert(other && other(40) == 41 && answer(40) == 42);
+    dl_close(another, NULL);
     dl_close(plugin, NULL);
     puts("passed");
 }

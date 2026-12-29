@@ -23,7 +23,7 @@ class UnityProviders(unittest.TestCase):
             home = Path(tmp)
             probe = home / "probe"
             (home / "bridge.c").write_text(unity_gen.bridge_c(["mono_jit_init_version"]))
-            thunks, _ = unity_gen.thunks_c([], [("sample.dll", "answer", "i(i)")])
+            thunks, _ = unity_gen.thunks_c([], [(name, "answer", "i(i)") for name in ("a/sample.dll", "b/sample.dll")])
             (home / "thunks.c").write_text(thunks)
             subprocess.run(["clang", "-arch", "arm64", "-O1", "-I" + tmp,
                             *(f"-I{ROOT / d}" for d in ("w64", "runtime", "runtime/arm64")),

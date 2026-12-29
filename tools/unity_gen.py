@@ -354,7 +354,8 @@ static void *dl_load(const char *name, int flags, char **err, void *ud) {
     if (logging()) fprintf(stderr, "mono_bridge: dl_load %s -> %s\n", name, h ? "module" : "none");
     if (!h) return 0;
     dlh *d = calloc(1, sizeof *d); if (!d) return 0;
-    snprintf(d->mod, sizeof d->mod, "%s", module); d->h = h; return d;
+    if (snprintf(d->mod, sizeof d->mod, "%s", name) >= (int)sizeof d->mod) { free(d); return 0; }
+    d->h = h; return d;
 }
 static void *dl_sym(void *handle, const char *name, char **err, void *ud) {
     if (err) *err = 0;
@@ -827,7 +828,8 @@ def fmt_shape(sh):
     return it(sh[0]) + '(' + ''.join(it(a) for a in sh[1]) + ')'
 
 def pkey(module, entry):
-    m = module.replace('\\', '/').rsplit('/', 1)[-1].lower()
+    # Distinct path-qualified declarations need separate target slots.
+    m = module.replace('\\', '/').lower()
     if m.endswith('.dll'): m = m[:-4]
     return m + '!' + entry
 
@@ -928,14 +930,27 @@ const void *unity_icall_bind(const char *name, const void *engine_fn) {
 }
 /* the bridge's dl fallback: module (any case, with or without .dll) and entry point -> the thunk, bound to target */
 const void *unity_pinvoke_bind(const char *module, const char *entry, const void *target) {
-    char k[400]; const char *m = strrchr(module, '/'); m = m ? m + 1 : module; { const char *c = strrchr(m, '\\'); if (c) m = c + 1; }
-    size_t j = 0; for (; m[j] && j < 200; j++) k[j] = (char)(m[j] >= 'A' && m[j] <= 'Z' ? m[j] + 32 : m[j]);
-    k[j] = 0;   /* ended before the comparison: without it ".dll" was compared with whatever the stack held, and a
-                   module named with .dll (kernel32.dll, as the class library names it) missed its thunks at random */
+    char k[800];
+    size_t j = 0;
+    for (; module[j] && j < sizeof k - 1; j++) {
+        char c = module[j];
+        k[j] = c == '\\' ? '/' : (c >= 'A' && c <= 'Z' ? c + 32 : c);
+    }
+    if (module[j]) return 0;
+    k[j] = 0;
     if (j > 4 && !strcmp(k + j - 4, ".dll")) j -= 4;
-    snprintf(k + j, sizeof k - j, "!%s", entry);
+    if (snprintf(k + j, sizeof k - j, "!%s", entry) >= (int)(sizeof k - j)) return 0;
     int n = (int)(sizeof pi_tab / sizeof *pi_tab); if (!pi_tab[0].name) return 0;
-    int i = find(&pi_tab[0].name, sizeof *pi_tab, n, k); if (i < 0) return 0;
+    /* Mono can expand a relative DllImport to an absolute path. Match
+       the longest declared suffix before falling back to the bare name. */
+    int i = -1;
+    for (const char *key = k; key; ) {
+        i = find(&pi_tab[0].name, sizeof *pi_tab, n, key);
+        if (i >= 0) break;
+        const char *slash = strchr(key, '/');
+        key = slash && slash < k + j ? slash + 1 : NULL;
+    }
+    if (i < 0) return 0;
     g_pi[i] = target; return pi_tab[i].thunk;
 }
 ''')
