@@ -1,6 +1,7 @@
 """Automatic Unity Mono builds with synthetic players and a stand-in compiler."""
 import sandbox  # noqa: F401  first: keep caches and projects in the test folder
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -142,13 +143,35 @@ class AutomaticUnity(unittest.TestCase):
         self.assertEqual(self.build(), [])
         self.compiler.assert_not_called()
 
+    def test_switch_providers(self):
+        mono = "monobleedingedge/embedruntime/mono-2.0-bdwgc.dll"
+        for i, mode in enumerate(("account", "none", "game", "none", "account")):
+            directory = self.root / str(i)
+            plan = dict(steam=mode, choices={mono: "guest"}, unity_auto={mono: "early"},
+                        modules=[dict(path=mono), dict(path="UnityPlayer.dll")],
+                        host=[] if mode == "game" else ["steam_api64.dll"])
+            if mode == "game":
+                plan["modules"].append(dict(path="steam_api64.dll", supplied=True))
+            selection = self.root / "selection.json"
+            selection.write_text(json.dumps(plan))
+            self.assertEqual(len(self.build(directory, providers=selection)), 3)
+            self.assertEqual(len(self.build(directory, providers=plan)), 3)
+        self.compiler.assert_called_once()
+        self.dll.write_bytes(b"replacement")
+        self.build(directory, providers=plan)
+        self.assertEqual(self.compiler.call_count, 2)
+
     def test_conflict_and_override(self):
-        with self.assertRaisesRegex(SystemExit, "original file set"):
-            self.build(providers=True)
+        for plan in ({"choices": {"Bin/Mono.dll": "guest"}}, {"absent": ["MONO-2.0-SGEN.DLL"]},
+                     {"files": {"Sub/mono-2.0-bdwgc.dll": "digest"}}, {"host": ["mono_bridge.dll"]}):
+            with self.assertRaisesRegex(SystemExit, "native Mono bridge"):
+                self.build(providers=plan)
         self.compiler.assert_not_called()
         images = self.build()
         self.env["DAISY_UNITY_AOT"] = str(self.project / "unity64/images")
-        self.assertEqual(self.build(self.root / "manual"), images)
+        self.assertEqual(self.build(self.root / "manual", providers={"files": {"audio.dll": "hash"}}), images)
+        with self.assertRaisesRegex(SystemExit, "native Mono bridge"):
+            self.build(providers={"choices": {"mono.dll": "guest"}})
         with self.assertRaisesRegex(SystemExit, "Mac build"):
             self.build(sdk="iphoneos")
         self.dll.write_bytes(b"changed")
