@@ -110,6 +110,7 @@ static void updatePointer(uint32_t handle, CGPoint point, uint32_t msg);
 static void turnPointer(uint32_t handle, double dx, double dy);
 static void movePointer(uint32_t handle, double dx, double dy, bool inside);
 static void turnWheel(uint32_t handle, int notches);
+static uint32_t heldButtons(void);
 uint32_t pe2_wait_handles(uint32_t n, const uint32_t *handles, int all, uint32_t ms);   /* k32_core.c */
 int pe2_child_wait(uint32_t n, const uint32_t *handles, uint32_t ms);   /* process.inc */
 extern volatile int pe2_over;   /* tstate.h */
@@ -146,7 +147,7 @@ static __weak DaisyGuestCanvas *g_touched;      // the last one with a finger on
 @implementation DaisyGuestCanvas {
     FingerMouse _finger; BOOL _rightDown, _indirectDown, _middleDown;
     UITouch *_first;          // the finger that is the mouse
-    BOOL _ticking, _havePoint;
+    BOOL _ticking, _havePoint, _hovers, _follows;
     CGPoint _lastPoint;
 }
 + (Class)layerClass { return CAMetalLayer.class; }
@@ -200,10 +201,37 @@ static __weak DaisyGuestCanvas *g_touched;      // the last one with a finger on
 #endif
 - (void)handleHover:(UIHoverGestureRecognizer *)rec {
     if (rec.state==UIGestureRecognizerStateBegan) _havePoint=NO;
-    if (rec.state==UIGestureRecognizerStateBegan || rec.state==UIGestureRecognizerStateChanged)
-        [self physicalMove:[rec locationInView:self]];
-    else _havePoint=NO;
+    _hovers=rec.state==UIGestureRecognizerStateBegan || rec.state==UIGestureRecognizerStateChanged;
+    if (_hovers) [self physicalMove:[rec locationInView:self]];
+    else {
+        _havePoint=NO;
+#if TARGET_OS_MACCATALYST
+        [self followOut];
+#endif
+    }
 }
+#if TARGET_OS_MACCATALYST
+/* The pointer went out of the window. Windows goes on telling a program where it is. The last place in the window would be at
+   its edge, and a game that scrolls there would never stop. The same as onLeft in w64/user32.m. */
+- (void)followOut {
+    if (_follows || _hovers || !self.window) return;
+    CGPoint at,in;
+    if (self.guestHandle==pointerWindow && !mouseHeld && !mouseIsLocked() && !mouseFreed && !relativeMouse() && !heldButtons()
+#ifdef DAISY_TOUCH_CONTROLLER
+        && !daisy_covered()
+#endif
+        && mac_over(self,&at)) {
+        CGPoint out=mac_beyond(self.bounds.size,at,&in);
+        int32_t x=(int32_t)floor(at.x)+(out.x>0), y=(int32_t)floor(at.y)+(out.y>0);
+        pthread_mutex_lock(&g_qlock);
+        pe2_mouse_dx+=x-g_cursor_x; pe2_mouse_dy+=y-g_cursor_y;
+        g_cursor_x=x; g_cursor_y=y;
+        pthread_mutex_unlock(&g_qlock);
+    }
+    _follows=YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,50*NSEC_PER_MSEC),dispatch_get_main_queue(),^{ self->_follows=NO; [self followOut]; });
+}
+#endif
 
 /* w64/pointer_state.h decides what fingers do, this carries it out. */
 - (void)act {

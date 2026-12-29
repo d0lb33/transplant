@@ -35,3 +35,9 @@ static void mac_put(UIView *v, CGPoint p) {
     p = CGPointMake(MAX(0, MIN(p.x, v.bounds.size.width - 1)), MAX(0, MIN(p.y, v.bounds.size.height - 1)));
     CGPoint to = mac_out(f, s, [v convertPoint:p toView:nil]), at = mac_pointer();
     if (hypot(to.x - at.x, to.y - at.y) > 1.5 && mac_warp(to)) CGAssociateMouseAndMouseCursorPosition(true); }
+/* Where the Mac's pointer is in the view's points, also outside of the window: there UIKit reports nothing. */
+static BOOL mac_over(UIView *v, CGPoint *p) {
+    CGRect f; UIWindow *w = v.window; CGSize s = w.bounds.size; if (!w || s.width <= 0 || s.height <= 0 || !mac_window(&f)) return NO;
+    *p = [v convertPoint:mac_in(f, s, mac_pointer()) fromView:nil]; return YES; }
+/* How far a point is outside of the view, each way, and the closest point that is in it */
+static CGPoint mac_beyond(CGSize b, CGPoint p, CGPoint *in) { *in = CGPointMake(MAX(0, MIN(p.x, b.width)), MAX(0, MIN(p.y, b.height))); return CGPointMake(p.x - in->x, p.y - in->y); }

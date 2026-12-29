@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-12-29T04:43:00Z'
-updated_date: '2026-12-29T18:49:00Z'
+updated_date: '2026-12-29T20:58:00Z'
 labels: []
 dependencies: []
 ordinal: 10000
@@ -43,4 +43,8 @@ Implemented provider-independent Unity AOT for supported Catalyst players. The n
 Investigating Windows Configuration Manager device queries for native plug-ins selected by a Unity file set. Verify provider discovery, runtime responses and a library build with unchanged translations reused.
 
 Added Windows Configuration Manager root device queries for native plug-ins. All 95 provider, device, loader and cache tests passed. A signed Catalyst file-set build loaded a guest provider through the native Mono bridge and reached the menu. The standard desktop builder resolved an identical plan with all 21 module hashes. Playable scene testing remains open.
+
+A new city now starts from the menu of a Unity 2022.3 HDRP game in a Mac Catalyst build and its simulation runs. The crash came from the size of arguments passed on the stack to native functions; the generator now records each one. Direct3D 11 gained tessellation on Metal's tessellator, including draws whose counts are in a buffer, append and consume counters, stencil views in green, and pointer reports outside of the window on a Mac. New fixtures: test_unity_stack_arguments, test_tessellation64 and test_stencil_views64. Not verified yet: leaving the window with a real mouse in the game, saving and reloading, a long session, and an iPhone or iPad.
+
+The mouse fix is confirmed with a real mouse in the game: the map no longer scrolls after the pointer leaves the window.
 <!-- SECTION:NOTES:END -->

@@ -281,7 +281,7 @@ static void pointer_apply(void) {   /* main thread */
     for (UIView *v in host.subviews) for (id<UIInteraction> i in v.interactions) if ([i isKindOfClass:UIPointerInteraction.class]) [(UIPointerInteraction *)i invalidate]; }
 #endif
 
-@interface W64View : UIView <UIPointerInteractionDelegate> { @public w64win *w; int rightDown; CGPoint lastPt; int hasLast; FingerMouse finger; UITouch *first; int ticking, mouseDown; }
+@interface W64View : UIView <UIPointerInteractionDelegate> { @public w64win *w; int rightDown; CGPoint lastPt; int hasLast; FingerMouse finger; UITouch *first; int ticking, mouseDown, hovers, follows; }
 - (void)setupGestures;
 @end
 @implementation W64View
@@ -321,6 +321,10 @@ static void pointer_apply(void) {   /* main thread */
 }
 - (void)put:(CGPoint)p { lastPt = p; hasLast = 1; g_ox = w->rx; g_oy = w->ry; g_mx = p.x; g_my = p.y; }
 - (void)onHover:(UIHoverGestureRecognizer *)gr {
+#if TARGET_OS_MACCATALYST
+    hovers = gr.state == UIGestureRecognizerStateBegan || gr.state == UIGestureRecognizerStateChanged;
+    if (!hovers) { [self onLeft]; return; }
+#endif
     if (!w || pointer_locked()) return;
     if (pointer_freed()) { hasLast = 0; return; }
     CGPoint p = [self mapPoint:[gr locationInView:self]];
@@ -330,6 +334,21 @@ static void pointer_apply(void) {   /* main thread */
     if (dx || dy) { rawpush(0, dx, dy, 0, 0, 0, 0, 0); if (w64_input_tap) w64_input_tap(2, dx, dy); }
     mouse(w, 0x200, 0, 0, 0, 0);
 }
+#if TARGET_OS_MACCATALYST
+/* The pointer went out of the window. Windows goes on telling a program where it is. The last place in the window would be at
+   its edge, and a game that scrolls there would never stop. */
+- (void)onLeft {
+    if (follows) return;
+    if (hovers || !w || !self.window) return;
+    CGPoint at, in; if (!mouseDown && !pointer_locked() && !pointer_freed() && !daisy_covered() && !sheet_up() && w == input_window() && mac_over(self, &at)) {
+        CGPoint out = mac_beyond(self.bounds.size, at, &in), p = [self mapPoint:in], a = [self mapPoint:CGPointZero], b = [self mapPoint:CGPointMake(self.bounds.size.width, self.bounds.size.height)];
+        if (out.x) p.x += out.x * (b.x - a.x) / self.bounds.size.width + (out.x > 0 ? 1 : -1);
+        if (out.y) p.y += out.y * (b.y - a.y) / self.bounds.size.height + (out.y > 0 ? 1 : -1);
+        int dx = (int)(p.x - g_mx), dy = (int)(p.y - g_my);
+        if (dx || dy) { [self put:p]; hasLast = 0; if (mac_ours()) rawpush(0, dx, dy, 0, 0, 0, 0, 0); } }
+    follows = 1; dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ follows = 0; [self onLeft]; });
+}
+#endif
 - (void)onScroll:(UIPanGestureRecognizer *)gr {
     if (!w || gr.state != UIGestureRecognizerStateChanged) return;
     if (pointer_freed()) { [gr setTranslation:CGPointZero inView:self]; return; }

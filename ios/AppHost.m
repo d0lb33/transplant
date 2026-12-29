@@ -18,6 +18,7 @@
 #import "TouchController.h"
 #endif
 #include "../runtime/Background.h"
+#include "GameArea.h"
 #import "daisy_ios.h"
 #import "seed_data.h"
 #import "LaunchOptions.h"
@@ -83,6 +84,7 @@ static NSURL *prepareWritableGameRoot(NSError **error) {
 @property(nonatomic, strong) UIButton *relaunchButton;
 @property(nonatomic, copy) dispatch_block_t onRelaunch;
 @property(nonatomic, strong) UIView *wideHost;
+@property(nonatomic, readonly) UIView *windows;      // what the program's windows are in
 @end
 
 extern BOOL pe2_ios_wants_mouse_lock(void);
@@ -135,13 +137,13 @@ static void askToLeave(UIViewController *over, const DaisyLauncherGuest *guest, 
 }
 
 /* Runs the launcher to its end. nil when the game is to start; else what to tell the player. */
-static NSString *runLauncher(NSURL *root, UIViewController *over) {
+static NSString *runLauncher(NSURL *root, DaisyRootViewController *over) {
     NSString *problem = nil;
     const DaisyLauncherGuest *guest = loadLauncher(&problem);
     if (!guest) return [@"Could not open the launcher.\n" stringByAppendingString:problem];
     dispatch_sync(dispatch_get_main_queue(), ^{
         front = guest;
-        guest->attach(over.view);
+        guest->attach(over.windows);
         askToLeave(over, guest, 10);
     });
     char game[600];
@@ -173,13 +175,29 @@ static NSString *runLauncher(NSURL *root, UIViewController *over) {
             guest->program, end.code];
 }
 
-@implementation DaisyRootViewController
+@implementation DaisyGameArea
+- (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e { UIView *v = [super hitTest:p withEvent:e]; return v == self ? nil : v; }
+@end
+
+@implementation DaisyRootViewController {
+    DaisyGameArea *_windows;
+}
+- (UIView *)windows {
+    if (!_windows) {
+        _windows = [[DaisyGameArea alloc] initWithFrame:daisy_game_area(self.view)];
+        _windows.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self.view addSubview:_windows];
+    }
+    return _windows;
+}
+- (void)viewSafeAreaInsetsDidChange { [super viewSafeAreaInsetsDidChange]; [self.view setNeedsLayout]; }
 #ifdef DAISY_LIBRARY_HOST
 /* A 64-bit game has its windows in a view of this one, and a wide picture (ios/AppHost64.m). */
-- (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; if (self.wideHost && !daisy_mac) daisy_engine64.sized(self.wideHost); }
+- (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; daisy_place_game(self.view, _windows); if (self.wideHost && !daisy_mac) daisy_engine64.sized(self.wideHost); }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations { return self.wideHost ? UIInterfaceOrientationMaskLandscape : [super supportedInterfaceOrientations]; }
 - (BOOL)prefersPointerLocked { return daisy_mac ? daisy_mac->locked() : daisy_wide ? daisy_engine64.wantsLock() : front ? front->wantsMouseLock() : pe2_ios_wants_mouse_lock(); }
 #else
+- (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; daisy_place_game(self.view, _windows); }
 - (BOOL)prefersPointerLocked { return front ? front->wantsMouseLock() : pe2_ios_wants_mouse_lock(); }
 #endif
 - (void)viewDidLoad {
@@ -260,7 +278,7 @@ static void *guestThreadMain(void *arg) {
     @autoreleasepool {
         GuestLaunchCtx *ctx = (GuestLaunchCtx *)arg;
         void (^completion)(NSString *) = ctx->completion;
-        UIViewController *host = CFBridgingRelease(ctx->host);
+        DaisyRootViewController *host = CFBridgingRelease(ctx->host);
         free(ctx);
 
         char winErr[160] = {0};
@@ -292,7 +310,7 @@ static void *guestThreadMain(void *arg) {
         if (!next.exe && [NSFileManager.defaultManager fileExistsAtPath:launcherPath()]) {
             NSString *problem = runLauncher(root, host);
             if (problem) { if (completion) completion(problem); return NULL; }
-            dispatch_sync(dispatch_get_main_queue(), ^{ pe2_ios_attach_windows(host.view); });
+            dispatch_sync(dispatch_get_main_queue(), ^{ pe2_ios_attach_windows(host.windows); });
         }
         static BOOL runtimeInitialized = NO;
         if (!runtimeInitialized) {
@@ -485,7 +503,7 @@ static void *guestThreadMain(void *arg) {
         return;
     }
 #endif
-    if (next.exe || ![NSFileManager.defaultManager fileExistsAtPath:launcherPath()]) pe2_ios_attach_windows(self.rootVC.view);   // else the launcher's come first
+    if (next.exe || ![NSFileManager.defaultManager fileExistsAtPath:launcherPath()]) pe2_ios_attach_windows(self.rootVC.windows);   // else the launcher's come first
 
     GuestLaunchCtx *ctx = calloc(1, sizeof(*ctx));
     ctx->host = CFBridgingRetain(self.rootVC);

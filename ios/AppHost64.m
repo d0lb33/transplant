@@ -17,6 +17,7 @@
 #import "TouchController.h"
 #endif
 #include "../runtime/Background.h"
+#include "GameArea.h"
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -116,7 +117,7 @@ static NSURL *gameRoot(void) {
     [self.view addSubview:label];
     self.statusLabel = label;
 
-    UIView *host = [[UIView alloc] initWithFrame:self.view.bounds];
+    UIView *host = [[UIView alloc] initWithFrame:daisy_game_area(self.view)];
     host.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     host.backgroundColor = UIColor.clearColor;
     [self.view addSubview:host];
@@ -131,7 +132,8 @@ static NSURL *gameRoot(void) {
     ]];
 }
 
-- (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; w64_ios_host_sized(self.canvasHost); }
+- (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; daisy_place_game(self.view, self.canvasHost); w64_ios_host_sized(self.canvasHost); }
+- (void)viewSafeAreaInsetsDidChange { [super viewSafeAreaInsetsDidChange]; [self.view setNeedsLayout]; }
 /* PC games are made for a wide screen: a phone held upright when the game starts turns the picture, not the game. */
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
 /* A program that holds the pointer gets an iPad's mouse as movement (w64/user32.m). iPadOS may refuse. */

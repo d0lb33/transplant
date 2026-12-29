@@ -54,6 +54,8 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Keeping only a game's compressed zip, and unzipping it for a build | `tools/game_kept.py`, `tools/port_setup.py` (`keep-zip`, `restore`), `tools/pack_blocks.c` (`from`), `app/transplant/Place.swift`, `tests/ios/test_game_kept.py`, `docs/WINDOWS-GAME-PORTING.md` |
 | D3D9 shaders in a build | `tools/find_d3d9_shaders.py`, `tools/d3d9_recipes.c`, `tools/ios_shaderlib.py`, `tests/ios/test_d3d9_shaders.py` |
 | Unity and D3D11 shaders for iOS | `tools/find_d3d11_shaders.py`, `tests/ios/test_d3d11_shaders.py`, `tools/unity_shaders.py`, `tools/build_dx11lib.py`, `tools/convert_learned_stages.py`, `pe2mac/dxbc.py` |
+| What Unity's scripts pass to the engine, to DLLs and to Burst functions, and the size of each argument | `docs/UNITY.md` (4.3 to 4.5), `tools/unity.py` (`shape`, `stack_sizes`), `tools/unity_gen.py` (`parse_shape`, `burst_methods`), `tests/ios/test_unity_stack_arguments.py` |
+| Tessellated Direct3D 11 draws, and buffers that shaders append to and consume from | `docs/IOS.md` (Direct3D 11 shaders), `w64/d3d11_tess.h`, `pe2mac/dxbc.py` and `w64/dxbc.c` (`tess`, `hull`), `tools/build_dx11lib.py`, `w64/d3d11.m` (`counter`), `tests/ios/test_tessellation64.py` |
 | D3D11 shaders made on the device, and `D3DReflect` | `w64/dxbc.c` (the same as `pe2mac/dxbc.py`), `w64/d3d11.m` (`made_here`), `w64/d3dreflect.c`, `tests/ios/test_dxbc.py`, `tests/ios/shaders64.sh` |
 | The same saves and launch options on every paired device, and which save is later | `docs/IOS.md` (The same saves on every device), `ios/SaveSync.h`, `ios/SaveSync.m`, `ios/SyncLink.h`, `ios/SyncLink.m`, `app/transplant/SaveSync.swift`, `app/transplant/Engine.h`, `ios/LibraryUI.m` (`chooseSaves`), `tests/ios/test_save_sync.py`, `tests/ios/test_sync_devices.py` |
 | Pairing with a Mac or another device, sending games and the app to a device, keeping names and covers the same on both, and its live log | `ios/Nearby.h`, `ios/Nearby.m`, `ios/NearbyWire.h`, `ios/NearbyOut.m`, `ios/LibraryUI.m` (`DaisyFromMac`), `app/transplant/Nearby.swift`, `app/transplant/Devices.swift`, `app/transplant/SendSheet.swift`, `tests/ios/nearby.sh`, `tests/ios/transfer.sh` |
@@ -72,6 +74,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Stacks of a 64-bit program's threads, and the log of what uses the addresses | `w64/a64glue.c` (`a64_cpu`, `a64_thread_done`), `w64/vm_free.h` (`w64_refused`), `ios/PerfMonitor.m` (`memoryKinds`), `tests/ios/test_thread_stacks64.py` |
 | Direct3D 12 pipelines made on other threads, draws left out until theirs is ready, and vertex strides kept for the next launch | `w64/d3d12_pipes.h`, `w64/d3d12.h` (`gfx12`, `draw12`), `tests/ios/test_later12.py` |
 | Depth that a shader reads while it is attached | `w64/d3d11.m` (`depth_state`), `tests/ios/test_read_only_depth64.py` |
+| The stencil of a depth buffer as a shader reads it: in green, as in Direct3D | `w64/d3d11.m` (`tview`), `w64/d3d12.h` (`stencil_sw`), `tests/ios/test_stencil_views64.py` |
 | Sound of a 64-bit game through WASAPI: even steps of 10 ms, and what is ready for the device | `w64/game.m` (`pace`, `wcb`), `tests/ios/test_sound_steps64.py` |
 | Named pipes of 64-bit games, and how a socket is named in a folder with a long path | `w64/pipe_place.h`, `w64/k32.c` (`mkpipe`), `tests/ios/test_pipe_place64.py` |
 | Sockets of 64-bit games, and which Mac apps may accept connections | `w64/net.c`, `tools/build_ios.py` (`names_dll`, `listens`), `docs/IOS.md` (On a Mac), `tests/ios/test_local_sockets64.py` |
@@ -105,7 +108,8 @@ A successful port should be reproducible from a clean checkout, a private game d
 | What a game keeps on a Direct3D object (`SetPrivateData`) | `w64/private_data.h`, `w64/d3d11.m`, `w64/d3d12.h`, `tests/ios/test_private_data64.py` |
 | Which formats Direct3D 11 says can be on a screen | `w64/d3d11.m` (`CheckFormatSupport`), `tests/ios/test_display_formats64.py` |
 | Direct3D 11 deferred contexts, and `D3DGetInputSignatureBlob` | `w64/d3d11_deferred.h`, `w64/d3d11.m`, `w64/d3dreflect.c`, `tests/ios/test_deferred64.py`, `tests/ios/test_signature64.py` |
-| Where the Mac's pointer is when a game takes the mouse, lets it go or moves it | `w64/mac_place.h`, `w64/mac_pointer.h` (`mac_back`), `ios/CatalystMouse.inc` (`pointerBack`), `tests/ios/test_mouse_place64.py` |
+| Where the Mac's pointer is when a game takes the mouse, lets it go, moves it or no longer has it in its window | `w64/mac_place.h`, `w64/mac_pointer.h` (`mac_back`), `ios/CatalystMouse.inc` (`pointerBack`), `tests/ios/test_mouse_place64.py` |
+| A game's picture below the title bar of its window on a Mac | `ios/GameArea.h`, `ios/AppHost.m`, `ios/AppHost64.m`, `tests/ios/test_game_area.py` |
 | A mouse button that stays down in a 64-bit game after switching back to it | `w64/mac_pointer.h` (`mac_watch`), `w64/user32.m` (`buttons_up`), `tests/ios/test_mouse_release64.py` |
 | A 64-bit game in a Mac Catalyst app | `docs/IOS.md` (On a Mac), `w64/mac_pointer.h`, `w64/picture.h`, `tools/port_setup.py` |
 | Addresses a 64-bit game reserves | `w64/k32.c` (`VirtualAlloc`), `w64/vm_free.h`, `tools/unity_regions.py` |
