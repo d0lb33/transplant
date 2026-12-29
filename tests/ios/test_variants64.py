@@ -389,13 +389,16 @@ class Variants(unittest.TestCase):
         self.edit("import", data)
         self.assertIn("plan", self.edit("check"))
 
-        def check(dest, target, real, plan):
+        def check(dest, target, real, plan, no_zip=False):
+            self.assertFalse(no_zip)
             self.assertEqual((Path(real) / "extra.ini").read_text(), data.read_text())
             new, make = port_setup.game_zip(dest, self.settings, real, "variant")
             self.assertTrue(make)
             self.assertNotEqual(path, new)
             raise game_place.Problem("fixture stopped")
 
+        with self.assertRaisesRegex(port_setup.Problem, "Choose a zip"):
+            port_setup.build(self.port, "library", no_zip=True)
         with mock.patch.object(port_setup, "build_port", check), self.assertRaisesRegex(game_place.Problem, "fixture stopped"):
             port_setup.build(self.port, "library")
         self.assertFalse((self.port / "unzipped").exists())

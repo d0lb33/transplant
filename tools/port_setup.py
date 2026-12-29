@@ -1148,7 +1148,7 @@ def planned(dest, folder, name, choice, added, port, view=None):
     return plan
 
 
-def build(dest, target):
+def build(dest, target, no_zip=False):
     dest = Path(dest).expanduser().resolve()
     try:
         build_jobs.check()
@@ -1163,6 +1163,8 @@ def build(dest, target):
             p, sets = config.load(dest)
             config.commit(dest, rendered(dest, p, sets))
             settings = checked(config.flat(p))
+            if no_zip and (settings.get("mac_profile") or target == "desktop" or settings["game_files"] == "inside"):
+                raise Problem("--no-zip needs a Windows game built with external files for mac, iphone or library")
             if settings.get("mac_profile"):
                 if target != "library":
                     raise Problem("Build this Mac game for the Transplant library.")
@@ -1190,7 +1192,7 @@ def build(dest, target):
                         raise Problem("The Steam client bridge needs the desktop Mac builder (--for desktop)")
                     if target == "desktop" and wide and choice["steam"] in ("none", "account"):
                         raise Problem("Use This Mac (Mac Catalyst) for Transplant’s Steam support")
-                    if target != "desktop" and choice["files"] and settings["game_files"] == "none":
+                    if target != "desktop" and choice["files"] and (no_zip or settings["game_files"] == "none"):
                         raise Problem("Choose a zip or Inside the app so the supplied files travel with this build")
                     here(dest, settings)
                     say("start", 0.0, "Checking " + name)
@@ -1202,9 +1204,9 @@ def build(dest, target):
                         raise Problem("Enter the Steam App ID before building")
                     say("start", 0.0, "Preparing a separate copy of the game")
                     real = after.enter_context(variants64.materialize(dest, real, full))
-                    build_port(dest, target, real, plan)
+                    build_port(dest, target, real, plan, no_zip=no_zip)
                 else:
-                    build_port(dest, target, real)
+                    build_port(dest, target, real, no_zip=no_zip)
     except BaseException as e:
         if isinstance(e, game_place.Stopped):
             Status.now.set(stopped=True)
@@ -1465,13 +1467,16 @@ def renamed(out, name):
             old.unlink()
 
 
-def build_port(dest, target, folder=None, plan=None):
+def build_port(dest, target, folder=None, plan=None, no_zip=False):
     """folder: a copy out of the game's zip for this build, if only that is kept."""
     try:
         settings = saved(dest)
     except (OSError, ValueError) as e:
         raise Problem(f"The port's settings cannot be read: {e}")
     here(dest, settings)
+    if no_zip:
+        print("Using external files without making a zip for this build", flush=True)
+        settings = dict(settings, game_files="none")
     folder = folder or settings["folder"]
     port = {**settings, "folder": folder}
     if plan:
@@ -2181,6 +2186,7 @@ def main():
     s.add_argument("port")
     s = sub.add_parser("build")
     s.add_argument("port")
+    s.add_argument("--no-zip", action="store_true", help="Skip the external game zip for this build only")
     s.add_argument("--for", dest="target", choices=["mac", "iphone", "library", "desktop"], required=True)
     s = sub.add_parser("phone-app")
     s.add_argument("--check", action="store_true", help="only say what the last one is")
@@ -2247,7 +2253,7 @@ def main():
     elif args.cmd == "why":
         print(json.dumps(why(args.port), ensure_ascii=False))
     else:
-        build(args.port, args.target)
+        build(args.port, args.target, no_zip=args.no_zip)
 
 
 if __name__ == "__main__":

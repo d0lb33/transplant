@@ -345,6 +345,10 @@ Look for `@CACHE` in the log or read `build-stats.json` in the output folder. Tr
 
 Build with `tools/port_setup.py build <port folder> --for mac`, `--for iphone` or `--for library`, in any order. Each uses what the others made. Only the runtime, linking, packaging and signing are done for each.
 
+For a Windows game with external files, add `--no-zip` to skip making the zip for this build only.
+The saved packaging choice stays in place. This is useful for testing a large game from its folder on the Mac.
+File sets with added files still need a zip or a build with the files inside the app.
+
 | Part | Mac Catalyst and iOS |
 |---|---|
 | Translated C | The same. A 64-bit module's address is in it, so the Mac app has the modules where an iPhone has them |

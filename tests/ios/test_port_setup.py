@@ -569,6 +569,21 @@ class BuildTest(Case):
         with self.assertRaises(port_setup.Problem):
             port_setup.save(self.tmp / "port", settings(self.game, game_files="rar"))
 
+    def test_skip_zip_for_one_build(self):
+        dest = port_setup.save(self.tmp / "port", settings(self.game))
+        for target in ("mac", "iphone", "library"):
+            for once in (True, False):
+                with mock.patch.object(port_setup, "intake", return_value=(0, "", "")), \
+                        mock.patch.object(port_setup.signal, "signal"), \
+                        mock.patch.object(port_setup, "runtime_files", side_effect=RuntimeError("checked")) as run, \
+                        self.assertRaisesRegex(RuntimeError, "checked"):
+                    port_setup.build(dest, target, no_zip=once)
+                self.assertEqual(run.call_args.args[1]["game_files"], "none" if once else "blocks")
+                self.assertEqual(port_setup.saved(dest)["game_files"], "blocks")
+        port_setup.save(dest, settings(self.game, game_files="inside"))
+        with self.assertRaisesRegex(port_setup.Problem, "external files"):
+            port_setup.build(dest, "mac", no_zip=True)
+
     def test_plain_zip_opens_anywhere(self):
         (self.game / "big.pak").write_bytes(b"0123456789abcdef" * 100_000)
         plain, small = self.tmp / "plain.zip", self.tmp / "small.zip"
