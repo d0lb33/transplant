@@ -205,6 +205,7 @@ static const w64_mod *load_index(int i);
 static void *find_native(const char *dll, const char *fn) {
     if (!fn) return 0;
     unsigned long n; const w64_native *r = (void *)getsectiondata((void *)&_mh_execute_header, "__DATA", "w64nat", &n);
+    if (!r) return NULL;
     /* the api-ms-* names and ntdll are doors to the same functions */
     int crt = !strncasecmp(dll, "api-ms-win-crt-", 15) || !strcasecmp(dll, "ucrtbase.dll");
     if (!strcasecmp(dll, "libgcc_s_seh-1.dll")) dll = "libgcc_s_seh_1.dll"; if (!strcasecmp(dll, "dxgi.dll") || 0) {}
