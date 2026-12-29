@@ -3148,35 +3148,33 @@ class Disc64:
 
         Position-independent code can use indexes into a table built at startup,
         without any relocation naming the individual targets. Require repeated
-        padding and alignment relative to the next known start, and validate
-        each candidate through its terminal instruction before decoding it.
+        padding, consistent alignment and a shared tail jump. A group can
+        span several gaps, and the next unwind row can start in padding.
         """
         img = self.pe.img
         padding = re.compile(rb'\xcc{2,}')
+        groups = defaultdict(list)
         for (_, lo), (hi, _) in zip(funcs, funcs[1:]):
-            if hi - lo < 32 or lo < 0 or hi > len(img) or not self.in_code(lo):
+            if hi - lo < 5 or lo < 0 or hi > len(img) or not self.in_code(lo):
                 continue
-            spans = []
             for pad in padding.finditer(img, lo, hi):
                 start = pad.end()
-                if start >= hi or (hi - start) % 16 or not self.in_code(start):
+                if start >= hi or not self.in_code(start):
                     continue
-                spans.append((pad.start(), start))
-            if len(spans) < 2:
-                continue
-            valid = []
-            for (_, start), (end, _) in zip(spans, spans[1:] + [(hi, hi)]):
-                if end - start > 512:
-                    continue
-                for pos, size, mnemonic, _ in self.cs.disasm_lite(bytes(img[start:end]), start):
-                    if flow_mn(mnemonic) in ('jmp', 'ret'):
-                        if pos + size == end or img[pos + size] == 0xcc:
-                            valid.append(start)
+                for pos, size, mnemonic, _ in self.cs.disasm_lite(bytes(img[start:min(hi, start + 64)]), start):
+                    flow = flow_mn(mnemonic)
+                    if flow == 'jmp':
+                        if (img[pos] == 0xe9 and size == 5 and
+                                (pos + size == hi or img[pos + size] == 0xcc)):
+                            dest = pos + size + struct.unpack_from('<i', img, pos + 1)[0]
+                            if self.in_code(dest):
+                                groups[dest, start % 16].append(start)
                         break
-                    if mnemonic in ('int3', 'hlt', 'ud2'):
+                    if flow in ('int3', 'hlt', 'ud2', 'ret', 'call') or flow in JCC:
                         break
-            if len(valid) >= 2:
-                yield from valid
+        for group in groups.values():
+            if len(group) >= 2:
+                yield from group
 
     def discover(self):
         pe = self.pe

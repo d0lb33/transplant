@@ -69,20 +69,20 @@ class HandlerOffsets(unittest.TestCase):
             # aligned relative to the following function, not the image.
             image[0x400:0x450] = b"\xcc" * 80
             image[0x400] = 0xc3
-            image[0x414:0x418] = bytes.fromhex("83 c0 01 c3")
-            image[0x424:0x428] = bytes.fromhex("31 c0 eb 0e")
+            image[0x414:0x41b] = bytes.fromhex("31 c0 e9 19 00 00 00")
+            image[0x424:0x42b] = bytes.fromhex("31 c9 e9 09 00 00 00")
             image[0x434] = 0xc3
             struct.pack_into("<I", image, 0x98 + 16, CODE + 0x34)
             struct.pack_into("<6I", image, 0xc00, CODE, CODE + 1, PDATA + 64,
-                             CODE + 0x34, CODE + 0x35, PDATA + 64)
+                             CODE + 0x30, CODE + 0x35, PDATA + 64)
             exe.write_bytes(image)
             disc = lift_a64.Disc64(str(exe))
             disc.discover()
             for off in (0x14, 0x24):
                 self.assertIn(CODE + off, disc.insns)
                 self.assertIn(CODE + off, disc.entries)
-            # One valid leaf beside non-terminating data isn't a group.
-            image[0x426:0x428] = b"\x90\x90"
+            # One valid leaf beside a jump elsewhere isn't a group.
+            image[0x427] = 8
             exe.write_bytes(image)
             disc = lift_a64.Disc64(str(exe))
             disc.discover()
