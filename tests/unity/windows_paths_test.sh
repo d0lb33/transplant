@@ -20,6 +20,7 @@ public static class Paths {
         if (Path.DirectorySeparatorChar != '\\' || Path.AltDirectorySeparatorChar != '/' ||
             Path.VolumeSeparatorChar != ':' || Path.PathSeparator != ';') return 2;
         if (Directory.GetCurrentDirectory() != @"C:\Games\One Two\Bin") return 3;
+        if (Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) != @"C:\Games\One Two\Local") return 12;
         if (Path.GetFullPath("C:/folder/../data") != @"C:\data") return 4;
         if (Path.Combine(@"C:\Games", "Bin") != @"C:\Games\Bin") return 5;
         var relative = @"..\Data/é.txt";
@@ -76,6 +77,8 @@ static void *symbol(void *h, const char *s, char **err, void *ctx) {
     return NULL;
 }
 extern void mono_unity_set_file_hook(int (*)(int, int), int);
+extern void mono_unity_set_folder_hook(const char *(*)(int));
+static const char *folder(int id) { return id == 28 ? "C:\\Games\\One Two\\Local" : ""; }
 extern void mono_unity_set_path_hooks(int (*)(const char *, char *, int), const char *(*)(void));
 static int unused(int fd, int close) { return -1; }
 static const char *cwd(void) { return "C:\\Games\\One Two\\Bin"; }
@@ -90,6 +93,7 @@ static int host(const char *path, char *out, int n) {
 int main(int argc, char **argv) {
     mono_unity_set_file_hook(unused, 256);
     mono_unity_set_path_hooks(host, cwd);
+    mono_unity_set_folder_hook(folder);
     mono_set_assemblies_path(argv[1]);
     mono_jit_set_aot_mode(MONO_AOT_MODE_FULL);
     MonoDomain *d = mono_jit_init_version("paths", "v4.0.30319");

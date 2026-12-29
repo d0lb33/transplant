@@ -306,6 +306,7 @@ typedef struct { char mod[128]; void *h; } dlh;
 int daisy_zip_unpack(const char *);
 int w64_unity_file(int fd, int closing);
 const char *w64_cwdwin(void);
+const char *w64_folder_path(int id);
 static void prepare_managed(const char *const *files) {
     const char *root = getenv("W64_ROOT"), *sub = getenv("W64_SUB");
     if (!root) return;
@@ -537,6 +538,8 @@ def bridge_c(names, legacy=False, assemblies=()):
                      'if (files_hook) files_hook(w64_unity_file, 0x100);',
                      'void (*paths)(int (*)(const char *, char *, int), const char *(*)(void)) = dlsym(rt_open(), "mono_unity_set_path_hooks");',
                      'if (paths) paths(w64_hpath, w64_cwdwin);',
+                     'void (*folders)(const char *(*)(int)) = dlsym(rt_open(), "mono_unity_set_folder_hook");',
+                     'if (folders) folders(w64_folder_path);',
                      'rt("mono_dl_fallback_register")((uintptr_t)aot_open, (uintptr_t)aot_symbol, (uintptr_t)aot_close, 0, 0, 0, 0, 0);',
                      '#endif',
                      'uint64_t r = f_(P8_);',

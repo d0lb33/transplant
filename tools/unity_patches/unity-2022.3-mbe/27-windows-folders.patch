@@ -1,0 +1,23 @@
+--- a/mono/metadata/icall.c
++++ b/mono/metadata/icall.c
+@@ -7983,8 +7983,20 @@
+ #ifndef HOST_WIN32
++/* Environment.GetFolderPath selects this icall on Win32NT. Use the
++ * same sandbox folder as SHGetFolderPath for each CSIDL. */
++typedef const char *(*UnityFolderPath) (int);
++static UnityFolderPath unity_folder_path;
++MONO_API void mono_unity_set_folder_hook (UnityFolderPath hook);
++void
++mono_unity_set_folder_hook (UnityFolderPath hook)
++{
++	unity_folder_path = hook;
++}
+ static inline MonoStringHandle
+ mono_icall_get_windows_folder_path (int folder, MonoError *error)
+ {
+ 	error_init (error);
++	if (unity_folder_path)
++		return mono_string_new_handle (mono_domain_get (), unity_folder_path (folder), error);
+ 	g_warning ("ves_icall_System_Environment_GetWindowsFolderPath should only be called on Windows!");
+ 	return mono_string_new_handle (mono_domain_get (), "", error);
+ }
