@@ -310,7 +310,10 @@ static __thread cpu_t *t_cpu; static __thread level *t_lv; static __thread xmm_t
 static __thread uint64_t t_want;
 /* What a thread has, in its thread block after the part that Windows defines. A thread's own variables here are gone before the block's
    destructor runs the program's code for the end of the thread (loader.c, thread_gone). */
-typedef struct has { cpu_t *cpu; uint8_t *stack; uint64_t size; void *alt; uint8_t *full; struct has *next; } has;   /* full: where the stack began, if a part was given back */
+typedef void *(*roots_lock)(void *(*)(void *), void *);
+typedef struct has { cpu_t *cpu; uint8_t *stack; uint64_t size; void *alt; uint8_t *full; struct has *next;
+    struct has *root_next; roots_lock gc_lock;
+} has;   /* full: where the stack began, if a part was given back */
 #define HAS ((has *)(w64_teb() + 0x1f00))
 /* A thread that starts, before it runs anything of the program: what CreateThread was given. `exact`: with STACK_SIZE_PARAM_IS_A_RESERVATION
    it is the size of the stack, else only of its first part. Unreal starts 80 threads with 128 KB to 1 MB each, and addresses are few on iOS. */
@@ -322,11 +325,40 @@ void a64_stack_size(uint64_t bytes, int exact) {
    untouched part is given back, but for as much again as was used and 2 MB at least. A thread that gets there later takes it again (stack_back).
    The first thread keeps all of its stack. Answers the bytes. */
 static has *g_stacks; static pthread_mutex_t g_stackm = PTHREAD_MUTEX_INITIALIZER;
+/* Mono scans the host stack itself. A translated caller can also keep a managed pointer
+   in its register file or on its Windows stack. The collector owns this second list:
+   never take a mutex held by a suspended thread while marking. */
+static has *g_roots;
+static void *root_add(void *p) { has *h = p; h->root_next = g_roots; g_roots = h; return 0; }
+static void *root_drop(void *p) {
+    for (has **q = &g_roots; *q; q = &(*q)->root_next)
+        if (*q == p) { *q = (*q)->root_next; break; }
+    return 0;
+}
+void a64_track_roots(roots_lock lock) {
+    if (!t_cpu) return;
+    has *h = HAS;
+    if (h->gc_lock) return;
+    pthread_mutex_lock(&g_stackm);
+    h->gc_lock = lock;  /* keep this mapping stable while registered */
+    pthread_mutex_unlock(&g_stackm);
+    lock(root_add, h);
+}
+void a64_push_roots(void (*push)(void *, void *)) {
+    for (has *h = g_roots; h; h = h->root_next) {
+        uintptr_t low = (uintptr_t)h->stack + STACK_END, top = (uintptr_t)h->stack + h->size;
+        uintptr_t sp = h->cpu->r[4] & ~(uintptr_t)7;
+        push(h->cpu, h->cpu + 1);
+        if (sp < low || sp > top) sp = low;
+        if (sp < top) push((void *)sp, (void *)top);
+    }
+}
 #define STACK_LEAST (2ull << 20)
 static void stack_moved(has *h, uint64_t was) { uint64_t *limit = (uint64_t *)((uint8_t *)h - 0x1f00 + 0x10); if (*limit == was) *limit = (uint64_t)h->stack + STACK_END; }
 uint64_t a64_stacks_lend(void) {
     uint64_t sum = 0, p = (uint64_t)getpagesize(); static char in[8192]; pthread_mutex_lock(&g_stackm);
     for (has *h = g_stacks; h && h->next; h = h->next) {   /* the last one is the first thread's */
+        if (h->gc_lock) continue;
         uint64_t n = h->size / p, k = 1; if (h->size < STACK_LEAST + (1 << 20) || n > sizeof in || mincore(h->stack, h->size, in)) continue;
         while (k < n && !((uint8_t)in[k] & ~MINCORE_ANONYMOUS)) k++;   /* in memory, or compressed */
         uint64_t used = h->size - k * p, keep = ((2 * used > STACK_LEAST ? 2 * used : STACK_LEAST) + STACK_END + 0xffff) & ~0xffffull; if (keep + (1 << 20) > h->size) continue;
@@ -350,7 +382,9 @@ void a64_thread_done(void) {
     has *h = HAS; stack_t off = {.ss_flags = SS_DISABLE, .ss_size = 65536}, now;
     if (h->alt && !sigaltstack(0, &now) && now.ss_sp == h->alt && !sigaltstack(&off, 0)) free(h->alt);
     h->alt = 0;
+    if (h->gc_lock) h->gc_lock(root_drop, h);
     if (h->cpu) { pthread_mutex_lock(&g_stackm); for (has **p = &g_stacks; *p; p = &(*p)->next) if (*p == h) { *p = h->next; break; } pthread_mutex_unlock(&g_stackm); munmap(h->stack, h->size); free(h->cpu); }
+    h->gc_lock = 0; h->root_next = 0;
     h->full = 0; h->next = 0; h->cpu = t_cpu = 0; t_lv = 0;
 }
 cpu_t *a64_cpu(void) {

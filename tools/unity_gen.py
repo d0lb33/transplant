@@ -187,6 +187,44 @@ static mfn rt(const char *name) {
 }
 #define REAL(nm) static mfn f_; if (!f_) f_ = rt(#nm)
 
+#if TARGET_OS_MACCATALYST
+typedef void *(*roots_lock)(void *(*)(void *), void *);
+typedef void (*mark_roots)(void);
+void a64_track_roots(roots_lock);
+void a64_push_roots(void (*)(void *, void *));
+static _Atomic(roots_lock) gc_lock;
+static mark_roots mono_roots;
+static void (*push_range)(void *, void *);
+static void mark_guest(void) {
+    if (mono_roots) mono_roots();
+    a64_push_roots(push_range);
+}
+struct root_hooks { mark_roots (*get)(void); void (*set)(mark_roots); };
+static void *install_roots(void *arg) {
+    struct root_hooks *hooks = arg;
+    mono_roots = hooks->get();
+    hooks->set(mark_guest);
+    return arg;
+}
+static void track_guest(void) {
+    roots_lock lock = gc_lock;
+    if (lock) a64_track_roots(lock);
+}
+static void setup_roots(void) {
+    if (gc_lock) return;
+    roots_lock lock = dlsym(rt_open(), "GC_call_with_alloc_lock");
+    struct root_hooks hooks = {dlsym(rt_open(), "GC_get_push_other_roots"), dlsym(rt_open(), "GC_set_push_other_roots")};
+    push_range = dlsym(rt_open(), "GC_push_all_eager");
+    if (lock && hooks.get && hooks.set && push_range && lock(install_roots, &hooks)) {
+        gc_lock = lock;
+        track_guest();
+    } else fprintf(stderr, "mono_bridge: runtime lacks guest stack scanning hooks\n");
+}
+#else
+static void track_guest(void) {}
+static void setup_roots(void) {}
+#endif
+
 /* a DAISY Windows path (C:\daisy\... = the game's folder, C:\<path> = the Mac's /<path>) as the Mac path; anything
    else unchanged. Copied: the runtime may keep the pointer. */
 static uint64_t wpath(uint64_t a) {
@@ -474,6 +512,7 @@ def bridge_c(names, legacy=False, assemblies=()):
                      'rt("mono_dl_fallback_register")((uintptr_t)aot_open, (uintptr_t)aot_symbol, (uintptr_t)aot_close, 0, 0, 0, 0, 0);',
                      '#endif',
                      'uint64_t r = f_(P8_);',
+                     'if (r) setup_roots();',
                      'rt("mono_dl_fallback_register")((uint64_t)(uintptr_t)dl_load, (uint64_t)(uintptr_t)dl_sym, (uint64_t)(uintptr_t)dl_close, 0, 0, 0, 0, 0);',
                      '/* Marshal\'s function pointers between the scripts and Windows code (Mono patch 09, docs/UNITY.md 4.5) */',
                      'mfn fh = (mfn)dlsym(rt_open(), "mono_unity_set_ftnptr_hooks");',
@@ -526,7 +565,7 @@ def bridge_c(names, legacy=False, assemblies=()):
             pre += (f'static __thread const void *tl_{nm}_{k};\n'
                     f'static uint64_t sy_{nm}_{k}(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t g) {{ return eng(tl_{nm}_{k}, a, b, c, d, e, g); }}\n')
         note = ('legacy engine on MBE (LEGACY)' if legacy and nm in LEGACY else None) or SPECIAL.get(nm) or ('unsure argument positions; check-headers settles them' if nm in UNSURE else '')
-        out.append(pre + (f'/* {note} */\n' if note else '') + f'W64(mono_bridge, {nm}, uint64_t, {A8}) {{\n    ' +
+        out.append(pre + (f'/* {note} */\n' if note else '') + f'W64(mono_bridge, {nm}, uint64_t, {A8}) {{\n    track_guest();\n    ' +
                    '\n    '.join(b.replace('P8_', P8) for b in body) + '\n}\n')
     return ''.join(out)
 

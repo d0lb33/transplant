@@ -14,9 +14,25 @@ uint64_t w64_thread_fl(void *f, void *arg, uint32_t *id, uint64_t stk, uint32_t 
 #define RESERVE 0x10000
 long w64_plugin_mode; void w64_main_service(void) {}      // of the window code
 static uint64_t lo, hi; static int leaves; static _Atomic int ran;
+void a64_track_roots(void *(*)(void *(*)(void *), void *));
+void a64_push_roots(void (*)(void *, void *));
+static pthread_mutex_t roots = PTHREAD_MUTEX_INITIALIZER;
+static void *locked(void *(*fn)(void *), void *arg) {
+    pthread_mutex_lock(&roots); void *p = fn(arg); pthread_mutex_unlock(&roots); return p;
+}
+static int ranges;
+static void range(void *begin, void *end) {
+    if (!ranges++) assert(begin == a64_cpu() && end == a64_cpu() + 1);
+    else assert((uintptr_t)begin == a64_cpu()->r[4] && (uintptr_t)end == hi);
+}
+static void *count(void *p) { ranges = 0; a64_push_roots(range); assert(ranges == (intptr_t)p); return 0; }
 static WINAPI64 uint32_t body(void *p) {
     uint8_t *t = w64_teb(); hi = *(uint64_t *)(t + 8); lo = *(uint64_t *)(t + 16);
     uint64_t sp = a64_cpu()->r[4]; assert(sp > lo && sp <= hi);
+    if (leaves || !ran) {
+        a64_track_roots(locked); a64_track_roots(locked);
+        locked(count, (void *)2);
+    }
     memset((void *)lo, 1, hi - lo);                                 // all of it can be used
     vm_address_t a = lo - 1; vm_size_t n; vm_region_basic_info_data_64_t i; mach_msg_type_number_t c = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t o;
     a = lo - 0x4000; assert(!vm_region_64(mach_task_self(), &a, &n, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&i, &c, &o) && a <= lo - 0x4000 && !i.protection);
@@ -62,6 +78,7 @@ int main(void) {
     vmf_use a, b; start(0, 0); usleep(100000); vmf_count(&a); for (int k = 0; k < 300; k++) start(0, 0); usleep(200000); vmf_count(&b);
     assert(ran == 307); if (a.free > b.free + (256ull << 20)) { printf("%llu MB of addresses stayed taken\n", (a.free - b.free) >> 20); return 1; }
     lend(usual);
+    locked(count, 0);
     char t[1000]; size_t n = vmf_use_text(t, sizeof t, &b); assert(n == strlen(t) && !strncmp(t, "addresses: ", 11) && strstr(t, "used in"));
     for (int k = 0; k < 6; k++) w64_refused("a test", 8 << 20);     // says it four times at most
     puts("passed"); return 0;
