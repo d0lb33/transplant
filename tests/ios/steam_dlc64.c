@@ -16,13 +16,20 @@ int main(void) {
     const char *apps = "STEAMAPPS_INTERFACE_VERSION008";
     assert(!w_steam_api64_SteamAPI_Init());
     assert(!w_steam_api64_SteamAPI_ISteamClient_GetISteamApps((void *)1, 1, 1, apps));
-    profile = 1;
+    profile = 0x123456789abcdef0ull;
     assert(w_steam_api64_SteamAPI_Init());
     void *client = w_steam_api64_SteamInternal_CreateInterface("SteamClient017");
     assert(client && w_steam_api64_SteamAPI_ISteamClient_GetISteamApps(client, 1, 1, apps) == w64_steam_interface(apps));
     assert(!w_steam_api64_SteamAPI_ISteamClient_GetISteamApps(client, 0, 1, apps));
     assert(!w_steam_api64_SteamAPI_ISteamClient_GetISteamApps(client, 1, 2, apps));
+    void *user = w_steam_api64_SteamAPI_ISteamClient_GetISteamUser(client, 1, 1, "SteamUser019");
+    void *utils = w_steam_api64_SteamAPI_ISteamClient_GetISteamUtils(client, 1, "SteamUtils009");
+    assert(w_steam_api64_SteamAPI_ISteamUser_GetSteamID(user) == profile);
+    assert(w_steam_api64_SteamAPI_ISteamUser_BLoggedOn(user));
+    assert(w_steam_api64_SteamAPI_ISteamUtils_GetAppID(utils) == pe2_ios_steam_appid);
     w_steam_api64_SteamAPI_Shutdown();
+    assert(!w_steam_api64_SteamAPI_ISteamUser_GetSteamID(user));
+    assert(!w_steam_api64_SteamAPI_ISteamUtils_GetAppID(utils));
     assert(!w_steam_api64_SteamAPI_ISteamClient_GetISteamApps(client, 1, 1, apps));
     for (char v = '3'; v <= '9'; v++) {
         char name[] = "STEAMAPPS_INTERFACE_VERSION000"; name[29] = v; void *o = w64_steam_interface(name); assert(o && o == w64_steam_interface(name)); void **t = *(void ***)o;
