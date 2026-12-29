@@ -24,7 +24,9 @@ H=$(cd "$(dirname "$0")/.." && pwd)
 REPO=${UNITY_MONO_REPO:-https://github.com/Unity-Technologies/mono.git}
 usage() { sed -n '4p' "$0" | sed 's/^# *//'; exit 2; }
 [ $# -ge 3 ] || usage
-GAME=$1 CACHE=$2 OUT=$3; shift 3
+PLAYER=$1 CACHE=$2 OUT=$3; shift 3
+GAME=$PLAYER
+if [ -f "$PLAYER" ]; then GAME=$(dirname "$PLAYER"); fi
 ARCH=universal BRANCH= JOBS= DRY=0
 while [ $# -gt 0 ]; do
     case $1 in
@@ -67,7 +69,7 @@ die() { echo "unity_aot: $*" >&2; exit 1; }
 
 # ---- 1. detection ------------------------------------------------------------------------------------------------
 mkdir -p "$OUT/logs"
-python3 -I -B "$H/tools/unity.py" detect --json "$GAME" > "$OUT/detect.json" 2> "$OUT/logs/detect.log" || true
+python3 -I -B "$H/tools/unity.py" detect --json "$PLAYER" > "$OUT/detect.json" 2> "$OUT/logs/detect.log" || true
 # a detection that wrote no JSON (a crash, a game folder it could not read) is said with its own words, not as a
 # traceback from the first field read
 python3 -I -B -c 'import json,sys; json.load(open(sys.argv[1]))' "$OUT/detect.json" 2>/dev/null \
@@ -147,6 +149,7 @@ fi
 # ---- 2. the fork, at the matching branch ---------------------------------------------------------------------------
 if [ -z "$BRANCH" ]; then
     for b in $CANDS; do
+        if [ -d "$CACHE/src/$b/.git" ]; then BRANCH=$b; break; fi
         if [ "$DRY" = 1 ]; then BRANCH=$b; say "dry run: would check '$b' with git ls-remote"; break; fi
         if git ls-remote --exit-code --heads "$REPO" "$b" >/dev/null 2>&1; then BRANCH=$b; break; fi
     done
@@ -433,7 +436,10 @@ fi
 mkdir -p "$OUT/managed" "$OUT/runtime"
 run cp -p "$MANAGED"/*.dll "$OUT/managed/"
 # corlib first: every other image refers to it, and the compiler loads its image to compile the rest
-ASMS=$(cd "$MANAGED" && { ls mscorlib.dll 2>/dev/null; ls *.dll | { grep -vx mscorlib.dll || true; }; })   # a game with corlib alone: grep finding nothing is no failure
+ASMS=(mscorlib.dll)
+for path in "$MANAGED"/*.dll; do
+    [ "${path##*/}" = mscorlib.dll ] || ASMS+=("${path##*/}")
+done
 FAILED=0
 for a in $ARCHES; do
     RT="$CACHE/build/$BRANCH/prefix-runtime-$a"; CP="$CACHE/build/$BRANCH/prefix-compiler-$a"
@@ -444,8 +450,9 @@ for a in $ARCHES; do
     check_nojit "$LIB"
     MONO=$(findmono "$CP"); [ -n "$MONO" ] || die "compiler $a: no mono executable in $CP/bin"
     run mkdir -p "$OUT/obj/$a"
-    for x in $ASMS; do
+    for x in "${ASMS[@]}"; do
         log="$OUT/logs/aot-$a-$x.log"
+        say "Compiling $x for $a"
         # full: every method, wrapper and trampoline the program can reach, nothing left to a JIT or an interpreter
         # (the runtime has neither; the bridge sets MONO_AOT_MODE_FULL);
         # gsharedvt: one shared body for generic code over value types the compiler cannot see (the usual hole of
@@ -482,7 +489,7 @@ for a in $ARCHES; do
             run python3 -I -B "$H/tools/unity_legacy32.py" "$(J folder)/$(J engine)" "$LIB" "$OUT/obj/$a/shim"
             run "$MGP-gcc" -shared -O2 -static-libgcc -o "$OUT/runtime/mono.dll" "$OUT/obj/$a/shim/shim.c" "$OUT/obj/$a/shim/stubs.s" "$OUT/obj/$a/shim/mono.def"
         fi
-        for x in $ASMS; do [ -f "$OUT/obj/$a/$x.dll" ] || [ "$DRY" = 1 ] && run cp -p "$OUT/obj/$a/$x.dll" "$OUT/managed/$x.dll"; done
+        for x in "${ASMS[@]}"; do [ -f "$OUT/obj/$a/$x.dll" ] || [ "$DRY" = 1 ] && run cp -p "$OUT/obj/$a/$x.dll" "$OUT/managed/$x.dll"; done
         continue
     fi
     run cp -p "$LIB" "$OUT/runtime/$(basename "$LIB").$a"
@@ -490,7 +497,7 @@ for a in $ARCHES; do
 done
 
 # one universal file per output, beside the assembly it belongs to (the runtime opens <assembly>.dylib)
-for x in $ASMS; do
+for x in "${ASMS[@]}"; do
     [ "$TARGET" = win32 ] && break
     parts=(); for a in $ARCHES; do [ -f "$OUT/obj/$a/$x.dylib" ] || [ "$DRY" = 1 ] && parts+=("$OUT/obj/$a/$x.dylib"); done
     [ ${#parts[@]} -gt 0 ] && run lipo -create -output "$OUT/managed/$x.dylib" "${parts[@]}"
@@ -511,7 +518,7 @@ if [ "$DRY" = 0 ]; then
     } > "$OUT/manifest.txt"
     # mono prints one "Compiled: N/M ... Failed: K" style line per image and, with print-skipped, each method left out
     grep -h -E 'Compiled:|Skip|FAILED|Failed' "$OUT"/logs/aot-*.log > "$OUT/skipped.txt" 2>/dev/null || true
-    say "images: $(ls "$OUT"/managed/*.dll.dylib "$OUT"/managed/*.dll.dll 2>/dev/null | wc -l | tr -d ' ') of $(echo $ASMS | wc -w | tr -d ' ') assemblies; assemblies that failed: $FAILED"
+    say "images: $(ls "$OUT"/managed/*.dll.dylib "$OUT"/managed/*.dll.dll 2>/dev/null | wc -l | tr -d ' ') of ${#ASMS[@]} assemblies; assemblies that failed: $FAILED"
     say "methods not compiled ahead of time: $(grep -c -i 'skip' "$OUT/skipped.txt" || true) (list: $OUT/skipped.txt)"
 fi
 [ "$FAILED" = 0 ] || die "$FAILED assemblies did not compile; the game cannot run without every image"

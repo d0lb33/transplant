@@ -1,0 +1,113 @@
+--- a/mono/metadata/icall.c
++++ b/mono/metadata/icall.c
+@@ -7742,4 +7742,10 @@
+ ves_icall_System_Environment_get_Platform (void)
+ {
++#ifndef HOST_WIN32
++	extern gboolean mono_unity_windows_paths (void);
++	/* Path.GetFullPath uses PlatformID as well as the separators. */
++	if (mono_unity_windows_paths ())
++		return 2; /* PlatformID.Win32NT */
++#endif
+ 	return mono_icall_get_platform ();
+ }
+@@ -8335,4 +8341,16 @@
+ ves_icall_System_IO_get_temp_path (MonoError *error)
+ {
++#ifndef HOST_WIN32
++	extern gboolean mono_unity_windows_paths (void);
++	if (mono_unity_windows_paths ()) {
++		char *dir = g_strconcat ("C:", g_get_tmp_dir (), (const char *)NULL);
++		for (char *p = dir; *p; ++p)
++			if (*p == '/')
++				*p = '\\';
++		MonoStringHandle result = mono_string_new_handle (mono_domain_get (), dir, error);
++		g_free (dir);
++		return result;
++	}
++#endif
+ 	return mono_string_new_handle (mono_domain_get (), g_get_tmp_dir (), error);
+ }
+--- a/mono/metadata/w32file.c
++++ b/mono/metadata/w32file.c
+@@ -870,4 +870,5 @@
+ #ifndef HOST_WIN32
+ extern gboolean mono_unity_windows_files (void);
++extern gboolean mono_unity_windows_paths (void);
+ gunichar2 
+ ves_icall_System_IO_MonoIO_get_VolumeSeparatorChar (void)
+@@ -883,4 +884,6 @@
+ ves_icall_System_IO_MonoIO_get_DirectorySeparatorChar (void)
+ {
++	if (mono_unity_windows_paths ())
++		return (gunichar2) '\\';
+ 	return (gunichar2) '/';	/* forward slash */
+ }
+@@ -889,4 +892,6 @@
+ ves_icall_System_IO_MonoIO_get_AltDirectorySeparatorChar (void)
+ {
++	if (mono_unity_windows_paths ())
++		return (gunichar2) '/';
+ 	if (mono_unity_windows_files ())
+ 		return (gunichar2) '\\';
+--- a/mono/metadata/w32file-unix.c
++++ b/mono/metadata/w32file-unix.c
+@@ -61,4 +61,26 @@
+ #include "utils/mono-errno.h"
+ 
++/* The native Windows layer owns both the install aliases and the
++ * mapping of a physical working directory back to a guest path. */
++typedef int (*UnityHostPath) (const char *, char *, int);
++typedef const char *(*UnityCurrentDirectory) (void);
++static UnityHostPath unity_host_path;
++static UnityCurrentDirectory unity_cwd;
++
++MONO_API void mono_unity_set_path_hooks (UnityHostPath host, UnityCurrentDirectory cwd);
++void
++mono_unity_set_path_hooks (UnityHostPath host, UnityCurrentDirectory cwd)
++{
++	unity_host_path = host;
++	unity_cwd = cwd;
++}
++
++gboolean mono_unity_windows_paths (void);
++gboolean
++mono_unity_windows_paths (void)
++{
++	return unity_host_path && unity_cwd;
++}
++
+ /* A converted Windows game's own engine hands the runtime Windows paths: Application.dataPath is "C:/daisy/<game>_Data"
+    and Unity's Addressables read "C:/daisy/.../StreamingAssets/aa/settings.json". On the Mac that is a relative path
+@@ -69,4 +91,13 @@
+ daisy_host_path (gchar *p)
+ {
++	if (mono_unity_windows_paths ()) {
++		/* Keep absolute host paths used by the assembly loader intact. */
++		if (!p || *p == '/' || (!strchr (p, '\\') && !(p [0] && p [1] == ':')))
++			return p;
++		char resolved [PATH_MAX];
++		int ok = unity_host_path (p, resolved, sizeof resolved);
++		g_free (p);
++		return ok ? g_strdup (resolved) : NULL;
++	}
+ 	const char *root = g_getenv ("W64_ROOT");
+ 	gchar *r, *w = p;
+@@ -3852,4 +3883,17 @@
+ 	glong count;
+ 	gsize bytes;
++
++	if (mono_unity_windows_paths ()) {
++		utf16_path = mono_unicode_from_external (unity_cwd (), &bytes);
++		if (!utf16_path)
++			return 0;
++		count = bytes / 2 + 1;
++		if (buffer && count <= length) {
++			memcpy (buffer, utf16_path, bytes);
++			buffer [count - 1] = 0;
++		}
++		g_free (utf16_path);
++		return count;
++	}
+ 
+ 	if (getcwd ((gchar*)buffer, length) == NULL) {
