@@ -46,6 +46,8 @@ cat > probe.c <<'C'
 #include <string.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <sys/stat.h>
+#include <unistd.h>
+#include <fcntl.h>
 /* The standalone fixture has no translated engine. Supply only the
  * framework imports that the generated bridge normally routes to w64. */
 extern void *mono_dl_fallback_register(void *, void *, void *, void *);
@@ -90,6 +92,34 @@ static int host(const char *path, char *out, int n) {
     for (char *p = out; *p; ++p) if (*p == '\\') *p = '/';
     return 1;
 }
+static int io(MonoClass *klass, const char *name, int count, void **args) {
+    MonoMethod *m = mono_class_get_method_from_name(klass, name, count);
+    if (!m) return -1;
+    MonoObject *exc = NULL, *result = mono_runtime_invoke(m, NULL, args, &exc);
+    if (exc) mono_print_unhandled_exception(exc);
+    return exc || !result ? -1 : *(unsigned char *)mono_object_unbox(result);
+}
+static int redirected_pipe(void) {
+    MonoClass *io_class = mono_class_from_name(mono_get_corlib(), "System.IO", "MonoIO");
+    intptr_t r = 0, w = 0, copy = 0, process = -1;
+    int error = 0, zero = 0, same = 2;
+    void *pipe_args[] = {&r, &w, &error};
+    if (io(io_class, "CreatePipe", 3, pipe_args) != 1 || r < 256 || w < 256) return 31;
+    void *dup_args[] = {&process, &r, &process, &copy, &zero, &zero, &same, &error};
+    if (io(io_class, "DuplicateHandle", 8, dup_args) != 1 || copy < 256 || copy == r) return 32;
+    void *close_args[] = {&r, &error};
+    if (io(io_class, "Close", 2, close_args) != 1) return 33;
+    char c;
+    if (fcntl(copy - 256, F_GETFD) != FD_CLOEXEC || write(w - 256, "x", 1) != 1 ||
+        read(copy - 256, &c, 1) != 1 || c != 'x') return 34;
+    close_args[0] = &copy;
+    if (io(io_class, "Close", 2, close_args) != 1) return 35;
+    close_args[0] = &w;
+    if (io(io_class, "Close", 2, close_args) != 1) return 36;
+    if (io(io_class, "DuplicateHandle", 8, dup_args) != 0 || error != 6) return 37;
+    puts("passed: redirected pipe survives closing its original handle, rejects stale handles");
+    return 0;
+}
 int main(int argc, char **argv) {
     mono_unity_set_file_hook(unused, 256);
     mono_unity_set_path_hooks(host, cwd);
@@ -107,7 +137,7 @@ int main(int argc, char **argv) {
     int code = exc || !result ? 21 : *(int *)mono_object_unbox(result);
     if (code) fprintf(stderr, "Windows path check %d failed\n", code);
     else puts("passed: Windows paths, relative file access and temporary files in full AOT");
-    return code;
+    return code ? code : redirected_pipe();
 }
 C
 mkdir Data

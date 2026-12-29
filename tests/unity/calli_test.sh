@@ -64,6 +64,17 @@ public static unsafe class Call {
         keep = new Log(Message);
         return Marshal.GetFunctionPointerForDelegate(keep);
     }
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    public delegate int Sum(int a, int b);
+    [StructLayout(LayoutKind.Sequential)]
+    public class Functions {
+        public int version;
+        public Sum sum;
+    }
+    public static int Table(IntPtr address) {
+        var table = Marshal.PtrToStructure<Functions>(address);
+        return table.sum(11, table.version);
+    }
 }
 CS
 dotnet "$csc" -nologo -nostdlib -r:mscorlib.dll -unsafe -target:library Call.cs
@@ -141,6 +152,13 @@ int main(int argc, char **argv) {
     result = mono_runtime_invoke(collect, NULL, NULL, &exc);
     if (exc || !result || *(int *)mono_object_unbox(result) != 42) return 14;
     puts("passed: a static callback received native text through StringBuilder");
+    struct { int version; void *fn; } table = {31, add};
+    fn = &table;
+    method = mono_class_get_method_from_name(klass, "Table", 1);
+    result = mono_runtime_invoke(method, NULL, args, &exc);
+    if (exc) { mono_print_unhandled_exception(exc); return 15; }
+    if (!result || *(int *)mono_object_unbox(result) != 42) return 16;
+    puts("passed: sequential reference class with a native function pointer");
 }
 C
 clang -arch arm64 -DDAISY_MANAGED -I"$root/w64" -I"$prefix/include/mono-2.0" probe.c thunks.c -L"$out/runtime" -lmono-2.0 -Wl,-rpath,"$out/runtime" -o probe
