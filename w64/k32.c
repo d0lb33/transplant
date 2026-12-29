@@ -1749,6 +1749,12 @@ W64(user32, GetWindowDpiAwarenessContext, void *, void *w) { return (void *)(int
 W64(user32, SetDisplayAutoRotationPreferences, int, uint32_t o) { return 1; }
 W64(user32, ChangeWindowMessageFilter, int, uint32_t m, uint32_t f) { return 1; }   /* every message reaches every window here */
 W64(user32, GetPointerType, int, uint32_t id, uint32_t *t) { if (t) *t = 4; return 1; }   /* PT_MOUSE */
+/* Mouse input arrives as window messages. There are no digitizers to enumerate. */
+W64(user32, GetPointerDevices, int, uint32_t *count, void *devices) {
+    if (!count) { err(87); return 0; }
+    *count = 0;
+    return 1;
+}
 W64(user32, GetPointerInfo, int, uint32_t id, void *o) { err(87); return 0; }   /* no touch or pen: the program reads the mouse messages */
 W64(user32, GetPointerFrameTouchInfo, int, uint32_t id, uint32_t *n, void *o) { if (n) *n = 0; err(87); return 0; }
 W64(user32, GetPointerPenInfo, int, uint32_t id, void *o) { err(87); return 0; }

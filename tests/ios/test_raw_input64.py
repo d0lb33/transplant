@@ -9,6 +9,28 @@ HERE = Path(__file__).resolve().parents[2]
 
 
 class RawInput(unittest.TestCase):
+    def test_pointer_devices_without_a_digitizer(self):
+        code = (HERE / "w64/k32.c").read_text().split("W64(user32, GetPointerDevices,", 1)[1].split("\n}", 1)[0]
+        with tempfile.TemporaryDirectory() as t:
+            Path(t, "devices.c").write_text("""
+#include <stdint.h>
+#include <assert.h>
+#define W64(dll, name, ret, ...) ret name(__VA_ARGS__)
+static int last;
+static void err(int n) { last = n; }
+W64(user32, GetPointerDevices,""" + code + """
+}
+int main(void) {
+    uint32_t n = 1, untouched = 7;
+    assert(GetPointerDevices(&n, 0) && n == 0);
+    n = 1;
+    assert(GetPointerDevices(&n, &untouched) && !n && untouched == 7);
+    assert(!GetPointerDevices(0, 0) && last == 87);
+}
+""")
+            subprocess.run(["clang", f"{t}/devices.c", "-o", f"{t}/devices"], check=True)
+            subprocess.run([f"{t}/devices"], check=True)
+
     def test_goes_to_the_registered_window(self):
         user = (HERE / "w64/user32.m").read_text()
         macros = [x for x in user.splitlines() if x.startswith(("#define RAW_TO(", "#define W(h)"))]
