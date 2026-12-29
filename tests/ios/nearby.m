@@ -23,7 +23,28 @@ int main(void) {
     dispatch_source_set_timer(t, DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC, 0);
     dispatch_source_set_event_handler(t, ^{ if (told(@"pause")) [n pause]; if (told(@"resume")) [n resume]; if (told(@"discard")) [n discard]; if (told(@"covers")) [n coversChanged]; });
     dispatch_resume(t);
-    n.stock = ^{ return @{@"games": @{@"test.game": @{@"package": @5, @"data": @6, @"zip": @7, @"sum": @"x"}}, @"zips": @[@8]}; };
+    n.stock = ^{
+        NSArray *old = [[NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:@"old"] encoding:NSUTF8StringEncoding error:nil] componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];     // a game on it: name, abi, sum
+        NSMutableDictionary *games = [@{@"test.game": @{@"package": @5, @"data": @6, @"zip": @7, @"sum": @"x"}} mutableCopy];
+        if (old) games[old[0]] = @{@"package": @5, @"data": @6, @"zip": @0, @"sum": @"", @"abi": old[1], @"sent": old[2]};
+        return @{@"games": games, @"zips": @[@8]};
+    };
+    /* An app with a starter: its engine's time is in the file runs. A new engine starts after a second and a half, after the
+     * file open (a game) is gone, or not at all with the file breaks. */
+    NSString *runs = [dir stringByAppendingPathComponent:@"runs"];
+    __block long long next = 0, failed = 0;
+    __block CFAbsoluteTime came = 0;
+    if ([NSFileManager.defaultManager fileExistsAtPath:runs]) n.about = ^{
+        NSMutableDictionary *me = [@{@"made": @([NSString stringWithContentsOfFile:runs encoding:NSUTF8StringEncoding error:nil].longLongValue), @"starter": @1, @"shell": @"s", @"build": @"4"} mutableCopy];
+        BOOL open = [NSFileManager.defaultManager fileExistsAtPath:[dir stringByAppendingPathComponent:@"open"]];
+        if (next && !open && !DaisyNearby.shared.coming && CFAbsoluteTimeGetCurrent() - came > 1.5) {
+            if (told(@"breaks")) failed = next; else { me[@"made"] = @(next); [[NSString stringWithFormat:@"%lld", next] writeToFile:runs atomically:YES encoding:NSUTF8StringEncoding error:nil]; }
+            next = 0;
+        }
+        if (next) me[@"holds"] = open ? @"Close Test Game there" : @"";
+        if (failed) { me[@"failed"] = @(failed); me[@"why"] = @"It closed each time it started"; }
+        return me;
+    };
     n.find = ^NSArray<NSURL *> *(NSDictionary *w) {
         NSURL *u = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:[@"left-" stringByAppendingString:w[@"name"]]]];
         return [u checkResourceIsReachableAndReturnError:nil] ? @[u] : nil;
@@ -38,6 +59,7 @@ int main(void) {
         if (told(@"throws")) [NSException raise:NSMallocException format:@"unable to allocate"];
         [NSFileManager.defaultManager moveItemAtURL:file toURL:[NSURL fileURLWithPath:[dir stringByAppendingPathComponent:[@"got-" stringByAppendingString:w[@"name"]]]] error:nil];
         printf("took %s %s: %s, %d of %d\n", [w[@"kind"] UTF8String], [w[@"name"] UTF8String], [w[@"title"] UTF8String], [w[@"part"] intValue], [w[@"of"] intValue]);
+        if ([w[@"kind"] isEqual:@"engine"]) { next = [[NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:@"made"] encoding:NSUTF8StringEncoding error:nil] longLongValue]; came = CFAbsoluteTimeGetCurrent(); failed = 0; }
         fflush(stdout);
         return nil;
     };

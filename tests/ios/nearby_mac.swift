@@ -37,6 +37,14 @@ enum Places { static let now = (support: "/nowhere", logs: "/nowhere") }
                 let u = URL(fileURLWithPath: a[3])
                 await Nearby.shared.send([Parcel(kind: u.pathExtension == "ipa" ? .app : .files, file: u, game: "test.game", version: "")], title: a[4], to: Device.kept()[0], at: to)
                 print("ended \(Nearby.shared.job.map { "\($0.phase)" } ?? "none") build \(Nearby.shared.builds)")
+            case "refresh":            // refresh <port> send|update <engine> <made> <package> <its version> [<another game's package> <its version>]: as the app does, with an engine
+                let near = Nearby.shared, d = Device.kept()[0], f = { URL(fileURLWithPath: $0) }
+                near.engine = { news in news("Making it"); try? await Task.sleep(for: .milliseconds(150)); return a[4] == "-" ? (nil, "No engine") : (Engine(file: f(a[4]), number: 5, made: Int64(a[5])!, starter: Int(ProcessInfo.processInfo.environment["STARTER"] ?? "1")!, shell: "s", fits: ["aaaaaaaaaaaaaaaa"]), "") }
+                if a.count > 9 { near.ready = { [("Other", [Parcel(kind: .game, file: f(a[8]), game: "test.other", version: a[9])])] } }
+                let sends = Task { a[3] == "update" ? await near.update(d, at: to) : await near.send([Parcel(kind: .game, file: f(a[6]), game: "test.game", version: a[7])], title: "Test Game", to: d, at: to) }
+                let watch = Task { var was = ""; while !Task.isCancelled { if case .waiting(let w)? = near.job?.phase, w != was { print("waits: \(w)"); fflush(stdout); was = w }; try? await Task.sleep(for: .milliseconds(20)) } }
+                await sends.value; watch.cancel()
+                print("ended \(near.job.map { "\($0.phase)" } ?? "none")"); print("sent \(near.job?.parcels.map { "\($0.kind)" }.joined(separator: " ") ?? "")"); print("note \(near.job?.note ?? "")"); print("runs \(near.runs[d.id]?.made ?? 0)")
             case "drive", "restore":   // drive <port> <file> <title> | restore <port>: says each phase, and does what the files in $DRIVE say
                 let near = Nearby.shared, hands = URL(fileURLWithPath: ProcessInfo.processInfo.environment["DRIVE"]!)
                 if a[1] == "restore" { near.restore(at: to) } else { Task { await near.send([Parcel(kind: a[3].hasSuffix("ipa") ? .app : .files, file: URL(fileURLWithPath: a[3]), game: "test.game", version: "")], title: a[4], to: Device.kept()[0], at: to) } }

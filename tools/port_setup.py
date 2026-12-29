@@ -1749,13 +1749,16 @@ def phone_sources():
 
 
 def phone_state(home=None):
-    """The last IPA that was made here, and whether it still has this checkout's code. Without one: ipa is empty."""
+    """The last IPA that was made here, its engine alone, and whether both still have this checkout's code. Without one: ipa is empty.
+    made, starter, shell and fits are what a device is asked for (app/transplant/Nearby.swift)."""
     try:
         kept = json.loads(((home or places.phone_app()) / "made.json").read_text())
-        size = Path(kept["ipa"]).stat().st_size
+        size, more = Path(kept["ipa"]).stat().st_size, Path(kept["engine"]).stat().st_size
+        its = kept["its"]
+        engine = {"engineBytes": more, "made": its["TransplantMade"], "starter": its["TransplantStarter"], "shell": its["TransplantShell"], "fits": its["TransplantFits"]}
     except (OSError, ValueError, KeyError):
-        return {"ipa": "", "bytes": 0, "number": 0, "current": False}
-    return {"ipa": kept["ipa"], "bytes": size, "number": kept["number"], "current": kept["sources"] == phone_sources()}
+        return {"ipa": "", "bytes": 0, "number": 0, "current": False, "engine": "", "engineBytes": 0, "made": 0, "starter": 0, "shell": "", "fits": []}
+    return {"ipa": kept["ipa"], "bytes": size, "number": kept["number"], "current": kept["sources"] == phone_sources(), "engine": kept["engine"], **engine}
 
 
 def phone_app(home=None, device_shaders=False):
@@ -1781,11 +1784,11 @@ def phone_app(home=None, device_shaders=False):
     signal.signal(signal.SIGTERM, cancel)
     signal.signal(signal.SIGINT, cancel)
     number = 1 + max((int(m[1]) for f in os.listdir(home) if (m := re.match(r"Transplant-(\d+)\.ipa", f))), default=0)
-    ipa, sources = home / f"Transplant-{number}.ipa", phone_sources()
+    ipa, engine, sources = home / f"Transplant-{number}.ipa", home / f"Transplant-{number}.transplantengine", phone_sources()
     say("start", 0.05, "Compiling the 64-bit runtime")
     tail = []
     with open(home / "build.log", "w") as log:
-        child = subprocess.Popen([sys.executable, "-I", "-B", "-u", str(HERE / "tools" / "build_library.py"), "app", str(home / "Project"), "--ipa", str(ipa),
+        child = subprocess.Popen([sys.executable, "-I", "-B", "-u", str(HERE / "tools" / "build_library.py"), "app", str(home / "Project"), "--ipa", str(ipa), "--engine", str(engine),
                                   "--build-number", str(number), *(["--device-shaders"] if device_shaders else [])], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
         for text in child.stdout:
             log.write(text)
@@ -1798,10 +1801,12 @@ def phone_app(home=None, device_shaders=False):
             elif text.startswith("Built "):
                 say("app", 0.9, "Packing the IPA")
         failed = child.wait()
-    if failed or not ipa.is_file():
+    if failed or not ipa.is_file() or not engine.is_file():
         raise Problem(explain(tail))
+    with zipfile.ZipFile(engine) as z:
+        its = plistlib.loads(z.read("Info.plist"))
     part = home / "made.json.part"
-    part.write_text(json.dumps({"ipa": str(ipa), "number": number, "sources": sources, "made": now(), "transplant": transplant_version()}))
+    part.write_text(json.dumps({"ipa": str(ipa), "engine": str(engine), "its": its, "number": number, "sources": sources, "made": now(), "transplant": transplant_version()}))
     os.replace(part, home / "made.json")
     say("done", 1.0, "Done")
     print("@DONE " + json.dumps(phone_state(home)), flush=True)

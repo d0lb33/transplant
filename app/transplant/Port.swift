@@ -967,6 +967,8 @@ struct Progress: Decodable {
         let near = Nearby.shared
         near.covers = { [weak self] in Dictionary((self?.ports ?? []).compactMap { p in p.appID.map { ($0, p.coverAt) } }) { a, _ in a } }
         near.cover = { [weak self] id in self?.ports.first { $0.appID == id }?.coverData }
+        near.engine = { await PhoneApp.shared.fresh($0) }
+        near.ready = { [weak self] in (self?.ports ?? []).filter { !$0.moving && !$0.parcels.isEmpty }.map { ($0.title, $0.parcels) } }
         near.names = { [weak self] in Dictionary((self?.ports ?? []).compactMap { p in p.appID.flatMap { id in p.named.map { (id, $0) } } }) { a, _ in a } }
         near.takeName = { [weak self] id, n in self?.ports.first { $0.appID == id }?.takeName(n); self?.sort() }
         near.takeCover = { [weak self] id, data, at in self?.ports.first { $0.appID == id }?.takeCover(data, at: at) }

@@ -2,6 +2,8 @@
 # library.sh catalyst | <booted simulator UDID>: one app without a game takes packages and runs each (tools/build_library.py):
 # two 32-bit games, one with its own launcher and its own steam_api.dll, and in the simulator a 64-bit one.
 # FEW=1, in a simulator: with as few addresses as an iPhone app has (few_addresses.c).
+# In the simulator the app then takes an update of itself, starts again by itself, runs a 32-bit and a 64-bit game on it, and goes
+# back to its own engine when the update is damaged.
 # KEEP=folder keeps the build there, and uses it again.
 # On a Mac the packages are unpacked and signed by a tool, because what a sandboxed Mac app writes is in quarantine and does
 # not load. A simulator takes them as a phone does, but signs for nobody. Only a device checks a real certificate.
@@ -30,7 +32,8 @@ if [ ! -f "$s/t.p12" ]; then (cd "$s"
 if [ "$sdk" = iphonesimulator ] && [ ! -d "$d/shaders11" ]; then      # Orbit Test's shaders ready in its package, as the Mac app makes them
     "$py" -I -B "$top/tools/find_d3d11_shaders.py" "$d/games/orbit" "$d/dxbc11" > "$d/shaders.log" && "$py" -I -B "$top/tools/build_dx11lib.py" "$d/dxbc11" "$d/shaders11" --sdk "$sdk" >> "$d/shaders.log" 2>&1
 fi
-"$py" -I -B "$top/tools/build_library.py" app "$d/app-$sdk" --sdk "$sdk" --bundle-id "$id" > "$d/app.log" 2>&1 || { tail -40 "$d/app.log"; exit 1; }
+engine=(); [ "$sdk" = iphonesimulator ] && engine=(--engine "$d/1.transplantengine")
+"$py" -I -B "$top/tools/build_library.py" app "$d/app-$sdk" --sdk "$sdk" --bundle-id "$id" --build-number 1 ${engine[@]+"${engine[@]}"} > "$d/app.log" 2>&1 || { tail -40 "$d/app.log"; exit 1; }
 app="$d/app-$sdk/Derived/Build/Products/Release-$sdk/Transplant.app"
 package() {     # name, title, touch input, then the program if it has another name and more options
     local exe="${4:-$1}" title="$2"; [ $# -gt 3 ] && more=("${@:5}") || more=()
@@ -78,6 +81,29 @@ if [ "$sdk" = iphonesimulator ]; then
         if ! kill -0 "$pid" 2>/dev/null || grep -q "uncaught" "$log"; then echo "FAILED: the page $page closed the app"; grep -m 3 "uncaught" "$log" || true; exit 1; fi
         sim terminate "$id"
     done
+    # an update of the app: the same engine as version 2, made a day later
+    python3 - "$d/1.transplantengine" "$d/2.transplantengine" <<'END'
+import plistlib, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as a, zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED) as b:
+    info = plistlib.loads(a.read("Info.plist"))
+    b.writestr("Info.plist", plistlib.dumps(info | {"CFBundleVersion": "2", "TransplantMade": info["TransplantMade"] + 86400}))
+    b.writestr("engine.dylib", a.read("engine.dylib"))
+END
+    waits() { for _ in $(seq 150); do grep -q "$1" "$log" 2>/dev/null && return; sleep .1; done; echo "FAILED: $2"; tail -20 "${log/Current/Previous}" "$log" | cut -c1-300; exit 1; }
+    plays() { rm -f "$log"; SIMCTL_CHILD_PE2_PLAY=1 SIMCTL_CHILD_PE2_GAME="io.github.d0lb33.transplant.test.$1" sim launch "$id" >/dev/null; waits "60 frames drawn" "$1 does not run on $2"; waits "Transplant engine: $2, $3" "$1 does not run on engine $2"; sim terminate "$id"; }
+    mkdir -p "$d/away"; mv "$data/Documents"/*.transplant "$d/away/"; cp "$d/2.transplantengine" "$data/Documents/"; now="$data/Library/Application Support/Engine/Now"
+    mkdir -p "$data/Library/Application Support/Games/io.github.d0lb33.transplant.test.paddle"; echo progress > "$data/Library/Application Support/Games/io.github.d0lb33.transplant.test.paddle/made-up.sav"
+    kept() { (cd "$data/Library/Application Support"; find Games Library -type f ! -name '*.log' ! -path '*/DAISY Logs/*' -exec shasum {} + | sort -k 2); }; kept > "$d/before"
+    rm -f "$log"; SIMCTL_CHILD_PE2_ADD=1 sim launch "$id" >/dev/null
+    waits "Transplant engine: 2, an update" "the app did not start again with its update"; rm "$data/Documents/2.transplantengine"
+    for _ in $(seq 60); do [ -e "$now/Tries" ] || break; sleep .1; done; [ ! -e "$now/Tries" ] || { echo "FAILED: the update's start does not count as one that worked"; exit 1; }
+    sim terminate "$id"; kept > "$d/after"; diff "$d/before" "$d/after" || { echo "FAILED: the update changed games or saves"; exit 1; }
+    plays paddle 2 "an update"; plays orbit 2 "an update"
+    cp "$now/engine.dylib" "$d/whole.dylib"; head -c 1000000 "$d/whole.dylib" > "$now/engine.dylib"
+    plays paddle 1 "the app's own"
+    cp "$d/whole.dylib" "$now/engine.dylib"; plays paddle 2 "an update"
+    grep -q progress "$data/Library/Application Support/Games/io.github.d0lb33.transplant.test.paddle/made-up.sav" || { echo "FAILED: a save is gone after going back"; exit 1; }
+    mv "$d/away"/*.transplant "$data/Documents/"
     # from this game to the one beside it with a controller: the app has to come back by itself, in the other game
     press() { for b in "$@"; do echo "$b" > "$d/pad"; sleep .15; echo 0 > "$d/pad"; sleep .5; done; }
     rm -f "$log"

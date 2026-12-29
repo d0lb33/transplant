@@ -33,6 +33,7 @@ extern void pe2_set_cmdline(const char *exe_win, int argc, char **argv);
 #ifdef DAISY_LIBRARY_HOST
 #import "Library.h"
 #import "Engine64.h"
+#import "Engine.h"
 #import "MacControls.h"
 void pe2_keep_window(uint64_t base, uint64_t end);     /* runtime/arm64/glue.c. Not in a header of it: those are part of what a built game has to fit */
 #else
@@ -519,7 +520,7 @@ static void *guestThreadMain(void *arg) {
     if (daisy_engine64.logFree) daisy_engine64.logFree();
     __block id seen = [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
         [NSNotificationCenter.defaultCenter removeObserver:seen]; seen = nil;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ if (daisy_engine64.started) daisy_engine64.started(); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ daisy_engine_lives(); if (daisy_engine64.started) daisy_engine64.started(); });
     }];
 #endif
     return YES;

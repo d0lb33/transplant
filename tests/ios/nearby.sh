@@ -102,4 +102,29 @@ start; echo "$to" > "$d/port"; wait "$w"
 [ "$(seen | wc -l)" -eq 5000 ] || fail "$(seen | wc -l) lines are kept"
 cmp "$d/in/logs/Previous.log" <(cat "$(ls "$d"/logs/*.log | head -1)") || fail "the file on the Mac is not the log"
 [ "$(ls "$d/logs" | wc -l)" -eq 2 ] || fail "not a file for each run"
+
+# the engine: along with a game when the device has an older one, first, and the game once Transplant started again there
+kill "$pid"; wait "$pid" 2>/dev/null || true; unset DAISY_NEARBY_TEST_PLAYS; good=aaaaaaaaaaaaaaaa; bad=bbbbbbbbbbbbbbbb
+head -c 3000000 /dev/urandom > "$d/T-5.transplantengine"; head -c 2000000 /dev/urandom > "$d/Other.transplant"
+new() { rm -f "$d/in"/{runs,made,open,breaks,old} "$d/in"/got-*; echo "${1:-100}" > "$d/in/runs"; echo 200 > "$d/in/made"; start; }
+refresh() { "$d/transplant-test-mac" refresh "$to" "$@" -NearbyID test-mac > "$d/out" || fail "$(cat "$d/out")"; }
+says() { grep -q "$1" "$d/out" || { cat "$d/out"; fail "$2"; }; }
+took() { sed -n 's/^took \([a-z]*\) .*/\1/p' "$d/log" | tr '\n' ' '; }
+stop_device() { kill "$pid"; wait "$pid" 2>/dev/null || true; }
+new; refresh send "$d/T-5.transplantengine" 200 "$d/Game.transplant" $good
+says "^ended done" "the engine and the game did not arrive"; says "^waits: Making it" "nothing said it was made"; says "^waits: .*starts again" "nothing said it starts again"; says "^runs 200" "the new engine does not run"
+[ "$(took)" = "engine game " ] || fail "the wrong order: $(took)"; cmp "$d/T-5.transplantengine" "$d/in/got-T-5.transplantengine"
+refresh send "$d/T-5.transplantengine" 200 "$d/Game.transplant" $good; says "^sent game" "the same engine went twice"; [ "$(took)" = "engine game game " ] || fail "sent again: $(took)"
+stop_device; new; touch "$d/in/open"; (sleep 4; rm "$d/in/open") & refresh send "$d/T-5.transplantengine" 200 "$d/Game.transplant" $good; says "^waits: Close Test Game there" "it did not wait for the game"; says "^ended done" "it did not go on after the game"
+stop_device; new; touch "$d/in/breaks"; refresh send "$d/T-5.transplantengine" 200 "$d/Game.transplant" $good; says "^ended failed.*did not start on Test iPad" "a broken engine was not told of"; [ "$(took)" = "engine " ] || fail "a game went to an engine that is not there"
+refresh send "$d/T-5.transplantengine" 200 "$d/Game.transplant" $good; says "^sent game" "a broken engine went again by itself"; refresh update "$d/T-5.transplantengine" 200 - -; says "^sent engine" "Update does not try a broken engine again"; says "^runs 200" "the second try does not run"
+stop_device; new 300; refresh send "$d/T-5.transplantengine" 200 "$d/Game.transplant" $good; says "^sent game" "an older engine went"
+stop_device; new; STARTER=2 refresh send "$d/T-5.transplantengine" 200 "$d/Game.transplant" $good; says "^sent game" "an engine that cannot run there went"; says "^note .*needs the new Transplant app" "nothing said what it needs"
+refresh send "$d/T-5.transplantengine" 200 "$d/Game.transplant" $bad; says "^sent game" "an engine that the game does not fit went"; says "^note .*Build it again" "nothing said to build it again"
+refresh send - 0 "$d/Game.transplant" $good; says "^sent game" "no engine, no game"; says "^note No engine" "nothing said why"
+# a game on it that would no longer run goes along, and one that nothing here can replace is named
+stop_device; new; echo "test.other $bad x" > "$d/in/old"; refresh update "$d/T-5.transplantengine" 200 - - "$d/Other.transplant" $good; says "^sent engine game" "the other game did not go along"; [ "$(took)" = "engine game " ] || fail "$(took)"
+stop_device; new; echo "test.other $bad x" > "$d/in/old"; refresh update "$d/T-5.transplantengine" 200 - - "$d/Other.transplant" $bad; says "^sent engine$" "a package that does not fit went"; says "^note Build again .*Other" "it was not named"
+stop_device; new 200; echo "test.other $good $(shasum -a 256 "$d/Other.transplant" | cut -d' ' -f1)" > "$d/in/old"; refresh update "$d/T-5.transplantengine" 200 - - "$d/Other.transplant" $good; says "^sent $" "something went although all is the same"; says "^ended done" "up to date is no failure"
+stop_device; new 200; echo "test.other $good older" > "$d/in/old"; head -c 1000000 /dev/urandom > "$d/Other.transplant"; refresh update "$d/T-5.transplantengine" 200 - - "$d/Other.transplant" $good; says "^sent game$" "a game built again did not go"
 echo "nearby: passed"

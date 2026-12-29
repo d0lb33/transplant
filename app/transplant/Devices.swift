@@ -132,7 +132,7 @@ struct DevicePage: View {
             if let job = nearby.job, job.device == device {
                 HStack(spacing: 14) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(job.phase == .done ? "Sent \(job.title)" : job.over ? "\(job.title) was not sent" : "Sending \(job.title)").fontWeight(.semibold).lineLimit(1)
+                        Text(job.phase == .done ? job.all ? "\(job.device.name) is up to date" : "Sent \(job.title)" : job.over ? job.all ? "\(job.device.name) was not updated" : "\(job.title) was not sent" : job.all ? "Updating \(job.device.name)" : "Sending \(job.title)").fontWeight(.semibold).lineLimit(1)
                         SendingBar(job: job)
                     }
                     SendingButtons(job: job)
@@ -166,8 +166,15 @@ struct DevicePage: View {
                          : "Saves and launch options of games that are on both.").fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Section { PhoneAppRow(to: device) } header: { Text("The Transplant app") } footer: {
-                Text("It is saved in Transplant’s folder on the device. Install it from there with the tool you use, such as SideStore.").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+            Section {
+                let need = app.need(device)
+                if nearby.runs[device.id] != nil { UpdateRow(device: device, ports: library.ports) }
+                if case .app(let why) = need { Label(why, systemImage: "square.and.arrow.down").foregroundStyle(.secondary) }
+                else if app.looksNew(device) { Label("The app’s icon or settings changed too. Install the new app when it suits you", systemImage: "square.and.arrow.down").foregroundStyle(.secondary) }
+                if nearby.runs[device.id] == nil || need != .nothing && need != .engine || app.looksNew(device) { PhoneAppRow(to: device) }
+            } header: { Text("Transplant") } footer: {
+                Text(nearby.runs[device.id] != nil ? "Updates go over Wi-Fi, also with each game you send. The device signs them, and Transplant starts again by itself. Saves and games stay."
+                     : "It is saved in Transplant’s folder on the device. Install it from there with the tool you use, such as SideStore.").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
             Section {
                 let all = library.ports.filter { !$0.parcels.isEmpty }

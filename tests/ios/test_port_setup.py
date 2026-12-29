@@ -913,16 +913,21 @@ class ProgressTest(Case):
         (code / "tools/build_library.py").write_text(
             "import os, pathlib, sys\nif os.environ.get('FAKE_FAILS'): sys.exit('error: The disk is full')\n"
             "assert ('--device-shaders' in sys.argv) == ('FAKE_MAKES' in os.environ), sys.argv\n"
-            "print('64-bit runtime: 3 files')\npathlib.Path(sys.argv[sys.argv.index('--ipa') + 1]).write_bytes(b'ipa')\n")
+            "print('64-bit runtime: 3 files')\nafter = lambda n: pathlib.Path(sys.argv[sys.argv.index(n) + 1])\nafter('--ipa').write_bytes(b'ipa')\n"
+            "import plistlib, zipfile\nwith zipfile.ZipFile(after('--engine'), 'w') as z:\n"
+            "    z.writestr('Info.plist', plistlib.dumps({'TransplantMade': 7, 'TransplantStarter': 1, 'TransplantShell': 'abc', 'TransplantFits': ['x']}))\n")
 
         def make():
             with mock.patch("sys.stdout", io.StringIO()) as said, mock.patch.object(port_setup.signal, "signal"):
                 port_setup.phone_app(home)
             return json.loads(said.getvalue().split("@DONE ")[1])
         with mock.patch.object(port_setup, "HERE", code), mock.patch.object(port_setup, "transplant_version", return_value="x"):
-            self.assertEqual(port_setup.phone_state(home), {"ipa": "", "bytes": 0, "number": 0, "current": False})
+            none = {"ipa": "", "bytes": 0, "number": 0, "current": False, "engine": "", "engineBytes": 0, "made": 0, "starter": 0, "shell": "", "fits": []}
+            self.assertEqual(port_setup.phone_state(home), none)
             first = make()
-            self.assertEqual(first, {"ipa": str(home / "Transplant-1.ipa"), "bytes": 3, "number": 1, "current": True})
+            engine = home / "Transplant-1.transplantengine"
+            self.assertEqual(first, {"ipa": str(home / "Transplant-1.ipa"), "bytes": 3, "number": 1, "current": True, "engine": str(engine), "engineBytes": engine.stat().st_size,
+                                     "made": 7, "starter": 1, "shell": "abc", "fits": ["x"]})
             (code / "ios/a.m").write_text("two")
             self.assertFalse(port_setup.phone_state(home)["current"])
             with mock.patch.dict(os.environ, FAKE_FAILS="1"), self.assertRaisesRegex(SystemExit, "The disk is full"):

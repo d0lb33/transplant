@@ -2,7 +2,9 @@
 """One Transplant app that holds many games, and the packages it takes.
 
   build_library.py app <outdir> [--sdk iphonesimulator] [--ipa <new.ipa>]
-        The app without any game. Install it as any other unsigned IPA.
+        The app without any game. Install it as any other unsigned IPA. Its program is only a starter (ios/Starter.m), and the
+        rest is an engine beside it that an update can take the place of (ios/Engine.h).
+        --engine <new.transplantengine>   that update, for a device that has the app: the same engine, without the IPA
   build_library.py names <folder made by build_ios.py> <new.dylib>
         The code of that package with the names of its functions, for atos and a crash report: a package leaves them out.
         Its functions are at the same addresses as long as the folder is not built again.
@@ -24,6 +26,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -38,6 +41,8 @@ SHARED = [*rebuild_ios.ABI32, *(HERE / f for f in ("runtime/game_library.h", "w6
 KEYS = ("CFBundleIdentifier", "CFBundleDisplayName", "CFBundleShortVersionString", "CFBundleVersion", "CFBundleName",
         "DaisyTouchInput", "DaisyMenuEscape", "DaisyTapPointer", "DaisyControlsStart", "DaisyStarterOptions")
 ENDING = ".transplant"
+ENGINE = ".transplantengine"
+STARTER = 1       # what ios/Starter.m can do. An engine that needs a newer one says so, and then only a new IPA helps
 IMAGES = "-img1"        # behind the version of a package with a modules.img. ios/Library.m has it too
 
 
@@ -115,6 +120,54 @@ def engine64(out, sdk, min_ios, defines):
     return whole
 
 
+def shell(plist, args):
+    """One name for what only a new IPA can change: the starter, the icon and what iOS reads of the app. Not its version."""
+    mark = hashlib.sha256(json.dumps({k: v for k, v in plist.items() if k not in ("CFBundleVersion", "CFBundleShortVersionString")}, sort_keys=True).encode())
+    art = Path(args.asset_catalog) if args.asset_catalog else ICON
+    for p in [HERE / "ios/Starter.m", *sorted(p for p in art.rglob("*") if p.is_file() and not p.name.startswith("."))]:
+        mark.update(p.name.encode() + b"\0" + p.read_bytes())
+    mark.update(f"{args.min_ios} {bool(args.device_shaders)}".encode())
+    return mark.hexdigest()[:12]
+
+
+def split(app, sdk, min_ios, env):
+    """Xcode made the app's program as a library. That is the engine. ios/Starter.m takes its place in front of it."""
+    program, engine = app / app.stem, app / "Frameworks/engine.dylib"
+    engine.parent.mkdir(exist_ok=True)
+    program.rename(engine)
+    run = lambda *cmd: subprocess.run([str(c) for c in cmd], check=True, env=env, capture_output=True, text=True).stdout     # noqa: E731
+    run("xcrun", "install_name_tool", "-id", "@rpath/engine.dylib", engine)
+    # iOS loads the engine's own system libraries with the app, from its cache. Loaded later they take so long that iOS gives up on the app
+    system = sorted(set(re.findall(r"/System/Library/Frameworks/(\w+)\.framework/", run("xcrun", "otool", "-L", engine))))
+    target = f"arm64-apple-ios{min_ios}" + ("-simulator" if sdk == "iphonesimulator" else "")
+    # A Mac game runs on the main thread, which has 8 MB there and 1 MB here
+    part = app.parent / "Starter.o"         # on its own, or clang puts a dSYM into the app
+    run("xcrun", "-sdk", sdk, "clang", "-target", target, "-Os", "-g", "-fobjc-arc", "-fmodules", "-Wall", "-Wextra", "-Werror", "-c", HERE / "ios/Starter.m", "-o", part)
+    run("xcrun", "-sdk", sdk, "clang", "-target", target, "-fobjc-arc", "-Wl,-stack_size,0x800000", part, "-framework", "Foundation", *(f"-Wl,-needed_framework,{f}" for f in system), "-o", program)
+    symbols = Path(f"{app}.dSYM")
+    if symbols.is_dir():
+        shutil.rmtree(app.parent / "engine.dylib.dSYM", ignore_errors=True)
+        symbols.rename(app.parent / "engine.dylib.dSYM")
+        run("xcrun", "dsymutil", program, "-o", symbols)
+    if sdk == "iphonesimulator":
+        for f in (engine, program):
+            run("codesign", "-f", "-s", "-", f)
+
+
+def engine_package(app, to):
+    """The engine alone, for a device that has the app: ios/Engine.m takes it. Unsigned, like a game."""
+    info = plistlib.loads((app / "Info.plist").read_bytes())
+    record = abi_record()
+    keep = ("CFBundleShortVersionString", "CFBundleVersion", "CFBundleSupportedPlatforms", "MinimumOSVersion", "TransplantStarter", "TransplantShell", "TransplantMade")
+    its = {k: info[k] for k in keep} | {"TransplantEngine": 1, "TransplantABI": abi(), "TransplantFits": [abi(), *(record["fits"] if record else [])]}
+    part = to.with_name(to.name + ".part")
+    with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("Info.plist", plistlib.dumps(its))
+        z.write(app / "Frameworks/engine.dylib", "engine.dylib")
+    os.replace(part, to)
+    print(f"Engine {its['CFBundleVersion']}: {to}", flush=True)
+
+
 def build_app(args):
     out = args.out.absolute()
     out.mkdir(parents=True, exist_ok=True)
@@ -125,7 +178,9 @@ def build_app(args):
     plist = plistlib.loads(info.read_bytes())
     plist["UTExportedTypeDeclarations"] = [{
         "UTTypeIdentifier": places.ID + ".package", "UTTypeDescription": "Transplant game", "UTTypeConformsTo": ["public.data"],
-        "UTTypeTagSpecification": {"public.filename-extension": [ENDING[1:]]}}]
+        "UTTypeTagSpecification": {"public.filename-extension": [ENDING[1:]]}}, {
+        "UTTypeIdentifier": places.ID + ".engine", "UTTypeDescription": "Transplant update", "UTTypeConformsTo": ["public.data"],
+        "UTTypeTagSpecification": {"public.filename-extension": [ENGINE[1:]]}}]
     plist["NSLocalNetworkUsageDescription"] = "Transplant gets games from your Mac, and keeps saves the same on your devices."
     plist["NSBonjourServices"] = ["_transplant._tcp", "_transplant-pair._tcp"]       # ios/Nearby.h
     plist["CFBundleURLTypes"] = [{"CFBundleURLName": places.ID + ".reopen", "CFBundleURLSchemes": [
@@ -135,6 +190,10 @@ def build_app(args):
     plist["CFBundleDocumentTypes"] = [{"CFBundleTypeName": "Saves of a game", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Alternate",
                                        "LSItemContentTypes": ["public.zip-archive"]}]       # a backup of ios/Saves.m, from AirDrop or Files
     plist["UILaunchScreen"] = {"UIColorName": "Launch"}      # dark, like the library and the games: the app restarts to change games
+    phone = args.sdk != "maccatalyst"
+    if phone:
+        plist["TransplantStarter"], plist["TransplantShell"] = STARTER, shell(plist, args)
+        plist["TransplantMade"] = args.made or int(time.time())
     info.write_bytes(plistlib.dumps(plist))
     catalog, icon = out / "Assets.xcassets", out / "AppIcon.icon"       # the build setting for the icon has this name
     layered = not args.asset_catalog and ICON.is_dir()
@@ -155,8 +214,8 @@ def build_app(args):
     (catalog / "Launch.colorset/Contents.json").write_text(json.dumps(mark | {"colors": [{"idiom": "universal", "color": {
         "color-space": "srgb", "components": {"red": "0.035", "green": "0.035", "blue": "0.047", "alpha": "1.000"}}}]}))
     ios = HERE / "ios"
-    sources = build_ios.host32(False) + [(str(ios / f), "-O2") for f in ("Library.m", "LibraryUI.m", "GameMove.m", "Saves.m", "MacFiles.m", "GameSign.m", "Nearby.m", "NearbyOut.m", "SaveSync.m", "SyncLink.m")]
-    defines = ["DAISY_LIBRARY_HOST=1", *abi_defines()]
+    sources = build_ios.host32(False) + [(str(ios / f), "-O2") for f in ("Library.m", "LibraryUI.m", "GameMove.m", "Saves.m", "MacFiles.m", "GameSign.m", "Nearby.m", "NearbyOut.m", "SaveSync.m", "SyncLink.m", "Engine.m")]
+    defines = ["DAISY_LIBRARY_HOST=1", *(["_mh_execute_header=_mh_dylib_header"] if phone else []), *abi_defines()]
     resources = apple_issuers(out / "AppleIssuers.der") + build_ios.extra_resources(None, catalog) + ([(str(icon), False)] if layered else [])
     maker = []
     if args.device_shaders and args.sdk != "maccatalyst":
@@ -167,17 +226,23 @@ def build_app(args):
         str(out), name, args.bundle_id, args.min_ios, "universal", "", sources, resources, None,
         str(HERE / "runtime"), str(ios), supported_platforms=args.sdk, sdkroot=args.sdk, build_number=args.build_number, app_version=args.app_version,
         preproc_defs=["PE2_IOS_GDI=1", "DAISY_EXTERNAL_GUEST_WINDOW=1"] + defines,
-        other_ldflags=["-Wl,-U,_pe2_layer_trace", "-Wl,-U,_pe2_present_surface"] + wide + maker +
-                      # A Mac game runs on the main thread, which has 8 MB there and 1 MB here
-                      ([] if args.sdk == "maccatalyst" else ["-Wl,-stack_size,0x800000"]),
+        other_ldflags=["-Wl,-U,_pe2_layer_trace", "-Wl,-U,_pe2_present_surface"] + wide + maker,
         extra_frameworks=["PhotosUI", "Network"],
-        build_settings={"GCC_PREFIX_HEADER": "$(SRCROOT)/" + os.path.relpath(HERE / "runtime/game_library.h", out), "GCC_PRECOMPILE_PREFIX_HEADER": "NO"})
+        build_settings={"GCC_PREFIX_HEADER": "$(SRCROOT)/" + os.path.relpath(HERE / "runtime/game_library.h", out), "GCC_PRECOMPILE_PREFIX_HEADER": "NO",
+                        **({"MACH_O_TYPE": "mh_dylib"} if phone else {})})
     if args.sdk == "maccatalyst":       # for tests: signed for this Mac only, so without a team, and so are its games
         (out / "Mac.entitlements").write_bytes(plistlib.dumps(
             build_ios.CATALYST_ENTITLEMENTS | {"com.apple.security.cs.disable-library-validation": True}))
+    app = out / "Derived/Build/Products" / f"Release-{args.sdk}" / f"{name}.app"
+    if phone:           # Xcode does not make again what split moved
+        for old in (app, Path(f"{app}.dSYM"), app.parent / "engine.dylib.dSYM"):
+            shutil.rmtree(old, ignore_errors=True)
     build_ios.run_xcode(str(out), name, None, args.sdk, env, True, quiet=True)
+    if phone:
+        split(app, args.sdk, args.min_ios, env)
+    if args.engine:
+        engine_package(app, args.engine)
     if args.ipa:
-        app = out / "Derived/Build/Products" / f"Release-{args.sdk}" / f"{name}.app"
         subprocess.run([sys.executable, "-I", "-B", str(HERE / "tools/package_ios.py"), app, args.ipa, "--no-game", "--symbols"], check=True, env=env)
 
 
@@ -347,6 +412,8 @@ def main():
     a.add_argument("out", type=Path)
     a.add_argument("--sdk", choices=["iphoneos", "iphonesimulator", "maccatalyst"], default="iphoneos")
     a.add_argument("--ipa", type=Path)
+    a.add_argument("--engine", type=Path, help=f"Also write the engine alone, a file that ends in {ENGINE}: an update for a device that has the app")
+    a.add_argument("--made", type=int, help="When it was made, in seconds since 1970, in place of now. The later engine wins")
     a.add_argument("--bundle-id", default=places.app_id(), type=build_ios.check_bundle_id)
     a.add_argument("--name", help="The name on the Home Screen, for a second app beside the first")
     a.add_argument("--min-ios", default="18.0")
@@ -363,6 +430,8 @@ def main():
     args = p.parse_args()
     if args.what == "app" and args.ipa and args.sdk != "iphoneos":
         p.error("--ipa needs --sdk iphoneos")
+    if args.what == "app" and args.engine and (args.sdk == "maccatalyst" or args.engine.suffix != ENGINE):
+        p.error(f"--engine needs an iPhone or simulator SDK and a file that ends in {ENGINE}")
     {"app": build_app, "game": build_game, "names": build_names}[args.what](args)
 
 

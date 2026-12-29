@@ -28,7 +28,28 @@ struct Device: Codable, Identifiable, Hashable {
 }
 
 /// One file to send.
-struct Parcel: Codable { enum Kind: String, Codable { case game, files, app }; var kind: Kind, file: URL, game: String, version: String }
+struct Parcel: Codable { enum Kind: String, Codable { case game, files, app, engine }; var kind: Kind, file: URL, game: String, version: String }
+
+/// The engine of the Transplant app for iPhone and iPad that this Mac made last: an update without a new IPA (ios/Engine.h).
+struct Engine {
+    var file: URL, number: Int, made: Int64, starter: Int, shell: String, fits: [String]
+    var parcel: Parcel { Parcel(kind: .engine, file: file, game: "io.github.d0lb33.transplant", version: String(made)) }
+    /// Whether a game's package runs on it. Behind the version is what kind of package it is.
+    func takes(_ version: String) -> Bool { fits.contains(String(version.prefix(16))) }
+}
+
+/// What a device's own app is, as it last said. An app without a starter says nothing of this.
+struct Runs: Codable, Equatable {
+    var made: Int64, starter: Int, shell: String, failed: Int64 = 0, why = "", holds: String?
+    init(made: Int64, starter: Int, shell: String) { self.made = made; self.starter = starter; self.shell = shell }
+    init?(_ m: [String: Any]) {
+        guard let made = (m["made"] as? NSNumber)?.int64Value, let starter = (m["starter"] as? NSNumber)?.intValue else { return nil }
+        self.init(made: made, starter: starter, shell: m["shell"] as? String ?? "")
+        failed = (m["failed"] as? NSNumber)?.int64Value ?? 0; why = m["why"] as? String ?? ""; holds = m["holds"] as? String
+    }
+    /// It takes this engine and does not have it yet.
+    func wants(_ e: Engine) -> Bool { made < e.made && starter >= e.starter }
+}
 
 enum NearbyError: LocalizedError {
     case lost               // worth another try
@@ -236,7 +257,7 @@ enum Delivery {
 
 /// What a device has, as it last said.
 struct Stock {
-    struct Game { var package: Int64, data: Int64, zip: Int64, sum: String }
+    struct Game { var package: Int64, data: Int64, zip: Int64, sum: String, abi = "", sent = "" }
     var free: Int64, size: Int64, games: [String: Game], zips: Set<Int64>, parts: [String: Int64]
 
     init(free: Int64, size: Int64, games: [String: Game] = [:], zips: Set<Int64> = [], parts: [String: Int64] = [:]) { self.free = free; self.size = size; self.games = games; self.zips = zips; self.parts = parts }
@@ -244,7 +265,7 @@ struct Stock {
         func n(_ v: Any?) -> Int64 { max(0, (v as? NSNumber)?.int64Value ?? 0) }
         guard m["free"] is NSNumber else { return nil }
         self.init(free: n(m["free"]), size: n(m["size"]),
-                  games: (m["games"] as? [String: [String: Any]] ?? [:]).mapValues { Game(package: n($0["package"]), data: n($0["data"]), zip: n($0["zip"]), sum: $0["sum"] as? String ?? "") },
+                  games: (m["games"] as? [String: [String: Any]] ?? [:]).mapValues { Game(package: n($0["package"]), data: n($0["data"]), zip: n($0["zip"]), sum: $0["sum"] as? String ?? "", abi: $0["abi"] as? String ?? "", sent: $0["sent"] as? String ?? "") },
                   zips: Set((m["zips"] as? [Any] ?? []).map { n($0) }), parts: (m["parts"] as? [String: Any] ?? [:]).mapValues { n($0) })
     }
 
@@ -253,7 +274,7 @@ struct Stock {
         parcels.reduce(0) { sum, p in
             let size = Unpacked.size(p.file), more = Unpacked.of(p), has = games[p.game], known = Sums.known(p.file)?.whole, here = known.flatMap { parts[$0] } ?? 0
             switch p.kind {
-            case .app: return sum + size - here
+            case .app, .engine: return sum + size - here
             case .game: return sum + more - (has?.package ?? 0) - here
             case .files:
                 if let has, has.zip > 0, known.map({ $0 == has.sum }) ?? (has.zip >= size && has.zip < size + 65536) { return sum }
@@ -263,7 +284,7 @@ struct Stock {
         }
     }
     /// What has to be free for one file while it comes in.
-    func room(_ p: Parcel) -> Int64 { Unpacked.size(p.file) + (p.kind == .app ? 0 : max(0, Unpacked.of(p) - (p.kind == .files ? games[p.game]?.data ?? 0 : 0))) }
+    func room(_ p: Parcel) -> Int64 { Unpacked.size(p.file) + (p.kind == .app ? 0 : p.kind == .engine ? 3 * Unpacked.size(p.file) : max(0, Unpacked.of(p) - (p.kind == .files ? games[p.game]?.data ?? 0 : 0))) }
 }
 
 /// What a device unpacks from a zip, read from the zip's own list: everything in a package, and of a game's files those that
@@ -273,7 +294,7 @@ enum Unpacked {
     private static let lock = NSLock()
     static func size(_ file: URL) -> Int64 { Int64((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
     static func of(_ p: Parcel) -> Int64 {
-        guard p.kind != .app, let key = Sums.key(p.file) else { return 0 }
+        guard p.kind != .app, p.kind != .engine, let key = Sums.key(p.file) else { return 0 }
         if let n = lock.withLock({ known[key] }) { return n }
         let n = read(p.file, all: p.kind == .game) ?? 0
         lock.withLock { known[key] = n }
@@ -316,6 +337,8 @@ enum Unpacked {
         var done: Int64 = 0, total: Int64 = 1, rate = 0.0      // bytes a second
         var app = false                                        // Transplant itself, which is only saved there
         var parcels = [Parcel](), next = 0
+        var all = false, refreshed = false                     // to bring up to date; the engine was asked for
+        var note = ""                                          // what the person has to know once it is over
         var over: Bool { if case .failed = phase { true } else { phase == .done } }
     }
     private(set) var devices = Device.kept()
@@ -406,7 +429,7 @@ enum Unpacked {
     func forget(_ d: Device) {
         if job?.device == d { cancel(); job = nil }
         stocks[d.id] = nil
-        builds[d.id] = nil
+        builds[d.id] = nil; runs[d.id] = nil
         logs[d.id]?.follow(false); logs[d.id] = nil
         do { try Device.keep(devices.filter { $0.id != d.id }); devices = Device.kept() } catch { problem = error.localizedDescription }
     }
@@ -415,7 +438,12 @@ enum Unpacked {
 
     /// The number of the Transplant IPA that each device had when it last said so.
     private(set) var builds = UserDefaults.standard.dictionary(forKey: "NearbyBuilds") as? [String: Int] ?? [:]
+    /// What runs on each device, the same way.
+    private(set) var runs = (UserDefaults.standard.data(forKey: "NearbyRuns")).flatMap { try? JSONDecoder().decode([String: Runs].self, from: $0) } ?? [:]
+    func show(runs r: Runs?, on d: Device) { runs[d.id] = r }
     func heard(_ hello: [String: Any], from d: Device) {
+        let r = Runs(hello)
+        if runs[d.id] != r { runs[d.id] = r; UserDefaults.standard.set(try? JSONEncoder().encode(runs), forKey: "NearbyRuns") }
         guard let n = (hello["build"] as? String).flatMap({ Int($0) }), builds[d.id] != n else { return }
         builds[d.id] = n
         UserDefaults.standard.set(builds, forKey: "NearbyBuilds")
@@ -435,17 +463,17 @@ enum Unpacked {
     func clear() { if !sending { job = nil } }
 
     /// What is left to send. It stays when the app quits or crashes, and goes on when it is open again.
-    private struct Left: Codable { var device: String, title: String, parcels: [Parcel], next: Int, paused: Bool }
+    private struct Left: Codable { var device: String, title: String, parcels: [Parcel], next: Int, paused: Bool, all: Bool, refreshed: Bool }
     private static let left = Device.file.deletingLastPathComponent().appending(path: "Sending.plist")
     private func keep() {
         guard let j = job, !j.over else { try? FileManager.default.removeItem(at: Self.left); return }
-        try? PropertyListEncoder().encode(Left(device: j.device.id, title: j.title, parcels: j.parcels, next: j.next, paused: j.phase == .paused)).write(to: Self.left, options: .atomic)
+        try? PropertyListEncoder().encode(Left(device: j.device.id, title: j.title, parcels: j.parcels, next: j.next, paused: j.phase == .paused, all: j.all, refreshed: j.refreshed)).write(to: Self.left, options: .atomic)
     }
     /// Once, when the app opens.
     func restore(at fixed: NWEndpoint? = nil) {
         guard job == nil, let l = (try? Data(contentsOf: Self.left)).flatMap({ try? PropertyListDecoder().decode(Left.self, from: $0) }), l.next < l.parcels.count,
               let d = devices.first(where: { $0.id == l.device }) else { return }
-        job = Job(device: d, title: l.title, phase: l.paused ? .paused : .connecting, app: l.parcels.first?.kind == .app, parcels: l.parcels, next: l.next)
+        job = Job(device: d, title: l.title, phase: l.paused ? .paused : .connecting, app: l.parcels.first?.kind == .app, parcels: l.parcels, next: l.next, all: l.all, refreshed: l.refreshed)
         self.fixed = fixed
         if !l.paused { Task { await run(asked: false) } }
     }
@@ -477,6 +505,76 @@ enum Unpacked {
         }
     }
 
+    /// The engine that is as new as this app, made first if need be. news: what is being done for it. nil: there is none, and why is said in the note.
+    @ObservationIgnored var engine: (_ news: @escaping @MainActor (String) -> Void) async -> (Engine?, String) = { _ in (nil, "") }
+    /// The packages and files of every game that is ready here for a device.
+    @ObservationIgnored var ready: () -> [(title: String, parcels: [Parcel])] = { [] }
+
+    /// What goes to the device before the rest, asked once for each time something is sent: the engine, if the device has an older
+    /// one, and then the games on it that would no longer run, or that are newer here if all is to be brought up to date.
+    private func refresh(_ d: Device) async throws {
+        job?.refreshed = true
+        guard let has = runs[d.id], let all = job?.all, job?.parcels.contains(where: { $0.kind == .app || $0.kind == .engine }) == false else { return }
+        let (e, why) = await engine { [weak self] words in if self?.stopped == false { self?.job?.phase = .waiting(words) } }
+        if stopped { throw CancellationError() }
+        guard let e else { job?.note = why; return }
+        let asked = job?.parcels ?? []
+        if let old = asked.first(where: { $0.kind == .game && !e.takes($0.version) }) {
+            job?.note = "\(old.file.deletingPathExtension().lastPathComponent) was built for an older Transplant. Build it again, and the update for \(d.name) goes with it"
+            return
+        }
+        if has.starter < e.starter { job?.note = "\(d.name) needs the new Transplant app. Send it the app and install it there"; return }
+        let updates = has.wants(e) && (all || has.failed != e.made)
+        var first = updates ? [e.parcel] : [], late = [String]()
+        let here = Dictionary(ready().flatMap { r in r.parcels.filter { $0.kind == .game }.map { ($0.game, r) } }) { a, _ in a }
+        if all, let stock = stocks[d.id] {
+            job?.phase = .waiting("Looking for games that are newer here")
+            for r in here.values where !stopped { await Self.learn(r.parcels, on: stock) }
+            if stopped { throw CancellationError() }
+        }
+        for (id, g) in stocks[d.id]?.games ?? [:] where !asked.contains(where: { $0.game == id }) {
+            let fits = g.abi.isEmpty || e.takes(g.abi), r = here[id], p = r?.parcels.first
+            if let r, let p, e.takes(p.version), !fits || (all && Self.newer(p, than: g, on: e)) { first += r.parcels }
+            else if !fits { late.append(r?.title ?? "A game that was not built on this Mac") }
+        }
+        if !late.isEmpty { job?.note = "Build again for iPhone and iPad, then send: \(late.sorted().joined(separator: ", "))" }
+        let at = job?.next ?? 0
+        job?.parcels.insert(contentsOf: first, at: at)
+        keep()
+    }
+    /// Reads the packages of games that a device has and that were built since the last one was sent, once each.
+    static func learn(_ parcels: [Parcel], on stock: Stock) async {
+        for p in parcels where p.kind == .game && stock.games[p.game]?.sent.isEmpty == false && Sums.known(p.file) == nil {
+            _ = try? await Task.detached(priority: .utility) { try Sums.of(p.file, stop: { false }) }.value
+        }
+    }
+    /// Whether this Mac has another package of a game than the device got, or the device's no longer runs.
+    static func newer(_ p: Parcel, than g: Stock.Game, on e: Engine?) -> Bool {
+        (!g.sent.isEmpty && Sums.known(p.file).map { $0.whole != g.sent } == true) || (e.map { !g.abi.isEmpty && !$0.takes(g.abi) && $0.takes(p.version) } ?? false)
+    }
+
+    /// Until the device has started again with its new engine. The person there may have to close a game first.
+    private func started(_ d: Device, made: Int64, wait: (String, Double) async throws -> Void) async throws {
+        let began = ContinuousClock.now
+        runs[d.id]?.holds = nil
+        while true {
+            try await wait(runs[d.id]?.holds.flatMap { $0.isEmpty ? nil : $0 } ?? (.now - began < .seconds(25) ? "Transplant on \(d.name) starts again with its update" : "Open Transplant on \(d.name). It goes on by itself"), 1)
+            guard let to = fixed ?? here[d.id] else { runs[d.id]?.holds = nil; continue }
+            await ask(d, at: to)
+            guard let r = runs[d.id] else { continue }
+            if r.made >= made { return }
+            if r.failed == made { throw NearbyError.said("The update did not start on \(d.name), so the Transplant from before runs there. \(r.why)") }
+        }
+    }
+
+    /// Brings a device up to date: the engine, then what is newer here of the games on it.
+    func update(_ device: Device, at fixed: NWEndpoint? = nil) async {
+        guard !sending else { return }
+        job = Job(device: device, title: "Update for \(device.name)", all: true)
+        self.fixed = fixed
+        await run(asked: true)
+    }
+
     /// Sends the files one after another. Whatever comes between, it goes on from there until it is done or the person stops it.
     func send(_ parcels: [Parcel], title: String, to device: Device, at fixed: NWEndpoint? = nil) async {
         guard !sending, !parcels.isEmpty else { return }
@@ -488,7 +586,7 @@ enum Unpacked {
     /// asked: the person pressed a button just now.
     private func run(asked: Bool) async {
         while running { try? await Task.sleep(for: .milliseconds(20)) }      // the one that was paused
-        guard let device = job?.device, let parcels = job?.parcels, let title = job?.title else { return }
+        guard let device = job?.device, let title = job?.title else { return }
         running = true; stopped = false
         look(true)
         keep()
@@ -504,8 +602,19 @@ enum Unpacked {
             for _ in 0..<Int(seconds * 5) where !stopped { try await Task.sleep(for: .milliseconds(200)) }
             if stopped { throw CancellationError() }
         }
+        func near(_ d: Device) async -> NWEndpoint? {
+            for _ in 0..<12 where fixed == nil && here[d.id] == nil && !stopped { try? await Task.sleep(for: .milliseconds(250)) }
+            return fixed ?? here[d.id]
+        }
         do {
-            while let next = job?.next, next < parcels.count {
+            if job?.refreshed == false {
+                while true {
+                    if let to = await near(device) { await ask(device, at: to); break }
+                    try await wait("\(device.name) is not nearby. It goes on when Transplant is open there", 1)
+                }
+                try await refresh(device)
+            }
+            while let next = job?.next, let parcels = job?.parcels, next < parcels.count {
                 if stopped { throw CancellationError() }
                 do {
                     var sums = [Sums]()                                 // of all that is left, so that one connection takes them
@@ -559,8 +668,14 @@ enum Unpacked {
                             } else { first = (.now, at) }
                         }
                         if stopped { throw CancellationError() }
+                        if parcels[n].kind == .engine {
+                            w.close()
+                            try await started(device, made: Int64(parcels[n].version) ?? 0, wait: wait)
+                            stocks[device.id] = nil
+                        }
                         job?.next = n + 1; furthest = -1; closed = 0
                         keep()
+                        if parcels[n].kind == .engine { break }         // the rest goes to the new one, over a new connection
                     }
                 } catch NearbyError.lost where !stopped {
                     if job?.phase == .checking {
@@ -571,6 +686,7 @@ enum Unpacked {
                     try await wait("The connection to \(device.name) was lost. It goes on by itself", Double(min(2 * tries, 15)))
                 } catch NearbyError.later(let why) where !stopped { try await wait(why, 5) }
             }
+            if job?.parcels.isEmpty == true, let note = job?.note, !note.isEmpty { throw NearbyError.said(note) }
             job?.phase = .done
             stocks[device.id] = nil
             let to = fixed ?? here[device.id]

@@ -11,6 +11,7 @@
 #import "MacFiles.h"
 #import "ControlsUI.h"
 #import "Engine64.h"
+#import "Engine.h"
 #import "MacControls.h"
 #import "PerfMonitor.h"
 #include <dlfcn.h>
@@ -481,7 +482,8 @@ NSDictionary *daisy_library_stock(void) {
     for (DaisyGame *g in daisy_games(NO)) {
         DaisyGameSource *zip = [[DaisyGameSource alloc] initWithRoot:g.root];
         games[g.ident] = @{@"package": @(daisy_game_size(g.folder)), @"data": @(daisy_game_size(g.root)), @"zip": @(zip.name && !zip.place ? zip.size : 0),
-                           @"sum": [g.settings dictionaryForKey:sentKey][@"sum"] ?: @""};
+                           @"sum": [g.settings dictionaryForKey:sentKey][@"sum"] ?: @"", @"abi": text(infoOf(g.folder), @"TransplantABI") ?: @"",
+                           @"sent": [NSString stringWithContentsOfURL:[g.folder URLByAppendingPathComponent:@"TransplantSent.txt"] encoding:NSUTF8StringEncoding error:nil] ?: @""};
     }
     for (NSURL *u in daisy_zips_of(0)) { NSNumber *n = nil; [u getResourceValue:&n forKey:NSURLFileSizeKey error:nil]; if (n) [zips addObject:n]; }
     return @{@"games": games, @"zips": zips};
@@ -772,6 +774,7 @@ int daisy_mac_start(UIView *view) {
 
 /* Signs the game if it has to be, loads its code and points the runtime at it. Not on the main queue: signing takes time. */
 BOOL daisy_game_load(DaisyGame *game, NSError **error) {
+    daisy_engine_lives();                                   // a game that crashes says nothing about the engine
     if (game.problem) { *error = fail(@"%@", game.problem); return NO; }
     NSURL *lib = libraryOf(game.folder);
     if (!signAll(game.folder, game.ident, error)) return NO;

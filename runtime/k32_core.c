@@ -11,6 +11,7 @@
 #endif
 #include <mach-o/dyld.h>
 #include <crt_externs.h>
+#include <dlfcn.h>
 #include <mach-o/getsect.h>
 #include <poll.h>
 #include <pthread.h>
@@ -113,7 +114,8 @@ static uintptr_t g_txt_lo, g_txt_hi;
 static struct { uint32_t addr, len; uint8_t *saved; } g_cp[16]; static pthread_mutex_t g_cpl = PTHREAD_MUTEX_INITIALIZER;
 static int in_own_code(uint32_t a, uint32_t n) {
     if (!g_txt_hi) {
-        const struct mach_header_64 *h = (const struct mach_header_64 *)_dyld_get_image_header(0); unsigned long sz = 0;
+        Dl_info own = {0}; dladdr((const void *)in_own_code, &own);     /* the program, or a library with the runtime in it */
+        const struct mach_header_64 *h = own.dli_fbase; unsigned long sz = 0; if (!h) return 0;
         uint8_t *t = getsegmentdata(h, "__TEXT", &sz); g_txt_lo = (uintptr_t)t; g_txt_hi = (uintptr_t)t + sz;
     }
     return a >= g_txt_lo && (uintptr_t)a + n <= g_txt_hi;

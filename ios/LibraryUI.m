@@ -5,6 +5,7 @@
 #import "MacControls.h"
 #import "Launcher.h"
 #import "GameSign.h"
+#import "Engine.h"
 #import "Nearby.h"
 #import "GameSource.h"
 #import "Saves.h"
@@ -25,7 +26,7 @@
 #include <unistd.h>
 #undef mainBundle
 
-static NSString *const packageEnding = @"transplant", *const samplesKey = @"DaisySampleGames", *const chosenKey = @"DaisyChosenGame", *const nextKey = @"DaisyNextGame",
+static NSString *const packageEnding = @"transplant", *const engineEnding = @"transplantengine", *const samplesKey = @"DaisySampleGames", *const chosenKey = @"DaisyChosenGame", *const nextKey = @"DaisyNextGame",
     *const guideKey = @"DaisyGuide", *const firstKey = @"DaisyFirstGameShown", *const networkKey = @"DaisyNetworkTold";     // guide: 1 is at the steps, 2 is over
 static NSFileManager *fm(void) { return NSFileManager.defaultManager; }
 static NSUserDefaults *prefs(void) { return NSUserDefaults.standardUserDefaults; }
@@ -193,7 +194,9 @@ static void addCertificate(UIViewController *over, NSURL *file, dispatch_block_t
             return reading(file, ^NSError *(NSURL *u) {
                 NSError *e = nil;
                 NSData *d = [NSData dataWithContentsOfURL:u options:0 error:&e];
-                return d && daisy_sign_keep(d, password, &e) ? nil : e;
+                if (!d || !daisy_sign_keep(d, password, &e)) return e;
+                daisy_engine_check();
+                return (NSError *)nil;
             });
         }, ^(BOOL ok) { if (ok) offerToDelete(over, file, @"Certificate added", @"Transplant signs your games with it. It stays on this device.", then); });
     }];
@@ -437,6 +440,36 @@ static NSURL *sentPackage(DaisyGame *g) { return [g.folder URLByAppendingPathCom
 static void syncGames(void) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ [DaisySync.shared setGames:daisy_sync_games()]; });
 }
+static BOOL canReopen(void);
+static void reopen(DaisyGame *next);
+static UIViewController *shelfOnTop(void);
+/* Whether everything on the screen can go for a moment: nothing asks, works or is typed into. */
+static BOOL atRest(void);
+/* The update that is here takes over with a new start of the app. Not while a game is open, or a file or a save is on its way: it
+ * looks again until none is. */
+static NSString *engineHolds(void) {
+    if (!daisy_engine_waits()) return nil;
+    if (daisy_running() && !daisy_running_ended()) return [NSString stringWithFormat:@"Close %@ there, and Transplant starts again with its update", gameNamed(daisy_running()).name ?: @"the game"];
+    return UIApplication.sharedApplication.applicationState != UIApplicationStateActive || !atRest() ? @"Go back to the library there, and Transplant starts again with its update" :
+        canReopen() ? nil : @"Close Transplant there and open it again. The update runs from then on";
+}
+static void renewEngine(void) {
+    static BOOL looks, asked;
+    DaisyNearby *n = DaisyNearby.shared;
+    if (!daisy_engine_waits()) return;
+    BOOL quiet = !n.coming && !n.meeting && !(n.out && !n.out.over);
+    for (DaisyGame *g in shelfGames()) if (syncIs(g) == SyncSending || syncIs(g) == SyncComing) quiet = NO;
+    if (looks && quiet && !engineHolds()) { fprintf(stderr, "Transplant engine: starting again\n"); reopen(nil); return; }
+    if (looks && quiet && !asked && !canReopen() && atRest() && !(daisy_running() && !daisy_running_ended())) {
+        asked = YES;
+        UIViewController *over = shelfOnTop();
+        if (over) daisy_ask(over, @"Transplant has an update", @"Transplant closes now. Open it again, and the update runs. Your games and saves stay as they are.", @[
+            [DaisyAnswer named:@"Not Now" kind:AnswerCancel does:nil], [DaisyAnswer named:@"Close Transplant" kind:AnswerPlain does:^{ reopen(nil); }]]);
+    }
+    if (looks) return;
+    looks = YES;                                            // the Mac hears first that the update is here
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ renewEngine(); looks = NO; renewEngine(); });
+}
 /* What this device says to the others, once. */
 static DaisyNearby *nearby(void) {
     DaisyNearby *n = DaisyNearby.shared;
@@ -460,6 +493,8 @@ static DaisyNearby *nearby(void) {
     [nc addObserverForName:DaisyNearbyChanged object:nil queue:nil usingBlock:^(NSNotification *x) { (void)x; if (!DaisyNearby.shared.what) enough(); }];
     n.refuse = ^NSString *(NSDictionary *what) {
         if ([what[@"kind"] isEqual:@"app"]) return nil;
+        if ([what[@"kind"] isEqual:@"engine"]) return !daisy_engine_can() ? @"This Transplant cannot be updated like this. Install the new app." :
+            unsignedApp() ? @"Add your signing certificate on the device first, then send again. Transplant signs its update with it." : nil;
         NSString *ident = what[@"game"];
         DaisyGame *g = gameNamed(ident);
         if ([ident isEqual:daisy_running()] && !daisy_running_ended()) return [NSString stringWithFormat:@"%@ is being played. Close it on this device first.", g.name ?: @"The game"];
@@ -472,11 +507,17 @@ static DaisyNearby *nearby(void) {
     };
     n.already = ^BOOL(NSDictionary *what) {
         if ([what[@"kind"] isEqual:@"app"]) return sentApp() && [[prefs() dictionaryForKey:sentAppKey][@"sum"] isEqual:what[@"sha256"]];
+        if ([what[@"kind"] isEqual:@"engine"]) return daisy_engine_has(what[@"sha256"]);
         DaisyGame *g = gameNamed(what[@"game"]);
         if ([what[@"kind"] isEqual:@"game"]) return g && [[NSString stringWithContentsOfURL:sentPackage(g) encoding:NSUTF8StringEncoding error:nil] isEqual:what[@"sha256"]];
         return [what[@"kind"] isEqual:@"files"] && g && daisy_game_has(g, what[@"sha256"]);
     };
     n.stock = ^{ return daisy_library_stock(); };
+    n.about = ^{
+        NSMutableDictionary *me = [daisy_engine_about() mutableCopy];
+        if (daisy_engine_waits()) me[@"holds"] = engineHolds() ?: @"";
+        return me;
+    };
     n.covers = ^{ return daisy_covers(); };
     n.cover = ^(NSString *ident) { return daisy_cover_data(ident); };
     n.takeCover = ^BOOL(NSString *ident, NSData *data, long long at) {
@@ -496,6 +537,11 @@ static DaisyNearby *nearby(void) {
     n.take = ^NSError *(NSDictionary *what, NSURL *file, void (^news)(unsigned long long, unsigned long long)) {
         NSError *e = nil;
         if ([what[@"kind"] isEqual:@"app"]) return keepApp(file, what[@"name"], what[@"sha256"]);
+        if ([what[@"kind"] isEqual:@"engine"]) {
+            BOOL ok = daisy_engine_take(file, what[@"sha256"], &e);
+            if (ok) dispatch_async(dispatch_get_main_queue(), ^{ renewEngine(); });
+            return ok ? nil : e;
+        }
         if ([what[@"kind"] isEqual:@"files"]) return daisy_game_give(gameNamed(what[@"game"]), file, what[@"name"], what[@"sha256"], news, &e) ? nil : e;
         NSURL *named = [file.URLByDeletingLastPathComponent URLByAppendingPathComponent:what[@"name"]];     // messages say the name
         [fm() removeItemAtURL:named error:nil];
@@ -714,7 +760,7 @@ static NSString *leftText(double s) {
     int of = [item[@"of"] intValue];
     NSString *from = [@"From " stringByAppendingString:n.from ?: @"another device"];
     if (busy && of > 1) from = [from stringByAppendingFormat:@", %@ of %d", item[@"part"], of];
-    _from.text = busy ? from : held ? n.held : n.problem ?: app ? @"Saved in Transplant’s folder. Install it with a tool such as SideStore." : @"It is in your library.";
+    _from.text = busy ? from : held ? n.held : n.problem ?: app ? @"Saved in Transplant’s folder. Install it with a tool such as SideStore." : [item[@"kind"] isEqual:@"engine"] ? engineHolds() ?: @"Transplant starts again with it." : @"It is in your library.";
     _title.numberOfLines = busy || held ? 1 : 2;
     [self picture:item mark:busy || held ? nil : done ? @"checkmark.circle.fill" : @"exclamationmark.triangle.fill"];
     double part = n.total ? MIN(1, (double)n.done / (double)n.total) : 0;
@@ -1046,10 +1092,14 @@ static void openSettings(void) { [UIApplication.sharedApplication openURL:[NSURL
     NSMutableArray *groups = [NSMutableArray array], *here = [NSMutableArray array];
     NSMutableSet *used = [NSMutableSet set];                // zips that a game is played from
     for (DaisyGame *g in daisy_games(NO)) { DaisyGameSource *z = [[DaisyGameSource alloc] initWithRoot:g.root]; if (z.name && !z.place) [used addObject:z.name]; }
-    for (NSURL *u in inDocuments(@[packageEnding, @"p12", @"pfx", @"zip", @"ipa"])) {
+    for (NSURL *u in inDocuments(@[packageEnding, engineEnding, @"p12", @"pfx", @"zip", @"ipa"])) {
         if ([u.pathExtension.lowercaseString isEqual:@"ipa"]) {
             [here addObject:[DaisyRow named:u.lastPathComponent.stringByDeletingPathExtension detail:@"An app. Open it with the tool you install apps with, such as SideStore." symbol:@"square.and.arrow.up"
                 does:^{ typeof(self) me = weak; if (me) install(me, me.from, u); }]];
+            continue;
+        }
+        if ([u.pathExtension.lowercaseString isEqual:engineEnding]) {
+            [here addObject:[DaisyRow named:u.lastPathComponent.stringByDeletingPathExtension detail:@"An update for Transplant" symbol:@"arrow.down.circle.fill" does:^{ [weak take:u]; }]];
             continue;
         }
         if ([used containsObject:u.lastPathComponent]) continue;
@@ -1081,6 +1131,13 @@ static void openSettings(void) { [UIApplication.sharedApplication openURL:[NSURL
 }
 - (void)take:(NSURL *)file {
     __weak typeof(self) weak = self;
+    if ([file.pathExtension caseInsensitiveCompare:engineEnding] == NSOrderedSame) {
+        during(self, @"Signing the update", ^NSError *{ return reading(file, ^NSError *(NSURL *u) { NSError *e = nil; return daisy_engine_take(u, nil, &e) ? nil : e; }); }, ^(BOOL ok) {
+            typeof(self) me = weak;
+            if (ok && me) offerToDelete(me, file, @"The update is ready", @"Transplant starts again with it once this page is closed and no game is open.", ^{ [weak finish]; renewEngine(); });
+        });
+        return;
+    }
     if ([file.pathExtension caseInsensitiveCompare:packageEnding] != NSOrderedSame) { addCertificate(self, file, ^{ [weak look]; if (weak.added) weak.added(nil); }); return; }
     __block NSString *ident = nil;
     during(self, @"Adding the game", ^NSError *{
@@ -1093,7 +1150,7 @@ static void openSettings(void) { [UIApplication.sharedApplication openURL:[NSURL
         offerToDelete(me, file, @"Added to your library", unsignedApp() ? @"Add your signing certificate next. Apple lets a game run only when it is signed." : @"It is ready to play.", ^{ if (!unsignedApp()) [weak finish]; });
     });
 }
-- (void)pick { __weak typeof(self) weak = self; pickFile(self, @[[UTType typeWithFilenameExtension:packageEnding] ?: UTTypeData], ^(NSURL *u) { [weak take:u]; }); }
+- (void)pick { __weak typeof(self) weak = self; pickFile(self, @[[UTType typeWithFilenameExtension:packageEnding] ?: UTTypeData, [UTType typeWithFilenameExtension:engineEnding] ?: UTTypeData], ^(NSURL *u) { [weak take:u]; }); }
 @end
 
 // ---------------------------------------------------------------- Transplant's settings
@@ -1163,8 +1220,10 @@ static void openSettings(void) { [UIApplication.sharedApplication openURL:[NSURL
     DaisyRow *first = [DaisyRow named:@"Playing a Game" detail:nil symbol:@"play.circle" does:^{ if (weak) showFirstGame(weak, nil, nil); }];
     how.more = first.more = YES;
     [groups addObject:@[@"Help", @[how, first, logs], @"Logs say what Transplant did. Share them with whoever helps you when something goes wrong."]];
-    NSString *version = [NSString stringWithFormat:@"%@ (%@)", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"], [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"]];
-    [groups addObject:@[@"About", @[[DaisyRow named:@"Version" detail:version symbol:@"info.circle" does:nil]]]];
+    NSString *version = [NSString stringWithFormat:@"%@ (%@)", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"], daisy_engine_number()];
+    BOOL newer = ![daisy_engine_number() isEqual:daisy_engine_app_number()];
+    [groups addObject:@[@"About", @[[DaisyRow named:@"Version" detail:version symbol:@"info.circle" does:nil]],
+        newer ? [NSString stringWithFormat:@"It came as an update of the installed app, which is version %@.", daisy_engine_app_number()] : @""]];
     self.groups = groups;
 }
 - (void)samples:(UISwitch *)s { [prefs() setBool:s.on forKey:samplesKey]; if (_changed) _changed(); }
@@ -3198,6 +3257,15 @@ static UIWindow *window;                                    // the library's, wh
 static dispatch_block_t whenChosen;
 static NSString *howItEnded;
 static NSArray<DaisyGame *> *shelfGames(void) { return shelfHere.games; }
+static UIViewController *shelfOnTop(void) {
+    UIViewController *top = window.rootViewController;
+    while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) top = top.presentedViewController;
+    return top;
+}
+static BOOL atRest(void) {
+    UIViewController *top = shelfOnTop();                   // or the pages that a file is waited for on
+    return top && (top == window.rootViewController || ([top isKindOfClass:UINavigationController.class] && [((UINavigationController *)top).topViewController isKindOfClass:DaisyFromMac.class]));
+}
 static void addGame(UIViewController *over) {
     DaisyAddGame *a = [DaisyAddGame new];
     a.added = ^(NSString *ident) { [shelfHere added:ident]; };
@@ -3244,6 +3312,7 @@ void daisy_library(UIWindow *over, dispatch_block_t chosen) {
     const char *test = getenv("PE2_GAME");          // a test adds what is in Documents and chooses the game itself
     static BOOL tested;
     if (getenv("PE2_ADD") && !tested) for (NSURL *u in inDocuments(@[packageEnding])) { NSString *who = nil; NSError *e = nil; daisy_game_add(u, &who, &e); }
+    if (getenv("PE2_ADD") && !tested) for (NSURL *u in inDocuments(@[engineEnding])) { NSError *e = nil; daisy_engine_take(u, nil, &e); }
     for (DaisyGame *g in test && !tested ? daisy_games(NO) : @[]) if ([g.ident isEqual:@(test)]) {
         tested = YES;
         NSError *e = nil;
@@ -3263,6 +3332,15 @@ void daisy_library(UIWindow *over, dispatch_block_t chosen) {
     if (demo) dispatch_async(dispatch_get_main_queue(), ^{
         if ([demo isEqual:@"welcome"] || [demo isEqual:@"steps"]) openGuide(shelf, [demo isEqual:@"steps"]);
         else if ([demo isEqual:@"firstgame"]) showFirstGame(shelf, shelf.games.firstObject, nil);
+    });
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        daisy_engine_check();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSString *why = daisy_engine_failure();
+            if (why && shelfHere == shelf && atRest())
+                daisy_tell(shelf, @"The update did not start", [NSString stringWithFormat:@"%@. Transplant %@ runs in its place, and nothing of yours changed. Send the update again from your Mac.", why, daisy_engine_number()]);
+            renewEngine();
+        });
     });
     if (getenv("PE2_SIDESTORE")) askSideStore(shelf, nil);     // a test: the rows are only there in an app that is signed for a team
 }
@@ -3295,7 +3373,7 @@ void daisy_library_link(NSURL *url) {
     NSString *text = [q hasPrefix:@"data="] ? [q substringFromIndex:5].stringByRemovingPercentEncoding : nil;
     NSData *p12 = text.length ? [[NSData alloc] initWithBase64EncodedString:text options:0] : nil;
     if (!p12.length) { daisy_tell(over, @"SideStore sent no certificate", @"Sign in to SideStore first, then try again. You can also choose the certificate as a file that ends in .p12."); return; }
-    during(over, @"Adding the certificate", ^NSError *{ NSError *e = nil; return daisy_sign_keep(p12, password, &e) ? nil : e; }, ^(BOOL ok) {
+    during(over, @"Adding the certificate", ^NSError *{ NSError *e = nil; if (!daisy_sign_keep(p12, password, &e)) return e; daisy_engine_check(); return (NSError *)nil; }, ^(BOOL ok) {
         if (!ok) return;
         if (then) then();
         [shelfHere look];

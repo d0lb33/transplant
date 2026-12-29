@@ -23,7 +23,7 @@ struct SendSheet: View {
                 game
                 if !port.parcels.isEmpty || port.finished("iphone") == nil { devices }
                 Section { PhoneAppRow() } header: { Text("The Transplant app") } footer: {
-                    Text("The device needs it once, and again after an update here. Sign and install it with the tool you use.").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    Text("The device needs it once. Sign and install it with the tool you use. After that, updates come along with the games you send.").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if !port.isMacGame { separate }
             }
@@ -181,7 +181,9 @@ struct SendingBar: View {
                 s += ", about " + Duration.seconds(Double(job.total - job.done) / job.rate).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide, maximumUnitCount: 1)) + " left"
             }
             return s
-        case .checking: return "\(job.device.name) is checking and \(job.app ? "saving" : "adding") \(job.name)"
+        case .checking: return "\(job.device.name) is checking and \(job.app ? "saving" : job.next < job.parcels.count && job.parcels[job.next].kind == .engine ? "signing" : "adding") \(job.name)"
+        case .done where job.all: return ["Transplant and its games are the latest", job.note].filter { !$0.isEmpty }.joined(separator: ". ")
+        case .done where !job.note.isEmpty: return "\(job.title) is in the library on \(job.device.name). \(job.note)"
         case .done: return job.app ? "\(job.title) is on \(job.device.name). Press Install there" : "\(job.title) is in the library on \(job.device.name)"
         case .failed(let why): return why
         }

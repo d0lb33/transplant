@@ -455,14 +455,15 @@ enum { BIGGEST_COVER = 8 << 20 };
 
 // ---------------------------------------------------------------- the log, read from the Mac
 
-static NSString *ownBuild(void) { return [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"0"; }
+static NSString *ownBuild(void) { return [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"0"; }      // about knows better which engine runs
 - (void)watch:(nw_connection_t)c hello:(NSDictionary *)hello {
     NSString *run = text(hello, @"run", 80);
     unsigned long long from = [hello[@"from"] isKindOfClass:NSNumber.class] && [hello[@"from"] longLongValue] > 0 ? [hello[@"from"] unsignedLongLongValue] : 0;
     dispatch_async(dispatch_get_main_queue(), ^{
         BOOL may = self.logs;
         NSURL *folder = self.logFolder;
-        NSDictionary *me = @{@"v": @1, @"name": self.name, @"model": self.model, @"build": ownBuild(), @"log": @(may && folder), @"run": self->_run};
+        NSMutableDictionary *me = [@{@"v": @1, @"name": self.name, @"model": self.model, @"build": ownBuild(), @"log": @(may && folder), @"run": self->_run} mutableCopy];
+        if (self.about) [me addEntriesFromDictionary:self.about()];
         dispatch_async(self->_q, ^{
             if (!may || !folder || self->_watching.count > 3) { sendLast(c, me); return; }
             [self->_watching addObject:c];
@@ -690,6 +691,7 @@ static NSString *ownBuild(void) { return [NSBundle.mainBundle objectForInfoDicti
     });
 }
 #endif
+- (BOOL)coming { return _what && ![_step isEqual:@"Next file"]; }
 - (void)clear { _item = nil; _last = nil; _problem = nil; _held = nil; [self tell:^{}]; }
 - (void)setPaused:(BOOL)on { _paused = on; [NSUserDefaults.standardUserDefaults setBool:on forKey:@"DaisyNearbyPaused"]; }
 - (NSString *)waits:(NSString *)mac { return _paused ? @"Paused" : [NSString stringWithFormat:@"Waiting for %@", mac.length ? mac : @"the other device"]; }
@@ -752,6 +754,7 @@ static NSString *ownBuild(void) { return [NSBundle.mainBundle objectForInfoDicti
 - (void)tellAbout:(nw_connection_t)c {
     dispatch_async(dispatch_get_main_queue(), ^{
         NSMutableDictionary *me = [@{@"v": @1, @"name": self.name, @"build": ownBuild()} mutableCopy];
+        if (self.about) [me addEntriesFromDictionary:self.about()];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             NSDictionary *v = [incoming() resourceValuesForKeys:@[NSURLVolumeAvailableCapacityForImportantUsageKey, NSURLVolumeTotalCapacityKey] error:nil];
             if (v[NSURLVolumeAvailableCapacityForImportantUsageKey]) me[@"free"] = v[NSURLVolumeAvailableCapacityForImportantUsageKey];
@@ -802,7 +805,7 @@ static NSString *ownBuild(void) { return [NSBundle.mainBundle objectForInfoDicti
         self->_again = again;
         if (old) nw_connection_cancel(old);
         dispatch_async(dispatch_get_main_queue(), ^{
-            NSMutableDictionary *me = [@{@"v": @1, @"name": self.name, @"model": self.model, @"takes": @[@"game", @"files", @"app"], @"build": ownBuild(), @"pieces": @1} mutableCopy];
+            NSMutableDictionary *me = [@{@"v": @1, @"name": self.name, @"model": self.model, @"takes": @[@"game", @"files", @"app", @"engine"], @"build": ownBuild(), @"pieces": @1} mutableCopy];
             if (self.about) [me addEntriesFromDictionary:self.about()];
             BOOL waits = self->_paused && self->_item && !fresh;
             if (self->_paused && !waits) [self setPaused:NO];               // a new one, sent on purpose
@@ -830,7 +833,7 @@ static NSString *ownBuild(void) { return [NSBundle.mainBundle objectForInfoDicti
         unsigned long long size = [m[@"size"] isKindOfClass:NSNumber.class] && [m[@"size"] longLongValue] > 0 ? [m[@"size"] unsignedLongLongValue] : 0;
         NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"];
         if (!name || [name hasPrefix:@"."] || ![name isEqual:name.lastPathComponent] || !size || sum.length != 64 || [sum rangeOfCharacterFromSet:hex.invertedSet].length || !game ||
-            ![name.pathExtension.lowercaseString isEqual:@{@"game": @"transplant", @"files": @"zip", @"app": @"ipa"}[kind ?: @""]]) { nw_connection_cancel(c); return; }
+            ![name.pathExtension.lowercaseString isEqual:@{@"game": @"transplant", @"files": @"zip", @"app": @"ipa", @"engine": @"transplantengine"}[kind ?: @""]]) { nw_connection_cancel(c); return; }
         /* The sums of its pieces, which must be as many as the size says. */
         unsigned long long piece = [m[@"piece"] isKindOfClass:NSNumber.class] && [m[@"piece"] longLongValue] > 0 ? [m[@"piece"] unsignedLongLongValue] : 0;
         NSData *sums = piece >= 1 << 20 && piece <= 1ull << 32 && size <= 1ull << 50 ? bytes(m, @"pieces", (NSUInteger)((size + piece - 1) / piece) * 32) : nil;
@@ -867,7 +870,7 @@ static NSString *ownBuild(void) { return [NSBundle.mainBundle objectForInfoDicti
         void (^whole)(NSURL *) = ^(NSURL *u) {
             [self tell:^{ self->_what = name; self->_step = nil; self->_item = what; self->_total = size; self->_done = 0; self->_left = 0; self->_held = self->_problem = nil; }];
             NSString *wrong = nil;
-            NSString *step = [kind isEqual:@"game"] ? @"Adding to your library" : [kind isEqual:@"app"] ? @"Saving" : @"Preparing the game files";
+            NSString *step = [kind isEqual:@"game"] ? @"Adding to your library" : [kind isEqual:@"app"] ? @"Saving" : [kind isEqual:@"engine"] ? @"Signing" : @"Preparing the game files";
             [self tell:^{ self->_step = step; self->_done = 0; self->_total = 0; }];
             __block CFAbsoluteTime said = 0;
             NSError *e = nil;

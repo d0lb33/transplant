@@ -99,7 +99,7 @@ def main():
                     z.mkdir(name + "/", mode=0o755)
                 else:
                     # Large game archives do not shrink. Translated code shrinks to about a third.
-                    stored = path != exe and path.stat().st_size > (16 << 20)
+                    stored = path != exe and path.suffix != ".dylib" and path.stat().st_size > (16 << 20)
                     method = zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED
                     z.write(path, name, compress_type=method, compresslevel=1)
         with zipfile.ZipFile(part) as z:

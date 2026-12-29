@@ -4,7 +4,7 @@
 #import "Diagnostics.h"
 #include <fcntl.h>
 #include <mach/mach.h>
-#include <mach-o/dyld.h>
+#include <dlfcn.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include <unistd.h>
@@ -29,12 +29,14 @@ static void header(void) {
     struct utsname machine;
     uname(&machine);
     NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+    Dl_info own = {0};
+    dladdr((const void *)header, &own);     // the app's program, or its engine (ios/Engine.h)
     fprintf(stderr, "DAISY %s v%s (%s) | %s | %s | %s | image=%p | %s\n",
             NSBundle.mainBundle.bundleIdentifier.UTF8String ?: "test",
             [info[@"CFBundleShortVersionString"] UTF8String] ?: "?",
             [info[@"CFBundleVersion"] UTF8String] ?: "?", machine.machine,
             NSProcessInfo.processInfo.operatingSystemVersionString.UTF8String,
-            TARGET_OS_SIMULATOR ? "simulator" : "device", _dyld_get_image_header(0),
+            TARGET_OS_SIMULATOR ? "simulator" : "device", own.dli_fbase,
             NSDate.date.description.UTF8String);
 }
 

@@ -12,9 +12,15 @@
  *   _transplant-pair._tcp   only while the person has the pairing screen open. Plain, and carries nothing but the pairing
  *   _transplant._tcp        for paired Macs, while the library is open
  *
- * A device says in its hello which kinds it takes: "game" (a package), "files" (a zip of a game's files) and "app" (an IPA of
- * Transplant, which is only kept: the person installs it with a tool of their own). The Mac says in its hello whether it is
- * trying again by itself, and with a put the title to show and which one of how many it is.
+ * A device says in its hello which kinds it takes: "game" (a package), "files" (a zip of a game's files), "app" (an IPA of
+ * Transplant, which is only kept: the person installs it with a tool of their own) and "engine" (ios/Engine.h). The Mac says in its
+ * hello whether it is trying again by itself, and with a put the title to show and which one of how many it is.
+ *
+ * A device whose app has a starter also says what it runs, there and in the answers below: "build", the number a person sees;
+ * "made", when that engine was made, in seconds since 1970; "starter" and "shell", what the app around it is. The Mac sends its
+ * engine before the games when it was made later. The device takes it, answers, and starts again by itself once nothing is
+ * open there and nothing else comes in: "holds" says why not yet. After that its "made" is the new one. "failed" is the "made"
+ * of an engine that did not start, so that the Mac does not send it again and again, and "why" the reason.
  *
  * A hello with {"for":"watch"} is for a connection of its own that sends no files. The device says its version, and with the
  * person's leave (logs) it sends its log as it grows, also while a game runs: {"run", "at", "bytes"}. The Mac says what it
@@ -78,7 +84,7 @@ extern NSNotificationName const DaisyNearbyChanged;         /* posted on the mai
 /* What the Mac needs to say how much is free after a file came: a JSON object. Not on the main queue. */
 @property(nonatomic, copy) NSDictionary *(^stock)(void);
 /* Not on the main queue. why: a reason to refuse a file before it is sent, or nil. take: the whole file, checked; it may move
- * it. already: this device has it. what: kind ("game", "files" or "app"), name, title, game (its bundle ID), size, sha256, abi, part, of. */
+ * it. already: this device has it. what: kind ("game", "files", "app" or "engine"), name, title, game (its bundle ID), size, sha256, abi, part, of. */
 @property(nonatomic, copy) NSString *(^refuse)(NSDictionary *what);
 @property(nonatomic, copy) BOOL (^already)(NSDictionary *what);
 @property(nonatomic, copy) NSError *(^take)(NSDictionary *what, NSURL *file, void (^news)(unsigned long long done, unsigned long long total));
@@ -97,6 +103,7 @@ extern NSNotificationName const DaisyNearbyChanged;         /* posted on the mai
 @property(nonatomic, readonly) NSString *from, *what, *step; /* the Mac, the file and what happens to it; what is nil at rest */
 @property(nonatomic, readonly) unsigned long long done, total;
 @property(nonatomic, readonly) double left;                 /* seconds until all of it is here, or 0: not known yet */
+@property(nonatomic, readonly) BOOL coming;                 /* something of it is read, checked or added right now. No between two files */
 @property(nonatomic, readonly) NSString *last;              /* the last file that was taken in */
 @property(nonatomic, readonly) NSString *problem;           /* why the last one was not, or why nothing can be found */
 @property(nonatomic, readonly) BOOL unseen;                 /* that is it: iOS lets no device find this one */
