@@ -1,0 +1,28 @@
+--- a/mono/mini/aot-compiler.c
++++ b/mono/mini/aot-compiler.c
+@@ -9276,6 +9276,12 @@
+ 					}
+ 					add_generic_class_with_depth (acfg, m->klass, depth + 5, "method");
+ 				}
++				if (m->wrapper_type == MONO_WRAPPER_MANAGED_TO_NATIVE) {
++					/* A calli has no P/Invoke MethodDef to put its wrapper in the image. */
++					WrapperInfo *info = mono_marshal_get_wrapper_info (m);
++					if (info && info->subtype == WRAPPER_SUBTYPE_NATIVE_FUNC_INDIRECT)
++						add_extra_method_with_depth (acfg, m, depth + 1);
++				}
+ 				if (m->wrapper_type == MONO_WRAPPER_MANAGED_TO_MANAGED) {
+ 					WrapperInfo *info = mono_marshal_get_wrapper_info (m);
+ 
+@@ -10910,7 +10916,11 @@
+ 		hashes [0] = mono_metadata_str_hash (m_class_get_name (klass));
+ 		hashes [1] = mono_metadata_str_hash (m_class_get_name_space (klass));
+ 	}
+-	if (method->wrapper_type == MONO_WRAPPER_STFLD || method->wrapper_type == MONO_WRAPPER_LDFLD || method->wrapper_type == MONO_WRAPPER_LDFLDA)
++	if (method->wrapper_type == MONO_WRAPPER_MANAGED_TO_NATIVE &&
++		g_str_has_prefix (method->name, "wrapper_native_indirect_"))
++		/* A signature pointer in the generated name changes between build and run. */
++		hashes [2] = 0;
++	else if (method->wrapper_type == MONO_WRAPPER_STFLD || method->wrapper_type == MONO_WRAPPER_LDFLD || method->wrapper_type == MONO_WRAPPER_LDFLDA)
+ 		/* The method name includes a stringified pointer */
+ 		hashes [2] = 0;
+ 	else
