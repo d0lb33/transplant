@@ -1,0 +1,181 @@
+--- a/mono/metadata/w32file-unix.c
++++ b/mono/metadata/w32file-unix.c
+@@ -130,5 +130,30 @@
+ 	guint32 sharemode;
+ 	guint32 attrs;
++	gboolean borrowed;
+ } FileHandle;
++
++/* The Windows player can give a SafeFileHandle from CreateFile to MonoIO.
++ * Keep the descriptor table indexed by the real fd. Only file handles
++ * exchanged with the player use the bridge's bias. */
++typedef int (*UnityFileHook) (int fd, int close_handle);
++static UnityFileHook unity_file_hook;
++static int unity_file_bias;
++
++MONO_API void mono_unity_set_file_hook (UnityFileHook hook, int bias);
++void
++mono_unity_set_file_hook (UnityFileHook hook, int bias)
++{
++	unity_file_hook = hook;
++	unity_file_bias = bias;
++}
++
++int mono_unity_file_fd (gpointer handle);
++int
++mono_unity_file_fd (gpointer handle)
++{
++	if ((gsize)handle < (gsize)unity_file_bias || (gsize)handle > G_MAXINT)
++		return -1;
++	return GPOINTER_TO_INT (handle) - unity_file_bias;
++}
+ 
+ typedef struct {
+@@ -179,4 +204,36 @@
+ }
+ 
++/* Borrow a duplicate for one operation. Its file position is shared,
++ * and the guest keeps ownership until SafeFileHandle calls Close. */
++static gboolean
++unity_file_lookup (gpointer handle, MonoFDHandle **out)
++{
++	int fd = mono_unity_file_fd (handle);
++	if (fd < 0)
++		return FALSE;
++	if (mono_fdhandle_lookup_and_ref (fd, out))
++		return TRUE;
++	if (!unity_file_hook)
++		return FALSE;
++	int copy = unity_file_hook (fd, 0);
++	if (copy < 0)
++		return FALSE;
++	struct stat st;
++	int flags = fcntl (copy, F_GETFL);
++	if (flags == -1 || fstat (copy, &st)) {
++		close (copy);
++		return FALSE;
++	}
++	FileHandle *file = file_data_create (S_ISFIFO (st.st_mode) ? MONO_FDTYPE_PIPE :
++	                                    S_ISCHR (st.st_mode) ? MONO_FDTYPE_CONSOLE : MONO_FDTYPE_FILE, copy);
++	file->borrowed = TRUE;
++	if ((flags & O_ACCMODE) != O_RDONLY)
++		file->fileaccess |= GENERIC_WRITE;
++	if ((flags & O_ACCMODE) != O_WRONLY)
++		file->fileaccess |= GENERIC_READ;
++	*out = (MonoFDHandle*)file;
++	return TRUE;
++}
++
+ static gint
+ _wapi_unlink (const gchar *pathname);
+@@ -219,4 +276,6 @@
+ 	g_assert (filehandle);
+ 
++	if (filehandle->borrowed)
++		close (fdhandle->fd);
+ 	if (filehandle->filename)
+ 		g_free (filehandle->filename);
+@@ -2124,5 +2183,5 @@
+ 	mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_IO_LAYER_FILE, "%s: returning handle %p", __func__, GINT_TO_POINTER(((MonoFDHandle*) filehandle)->fd));
+ 
+-	return GINT_TO_POINTER(((MonoFDHandle*) filehandle)->fd);
++	return GINT_TO_POINTER (unity_file_bias + ((MonoFDHandle*)filehandle)->fd);
+ }
+ 
+@@ -2137,5 +2196,6 @@
+ mono_w32file_close (gpointer handle)
+ {
+-	if (!mono_fdhandle_close (GPOINTER_TO_INT (handle))) {
++	int fd = mono_unity_file_fd (handle);
++	if (fd < 0 || (!mono_fdhandle_close (fd) && (!unity_file_hook || unity_file_hook (fd, 1) < 0))) {
+ 		mono_w32error_set_last (ERROR_INVALID_HANDLE);
+ 		return FALSE;
+@@ -2833,5 +2893,5 @@
+ 	}
+ 
+-	return GINT_TO_POINTER (fd);
++	return GINT_TO_POINTER (unity_file_bias + fd);
+ }
+ 
+@@ -2844,5 +2904,5 @@
+ 	gboolean ret = FALSE;
+ 
+-	gboolean const ref = mono_fdhandle_lookup_and_ref(GPOINTER_TO_INT(handle), (MonoFDHandle**) &filehandle);
++	gboolean const ref = unity_file_lookup (handle, (MonoFDHandle**) &filehandle);
+ 	if (!ref) {
+ 		mono_w32error_set_last (ERROR_INVALID_HANDLE);
+@@ -2891,5 +2951,5 @@
+ 	gboolean ret;
+ 
+-	if (!mono_fdhandle_lookup_and_ref(GPOINTER_TO_INT(handle), (MonoFDHandle**) &filehandle)) {
++	if (!unity_file_lookup (handle, (MonoFDHandle**) &filehandle)) {
+ 		mono_w32error_set_last (ERROR_INVALID_HANDLE);
+ 		return FALSE;
+@@ -2916,5 +2976,5 @@
+ 	gboolean ret;
+ 
+-	if (!mono_fdhandle_lookup_and_ref(GPOINTER_TO_INT(handle), (MonoFDHandle**) &filehandle)) {
++	if (!unity_file_lookup (handle, (MonoFDHandle**) &filehandle)) {
+ 		mono_w32error_set_last (ERROR_INVALID_HANDLE);
+ 		return FALSE;
+@@ -2941,5 +3001,5 @@
+ 	guint32 ret;
+ 
+-	if (!mono_fdhandle_lookup_and_ref(GPOINTER_TO_INT(handle), (MonoFDHandle**) &filehandle)) {
++	if (!unity_file_lookup (handle, (MonoFDHandle**) &filehandle)) {
+ 		mono_w32error_set_last (ERROR_INVALID_HANDLE);
+ 		return INVALID_SET_FILE_POINTER;
+@@ -2966,5 +3026,5 @@
+ 	gint ret;
+ 
+-	if (!mono_fdhandle_lookup_and_ref(GPOINTER_TO_INT(handle), (MonoFDHandle**) &filehandle)) {
++	if (!unity_file_lookup (handle, (MonoFDHandle**) &filehandle)) {
+ 		mono_w32error_set_last (ERROR_INVALID_HANDLE);
+ 		return FILE_TYPE_UNKNOWN;
+@@ -2997,5 +3057,5 @@
+ 	guint32 ret;
+ 
+-	if (!mono_fdhandle_lookup_and_ref(GPOINTER_TO_INT(handle), (MonoFDHandle**) &filehandle)) {
++	if (!unity_file_lookup (handle, (MonoFDHandle**) &filehandle)) {
+ 		mono_w32error_set_last (ERROR_INVALID_HANDLE);
+ 		return INVALID_FILE_SIZE;
+@@ -3022,5 +3082,5 @@
+ 	gboolean ret;
+ 
+-	if (!mono_fdhandle_lookup_and_ref(GPOINTER_TO_INT(handle), (MonoFDHandle**) &filehandle)) {
++	if (!unity_file_lookup (handle, (MonoFDHandle**) &filehandle)) {
+ 		mono_w32error_set_last (ERROR_INVALID_HANDLE);
+ 		return FALSE;
+@@ -3877,6 +3937,6 @@
+ 	mono_fdhandle_insert ((MonoFDHandle*) write_filehandle);
+ 
+-	*readpipe = GINT_TO_POINTER(((MonoFDHandle*) read_filehandle)->fd);
+-	*writepipe = GINT_TO_POINTER(((MonoFDHandle*) write_filehandle)->fd);
++	*readpipe = GINT_TO_POINTER (unity_file_bias + ((MonoFDHandle*)read_filehandle)->fd);
++	*writepipe = GINT_TO_POINTER (unity_file_bias + ((MonoFDHandle*)write_filehandle)->fd);
+ 
+ 	mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_IO_LAYER_FILE, "%s: Returning pipe: read handle %p, write handle %p",
+@@ -4897,5 +4957,5 @@
+ 	off_t offset, length;
+ 
+-	if (!mono_fdhandle_lookup_and_ref(GPOINTER_TO_INT(handle), (MonoFDHandle**) &filehandle)) {
++	if (!unity_file_lookup (handle, (MonoFDHandle**) &filehandle)) {
+ 		mono_w32error_set_last (ERROR_INVALID_HANDLE);
+ 		return FALSE;
+@@ -4946,5 +5006,5 @@
+ 	off_t offset, length;
+ 
+-	if (!mono_fdhandle_lookup_and_ref(GPOINTER_TO_INT(handle), (MonoFDHandle**) &filehandle)) {
++	if (!unity_file_lookup (handle, (MonoFDHandle**) &filehandle)) {
+ 		mono_w32error_set_last (ERROR_INVALID_HANDLE);
+ 		return FALSE;
+--- a/mono/metadata/w32socket-unix.c
++++ b/mono/metadata/w32socket-unix.c
+@@ -611,5 +611,6 @@
+ 	info = mono_thread_info_current ();
+ 
+-	file = GPOINTER_TO_INT (file_handle);
++	extern int mono_unity_file_fd (gpointer handle);
++	file = mono_unity_file_fd (file_handle);
+ 
+ #if defined(HAVE_SENDFILE) && (defined(__linux__) || defined(DARWIN))

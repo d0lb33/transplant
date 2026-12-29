@@ -31,6 +31,7 @@ static void err(uint32_t e) { *(uint32_t *)(w64_teb() + 0x68) = e; }
    waitable objects, including timers and completion ports, use pointers. */
 static int event_id(uint64_t h) { return h >= 0x40000000 && h < 0x80000000; }
 static int close_event(uint64_t h);
+static void directory_closed(int fd);
 typedef struct { int kind; pthread_t t; int done; uint32_t code; int susp, nsusp; uint32_t tid; pthread_mutex_t m; pthread_cond_t c; void *f, *arg; int fd; uint64_t size;
 #if W64_LIFTED
     cpu_t *guest_cpu;                /* gone when the thread is done */
@@ -91,6 +92,7 @@ static int pipe_rw(int fd, void *b, uint32_t n, uint32_t *got, uint64_t *ov, int
 #define keeplog_write(fd, b, n) (void)0
 #endif
 K(CloseHandle, int, uint64_t h) { if (event_id(h)) return close_event(h); if (h > 0x10000) w64_unname(h); w64_timer_close((void *)h);
+    if (h >= 0x100 && h < 0x10000) directory_closed((int)h - 0x100);
     if (h >= 0x100 && h < 0x10000 && keeplog_close((int)h - 0x100)) return 1;
     if (h >= 0x100 && h < 0x10000) { pipe_close((int)h - 0x100); share_close((int)h - 0x100); void w64_iocp_forget(uint64_t); w64_iocp_forget(h); int r = !close((int)h - 0x100); char *d = g_doc[h - 0x100]; if (d) { g_doc[h - 0x100] = 0; unlink(d); free(d); } return r; }
     return 1; }
@@ -479,10 +481,19 @@ static void herrp(const char *p) { int e = errno; if (e == ENOENT && p) { char d
    handle does (1 read, 2 write, 4 delete) and what it lets others do (FILE_SHARE_READ 1, WRITE 2, DELETE 4). */
 static struct { dev_t dev; ino_t ino; uint8_t does, lets, on; } g_share[0x10000 - 0x100]; static pthread_mutex_t g_shm = PTHREAD_MUTEX_INITIALIZER;
 static int share_open(int fd, uint32_t acc, uint32_t sh) {
-    struct stat st; if (fstat(fd, &st) || !S_ISREG(st.st_mode) || fd >= 0x10000 - 0x100) return 1;
+    struct stat st; if (fstat(fd, &st) || fd >= 0x10000 - 0x100) return 1;
+    if (S_ISDIR(st.st_mode)) {
+        /* Directory SafeFileHandles also close through MonoIO. Track ownership
+           without applying regular-file sharing rules to folder searches. */
+        pthread_mutex_lock(&g_shm);
+        g_share[fd].on = 2;
+        pthread_mutex_unlock(&g_shm);
+        return 1;
+    }
+    if (!S_ISREG(st.st_mode)) return 1;
     uint8_t does = ((acc & 0x80000001u) || (acc & 0x10000000) ? 1 : 0) | ((acc & 0x40000006u) || (acc & 0x10000000) ? 2 : 0) | (acc & 0x10000 ? 4 : 0), lets = sh & 7;
     pthread_mutex_lock(&g_shm);
-    for (int i = 0; i < 0x10000 - 0x100; i++) if (g_share[i].on && i != fd && g_share[i].dev == st.st_dev && g_share[i].ino == st.st_ino)
+    for (int i = 0; i < 0x10000 - 0x100; i++) if (g_share[i].on == 1 && i != fd && g_share[i].dev == st.st_dev && g_share[i].ino == st.st_ino)
         if ((does & ~g_share[i].lets & 7) || (g_share[i].does & ~lets & 7)) { pthread_mutex_unlock(&g_shm); return 0; }
     g_share[fd].dev = st.st_dev; g_share[fd].ino = st.st_ino; g_share[fd].does = does; g_share[fd].lets = lets; g_share[fd].on = 1;
     pthread_mutex_unlock(&g_shm); return 1; }
@@ -507,6 +518,19 @@ K(CreateFileW, uint64_t, const uint16_t *n, uint32_t acc, uint32_t sh, void *sa,
     if (h != ~0ull && (fl & 0x04000000) && h < 0x10000) { char p[1024]; if (hpath(b, p, 1024)) { free(g_doc[h - 0x100]); g_doc[h - 0x100] = strdup(p); } }
     return h; }
 #define FD(h) ((int)(h) - 0x100)
+/* MonoIO can receive a SafeFileHandle opened by a Windows P/Invoke. Only
+   lend descriptors that CreateFile registered. Keep CloseHandle responsible
+   for share reservations, pending deletes and directory searches. */
+int w64_unity_file(int fd, int closing) {
+    if (fd < 0 || fd >= 0x10000 - 0x100) return -1;
+    if (fd <= 2) return closing ? 0 : dup(fd);
+    pthread_mutex_lock(&g_shm);
+    int active = g_share[fd].on;
+    int copy = active && !closing ? dup(fd) : -1;
+    pthread_mutex_unlock(&g_shm);
+    if (active && closing) return w_KERNEL32_CloseHandle(fd + 0x100) ? 0 : -1;
+    return copy;
+}
 /* an overlapped read or write of a file is done at once (a local file is never slow enough to matter); as on Windows
    it then sets the OVERLAPPED's event and, for a handle tied to a completion port, queues its completion there
    (w64_io_done). Before, the event was never set: a program waiting on it waited forever. */
@@ -1053,6 +1077,15 @@ static int nofind(const fobj *f) { if ((uint64_t)f + 1 > 0x10000) return 0; err(
 K(FindNextFileA, int, fobj *f, uint8_t *o) { return nofind(f) ? 0 : fnext(f, o, 0); }
 K(FindNextFileW, int, fobj *f, uint8_t *o) { return nofind(f) ? 0 : fnext(f, o, 1); }
 K(FindClose, int, fobj *f) { if (nofind(f)) return 0; find_free(f); return 1; }
+#include "directory_query.h"
+K(NtQueryDirectoryFile, uint32_t, uint64_t h, void *event, void *routine, void *context, uint64_t *iosb,
+    uint8_t *out, uint32_t size, uint32_t kind, uint8_t single, const void *pattern, uint8_t restart) {
+    if (!iosb) return 0xc000000d;
+    iosb[1] = 0;
+    if (event || routine) return iosb[0] = 0xc00000bb;
+    if (h < 0x100 || h >= 0x10000) return iosb[0] = 0xc0000008;
+    return iosb[0] = directory_query(FD(h), out, size, kind, single, pattern, restart, &iosb[1]);
+}
 K(GetFullPathNameW, uint32_t, const uint16_t *n, uint32_t c, uint16_t *o, uint16_t **fp) { char b[1024], t[1100]; if (!wide(n, b, 1024)) return 0; int k = w64_fullpath(b, t, 1100); if (!o || c <= (uint32_t)k) return k + 1; w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)t, -1, o, c); if (fp) { uint16_t *r = o; for (uint16_t *q = o; *q; q++) if (*q == '\\') r = q + 1; *fp = r; } return k; }
 K(GetTempPathW, uint32_t, uint32_t n, uint16_t *o) { char t[200]; int k = tmpw(t, sizeof t); if (!o || (uint32_t)k + 1 > n) return k + 1; return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)t, -1, o, n) - 1; }
 K(GetCurrentDirectoryW, uint32_t, uint32_t n, uint16_t *o) { int k = w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)w64_cwdwin(), -1, 0, 0); if (!o || n < (uint32_t)k) return k; return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)w64_cwdwin(), -1, o, n) - 1; }   /* too little room: the size with the 0 */

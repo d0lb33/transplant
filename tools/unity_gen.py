@@ -244,6 +244,7 @@ typedef struct { char mod[128]; void *h; } dlh;
 /* Mono reads assemblies with the system file APIs. Materialize large assemblies
    from a streaming zip before it tries to read even the core library. */
 int daisy_zip_unpack(const char *);
+int w64_unity_file(int fd, int closing);
 static void prepare_managed(const char *const *files) {
     const char *root = getenv("W64_ROOT"), *sub = getenv("W64_SUB");
     if (!root) return;
@@ -468,6 +469,8 @@ def bridge_c(names, legacy=False, assemblies=()):
                      '#if TARGET_OS_MACCATALYST',
                      'static const char *const files[] = {' + ''.join(cstr(s) + ', ' for s in assemblies) + 'NULL};',
                      'prepare_managed(files);',
+                     'void (*files_hook)(int (*)(int, int), int) = dlsym(rt_open(), "mono_unity_set_file_hook");',
+                     'if (files_hook) files_hook(w64_unity_file, 0x100);',
                      'rt("mono_dl_fallback_register")((uintptr_t)aot_open, (uintptr_t)aot_symbol, (uintptr_t)aot_close, 0, 0, 0, 0, 0);',
                      '#endif',
                      'uint64_t r = f_(P8_);',

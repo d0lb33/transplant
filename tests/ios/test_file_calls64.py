@@ -58,6 +58,56 @@ int main(int c, char **v) {
 
 
 class FileCalls(unittest.TestCase):
+    def test_directory_query(self):
+        source = (ROOT / "w64/k32.c").read_text()
+        body = HEAD + r'''
+#include <sys/stat.h>
+#include <ctype.h>
+#include <dirent.h>
+#define DaisyModDir DIR
+#define daisy_mod_open opendir
+#define daisy_mod_next readdir
+#define daisy_mod_close closedir
+#define daisy_mod_stat stat
+#define w_KERNEL32_MultiByteToWideChar MultiByteToWideChar
+#define w_KERNEL32_WideCharToMultiByte WideCharToMultiByte
+'''
+        for a, b in (("K(MultiByteToWideChar,", "K(GetProcessHeap,"), ("static uint32_t sattr(", "static uint32_t attrs("),
+                     ("static uint64_t ft(time_t t) {", "K(GetFileAttributesExW,"),
+                     ("typedef struct { int kind; DaisyModDir", "static uint64_t ffirst("),
+                     ('#include "directory_query.h"', 'K(GetFullPathNameW,')):
+            start = source.index(a)
+            body += source[start:source.index(b, start)]
+        body += r'''
+int main(int argc, char **argv) {
+    int fd = open(argv[1], O_RDONLY);
+    assert(fd >= 0);
+    uint64_t h = 0x100 + fd, io[2];
+    uint8_t data[256];
+    uint16_t mask[] = {'*','.','t','x','t'};
+    query_pattern p = {10, 10, mask};
+    #define QUERY(n,k,one,pat,re) NtQueryDirectoryFile(h,0,0,0,io,data,n,k,one,pat,re)
+    assert(QUERY(68,2,0,&p,0) == 0x80000005 && io[1] == 0);
+    assert(!QUERY(80,2,0,0,0) && io[1] == 78 && data[68] == 'a' && data[40] == 3 && !data[0]);
+    assert(!QUERY(256,2,1,0,0) && data[68] == 'B' && data[60] == 10);
+    assert(QUERY(256,2,0,0,0) == 0x80000006 && !io[1]);
+    assert(!QUERY(256,2,0,0,1) && io[1] == 158 && data[0] == 80 && data[148] == 'B' && !data[80]);
+    assert(!QUERY(256,12,1,0,1) && data[12] == 'a' && io[1] == 22);
+    directory_closed(fd);
+    assert(!QUERY(256,1,1,&p,0) && data[64] == 'a');
+    directory_closed(fd);
+    close(fd);
+    assert(QUERY(256,1,1,0,0) == 0xc0000008);
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("B.txt", "a.txt", "ignore.bin"):
+                Path(tmp, name).write_bytes(b"abc")
+            Path(tmp, "query.c").write_text(body)
+            subprocess.run(["clang", "-fsanitize=address,undefined", "-I", ROOT / "w64",
+                            f"{tmp}/query.c", "-o", f"{tmp}/query"], check=True)
+            subprocess.run([f"{tmp}/query", tmp], check=True)
+
     def test_routine_runs_in_an_alertable_wait(self):
         source = (ROOT / "w64/k32.c").read_text()
         start = source.index("typedef struct due {")
