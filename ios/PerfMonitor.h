@@ -5,7 +5,7 @@
 #ifdef __OBJC__
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
-id<CAMetalDrawable> daisy_next_drawable(CAMetalLayer *layer);   // [layer nextDrawable], measured
+id<CAMetalDrawable> daisy_next_drawable(CAMetalLayer *layer);   // [layer nextDrawable], measured. nil: this picture is not shown
 void daisy_show(id<MTLCommandBuffer> work, id<CAMetalDrawable> drawable);   // presentDrawable, at the frame rate below
 #endif
 
@@ -37,8 +37,10 @@ int daisy_lines_used(void);                                      // whether the 
 typedef struct { int calm, hold, wait; } daisy_steps;
 int daisy_next_lines(int lines, int most, double busy, double fps, uint32_t free_mb, daisy_steps *s);
 // The most frames a second a program gets to draw. 0 chooses the highest of 30, 40 and 60 that the device holds: an even
-// rate looks smoother than a higher one that keeps changing, and leaves the device cooler.
-void daisy_set_rate(int rate);
+// rate looks smoother than a higher one that keeps changing, and leaves the device cooler. Above 60 only when the player
+// chose it, because an older program may run too fast there. The program is then told the screen's own rate (runtime/refresh.h).
+enum { DAISY_UNCAPPED = 1000 };                                  // as fast as it can. An iPhone or iPad still waits for its screen, a Mac does not
+void daisy_set_rate(int rate);                                   // main thread
 typedef struct { int calm, hold, wait, low, since, rose; } daisy_pace;
 int daisy_next_rate(int rate, int forty, double fps, double work, daisy_pace *s);   // work: ms a frame of whatever is busiest; forty: the screen can show 40
 double daisy_steady_fps(const double *took, uint32_t n);          // seconds a frame, shortest first; the rate without the slowest tenth

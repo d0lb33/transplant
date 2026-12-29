@@ -29,7 +29,7 @@ __attribute__((weak)) void pe2_spin_times(double t[3]) { t[0] = t[1] = t[2] = 0;
 #define w64_files_text(s, n) (daisy_wide ? daisy_engine64.files_text(s, n) : w64_files_text(s, n))
 #endif
 
-enum { FRAMES = 1024, SHOWN = 1024, HITCHES = 16, WATCHED = 4, RECENT = 256, WINDOW = 640, THREADS = 512 };
+enum { FRAMES = 8192, SHOWN = 8192, HITCHES = 16, WATCHED = 4, RECENT = 256, WINDOW = 640, THREADS = 512 };
 typedef struct { double at, took, usual, gpu; daisy_frame_parts parts; } hitch;
 
 // Written by the presenting thread and Metal's callbacks, read by the monitor
@@ -69,7 +69,43 @@ void daisy_metal_hud(int on) {
     for (CAMetalLayer *layer in all) applyHUD(layer, on != 0);
 }
 
+static _Atomic int rateNow = 60, rateChosen, showing, screenRate = 60;
+int daisy_refresh(void) {
+    int chosen = rateChosen, screen = screenRate;
+    if (chosen <= 60) return 60;
+    return TARGET_OS_MACCATALYST && chosen < DAISY_UNCAPPED ? MAX(chosen, 60) : MAX(screen, 60);
+}
+#if TARGET_OS_MACCATALYST
+// A Mac hands out drawables no faster than its screen shows them. A program with a higher rate leaves out the pictures the
+// screen has no time for, and draws on. Only the graphics chip may hold it up: else it would draw far ahead of what is seen.
+static struct { pthread_mutex_t lock; pthread_cond_t done; int waiting, drawing, since; double last; } ahead = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER};
+static BOOL faster(void) { return rateChosen > screenRate; }
+static BOOL noRoom(void) {
+    pthread_mutex_lock(&ahead.lock);
+    double since = CACurrentMediaTime() - ahead.last;
+    if (since > .1) ahead.waiting = ahead.drawing = 0;      // the system never said what became of them
+    BOOL full = ahead.waiting >= 2 || since < .95 / screenRate;      // it calls a picture done when a newer one replaces it, and still keeps the drawable
+    if (full && ++ahead.since > 2 && ahead.drawing) {
+        struct timespec most = {0, 50000000};
+        pthread_cond_timedwait_relative_np(&ahead.done, &ahead.lock, &most);
+    }
+    pthread_mutex_unlock(&ahead.lock);
+    return full;
+}
+static void count(int *what) { pthread_mutex_lock(&ahead.lock); if (*what) --*what; pthread_cond_signal(&ahead.done); pthread_mutex_unlock(&ahead.lock); }
+static void showsAhead(id<MTLCommandBuffer> work, id<CAMetalDrawable> drawable) {
+    pthread_mutex_lock(&ahead.lock);
+    ahead.waiting++; ahead.drawing++; ahead.since = 0; ahead.last = CACurrentMediaTime();
+    pthread_mutex_unlock(&ahead.lock);
+    [drawable addPresentedHandler:^(id<MTLDrawable> d) { count(&ahead.waiting); }];
+    [work addCompletedHandler:^(id<MTLCommandBuffer> d) { count(&ahead.drawing); }];
+}
+#endif
 id<CAMetalDrawable> daisy_next_drawable(CAMetalLayer *layer) {
+#if TARGET_OS_MACCATALYST
+    if (layer && layer.displaySyncEnabled == faster()) layer.displaySyncEnabled = !faster();
+    if (faster() && noRoom()) return nil;
+#endif
     id<CAMetalDrawable> drawable = [layer nextDrawable];
     BOOL first = NO, hud;
     os_unfair_lock_lock(&lock);
@@ -97,13 +133,16 @@ id<CAMetalDrawable> daisy_next_drawable(CAMetalLayer *layer) {
     return drawable;
 }
 
-static _Atomic int rateNow = 60, rateChosen, showing;
 void daisy_show(id<MTLCommandBuffer> work, id<CAMetalDrawable> drawable) {
     showing = 1;
+#if TARGET_OS_MACCATALYST
+    if (faster()) showsAhead(work, drawable);
+#endif
 #if TARGET_OS_SIMULATOR
     [work presentDrawable:drawable];
 #else
-    [work presentDrawable:drawable afterMinimumDuration:1. / rateNow - .001];      // the screen rounds it up to its next picture
+    if (rateNow >= DAISY_UNCAPPED) [work presentDrawable:drawable];
+    else [work presentDrawable:drawable afterMinimumDuration:1. / rateNow - .001];      // the screen rounds it up to its next picture
 #endif
 }
 // Rests until the next frame is due. A late frame may be caught up on by half a frame, no more. The wait is a little short:
@@ -166,7 +205,7 @@ void daisy_frame_shown(void) {
     static __thread uint64_t me;
     if (!me) pthread_threadid_np(NULL, &me);
     presenting = me;
-    if (atomic_exchange(&showing, 0)) pace();       // DirectDraw shows a picture in several parts
+    if ((atomic_exchange(&showing, 0) || rateChosen > screenRate) && rateNow < DAISY_UNCAPPED) pace();       // DirectDraw shows a picture in several parts
     double now = CACurrentMediaTime();
     os_unfair_lock_lock(&lock);
     double took = lastFrame ? now - lastFrame : 0;
@@ -373,6 +412,8 @@ static const char *limitOf(double fps, double gpuShare, double threadShare, int 
     if (fabs(fps - 30) < .8) return "30 fps cap";
     if (rateNow == 40 && fabs(fps - 40) < 1) return "40 fps cap";
     if (fabs(fps - 60) < 1.5) return "60 fps cap";
+    if (rateNow == 120 && fabs(fps - 120) < 3) return "120 fps cap";
+    if (rateNow > 60 && !TARGET_OS_MACCATALYST && fps > .97 * screenRate) return "the screen";
     if (gpuShare > .85) return thermal > 1 ? "graphics, hot" : "graphics";
     if (threadShare > .85) return thermal > 1 ? "processor, hot" : "processor";
     return "waiting";
@@ -430,8 +471,9 @@ int daisy_next_rate(int rate, int forty, double fps, double work, daisy_pace *s)
     return rate;
 }
 void daisy_set_rate(int rate) {
+    screenRate = (int)UIScreen.mainScreen.maximumFramesPerSecond ?: 60;
     rateChosen = rate;
-    if (rate) rateNow = rate;
+    rateNow = rate ? rate : MIN(rateNow, 60);
 }
 static _Atomic int linesNow = DAISY_LINES, linesChosen, linesMost = 900, linesUsed, linesKept;
 static void useLines(int n) {

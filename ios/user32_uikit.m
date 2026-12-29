@@ -1,4 +1,5 @@
 /* user32 + UIKit / CAMetalLayer / touch / pointer / keyboard host for DAISY iOS / iPadOS. */
+#include "../runtime/refresh.h"
 #import "daisy_ios.h"
 #import <CoreFoundation/CoreFoundation.h>
 #import <QuartzCore/QuartzCore.h>
@@ -322,7 +323,8 @@ static __weak DaisyGuestCanvas *g_touched;      // the last one with a finger on
 
 @implementation DaisyGdiPresenter
 - (void)presentFrames:(CADisplayLink *)link {
-    (void)link;
+    float rate = daisy_refresh();
+    if (link.preferredFrameRateRange.preferred != rate) link.preferredFrameRateRange = CAFrameRateRangeMake(30, rate, rate);
     for (UIView *view in g_views.objectEnumerator) {
         if (view.hidden || ![view isKindOfClass:DaisyGuestPanel.class]) continue;
         DaisyGuestPanel *panel = (DaisyGuestPanel *)view;

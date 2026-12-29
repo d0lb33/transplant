@@ -21,6 +21,7 @@ typedef NSView PE2View;
 #if !TARGET_OS_IOS
 #import <IOSurface/IOSurface.h>
 #endif
+#include "refresh.h"
 #include "pe2.h"
 #include "w32heap.h"
 #include "guest_launch.h"
@@ -414,11 +415,11 @@ NATIVE(ddimpl, GetCaps, 3) {
 }
 NATIVE(ddimpl, GetDisplayMode, 2) {
     dddev *d = IMPL(a[0]); ddsurf t = {0}; t.w = d->mw; t.h = d->mh; set_format(&t, d->mbpp, 0, 0, 0, 0); t.pitch = t.w * d->mbpp / 8;
-    fill_desc(&t, P(a[1]), VER(a[0]) >= 2); ((uint32_t *)P(a[1]))[1] |= 0x40000; ((uint32_t *)P(a[1]))[6] = 60; return DD_OK;
+    fill_desc(&t, P(a[1]), VER(a[0]) >= 2); ((uint32_t *)P(a[1]))[1] |= 0x40000; ((uint32_t *)P(a[1]))[6] = (uint32_t)daisy_refresh(); return DD_OK;
 }
 NATIVE(ddimpl, GetFourCCCodes, 3) { if (a[1]) *(uint32_t *)P(a[1]) = 0; return DD_OK; }
 NATIVE(ddimpl, GetGDISurface, 2) { dddev *d = IMPL(a[0]); if (!d->primary) return DDERR_NOTFOUND; d->primary->o.ref++; PUTOBJ(a[1], s_ifc(d->primary, VER(a[0]) == 3 ? 4 : VER(a[0]) == 2 ? 3 : 0)); return DD_OK; }
-NATIVE(ddimpl, GetMonitorFrequency, 2) { if (a[1]) *(uint32_t *)P(a[1]) = 60; return DD_OK; }
+NATIVE(ddimpl, GetMonitorFrequency, 2) { if (a[1]) *(uint32_t *)P(a[1]) = (uint32_t)daisy_refresh(); return DD_OK; }
 NATIVE(ddimpl, GetScanLine, 2) { if (a[1]) *(uint32_t *)P(a[1]) = 0; return DD_OK; }
 NATIVE(ddimpl, GetVerticalBlankStatus, 2) { static int t; if (a[1]) *(uint32_t *)P(a[1]) = (uint32_t)(t ^= 1); return DD_OK; }
 NATIVE(ddimpl, Initialize, 2) { return DD_OK; }
@@ -434,9 +435,9 @@ static uint32_t set_mode(dddev *d, int w, int h, int bpp) {
 NATIVE(ddimpl, SetDisplayMode1, 4) { return set_mode(IMPL(a[0]), (int)a[1], (int)a[2], (int)a[3]); }
 NATIVE(ddimpl, SetDisplayMode, 6) { return set_mode(IMPL(a[0]), (int)a[1], (int)a[2], (int)a[3]); }
 NATIVE(ddimpl, WaitForVerticalBlank, 3) {
-    /* the next 60 Hz tick: games pace themselves with this */
+    /* the next tick of the screen: games pace themselves with this */
     static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);
-    uint64_t ns = mach_absolute_time() * tb.numer / tb.denom, per = 1000000000ull / 60;
+    uint64_t ns = mach_absolute_time() * tb.numer / tb.denom, per = 1000000000ull / (uint64_t)daisy_refresh();
     usleep((useconds_t)((per - ns % per) / 1000)); return DD_OK;
 }
 NATIVE(ddimpl, GetAvailableVidMem, 4) { if (a[2]) *(uint32_t *)P(a[2]) = 256u << 20; if (a[3]) *(uint32_t *)P(a[3]) = 256u << 20; return DD_OK; }

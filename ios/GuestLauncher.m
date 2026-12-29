@@ -1,6 +1,9 @@
 // GuestLauncher.dylib: a launcher, and the runtime it runs on (GuestHost.h). tools/build_ios.py links this file with a copy
 // of runtime/ and the window layer when a build has --launcher. It is not part of the app itself.
 #import "GuestHost.h"
+#include "../runtime/refresh.h"
+
+int daisy_refresh(void) { return 60; }
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <pthread.h>

@@ -912,7 +912,7 @@ M(IDXGIAdapter3, RegisterHardwareContentProtectionTeardownStatusEvent, uint32_t,
 W64_LINK WINAPI64 uint32_t w_IDXGIOutput_GetDesc(obj *, uint8_t *);
 M(IDXGIOutput6, GetDesc1, uint32_t, obj *t, uint8_t *d) { w_IDXGIOutput_GetDesc(t, d); memset(d + 96, 0, 56); uint32_t v = 8; memcpy(d + 96, &v, 4); float L[] = {0.64f, 0.33f, 0.3f, 0.6f, 0.15f, 0.06f, 0.3127f, 0.329f, 0.1f, 270, 270}; memcpy(d + 104, L, 44); return 0; }
 M(IDXGIOutput6, CheckHardwareCompositionSupport, uint32_t, obj *t, uint32_t *f) { *f = 0; return 0; }
-M(IDXGIOutput1, GetDisplayModeList1, uint32_t, obj *t, uint32_t f, uint32_t fl, uint32_t *n, uint32_t *o) { int k = nmodes(); if (o) { uint32_t m = *n; for (uint32_t i = 0; i < m && i < (uint32_t)k; i++) { uint32_t v[8] = {g_modes[i][0], g_modes[i][1], 60, 1, f ? f : 28, 1, 0, 0}; memcpy(o + 8 * i, v, 32); } if (m < (uint32_t)k) return 0x887a0003u; } *n = k; return 0; }
+M(IDXGIOutput1, GetDisplayModeList1, uint32_t, obj *t, uint32_t f, uint32_t fl, uint32_t *n, uint32_t *o) { int k = nmodes(); if (o) { uint32_t m = *n; for (uint32_t i = 0; i < m && i < (uint32_t)k; i++) { uint32_t v[8] = {g_modes[i][0], g_modes[i][1], (uint32_t)daisy_refresh(), 1, f ? f : 28, 1, 0, 0}; memcpy(o + 8 * i, v, 32); } if (m < (uint32_t)k) return 0x887a0003u; } *n = k; return 0; }
 /* ---- Direct3D 11 draws with tessellation, or with a geometry shader that makes new vertices, go through the Direct3D 12 path above.
    Their DXBC is learned like Direct3D 12 shaders and becomes DXIL at build (tools/gsmerge.py dxbc11), every stage's registers moved to
    its own space (d11sp), so the stages merge into one vertex shader without one stage's b0 or t0 standing in for another's.

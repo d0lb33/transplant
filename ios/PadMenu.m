@@ -410,6 +410,39 @@ UITextField *daisy_options_field(void) {
     return f;
 }
 
+BOOL daisy_mac_look(void) { return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomMac; }
+void daisy_roomy(UITableViewCell *cell) {
+    if (!daisy_mac_look()) return;
+    if ([(id)cell.contentConfiguration isKindOfClass:UIListContentConfiguration.class]) {
+        UIListContentConfiguration *c = (UIListContentConfiguration *)cell.contentConfiguration;
+        c.axesPreservingSuperviewLayoutMargins = UIAxisNeither;
+        c.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(11, 16, 11, 8);
+        cell.contentConfiguration = c;
+    } else {
+        cell.contentView.preservesSuperviewLayoutMargins = NO;
+        cell.contentView.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(11, 16, 11, 16);
+    }
+}
+UIButton *daisy_menu_of(UISegmentedControl *choices) {
+    NSMutableArray *all = [NSMutableArray array];
+    for (NSUInteger i = 0; i < choices.numberOfSegments; i++) {
+        UIAction *a = [UIAction actionWithTitle:[choices titleForSegmentAtIndex:i] image:nil identifier:nil handler:^(UIAction *x) {
+            (void)x;
+            choices.selectedSegmentIndex = (NSInteger)i;
+            [choices sendActionsForControlEvents:UIControlEventValueChanged];
+        }];
+        a.state = (NSInteger)i == choices.selectedSegmentIndex ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [all addObject:a];
+    }
+    UIButton *b = [UIButton buttonWithConfiguration:UIButtonConfiguration.plainButtonConfiguration primaryAction:nil];
+    b.preferredBehavioralStyle = UIBehavioralStylePad;
+    b.menu = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsSingleSelection children:all];
+    b.showsMenuAsPrimaryAction = b.changesSelectionAsPrimaryAction = YES;
+    b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentTrailing;
+    b.frame = CGRectMake(0, 0, 130, 34);
+    return b;
+}
+
 @implementation DaisyPadTable { UIView *_ring; }
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; [self becomeFirstResponder]; [self mark:NO]; }

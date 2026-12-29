@@ -4,6 +4,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #include <TargetConditionals.h>
 #include "pe2.h"
+#include "refresh.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -43,16 +44,16 @@ static const uint32_t MODES[][2] = {{640,480},{800,600},{1024,768},{1152,864},{1
 COM(IDirect3D9, GetAdapterModeCount, 3) { return a[2] == 22 || a[2] == 23 ? NMODES : 0; }
 COM(IDirect3D9, EnumAdapterModes, 5) {
     if (a[3] >= NMODES) return D3DERR_INVALIDCALL;
-    uint32_t *m = P(a[4]); m[0] = MODES[a[3]][0]; m[1] = MODES[a[3]][1]; m[2] = 60; m[3] = a[2]; return D3D_OK;
+    uint32_t *m = P(a[4]); m[0] = MODES[a[3]][0]; m[1] = MODES[a[3]][1]; m[2] = (uint32_t)daisy_refresh(); m[3] = a[2]; return D3D_OK;
 }
 COM(IDirect3D9, GetAdapterDisplayMode, 3) {
     uint32_t *m = P(a[2]);
 #if TARGET_OS_IOS
     uint32_t dw = 1024, dh = 768; pe2_display_size(&dw, &dh);
-    m[0] = dw; m[1] = dh; m[2] = 60; m[3] = 22; return D3D_OK;
+    m[0] = dw; m[1] = dh; m[2] = (uint32_t)daisy_refresh(); m[3] = 22; return D3D_OK;
 #else
     CGRect b = CGDisplayBounds(CGMainDisplayID());
-    m[0] = b.size.width; m[1] = b.size.height; m[2] = 60; m[3] = 22; return D3D_OK;
+    m[0] = b.size.width; m[1] = b.size.height; m[2] = (uint32_t)daisy_refresh(); m[3] = 22; return D3D_OK;
 #endif
 }
 COM(IDirect3D9, CheckDeviceType, 6) { return D3D_OK; }

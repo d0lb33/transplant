@@ -38,6 +38,12 @@ void daisy_tell(UIViewController *over, NSString *title, NSString *message);
 /* One line for a game's launch options: nothing the keyboard would change by itself. */
 UITextField *daisy_options_field(void);
 
+/* A Mac app's rows are only as high as their words, and its controls sit against the lines between them. These give a row air. */
+BOOL daisy_mac_look(void);
+void daisy_roomy(UITableViewCell *cell);                    /* after its content configuration is set */
+/* One of several, as a menu that shows the one chosen. A controller changes it without opening it. */
+UIButton *daisy_menu_of(UISegmentedControl *choices);       /* chooses in `choices`, which stays the one that holds the answer */
+
 /* A table whose rows can be reached without touch: up and down choose, A does what a tap does or turns a switch, left and
  * right change a choice or a slider, B goes back. */
 @interface DaisyPadTable : UITableViewController <DaisyPadMenu>

@@ -2491,9 +2491,9 @@ static void reopen(DaisyGame *next) {
         DaisyRow *rate = [DaisyRow named:@"Frame Rate" detail:nil symbol:@"speedometer" does:nil], *lines = [DaisyRow named:@"Resolution" detail:nil symbol:@"aspectratio" does:nil];
         if (live) for (DaisyRow *r in @[rate, lines]) {
             NSInteger n = [g.settings integerForKey:r == rate ? @"DaisyFrameRate" : @"DaisyResolution"];
-            r.detail = n ? [NSString stringWithFormat:r == rate ? @"%ld fps" : @"%ldp", (long)n] : @"Auto";
+            r.detail = r == rate && n >= DAISY_UNCAPPED ? @"Uncapped" : n ? [NSString stringWithFormat:r == rate ? @"%ld fps" : @"%ldp", (long)n] : @"Auto";
         } else {
-            rate.control = [self choice:@[@"Auto", @"30 fps", @"40 fps", @"60 fps"] values:@[@0, @30, @40, @60] key:@"DaisyFrameRate"];
+            rate.control = [self choice:@[@"Auto", @"30 fps", @"60 fps", @"120 fps", @"Uncapped"] values:@[@0, @30, @60, @120, @(DAISY_UNCAPPED)] key:@"DaisyFrameRate"];
             lines.control = [self choice:@[@"Auto", @"540p", @"720p", @"900p", @"1080p"] values:@[@0, @540, @720, @900, @1080] key:@"DaisyResolution"];
         }
         [groups addObject:@[@"Picture", g.macGame || (live && !daisy_lines_used()) ? @[rate] : @[rate, lines], live ? @"While you play, change this from inside the game: resume it and tap the gear, or hold View and Menu on a controller." :

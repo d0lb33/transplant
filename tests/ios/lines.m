@@ -1,5 +1,6 @@
 // Drives daisy_next_lines and daisy_next_rate (ios/PerfMonitor.m) with five-second windows; one failed expectation ends the test.
 #include "PerfMonitor.h"
+int daisy_refresh(void);
 #include <stdio.h>
 #include <stdlib.h>
 int pe2_resting(int which) { return -1; }
@@ -58,5 +59,11 @@ int main(void) {
     int rate = 60, turns = 0;
     for (int i = 0; i < 720; i++) { int next = daisy_next_rate(rate, 1, rate == 60 ? 45 : rate, 12, &p); turns += next != rate; rate = next; }
     if (turns > 40) { fprintf(stderr, "%d changes of rate in an hour\n", turns); return 1; }
+    // What a program is told of the screen: 60, unless the player asked for more.
+    daisy_set_rate(0); want("Auto", daisy_refresh(), 60);
+    daisy_set_rate(30); want("30", daisy_refresh(), 60);
+    daisy_set_rate(120); want("120", daisy_refresh(), 120);
+    daisy_set_rate(DAISY_UNCAPPED); want("uncapped, at least 60", daisy_refresh() >= 60, 1);
+    daisy_set_rate(0); want("Auto again", daisy_refresh(), 60);
     return 0;
 }

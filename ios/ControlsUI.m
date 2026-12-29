@@ -94,6 +94,7 @@ NSString *daisy_controls_of(DaisyControlGame *g) {
     DaisyControlsRow *r = _groups[(NSUInteger)at.section][1][(NSUInteger)at.row];
     UITableViewCell *cell = [UITableViewCell new];
     if (r.view) {
+        daisy_roomy(cell);
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         r.view.translatesAutoresizingMaskIntoConstraints = NO;
         [cell.contentView addSubview:r.view];
@@ -113,6 +114,7 @@ NSString *daisy_controls_of(DaisyControlGame *g) {
     c.textProperties.color = r.removes ? UIColor.systemRedColor : r.strong ? UIColor.tintColor : UIColor.labelColor;
     c.imageProperties.tintColor = r.removes ? UIColor.systemRedColor : UIColor.tintColor;
     cell.contentConfiguration = c;
+    daisy_roomy(cell);
     cell.accessoryView = r.control;
     r.control.accessibilityLabel = r.title;
     cell.accessoryType = r.on ? UITableViewCellAccessoryCheckmark : r.more ? UITableViewCellAccessoryDisclosureIndicator : UITableViewCellAccessoryNone;

@@ -1,3 +1,4 @@
+#include "../runtime/refresh.h"
 /* Drawing: bitmaps, brushes, pens, regions, text and copies, into memory bitmaps and windows. Included by font.m (it uses its fonts). */
 /* the GDI objects that exist: DeleteObject frees only one of these. Programs delete an object twice (Windows answers
    the second call with FALSE); freeing it twice gave its memory to two owners at once (measured: a plug-in's editor
@@ -95,7 +96,7 @@ G(GetViewportOrgEx, int, gdc *d, int32_t *o) { o[0] = d->vx; o[1] = d->vy; retur
 G(DPtoLP, int, gdc *d, int32_t *p, int n) { for (int i = 0; i < n; i++) { p[2*i] += d->wx - d->vx; p[2*i+1] += d->wy - d->vy; } return 1; }
 G(LPtoDP, int, gdc *d, int32_t *p, int n) { for (int i = 0; i < n; i++) { p[2*i] -= d->wx - d->vx; p[2*i+1] -= d->wy - d->vy; } return 1; }
 G(SetBrushOrgEx, int, gdc *d, int x, int y, int32_t *o) { if (o) o[0] = o[1] = 0; return 1; }
-G(GetDeviceCaps, int, void *d, int i) { return i == 88 || i == 90 ? 96 : i == 12 ? 32 : i == 14 ? 1 : i == 24 ? -1 : i == 38 ? 0x7e99 : i == 116 ? 60 : i == 8 || i == 118 ? (int)w64_screen().width : i == 10 || i == 117 ? (int)w64_screen().height : i == 4 ? 500 : i == 6 ? 300 : 0; }
+G(GetDeviceCaps, int, void *d, int i) { return i == 88 || i == 90 ? 96 : i == 12 ? 32 : i == 14 ? 1 : i == 24 ? -1 : i == 38 ? 0x7e99 : i == 116 ? daisy_refresh() : i == 8 || i == 118 ? (int)w64_screen().width : i == 10 || i == 117 ? (int)w64_screen().height : i == 4 ? 500 : i == 6 ? 300 : 0; }
 #define GS(n, F, T) G(Set##n, T, gdc *d, T v) { if (!OK(d)) return 0; T o = d->F; d->F = v; return o; } G(Get##n, T, gdc *d) { return OK(d) ? d->F : 0; }
 GS(BkMode, bkmode, int) GS(TextColor, text, uint32_t) GS(BkColor, bk, uint32_t) GS(TextAlign, align, uint32_t) GS(ROP2, rop, int) GS(StretchBltMode, smode, int) GS(DCBrushColor, dcb, uint32_t) GS(DCPenColor, dcp, uint32_t)
 G(GetCurrentObject, void *, gdc *d, uint32_t t) { return t == 1 ? d->pen : t == 2 ? d->br : t == 6 ? cur(d) : t == 7 ? d->bmp : 0; }

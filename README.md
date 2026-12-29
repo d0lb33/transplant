@@ -107,7 +107,7 @@ One app holds all your games, each with its own cover, settings and saves. Every
 - **Controls for each game:** a touch gamepad, a trackpad with keys for games that want a mouse, or a paired controller. Change the layout and save it as a profile.
 - **The same saves everywhere:** paired devices keep saves, launch options, names and covers the same. If you played on two of them, you choose which save to go on with, and the other becomes a backup.
 - **Back up and share:** save a game's progress to a zip and restore it later, or send a game from one device to another.
-- **Smooth and cool:** hold 30, 40 or 60 fps, let the resolution follow the graphics chip, and see frame times, memory and heat as you play.
+- **Smooth and cool:** hold an even frame rate or go up to 120 fps and beyond, let the resolution follow the graphics chip, and see frame times, memory and heat as you play.
 - **Play from the zip:** a game can stay compressed on the device or on a USB drive.
 - **Mods:** install [asset mods](docs/IOS-MODS.md) and choose their order.
 

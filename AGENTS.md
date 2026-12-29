@@ -115,6 +115,8 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Windows Media videos | `ios/WmvReader.m`, `tools/movies.py`, `docs/IOS.md` |
 | Leaving the app, coming back, and interrupted sound | `ios/Background.m`, `runtime/Background.h`, `tests/ios/test_background.py` |
 | Performance HUD, frame logs and their report | `ios/PerfMonitor.m`, `tools/perf_report.py` |
+| Frame Rate (Auto, 30, 60, 120, Uncapped), and the refresh rate a game is told | `ios/PerfMonitor.m` (`daisy_show`, `pace`, `noRoom`, `daisy_refresh`), `runtime/refresh.h`, `docs/IOS.md`, `tests/ios/lines.m` |
+| Room and menus in the settings on a Mac | `ios/PadMenu.m` (`daisy_roomy`, `daisy_menu_of`), `ios/TouchController.m` (`settings`) |
 | Control profiles, the games they are for, and their pages | `docs/IOS.md` (Control profiles), `ios/ControlProfiles.m`, `ios/ControlsUI.m`, `tests/ios/test_control_profiles.py` |
 | Changing between two profiles in a game, and gamepad buttons beside keys | `docs/IOS.md` (Control profiles, Quick Switch), `ios/TouchController.m` (`swap`, `makeRoom`), `ios/TouchDeck.m` (`giveWay`), `tests/ios/touch_ui.m` (`checkMixed`) |
 | Trackpad and keyboard keys on the screen | `docs/IOS.md` (Trackpad and keys), `ios/TouchDeck.m`, `ios/user32_uikit.m`, `w64/user32.m`, `tests/ios/deck_ui.sh`, `tests/ios/deck_game.sh` |

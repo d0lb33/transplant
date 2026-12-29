@@ -1,6 +1,7 @@
 /* GDI 2D bitmap / DIBSection / BitBlt / StretchBlt & font-handle bridge for iOS / iPadOS.
  * Compiled with -DPE2_IOS_GDI (suppressing the stub GDI section in runtime/client_misc.c).
  */
+#include "../runtime/refresh.h"
 #import "daisy_ios.h"
 #import <QuartzCore/QuartzCore.h>
 #include <pthread.h>
@@ -111,7 +112,7 @@ NATIVE(gdi32, GetDeviceCaps, 2) {
         case 12: return 32;         /* BITSPIXEL */
         case 14: return 1;          /* PLANES */
         case 88: case 90: return 96;/* LOGPIXELSX / Y */
-        case 116: return 60;        /* VREFRESH */
+        case 116: return (uint32_t)daisy_refresh();        /* VREFRESH */
         case 24: return 0xffffffff; /* NUMCOLORS */
         default: return 0;
     }

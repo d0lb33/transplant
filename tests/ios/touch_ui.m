@@ -761,8 +761,8 @@ int main(void) {
         UISwitch *spin = [hud valueForKey:@"_spin"];
         for (int on=0; on<2; on++) { [spin setOn:on]; [hud changed]; assert(spin_state == on); }
         UISegmentedControl *rate = [hud valueForKey:@"_rate"];
-        const int rates[] = {0,30,40,60};
-        for (int i=3; i>=0; i--) {
+        const int rates[] = {0,30,60,120,DAISY_UNCAPPED};
+        for (int i=4; i>=0; i--) {
             rate.selectedSegmentIndex = i;
             [hud changed];
             assert([NSUserDefaults.standardUserDefaults integerForKey:@"DaisyFrameRate"] == rates[i]);
@@ -773,6 +773,17 @@ int main(void) {
         assert(list.groups.count == 5 && list.navigationItem.rightBarButtonItem.action == @selector(closeSettings));
         for (NSString *key in @[@"_mode",@"_float",@"_haptics",@"_counter",@"_stats",@"_metal",@"_rest",@"_spin",@"_debug",@"_opacity",@"_rate"]) {
             UIView *control = [hud valueForKey:key];
+            if (control == rate) {                          // a menu stands for it
+                for (NSArray *g in list.groups) for (UITableViewCell *c in g[1]) if ([c.accessoryView.accessibilityLabel isEqual:@"Frame Rate"]) control = c.accessoryView;
+                UIButton *menu = (UIButton *)control;
+                assert([menu isKindOfClass:UIButton.class] && menu.menu.children.count == 5);
+                for (int i=4; i>=0; i--) {
+                    [(UIAction *)menu.menu.children[i] performWithSender:menu target:nil];
+                    assert(rate.selectedSegmentIndex == i);
+                    [hud changed];              // no UIApplication here to pass it on
+                    assert([NSUserDefaults.standardUserDefaults integerForKey:@"DaisyFrameRate"] == rates[i]);
+                }
+            }
             assert([control isDescendantOfView:list.tableView] && control.accessibilityLabel.length);
             CGRect at = [control convertRect:control.bounds toView:list.tableView];
             assert(at.size.width > 40 && CGRectGetMinX(at) > 0 && CGRectGetMaxX(at) < list.tableView.bounds.size.width);

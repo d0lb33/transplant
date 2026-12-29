@@ -1,6 +1,7 @@
 /* The Direct3D 11 and DXGI calls of 64-bit programs, written on Metal. Shaders come from the built library (W64_SHADERS
    folder or the app's Resources: shaders.metallib + shaders.json). One that is not there is made the first time the
    program draws with it: by a helper on the Mac, by the app itself on iOS. */
+#include "../runtime/refresh.h"
 #include "w64.h"
 #include <TargetConditionals.h>
 #if TARGET_OS_IOS
@@ -1082,10 +1083,10 @@ static int nmodes(void) {
     CGSize z = w64_screen();
 #endif
     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; pthread_mutex_lock(&mu); int k = screen_modes((int)z.width, (int)z.height, g_modes, 16); pthread_mutex_unlock(&mu); return k; }
-static void mode1(uint32_t *o, int i, uint32_t f) { if (i < 0) i = 0; uint32_t v[7] = {g_modes[i][0], g_modes[i][1], 60, 1, f ? f : 28, 1, 0}; memcpy(o, v, 28); }
+static void mode1(uint32_t *o, int i, uint32_t f) { if (i < 0) i = 0; uint32_t v[7] = {g_modes[i][0], g_modes[i][1], (uint32_t)daisy_refresh(), 1, f ? f : 28, 1, 0}; memcpy(o, v, 28); }
 M(IDXGIOutput, GetDisplayModeList, uint32_t, obj *t, uint32_t f, uint32_t fl, uint32_t *n, uint32_t *o) { int k = nmodes(); if (o) { uint32_t m = *n; for (uint32_t i = 0; i < m && i < (uint32_t)k; i++) mode1(o + 7 * i, i, f); if (m < (uint32_t)k) return 0x887a0003u; } *n = k; return 0; }
-M(IDXGIOutput, FindClosestMatchingMode, uint32_t, obj *t, const uint32_t *m, uint32_t *o, void *dev) { memcpy(o, m, 28); if (!o[0] || !o[1]) mode1(o, nmodes() - 1, m[4]); if (!o[4]) o[4] = 28; if (!o[2]) { o[2] = 60; o[3] = 1; } o[5] = 1; return 0; }
-M(IDXGIOutput, WaitForVBlank, uint32_t, obj *t) { usleep(16000); return 0; }
+M(IDXGIOutput, FindClosestMatchingMode, uint32_t, obj *t, const uint32_t *m, uint32_t *o, void *dev) { memcpy(o, m, 28); if (!o[0] || !o[1]) mode1(o, nmodes() - 1, m[4]); if (!o[4]) o[4] = 28; if (!o[2]) { o[2] = (uint32_t)daisy_refresh(); o[3] = 1; } o[5] = 1; return 0; }
+M(IDXGIOutput, WaitForVBlank, uint32_t, obj *t) { usleep(960000u / (uint32_t)daisy_refresh()); return 0; }
 W64ADDR(IDXGIOutput, TakeOwnership, c_zero) W64ADDR(IDXGIOutput, ReleaseOwnership, c_zero) W64ADDR(IDXGIOutput, SetGammaControl, c_zero) W64ADDR(IDXGIAdapter1, CheckInterfaceSupport_, c_zero)
 M(IDXGIOutput, GetGammaControlCapabilities, uint32_t, obj *t, uint8_t *o) { memset(o, 0, 4116); return 0; }
 M(IDXGIOutput, GetFrameStatistics, uint32_t, obj *t, void *o) { memset(o, 0, 32); return 0x887a000bu; }
@@ -1098,7 +1099,7 @@ W64ADDR(IDXGIFactory2, UnregisterOcclusionStatus, c_zero) W64ADDR(IDXGIFactory2,
 M(IDXGISwapChain, GetContainingOutput, uint32_t, obj *s, obj **o) { obj *f = fac(); c_release(f); *o = g_outp; c_addref(g_outp); return 0; }
 M(IDXGISwapChain, GetFrameStatistics, uint32_t, obj *s, void *o) { memset(o, 0, 32); return 0x887a000bu; }
 M(IDXGISwapChain, GetLastPresentCount, uint32_t, obj *s, uint32_t *n) { *n = 0; return 0; }
-M(IDXGISwapChain1, GetFullscreenDesc, uint32_t, obj *s, uint32_t *d) { uint32_t v[5] = {60, 1, 1, 0, s->st[14] != 0}; memcpy(d, v, 20); return 0; }
+M(IDXGISwapChain1, GetFullscreenDesc, uint32_t, obj *s, uint32_t *d) { uint32_t v[5] = {(uint32_t)daisy_refresh(), 1, 1, 0, s->st[14] != 0}; memcpy(d, v, 20); return 0; }
 M(IDXGISwapChain1, IsTemporaryMonoSupported, int, obj *s) { return 0; }
 M(IDXGIDevice1, GetMaximumFrameLatency, uint32_t, obj *t, uint32_t *n) { *n = 3; return 0; }
 W64ADDR(IDXGIDevice1, SetGPUThreadPriority, c_zero)

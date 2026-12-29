@@ -410,7 +410,12 @@ typedef NS_ENUM(NSInteger, PadMode) { Always, Fades, Touched, Hidden };
 static NSString *const linesKey = @"DaisyResolution";
 static const int lineChoices[] = {0, 540, 720, 900, 1080};
 static NSString *const rateKey = @"DaisyFrameRate";
-static const int rateChoices[] = {0, 30, 40, 60};
+#if TARGET_OS_MACCATALYST
+#define DAISY_UNCAPPED_SAYS "Uncapped has no limit. Some older games run too fast above 60, and some use the new limit the next time they start."
+#else
+#define DAISY_UNCAPPED_SAYS "Uncapped goes as high as the screen can show. Both use more battery and heat the device. Some older games run too fast above 60, and some use the new limit the next time they start."
+#endif
+static const int rateChoices[] = {0, 30, 60, 120, DAISY_UNCAPPED};
 
 // The runtime's own replace these where a game waiting on the clock (k32_core.c), or a thread waiting for another in a
 // loop (arm64/spin.h), can be given rests.
@@ -722,7 +727,11 @@ static const int modifierKeys[] = {0x11, 0x10, 0x12};
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return self.groups.count; }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { return [self.groups[section][1] count]; }
-- (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path { return self.groups[path.section][1][path.row]; }
+- (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
+    UITableViewCell *cell = self.groups[path.section][1][path.row];
+    daisy_roomy(cell);
+    return cell;
+}
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section { return self.groups[section][0]; }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section { return [self.groups[section][2] length] ? self.groups[section][2] : nil; }
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
@@ -821,6 +830,7 @@ static const CGFloat smallest = .6, largest = 1.6;
 
 - (UISwitch *)toggle:(NSString *)key {
     UISwitch *toggle = [UISwitch new];
+    if (daisy_mac_look()) toggle.preferredStyle = UISwitchStyleSliding;
     toggle.on = [NSUserDefaults.standardUserDefaults boolForKey:key];
     [toggle addTarget:self action:@selector(changed) forControlEvents:UIControlEventValueChanged];
     return toggle;
@@ -857,19 +867,20 @@ static const CGFloat smallest = .6, largest = 1.6;
     _debug = [self toggle:traceKey];
     if (pe2_clock_rest([prefs boolForKey:restKey])) _rest = [self toggle:restKey];
     if (pe2_spin_rest([prefs boolForKey:spinKey])) _spin = [self toggle:spinKey];
-    _lines = [[UISegmentedControl alloc] initWithItems:@[@"Auto", @"540", @"720", @"900", @"1080"]];
+    _lines = [[UISegmentedControl alloc] initWithItems:@[@"Auto", @"540p", @"720p", @"900p", @"1080p"]];
     _lines.selectedSegmentIndex = 0;
     for (int i = 1; i < 5; i++) if (lineChoices[i] == [daisy_game_defaults() integerForKey:linesKey]) _lines.selectedSegmentIndex = i;
     [_lines addTarget:self action:@selector(changed) forControlEvents:UIControlEventValueChanged];
-    _rate = [[UISegmentedControl alloc] initWithItems:@[@"Auto", @"30", @"40", @"60"]];
+    _rate = [[UISegmentedControl alloc] initWithItems:@[@"Auto", @"30 fps", @"60 fps", @"120 fps", @"Uncapped"]];
     _rate.selectedSegmentIndex = 0;
-    for (int i = 1; i < 4; i++) if (rateChoices[i] == [daisy_game_defaults() integerForKey:rateKey]) _rate.selectedSegmentIndex = i;
+    for (int i = 1; i < 5; i++) if (rateChoices[i] == [daisy_game_defaults() integerForKey:rateKey]) _rate.selectedSegmentIndex = i;
     [_rate addTarget:self action:@selector(changed) forControlEvents:UIControlEventValueChanged];
     _percent = [UILabel new];
     _percent.font = [UIFont monospacedDigitSystemFontOfSize:[UIFont preferredFontForTextStyle:UIFontTextStyleBody].pointSize weight:UIFontWeightRegular];
     _percent.textColor = UIColor.secondaryLabelColor;
     _percent.textAlignment = NSTextAlignmentRight;
     _opacity = [UISlider new];
+    if (daisy_mac_look()) _opacity.preferredBehavioralStyle = UIBehavioralStylePad;        // the Mac one draws under its name
     _opacity.accessibilityLabel = @"Controller opacity";
     _opacity.minimumValue = .05;
     _opacity.value = now.opacity;
@@ -1172,7 +1183,7 @@ static const CGFloat smallest = .6, largest = 1.6;
         [self showPartner];
         [rows addObject:_partner];
         // A game that never asked for a controller has no use for the gamepad, but the trackpad and keys work in every game.
-        [rows addObject:[self row:@"Show" with:_mode]];
+        [rows addObject:[self row:@"Show" with:daisy_mac_look() ? daisy_menu_of(_mode) : _mode]];
         if (_pad || self.hidden) [rows addObjectsFromArray:@[[self row:@"Gamepad" with:_gamepad], [self row:@"Floating Sticks" with:_float]]];
         [rows addObjectsFromArray:@[[self opacityRow], [self row:@"Haptics" with:_haptics]]];
         if (!self.hidden) {                          // not in the launcher: the pad comes with the game
@@ -1211,10 +1222,10 @@ static const CGFloat smallest = .6, largest = 1.6;
         [groups addObject:@[@"Mods", @[list.mods], @""]];
     }
 #endif
-    NSString *even = @"Frame rate Auto holds the highest rate that stays even, which looks smoother and keeps the device cooler.";
-    if (daisy_lines_used()) [groups addObject:@[@"Picture", @[[self row:@"Frame Rate" with:_rate], [self row:@"Resolution" with:_lines]],
+    NSString *even = @"Frame rate Auto holds the highest rate that stays even, which looks smoother and keeps the device cooler. It goes up to 60. 120 needs a 120 Hz screen. " DAISY_UNCAPPED_SAYS;
+    if (daisy_lines_used()) [groups addObject:@[@"Picture", @[[self row:@"Frame Rate" with:daisy_menu_of(_rate)], [self row:@"Resolution" with:daisy_menu_of(_lines)]],
         [even stringByAppendingString:@" Resolution Auto lowers the resolution when the graphics chip can't keep up and raises it when there is room. The game may pause briefly when it changes. Some games keep the resolution they started with and take a new one the next time they start."]]];
-    else [groups addObject:@[@"Picture", @[[self row:@"Frame Rate" with:_rate]], even]];
+    else [groups addObject:@[@"Picture", @[[self row:@"Frame Rate" with:daisy_menu_of(_rate)]], even]];
     [groups addObject:@[@"Performance", @[[self row:@"FPS Counter" with:_counter], [self row:@"Performance Details" with:_stats],
         [self row:@"Metal HUD" with:_metal]],
         @"Details show what limits the frame rate. The Metal HUD is Apple's own and covers what the graphics chip does."]];
@@ -1750,7 +1761,7 @@ static const CGFloat smallest = .6, largest = 1.6;
         daisy_hold(1);
     }
     nav.modalPresentationStyle = UIModalPresentationPageSheet;
-    nav.preferredContentSize = CGSizeMake(480,560);
+    nav.preferredContentSize = daisy_mac_look() ? CGSizeMake(580,700) : CGSizeMake(480,560);
     UISheetPresentationController *sheet = nav.sheetPresentationController;
     sheet.detents = @[UISheetPresentationControllerDetent.mediumDetent, UISheetPresentationControllerDetent.largeDetent];
     sheet.prefersGrabberVisible = YES;

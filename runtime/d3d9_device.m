@@ -5,6 +5,7 @@
  * Metal buffers made directly over low pages. One command buffer per frame; a render pass opens lazily on the first
  * draw or clear for the bound targets and closes when targets change, an upload needs a blit, or the frame ends.
  */
+#include "refresh.h"
 #include "d3d9_priv.h"
 #ifdef DAISY_TOUCH_CONTROLLER
 #import "PerfMonitor.h"      /* what the HUD and the log are made from */
@@ -505,7 +506,7 @@ COM(IDirect3DDevice9, EvictManagedResources, 1) { return D3D_OK; }
 extern uint32_t pe2_d3d9_obj;
 COM(IDirect3DDevice9, GetDirect3D, 2) { PUTOBJ(a[1], pe2_d3d9_obj); if (pe2_d3d9_obj) ((uint32_t *)P(pe2_d3d9_obj))[CO_REF]++; return pe2_d3d9_obj ? D3D_OK : D3DERR_INVALIDCALL; }
 COM(IDirect3DDevice9, GetDeviceCaps, 2) { pe2_d3d_caps(P(a[1])); return D3D_OK; }
-COM(IDirect3DDevice9, GetDisplayMode, 3) { DEV; uint32_t *m = P(a[2]); m[0] = d->pp[0]; m[1] = d->pp[1]; m[2] = 60; m[3] = 22; return D3D_OK; }
+COM(IDirect3DDevice9, GetDisplayMode, 3) { DEV; uint32_t *m = P(a[2]); m[0] = d->pp[0]; m[1] = d->pp[1]; m[2] = (uint32_t)daisy_refresh(); m[3] = 22; return D3D_OK; }
 COM(IDirect3DDevice9, GetCreationParameters, 2) { DEV; uint32_t *c = P(a[1]); c[0] = 0; c[1] = 1; PUTPTR(A32(c + 2), d->hwnd); c[2 + sizeof(gp) / 4] = 0x40; return D3D_OK; }
 COM(IDirect3DDevice9, SetCursorProperties, 4) { return D3D_OK; }
 COM(IDirect3DDevice9, SetCursorPosition, 4) { return 0; }
@@ -542,7 +543,7 @@ COM(D3DSwap, AddRef, 1) { return ++((uint32_t *)P(a[0]))[CO_REF]; }
 COM(D3DSwap, Release, 1) { uint32_t *o = P(a[0]); return o[CO_REF] ? --o[CO_REF] : 0; }
 COM(D3DSwap, GetDevice, 2) { PUTOBJ(a[1], g_dev->obj); ((uint32_t *)P(g_dev->obj))[CO_REF]++; return D3D_OK; }
 COM(D3DSwap, GetPresentParameters, 2) { pp_out(P(a[1]), g_dev->pp, g_dev->hwnd); return D3D_OK; }
-COM(D3DSwap, GetDisplayMode, 2) { DEV; uint32_t *m = P(a[1]); m[0] = d->pp[0]; m[1] = d->pp[1]; m[2] = 60; m[3] = 22; return D3D_OK; }
+COM(D3DSwap, GetDisplayMode, 2) { DEV; uint32_t *m = P(a[1]); m[0] = d->pp[0]; m[1] = d->pp[1]; m[2] = (uint32_t)daisy_refresh(); m[3] = 22; return D3D_OK; }
 COM(D3DSwap, GetRasterStatus, 2) { memset(P(a[1]), 0, 8); return D3D_OK; }
 COM(D3DSwap, GetBackBuffer, 4) { DEV; d->bb->ref++; PUTOBJ(a[3], d->bb->obj); return D3D_OK; }
 COM(D3DSwap, GetFrontBufferData, 2) { return D3D_OK; }
