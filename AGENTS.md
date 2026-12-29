@@ -109,6 +109,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Which formats Direct3D 11 says can be on a screen | `w64/d3d11.m` (`CheckFormatSupport`), `tests/ios/test_display_formats64.py` |
 | Direct3D 11 deferred contexts, and `D3DGetInputSignatureBlob` | `w64/d3d11_deferred.h`, `w64/d3d11.m`, `w64/d3dreflect.c`, `tests/ios/test_deferred64.py`, `tests/ios/test_signature64.py` |
 | Where the Mac's pointer is when a game takes the mouse, lets it go, moves it or no longer has it in its window | `w64/mac_place.h`, `w64/mac_pointer.h` (`mac_back`), `ios/CatalystMouse.inc` (`pointerBack`), `tests/ios/test_mouse_place64.py` |
+| A game's full screen and its window on a Mac: which one it asks for, what the person chose, the shape of the first window, and bars | `docs/IOS.md` (On a Mac), `ios/MacWindow.m`, `ios/MacAsks.h`, `w64/user32.m` (`w64_ios_shown`, `own_shape`), `ios/user32_uikit.m` (`pe2_shown`), `tests/ios/test_mac_window.py`, `tests/ios/window.sh` |
 | A game's picture below the title bar of its window on a Mac | `ios/GameArea.h`, `ios/AppHost.m`, `ios/AppHost64.m`, `tests/ios/test_game_area.py` |
 | A mouse button that stays down in a 64-bit game after switching back to it | `w64/mac_pointer.h` (`mac_watch`), `w64/user32.m` (`buttons_up`), `tests/ios/test_mouse_release64.py` |
 | A 64-bit game in a Mac Catalyst app | `docs/IOS.md` (On a Mac), `w64/mac_pointer.h`, `w64/picture.h`, `tools/port_setup.py` |

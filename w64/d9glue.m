@@ -178,6 +178,9 @@ void pe2_layer_trace(CAMetalLayer *ly) { dispatch_async(dispatch_get_main_queue(
 void pe2_window_size(gp h, int *cw, int *ch) { *cw = 800; *ch = 600; if (h && w64_view((void *)(uintptr_t)h)) w64_client_size((void *)(uintptr_t)h, cw, ch); if (*cw <= 0) *cw = 800; if (*ch <= 0) *ch = 600; }
 void pe2_display_size(uint32_t *w, uint32_t *h) { CGSize s = w64_screen(); if (w) *w = (uint32_t)(s.width > 0 ? s.width : 1024); if (h) *h = (uint32_t)(s.height > 0 ? s.height : 768); }
 void pe2_set_mode(gp h, int w, int hh) { (void)h; (void)w; (void)hh; }  /* fullscreen is the window's size on the Mac */
+#if TARGET_OS_MACCATALYST
+void pe2_shown(gp h, int exclusive) { extern void w64_ios_shown(void *, int); w64_ios_shown((void *)(uintptr_t)h, exclusive); }
+#endif
 void pe2_pump_events(void) {}            /* the program's own message loop pumps on 64-bit */
 void pe2_autoclick_frame(uint64_t f) { (void)f; }
 

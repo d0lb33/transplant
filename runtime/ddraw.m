@@ -209,6 +209,9 @@ static void attach_layer(dddev *d) {
 }
 static void show(dddev *d) {
     ddsurf *s = d->primary; if (!s || !s->px) return;
+#if TARGET_OS_MACCATALYST
+    extern void pe2_shown(uint32_t, int); pe2_shown(d->hwnd, (d->coop & 0x11) != 0);     /* the Mac's window follows the game's setting */
+#endif
     pthread_mutex_lock(&d->mu);
     attach_layer(d);
     int x0 = 0, y0 = 0, w = s->w, h = s->h;

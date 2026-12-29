@@ -1060,6 +1060,9 @@ M(IDXGISwapChain, Present, uint32_t, obj *s, uint32_t sync, uint32_t fl) { WAIT_
 #if TARGET_OS_IOS
     full_frame(s, s->st[0], s->st[1]);
 #endif
+#if TARGET_OS_MACCATALYST
+    extern void w64_ios_shown(void *, int); if (!(fl & 1)) w64_ios_shown(*(void **)(s->st + 12), full_is(s));
+#endif
     if (s->priv) return present12(s, sync, fl); @autoreleasepool { end_enc(); if (fl & 1) return 0;
     if (++g_frames % 300 == 0 && (g_left || g_intime)) { fprintf(stderr, "d3d11: %u draws left out in the last 300 frames, until their shaders and pipelines were ready; %u more were waited for and ready in time\n", g_left, g_intime); g_left = g_intime = 0; }
 #if !TARGET_OS_IOS

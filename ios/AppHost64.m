@@ -18,6 +18,7 @@
 #endif
 #include "../runtime/Background.h"
 #include "GameArea.h"
+#include "MacWindow.h"
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -313,6 +314,9 @@ static void *guest64ThreadMain(void *arg) {
     g_root_vc = self.rootVC;
     self.window.rootViewController = self.rootVC;
     [self.window makeKeyAndVisible];
+#if TARGET_OS_MACCATALYST
+    daisy_mac_window(ws);
+#endif
 #ifdef DAISY_TOUCH_CONTROLLER
     daisy_touch_install(self.window);
 #endif

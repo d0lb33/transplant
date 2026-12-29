@@ -23,7 +23,7 @@ typedef WINAPI64 int64_t (*wndproc)(void *, uint32_t, uint64_t, int64_t);
 typedef struct { void *h; uint32_t m, pad; uint64_t w; int64_t l; uint32_t t; int32_t x, y; } msg64;
 typedef struct { int min, max, page, pos, track, drag; } sbar; struct gobj; struct gdc;
 typedef struct w64win { uint32_t magic; W64HostWin *win; wndproc proc; int lcw, lch, lcset;   /* lc*: the client size the last WM_SIZE said */ uint32_t style, ex, cs; char cls[64]; int shown; uint32_t tid; int msgonly; struct w64win *parent, *owner, *kid, *next, *lastf; int rx, ry, rw, rh; uint16_t *t16; uint64_t id; void *inst; uint8_t *xb; int nx, klass, ansi; int64_t ud; struct gobj *br; struct gobj *font; struct gdc *ownDC; int dirty, erase, ncdirty, whole, dying, clear, trk, extra, cblis; int32_t dr[4]; sbar sb[2]; int sbon[2]; void *ctl; struct hm *menu; void *subs, *subold; 
-    int lazy, lx, ly, lw, lh; uint32_t lstyle; } w64win;   /* lazy: a hidden top-level window made off the main thread has no host window until shown (win.h mkns; macOS only) */
+    int lazy, lx, ly, lw, lh; uint32_t lstyle; int fills; } w64win;   /* lazy: a hidden top-level window made off the main thread has no host window until shown (win.h mkns; macOS only) */
 #define NWIN 8192
 #include <wctype.h>
 #include <ctype.h>
@@ -183,11 +183,25 @@ static _Atomic uint64_t g_hostsize;   /* the app's view in points, width << 32 |
 static _Atomic uint64_t g_kept;       /* the size of a program that did not take another one (w64_ios_keep_size), or 0 */
 static _Atomic uint64_t g_fullmode;   /* the size a program chose for the whole screen (fullscreen.h), or 0 */
 static uint64_t held_size(void) { uint64_t k = g_kept; return k ? k : g_fullmode; }
+/* On a Mac the app is in a window that can have any shape. Only a program whose own window can be resized follows it. Any other has the shape of the whole
+   screen, as on Windows, where nothing reshapes its window: its picture then fills the display in full screen, whatever it started in. */
+static _Atomic int g_follows;
+#if TARGET_OS_MACCATALYST
+int daisy_mac_whole(double *w, double *h); void daisy_mac_asks(int full);
+#ifndef DAISY_TOUCH_CONTROLLER
+__attribute__((weak)) int daisy_mac_whole(double *w, double *h) { return 0; }
+__attribute__((weak)) void daisy_mac_asks(int full) {}
+#endif
+static int own_shape(double *w, double *h) { return !g_follows && daisy_mac_whole(w, h); }
+#else
+static int own_shape(double *w, double *h) { return 0; }
+#endif
 #include "picture.h"
 #include <stdatomic.h>
 static CGSize ios_lines(int lines) {
     uint64_t v = g_hostsize; double w = v >> 32, h = (uint32_t)v;
     if (!v) { CGSize s = UIScreen.mainScreen.bounds.size; w = MAX(s.width, s.height); h = MIN(s.width, s.height); }   /* before the view is laid out: landscape */
+    own_shape(&w, &h);
     double k = lines / MAX(1, MIN(w, h)); return CGSizeMake(2 * lround(w * k / 2), 2 * lround(h * k / 2)); }
 CGSize w64_ios_full(void) { uint64_t k = g_kept; return k ? CGSizeMake(k >> 32, (uint32_t)k) : ios_lines(daisy_lines()); }
 CGSize w64_ios_guest(void) { uint64_t k = held_size(); return k ? CGSizeMake(k >> 32, (uint32_t)k) : ios_lines(daisy_lines()); }
@@ -199,7 +213,9 @@ CGSize w64_ios_largest(void) {
 #endif
     return w64_ios_full(); }
 static void ios_relayout(UIView *host) { for (UIView *v in host.subviews) [v setNeedsLayout]; }
-static PictureRect ios_picture(CGSize b) { uint64_t k = held_size(); return picture_fit(b.width, b.height, k >> 32, (uint32_t)k); }
+/* the size that the picture keeps its shape by, or 0: it fills the view */
+static uint64_t shaped(void) { double w, h; uint64_t k = held_size(); if (k || !own_shape(&w, &h)) return k; CGSize z = w64_ios_guest(); return (uint64_t)(uint32_t)z.width << 32 | (uint32_t)z.height; }
+static PictureRect ios_picture(CGSize b) { uint64_t k = shaped(); return picture_fit(b.width, b.height, k >> 32, (uint32_t)k); }
 CGRect w64_ios_picture(CGRect b) { PictureRect r = ios_picture(b.size); return CGRectMake(b.origin.x + r.x, b.origin.y + r.y, r.w, r.h); }
 /* The program goes on drawing w by h whatever the view's size becomes. Its window has to stay that size too: told another
    one it would not draw to, it placed its buttons by the one and drew them by the other (Farming Simulator 2019). */
@@ -216,6 +232,8 @@ void w64_ios_host_sized(UIView *host) {
 /* a dialog's place, from the program's pixels to points */
 /* A window that keeps its own place and size: one with an owner, and a small one that is no main window (a splash picture). Any other gets the whole view. */
 static int apart(const w64win *w) { if (w->owner) return 1; CGSize g = w64_ios_guest(); return w->ex & 0x80 && w->style & 0x80000000 && w->rw < g.width && w->rh < g.height; }
+/* whether a window that has no frame was given the whole screen */
+static void fills(w64win *w, int cw, int ch) { CGSize g = w64_ios_guest(); w->fills = cw >= g.width - 2 && ch >= g.height - 2; }
 CGRect w64_ios_rect(int x, int y, int w, int h) { CGSize g = w64_ios_guest(); uint64_t v = g_hostsize; PictureRect r = ios_picture(CGSizeMake(v >> 32, (uint32_t)v)); double k = v && g.width > 0 ? r.w / g.width : 1; return CGRectMake(r.x + x * k, r.y + y * k, w * k, h * k); }
 
 /* ---- what the program's cursor calls ask of a finger and of an iPad's mouse (w64/pointer_state.h) */
@@ -303,7 +321,7 @@ static void pointer_apply(void) {   /* main thread */
 - (CGPoint)mapPoint:(CGPoint)p {
     if (!w) return p;
     CGSize b = self.bounds.size; double x = p.x, y = p.y;
-    if (held_size() && !apart(w)) picture_point(ios_picture(b), w->rw, w->rh, &x, &y);
+    if (shaped() && !apart(w)) picture_point(ios_picture(b), w->rw, w->rh, &x, &y);
     else { if (b.width > 0 && w->rw > 0) x = x * w->rw / b.width; if (b.height > 0 && w->rh > 0) y = y * w->rh / b.height; }
     return CGPointMake(x, y);
 }
@@ -738,6 +756,15 @@ static int64_t cbt(int code, uint64_t wp, int64_t lp) {
 #include "foreign.h"
 #endif
 #include "win.h"
+/* With every frame of a swap chain (any thread): the window it is shown in, and whether the program has the screen for itself. What the program's setting is
+   can be told from its window: one with a frame is a window, and one without that fills the screen is full screen, exclusive or not. */
+#if TARGET_OS_MACCATALYST
+void w64_ios_shown(void *h, int exclusive) {
+    w64win *w = W(h); while (w && w->parent) w = w->parent; if (!w || w->owner) return;
+    int frame = (w->style & 0xc00000) == 0xc00000, full = exclusive || (!frame && w->fills), follows = !full && frame && w->style & 0x40000;
+    if (follows != g_follows) { g_follows = follows; dispatch_async(dispatch_get_main_queue(), ^{ ios_relayout(w64_ios_host_view()); }); }
+    daisy_mac_asks(full); }
+#endif
 void w64_bar(w64win *w) { showbar(w); }
 /* Windows activates a window when its program shows it; macOS may delay or refuse focus, and then no key event arrives */
 /* WM_QUIT belongs to the thread that asked for it: each thread has its own (one global slot let a worker's quit end

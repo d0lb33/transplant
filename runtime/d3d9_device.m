@@ -658,6 +658,9 @@ static uint32_t present(device *d) {
 #ifdef DAISY_TOUCH_CONTROLLER
         wait_front();
 #endif
+#if TARGET_OS_MACCATALYST
+        extern void pe2_shown(gp, int); pe2_shown(d->hwnd, !d->pp[8]);      /* the Mac's window follows the game's setting */
+#endif
         enc_end(d); cmd_begin(d);
         g_total_frames++;
         if (g_total_frames % 600 == 2 && getenv("PE2_LAYER_TRACE") && pe2_layer_trace) pe2_layer_trace(d->layer);   /* where the game's layer is */

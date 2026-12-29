@@ -3,7 +3,12 @@
 #import "GuestHost.h"
 #include "../runtime/refresh.h"
 
+#include "MacWindow.h"
+
 int daisy_refresh(void) { return 60; }
+#if TARGET_OS_MACCATALYST
+void daisy_mac_asks(int full) { (void)full; }     // the window is the game's: a launcher moves nothing
+#endif
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <pthread.h>

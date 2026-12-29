@@ -19,6 +19,7 @@
 #endif
 #include "../runtime/Background.h"
 #include "GameArea.h"
+#include "MacWindow.h"
 #import "daisy_ios.h"
 #import "seed_data.h"
 #import "LaunchOptions.h"
@@ -372,6 +373,9 @@ static void *guestThreadMain(void *arg) {
     self.rootVC.onRelaunch = ^{ [weakSelf startGame]; };
     self.window.rootViewController = self.rootVC;
     [self.window makeKeyAndVisible];
+#if TARGET_OS_MACCATALYST
+    daisy_mac_window(ws);
+#endif
 #if defined(DAISY_TOUCH_CONTROLLER) && !defined(DAISY_LIBRARY_HOST)
     daisy_touch_install(self.window);
 #endif

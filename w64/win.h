@@ -118,7 +118,7 @@ static int setpos(w64win *w, void *after, int x, int y, int cx, int cy, uint32_t
     int nx = f & 2 ? w->rx : x, ny = f & 2 ? w->ry : y, nw = f & 1 ? w->rw : cx, nh = f & 1 ? w->rh : cy; int mv = nx != ox || ny != oy, sz = nw != ow || nh != oh;
     if (w->parent) { if (vis && (mv || sz)) under(w); w->rx = nx; w->ry = ny; w->rw = nw; w->rh = nh; if (!(f & 4) && w->parent) { relink(w, after == (void *)-1 || after == (void *)-2 ? 0 : after); } if (vis && mv && !sz) invalall(w); }
 #if TARGET_OS_IOS
-    else { if (!nw || !nh) { nw = imax(nw, 1); nh = imax(nh, 1); } w->rx = nx; w->ry = ny; w->rw = nw; w->rh = nh; if (w->win && (mv || sz)) { on_main(^{ UIView *host = w64_ios_host_view(); if (host && !apart(w)) w->win.frame = host.bounds; else w->win.frame = w64_ios_rect(nx, ny, nw, nh); [w->win setNeedsLayout]; /* a size of its own is answered with the screen's */ }); } if (!(f & 4) && w->win && w->shown && !(f & 0x10)) on_main(^{ if (w->win.superview) [w->win.superview bringSubviewToFront:w->win]; }); }
+    else { if (!nw || !nh) { nw = imax(nw, 1); nh = imax(nh, 1); } w->rx = nx; w->ry = ny; w->rw = nw; w->rh = nh; if (!(f & 1)) fills(w, nw, nh); if (w->win && (mv || sz)) { on_main(^{ UIView *host = w64_ios_host_view(); if (host && !apart(w)) w->win.frame = host.bounds; else w->win.frame = w64_ios_rect(nx, ny, nw, nh); [w->win setNeedsLayout]; /* a size of its own is answered with the screen's */ }); } if (!(f & 4) && w->win && w->shown && !(f & 0x10)) on_main(^{ if (w->win.superview) [w->win.superview bringSubviewToFront:w->win]; }); }
 #else
     else { if (!nw || !nh) { nw = imax(nw, 1); nh = imax(nh, 1); } w->rx = nx; w->ry = ny; w->rw = nw; w->rh = nh; if (w->win && (mv || sz)) { NSRect c = w64_host_rect(nx, ny, nw, nh); on_main(^{ [w->win setFrame:[w->win frameRectForContentRect:c] display:YES]; }); } if (!(f & 4) && w->win && w->shown && !(f & 0x10)) on_main(^{ [w->win orderFront:nil]; }); }
 #endif
@@ -139,7 +139,7 @@ static void showwin(w64win *o, int cmd) { if (trace()) fprintf(stderr, "win: sho
     if (o->parent) { if ((cmd != 0) == was) return; wsend(o, 0x18, cmd != 0, 0); if (cmd) { o->style |= 0x10000000; o->shown = 1; invalall(o); under(o); } else { o->style &= ~0x10000000; o->shown = 0; under(o); if (W(g_focus) && (g_focus == o)) setfocus(o->parent); } return; }
 #if TARGET_OS_IOS
     if (!cmd) { if (!was) return; wsend(o, 0x18, 0, 0); o->shown = 0; o->style &= ~0x10000000; on_main(^{ o->win.hidden = YES; }); if (W(g_focus) && top(g_focus) == o) { w64win *ow = W(o->owner); if (ow && ow->shown) activate(ow); } return; }
-    int noact = cmd == 4 || cmd == 8 || (o->ex & 0x08000000) || ((o->style & 0x80000000) && !(o->style & 0xc00000) && (o->ex & 0x80)); if (!was) wsend(o, 0x18, 1, 0); on_main(^{ if (o->win) { o->win.hidden = NO; if (o->win.superview) [o->win.superview bringSubviewToFront:o->win]; } }); o->shown = 1; o->style |= 0x10000000; if (!was) { int cw, ch; csize(o, &cw, &ch); invalall(o); wsend(o, 5, cmd == 3 ? 2 : 0, (int64_t)ch << 16 | cw); poschanged(o); }
+    int noact = cmd == 4 || cmd == 8 || (o->ex & 0x08000000) || ((o->style & 0x80000000) && !(o->style & 0xc00000) && (o->ex & 0x80)); if (!was) wsend(o, 0x18, 1, 0); if (cmd == 3) o->fills = 1; on_main(^{ if (o->win) { o->win.hidden = NO; if (o->win.superview) [o->win.superview bringSubviewToFront:o->win]; } }); o->shown = 1; o->style |= 0x10000000; if (!was) { int cw, ch; csize(o, &cw, &ch); invalall(o); wsend(o, 5, cmd == 3 ? 2 : 0, (int64_t)ch << 16 | cw); poschanged(o); }
     if (!noact) { wsend(o, 0x1c, 1, 0); wsend(o, 0x86, 1, 0); wsend(o, 6, 1, 0); if (!W(g_focus) || top(g_focus) != o) setfocus(o); } }
 U(ShowWindow, int, void *h, int c) { w64win *w = W(h); if (!w) return 0; int was = w->parent ? (w->style & 0x10000000) != 0 : w->shown; if (c == 6 || c == 7 || c == 2) { if (w->win) on_main(^{ w->win.hidden = YES; }); return was; } showwin(w, c); return was; }
 #else
@@ -205,7 +205,7 @@ static w64win *mkwin(const void *cn, int ansi, const void *title, uint32_t ex, u
     if (trace()) fprintf(stderr, "win: create %p %s \"%s\" style %x ex %x %d,%d %dx%d parent %p thread %u only %d\n", o, o->cls, o->t16 ? ns(o->t16).UTF8String : "", style, ex, x, y, w, h, pw, self(), msgonly);
     if (child) { o->parent = pw; w64win **q = &pw->kid; while (*q) q = &(*q)->next; *q = o; }
 #if TARGET_OS_IOS
-    else if (!msgonly) mkns(o, style, ex, x, y, w, h);
+    else if (!msgonly) { fills(o, w, h); mkns(o, style, ex, x, y, w, h); }
 #else
     else if (!msgonly) {
         /* a hidden top-level window made on another thread gets its NSWindow when first shown. AppKit makes windows on

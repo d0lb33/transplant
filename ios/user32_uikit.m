@@ -6,6 +6,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #include "input.h"
 #include "desktop.h"
+#include "MacWindow.h"
 #include "../w64/pointer_state.h"
 #import "PerfMonitor.h"
 #include <math.h>
@@ -389,6 +390,15 @@ void pe2_window_size(gp h, int *cw, int *ch) {
     if (cw) *cw = w && w->width > 0 ? w->width : (int)g_display_w;
     if (ch) *ch = w && w->height > 0 ? w->height : (int)g_display_h;
 }
+
+#if TARGET_OS_MACCATALYST
+/* With every frame, from any thread: whether the game has the screen for itself, which the Mac's window follows (MacWindow.h). A window without a frame that is
+   as large as the screen counts as well as an exclusive one. */
+void pe2_shown(gp h, int exclusive) {
+    GuestWindow *w = windowFor(h);
+    daisy_mac_asks(exclusive || (w && !w->parent && (w->style & 0xc00000) != 0xc00000 && w->width >= (int)g_display_w - 2 && w->height >= (int)g_display_h - 2));
+}
+#endif
 
 void pe2_set_mode(gp h, int mw, int mh) {
     if (mw <= 0 || mh <= 0) return;
