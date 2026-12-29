@@ -12,7 +12,7 @@ class BufferViews(unittest.TestCase):
     def test_a_view_follows_its_buffer(self):
         text = (HERE / "w64/d3d11.m").read_text()
         code = text[text.index("static id<MTLTexture> buftex("):text.index("M(ID3D11Device, CreateShaderResourceView,")]
-        self.assertIn("viewtex(o)", text[text.index("static void bindstage("):text.index("static obj *slice_vs(")])
+        self.assertIn("viewtex(o)", text[text.index("static void bindshader("):text.index("static obj *slice_vs(")])
         with tempfile.TemporaryDirectory() as t:
             Path(t, "b.m").write_text("""#import <Metal/Metal.h>
 enum { K_BUF, K_SRV, K_UAV };

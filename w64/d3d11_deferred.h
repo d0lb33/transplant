@@ -98,6 +98,8 @@ DO(ClearUnorderedAccessViewUint, { NOW(ClearUnorderedAccessViewUint)(g_ctx, O(0)
 D(ClearUnorderedAccessViewUint, void, obj *v, const uint32_t *c) { NOTE(ClearUnorderedAccessViewUint, hold(t, v), copy(t, c, 16)); }
 DO(ClearUnorderedAccessViewFloat, { NOW(ClearUnorderedAccessViewFloat)(g_ctx, O(0), P(1)); })
 D(ClearUnorderedAccessViewFloat, void, obj *v, const float *c) { NOTE(ClearUnorderedAccessViewFloat, hold(t, v), copy(t, c, 16)); }
+DO(CopyStructureCount, { NOW(CopyStructureCount)(g_ctx, O(0), U(1), O(2)); })
+D(CopyStructureCount, void, obj *d, uint32_t at, obj *v) { NOTE(CopyStructureCount, hold(t, d), at, hold(t, v)); }
 DO(CopyResource, { NOW(CopyResource)(g_ctx, O(0), O(1)); })
 D(CopyResource, void, obj *d, obj *s) { NOTE(CopyResource, hold(t, d), hold(t, s)); }
 DO(CopySubresourceRegion, { NOW(CopySubresourceRegion)(g_ctx, O(0), U(1), U(2), U(3), U(4), O(5), U(6), P(7)); })
@@ -173,7 +175,7 @@ static void **deferred_vt(void) {
         ENTRY(IASetInputLayout) ENTRY(IASetVertexBuffers) ENTRY(IASetIndexBuffer) ENTRY(IASetPrimitiveTopology) ENTRY(RSSetState) ENTRY(RSSetViewports) ENTRY(RSSetScissorRects)
         ENTRY(OMSetRenderTargets) ENTRY(OMSetRenderTargetsAndUnorderedAccessViews) ENTRY(OMSetBlendState) ENTRY(OMSetDepthStencilState) ENTRY(CSSetUnorderedAccessViews) ENTRY(SetPredication) ENTRY(ClearState)
         ENTRY(Draw) ENTRY(DrawIndexed) ENTRY(DrawInstanced) ENTRY(DrawIndexedInstanced) ENTRY(DrawInstancedIndirect) ENTRY(DrawIndexedInstancedIndirect) ENTRY(Dispatch) ENTRY(DispatchIndirect)
-        ENTRY(ClearRenderTargetView) ENTRY(ClearDepthStencilView) ENTRY(ClearUnorderedAccessViewUint) ENTRY(ClearUnorderedAccessViewFloat) ENTRY(CopyResource) ENTRY(CopySubresourceRegion) ENTRY(CopySubresourceRegion1)
+        ENTRY(ClearRenderTargetView) ENTRY(ClearDepthStencilView) ENTRY(ClearUnorderedAccessViewUint) ENTRY(ClearUnorderedAccessViewFloat) ENTRY(CopyResource) ENTRY(CopyStructureCount) ENTRY(CopySubresourceRegion) ENTRY(CopySubresourceRegion1)
         ENTRY(GenerateMips) ENTRY(ResolveSubresource) ENTRY(Begin) ENTRY(End) ENTRY(GetData) ENTRY(Flush) ENTRY(UpdateSubresource) ENTRY(UpdateSubresource1) ENTRY(Map) ENTRY(Unmap) ENTRY(ExecuteCommandList) ENTRY(FinishCommandList)};
     static void **made; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; void **base = vtfor("ID3D11DeviceContext1"); pthread_mutex_lock(&mu);
     if (!made) for (size_t k = 0; k < sizeof vt_all / sizeof *vt_all; k++) if (!strcmp(vt_all[k].iface, "ID3D11DeviceContext1")) { int n = 0; while (vt_all[k].m[n]) n++; void **v = calloc(n, 8); memcpy(v, base, 8 * (size_t)n);

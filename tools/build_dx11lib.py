@@ -26,12 +26,12 @@ def fnv(b):
 
 
 def rewrite(job):
-    """(name, bindings, problem, geometry shader that only names a slice)"""
+    """(name, bindings, problem, what a geometry shader that only names a slice, or a hull shader, reads of its vertex shader)"""
     f, tmp = job
     b = open(f, 'rb').read(); n = os.path.basename(f)
     try:
-        k = dxbc.Shader(b).kind; n = f'{k}_{fnv(b):016x}'; t, bind = dxbc.rewrite(b, n)
-        open(f'{tmp}/{n}.metal', 'w').write(t); return n, bind, None, None
+        s = dxbc.Shader(b); k = s.kind; n = f'{k}_{fnv(b):016x}'; t, bind = dxbc.rewrite(b, n)
+        open(f'{tmp}/{n}.metal', 'w').write(t); return n, bind, None, (s.isgn, None, None) if k == 'hs' else None
     except dxbc.Bad as e:
         r = dxbc.slice_gs(dxbc.Shader(b)) if str(e) == 'geometry shader' else None
         return (n, None, None, r) if r else (n, None, str(e), None)
@@ -41,10 +41,10 @@ def rewrite(job):
 
 def maths(name, sdk):
     """how a shader's maths is compiled. Direct3D lets a multiply and an add be one step, and asks little of pow or sin, as
-    Metal does by default; infinities and NaNs still count. A vertex shader stays exact: two of them that place the same
+    Metal does by default; infinities and NaNs still count. A vertex or domain shader stays exact: two of them that place the same
     triangle in two passes have to agree to the last bit. What a shader writes and is too large for the texture becomes the
     largest number of its format, as in Direct3D. A Mac does that by itself, but iOS would store infinity"""
-    if name[:3] == 'vs_': return ('-fno-fast-math',)
+    if name[:3] in ('vs_', 'ds_'): return ('-fno-fast-math',)
     return ('-fmetal-math-mode=relaxed', '-fmetal-math-fp32-functions=fast', *(['-ftexture-write-rounding-mode=rtz'] if sdk.startswith('iphone') else []))
 
 
@@ -66,6 +66,7 @@ def main():
             files = sorted(glob.glob(glob.escape(a.src) + '/*.dxbc'))
             for n, bind, why, slices in ex.map(rewrite, [(f, tmp) for f in files], chunksize=8):
                 if slices: gss.append((n, slices))
+                if slices and not bind: pass
                 elif why: bad.append((n, why))
                 else: B[n] = bind; jobs.append(n)
         vss = []
@@ -75,12 +76,13 @@ def main():
                 try: vss.append((b, dxbc.Shader(b)))
                 except Exception: pass      # named above
         for gn, (want, reg, comp) in gss:
-            B[gn] = {'pass': 1}
+            if reg is not None: B[gn] = {'pass': 1}
             for b, s in vss:
                 if not all(any(e['name'] == w['name'] and e['idx'] == w['idx'] and e['reg'] == w['reg'] for e in s.osgn) for w in want): continue
                 n = f'vs_{fnv(b):016x}__{gn}'
-                try: t, bind = dxbc.rewrite(b, n, layer=(reg, comp)); open(f'{tmp}/{n}.metal', 'w').write(t); B[n] = bind; jobs.append(n)
+                try: t, bind = dxbc.rewrite(b, n, layer=(reg, comp)) if reg is not None else dxbc.rewrite(b, n, tess=True); open(f'{tmp}/{n}.metal', 'w').write(t); B[n] = bind; jobs.append(n)
                 except dxbc.Bad as e: bad.append((n, str(e)))
+                else: bad = [x for x in bad if reg is not None or x[0] != n[:19]]     # it only has this form
 
         # One process start per compile is most of the cost: find the compiler once, then hand it several files.
         metal = subprocess.run(['xcrun', '-sdk', tools, '--find', 'metal'], capture_output=True, text=True, check=True).stdout.strip()

@@ -26,7 +26,10 @@ def python(job):
     try:
         code = Path(path).read_bytes()
         if gs:
-            r = dxbc.slice_gs(dxbc.Shader(Path(gs).read_bytes()))
+            shader = dxbc.Shader(Path(gs).read_bytes())
+            if shader.kind == "hs":
+                return dxbc.rewrite(code, name, tess=True)
+            r = dxbc.slice_gs(shader)
             if not r:
                 return None
             return dxbc.rewrite(code, name, layer=(r[1], r[2]))
@@ -184,6 +187,47 @@ def memory():
     return made
 
 
+def tessellation(quad=False, points=True):
+    """name -> shader: a vertex shader, a hull shader with each kind of phase, or one whose control points only pass, and a domain shader.
+
+    b0 of the hull shader: x and y are the factors of the edges and the inside. b0 of the vertex shader is added to each position. The
+    patch constant o[8] is made in two fork instances and a join phase: (1, 2, 3, 6), and reaches the picture through COLOR."""
+    n, edges, inside = (4, 4, 2) if quad else (3, 3, 1)
+    icp = lambda k, r, **s: operand(dxbc.ICP if points is False else dxbc.OCP, k, r, **s)
+    out = lambda r, m: operand(dxbc.OUTPUT, r, mask=m)
+    seen = [("SV_InstanceID", 0, 8, 1, 2, 1), ("POSITION", 0, 0, 3, 0, 7), ("TEXCOORD", 0, 0, 3, 1, 15)]
+    link = [("POS", 0, 0, 3, 0, 15), ("COLOR", 0, 0, 3, 1, 15)]
+    vs = [ins("dcl_constantbuffer", operand(dxbc.CB, 0, 2)), ins("dcl_temps", tail=[2]), ins("utof", R(0, mask=1), operand(dxbc.INPUT, 2, one=0)), ins("mad", R(1, mask=15), operand(dxbc.CB, 0, 1), R(0, one=0), operand(dxbc.INPUT, 0)),
+          ins("add", out(0, 7), R(1), operand(dxbc.CB, 0, 0)), ins("mov", out(0, 8), number(0x3f800000)), ins("mov", out(1, 15), operand(dxbc.INPUT, 1)), ins("ret")]
+    hs = [ins("hs_decls"), ins("dcl_input_control_point_count", bits=n << 11), ins("dcl_output_control_point_count", bits=n << 11), ins("dcl_tessellator_domain", bits=(3 if quad else 2) << 11),
+          ins("dcl_tessellator_partitioning", bits=1 << 11), ins("dcl_tessellator_output_primitive", bits=3 << 11), ins("dcl_hs_max_tessfactor", tail=[0x41800000]), ins("dcl_constantbuffer", operand(dxbc.CB, 0, 1))]
+    if points:
+        hs += [ins("hs_control_point_phase"), ins("dcl_output", out(0, 15)), ins("dcl_output", out(1, 15)), ins("dcl_temps", tail=[1]), ins("mov", R(0, mask=1), operand(dxbc.OCPID, one=0)),
+               ins("mov", out(0, 15), operand(dxbc.INPUT, (0, R(0, one=0)), 0)), ins("mov", out(1, 15), operand(dxbc.INPUT, (0, R(0, one=0)), 1)), ins("ret")]
+    names = [11, 12, 13, 14, 15, 16] if quad else [17, 18, 19, 20]
+    for k, name in enumerate(names):
+        hs += [ins("hs_fork_phase"), ins("dcl_output_siv", out(k, 1), tail=[name]), ins("mov", out(k, 1), operand(dxbc.CB, 0, 0, one=0 if k < edges else 1)), ins("ret")]
+    hs += [ins("hs_fork_phase"), ins("dcl_hs_fork_phase_instance_count", tail=[2]), ins("dcl_output", out(8, 3)), ins("dcl_temps", tail=[2]), ins("utof", R(0, mask=1), operand(dxbc.FORKID, one=0)), ins("add", R(0, mask=1), R(0), number(0x3f800000)),
+           ins("if", operand(dxbc.FORKID, one=0), bits=1 << 18), ins("mov", out(8, 2), R(0, one=0)), ins("ret"), ins("endif"), ins("mov", out(8, 1), R(0)), ins("ret"),
+           ins("hs_join_phase"), ins("dcl_output", out(8, 12)), ins("dcl_temps", tail=[1]), ins("mov", R(0, mask=3), operand(dxbc.PCONST, 8)), ins("add", out(8, 4), R(0, one=0), R(0, one=1)),
+           ins("mul", R(0, mask=1), R(0, one=0), R(0, one=1)), ins("mul", out(8, 8), R(0, one=0), number(0x40400000)), ins("ret")]
+    ds = [ins("dcl_input_control_point_count", bits=n << 11), ins("dcl_tessellator_domain", bits=(3 if quad else 2) << 11), ins("dcl_temps", tail=[4])]
+    uvw = operand(dxbc.DOMAIN)
+    for r, to in ((0, 0), (1, 1)):
+        d = R(to, mask=15)
+        if quad:      # 0 1 / 2 3: u goes from point 0 to 1, and v from 0 to 2
+            ds += [ins("add", R(2, mask=15), icp(1, r), operand(dxbc.OCP, 0, r, mod=1)), ins("mad", R(2, mask=15), R(2), operand(dxbc.DOMAIN, one=0), icp(0, r)),
+                   ins("add", R(3, mask=15), icp(3, r), operand(dxbc.OCP, 2, r, mod=1)), ins("mad", R(3, mask=15), R(3), operand(dxbc.DOMAIN, one=0), icp(2, r)),
+                   ins("add", R(3, mask=15), R(3), R(2, mod=1)), ins("mad", d, R(3), operand(dxbc.DOMAIN, one=1), R(2))]
+        else:
+            ds += [ins("mul", d, icp(0, r), operand(dxbc.DOMAIN, one=0)), ins("mad", d, icp(1, r), operand(dxbc.DOMAIN, one=1), R(to)), ins("mad", d, icp(2, r), operand(dxbc.DOMAIN, one=2), R(to))]
+    ds += [ins("mov", out(0, 15), R(0)), ins("mov", out(1, 15), R(1)), ins("mov", out(2, 15), operand(dxbc.PCONST, 8)), ins("mov", R(0, mask=1), operand(dxbc.PRIMID, one=0)), ins("utof", out(3, 1), R(0)), ins("mov", out(3, 6), uvw if not quad else operand(dxbc.DOMAIN, swizzle=(0, 0, 1, 1))), ins("ret")]
+    ends = [("SV_Position", 0, 1, 3, 0, 15), ("COLOR", 0, 0, 3, 1, 15), ("PATCH", 0, 0, 3, 2, 15), ("WHERE", 0, 0, 3, 3, 7)]
+    return {"vs": container("vs", vs, seen, link), "hs": container("hs", hs, link, link), "ds": container("ds", ds, link, ends),
+            "ps": container("ps", [ins("dcl_input_ps", operand(dxbc.INPUT, k, mask=15), bits=2 << 11) for k in (1, 2, 3)] + [ins("mov", out(k - 1, 15), operand(dxbc.INPUT, k)) for k in (1, 2, 3)] + [ins("ret")],
+                            ends, [("SV_Target", k, 0, 3, k, 15) for k in range(3)])}
+
+
 def flow():
     a, d = R(1, one=0), R(0, mask=15)
     add = ins("add", d, R(1), operand(dxbc.INPUT, 1))
@@ -245,6 +289,23 @@ class Dxbc(unittest.TestCase):
         a, b, c = [j[0] for j in self.files({"gs": gs, "other": other, "vs": vs})]
         jobs = [(a, "gs", None), (b, "gs2", None), (c, "both", a), (c, "neither", b)]
         self.assertEqual(compare((self.tool, jobs)), ([], 2))
+
+    def test_tessellation(self):
+        """hull and domain shaders, and the vertex shader in the form a hull shader needs"""
+        for quad in (False, True):
+            for points in (False, True):
+                with self.subTest(quad=quad, points=points):
+                    jobs = self.files(tessellation(quad, points))
+                    vs, hs = jobs[0], jobs[1]
+                    jobs[0] = (vs[0], "both", hs[0])
+                    self.assertEqual(compare((self.tool, jobs)), ([], 4))
+        self.assertEqual(native(self.tool, [vs])[0], (None, "vertex shader without a position: made with its hull shader"))
+        r, more = random.Random(2), {}
+        for k in range(600):      # damaged ones only fail
+            d = bytearray(tessellation(k % 2, k % 4 < 2)[("hs", "ds")[k % 3 == 0]])
+            for _ in range(r.randint(1, 4)): d[r.randrange(4, len(d))] = r.choice((0, 1, 127, 128, 255, r.randrange(256)))
+            more[f"t{k}"] = bytes(d)
+        native(self.tool, self.files(more))
 
     def test_damaged_shaders_only_fail(self):
         """a changed or shortened shader must not read past its end"""

@@ -57,8 +57,52 @@ static const char HELP[] =
     "static inline uint d_bfi(uint w, uint o, uint a, uint b) { w &= 31; o &= 31; uint m = ((1u << w) - 1) << o; return ((a << o) & m) | (b & ~m); }\n"
     "static inline float d_f16(uint x) { return as_type<half2>(x & 0xffff).x; }\n"
     "static inline uint d_t16(float x) { return as_type<uint>(half2(half(x), 0)); }\n";
+/* what the three programs of a tessellated draw share: see dxbc.py and d3d11_tess.h */
+static const char TESS[] =
+    "struct d_tess {\n"
+    "    uint patches, insts, verts, n, unique, isize, first; int base; uint finst, nv, nh, m, nc, through, ilen, capi;\n"
+    "    device const uint *vb[16]; device const uint *ib; ulong pad; uint vlen[16], vstride[16]; uint4 at[32];\n"
+    "};\n"
+    "static inline uint d_index(constant d_tess &T, uint j) { j += T.first; if (j >= T.ilen) return 0; uint w = T.ib[T.isize == 2 ? j >> 1 : j]; return T.isize == 2 ? w >> 16 * (j & 1) & 0xffff : w; }\n"
+    "static inline uint d_point(constant d_tess &T, uint pid, uint k) { uint i = pid / T.patches, j = (pid % T.patches) * T.n + min(k, T.n - 1); if (T.unique) j = min(d_index(T, j), T.verts - 1); return (i * T.verts + j) * T.nv; }\n"
+    "static inline uint d_word(constant d_tess &T, uint s, uint a, uint size) { return a + size > T.vlen[s] || a + size < a ? 0 : T.vb[s][a >> 2] >> 8 * (a & 3); }\n"
+    "static inline uint4 d_attr(constant d_tess &T, uint r, uint vertex_, uint inst, uint one) {\n"
+    "    uint4 t = T.at[r]; uint s = t.x, f = t.z; if (!f) return uint4(0, 0, 0, one);\n"
+    "    uint a = t.y + T.vstride[s] * (t.w == 0 ? vertex_ : t.w == ~0u ? T.finst : T.finst + inst / t.w); float4 v;\n"
+    "    switch (f) {\n"
+    "    case 2: case 3: case 4: return uint4(d_word(T, s, a, 4), d_word(T, s, a + 4, 4), d_word(T, s, a + 8, 4), d_word(T, s, a + 12, 4));\n"
+    "    case 6: case 7: case 8: return uint4(d_word(T, s, a, 4), d_word(T, s, a + 4, 4), d_word(T, s, a + 8, 4), one);\n"
+    "    case 16: case 17: case 18: return uint4(d_word(T, s, a, 4), d_word(T, s, a + 4, 4), 0, one);\n"
+    "    case 41: case 42: case 43: return uint4(d_word(T, s, a, 4), 0, 0, one);\n"
+    "    case 10: v = float4(float2(as_type<half2>(d_word(T, s, a, 4))), float2(as_type<half2>(d_word(T, s, a + 4, 4)))); break;\n"
+    "    case 11: v = float4(unpack_unorm2x16_to_float(d_word(T, s, a, 4)), unpack_unorm2x16_to_float(d_word(T, s, a + 4, 4))); break;\n"
+    "    case 13: v = float4(unpack_snorm2x16_to_float(d_word(T, s, a, 4)), unpack_snorm2x16_to_float(d_word(T, s, a + 4, 4))); break;\n"
+    "    case 12: return uint4(uint2(as_type<ushort2>(d_word(T, s, a, 4))), uint2(as_type<ushort2>(d_word(T, s, a + 4, 4))));\n"
+    "    case 14: return uint4(int4(int2(as_type<short2>(d_word(T, s, a, 4))), int2(as_type<short2>(d_word(T, s, a + 4, 4)))));\n"
+    "    case 24: v = unpack_unorm10a2_to_float(d_word(T, s, a, 4)); break;\n"
+    "    case 28: v = unpack_unorm4x8_to_float(d_word(T, s, a, 4)); break;\n"
+    "    case 87: v = unpack_unorm4x8_to_float(d_word(T, s, a, 4)).zyxw; break;\n"
+    "    case 31: v = unpack_snorm4x8_to_float(d_word(T, s, a, 4)); break;\n"
+    "    case 30: return uint4(as_type<uchar4>(d_word(T, s, a, 4)));\n"
+    "    case 32: return uint4(int4(as_type<char4>(d_word(T, s, a, 4))));\n"
+    "    case 34: v = float4(float2(as_type<half2>(d_word(T, s, a, 4))), 0, 1); break;\n"
+    "    case 35: v = float4(unpack_unorm2x16_to_float(d_word(T, s, a, 4)), 0, 1); break;\n"
+    "    case 37: v = float4(unpack_snorm2x16_to_float(d_word(T, s, a, 4)), 0, 1); break;\n"
+    "    case 36: return uint4(uint2(as_type<ushort2>(d_word(T, s, a, 4))), 0, 1);\n"
+    "    case 38: return uint4(uint2(int2(as_type<short2>(d_word(T, s, a, 4)))), 0, 1);\n"
+    "    case 49: v = float4(unpack_unorm4x8_to_float(d_word(T, s, a, 2)).xy, 0, 1); break;\n"
+    "    case 50: return uint4(uint2(as_type<uchar4>(d_word(T, s, a, 2)).xy), 0, 1);\n"
+    "    case 54: v = float4(float(as_type<half2>(d_word(T, s, a, 2)).x), 0, 0, 1); break;\n"
+    "    case 56: v = float4(unpack_unorm2x16_to_float(d_word(T, s, a, 2)).x, 0, 0, 1); break;\n"
+    "    case 57: return uint4(d_word(T, s, a, 2) & 0xffff, 0, 0, 1);\n"
+    "    case 61: v = float4(unpack_unorm4x8_to_float(d_word(T, s, a, 1)).x, 0, 0, 1); break;\n"
+    "    case 62: return uint4(d_word(T, s, a, 1) & 0xff, 0, 0, 1);\n"
+    "    default: return uint4(0, 0, 0, one);\n"
+    "    }\n"
+    "    return as_type<uint4>(v);\n"
+    "}\n";
 enum { TEMP, INPUT, OUTPUT, XTEMP, IMM, IMM64, SAMP, RES, CB, ICB, LABEL, PRIMID, ODEPTH, NUL,
-       OMASK = 15, UAV = 30, TGSM, TID, GID, TIG, ICOV, TIGF, ODGE = 38, ODLE };
+       OMASK = 15, OCPID = 22, FORKID, JOINID, ICP, OCP, PCONST, DOMAIN_, UAV = 30, TGSM, TID, GID, TIG, ICOV, TIGF, ODGE = 38, ODLE };
 enum { KEEP = 256 };                          /* registers of one kind: Direct3D 11 has fewer of each */
 
 /* ---- memory of one conversion, given back at once; a shader that cannot be converted ends it with its reason */
@@ -85,6 +129,7 @@ typedef struct {
     char cmp[KEEP], sw[64]; int nsw;
     uint32_t threads[3]; int hasthreads; const uint32_t *icb; uint32_t nicb; const char *epilogue;
     int vTid, vGid, vTig, vTigf, vCov, vPrim, needlens;
+    int tess, cpphase, pcs; uint32_t nh; text jcount, jtess;     /* a vertex shader for a hull shader; a hull shader's phases; what a domain shader reads */
 } gen;
 
 __attribute__((noreturn, format(printf, 2, 3))) static void bad(gen *g, const char *f, ...) {
@@ -226,6 +271,16 @@ static const char *index_(gen *g, const opnd *o, int k) {
     const char *e = src(g, i->rel, one, 'u'); return i->imm ? F(g, "(%s + %u)", e, i->imm) : e;
 }
 static const char *base(gen *g, const opnd *o) {
+    if (g->kind[0] == 'h' || g->kind[0] == 'd') {
+        int hs = g->kind[0] == 'h', t = o->type;
+        if (hs && (t == INPUT || t == ICP || (t == OCP && !g->cpphase))) { const char *a = index_(g, o, 0); return F(g, "cp[d_point(T, pid, %s) + %s]", a, index_(g, o, 1)); }
+        if (hs && t == OCP) { const char *a = index_(g, o, 0); return F(g, "hp[(%s) * %u + %s]", a, g->nh, index_(g, o, 1)); }
+        if (hs && t == PCONST) return F(g, "pc[%s]", index_(g, o, 0));
+        if (hs && (t == OCPID || t == FORKID || t == JOINID)) return "vId";
+        if (!hs && (t == ICP || t == OCP)) { const char *a = index_(g, o, 0); return F(g, "cp[(T.through ? d_point(T, pid, %s) : (pid * T.m + %s) * T.nh) + %s]", a, a, index_(g, o, 1)); }
+        if (!hs && t == PCONST) { g->pcs = 1; return F(g, "pcs[pid * T.nc + %s]", index_(g, o, 0)); }
+        if (!hs && t == DOMAIN_) return "vDom";
+    }
     switch (o->type) {
     case TEMP: return F(g, "r%u", reg(g, o, 0));
     case INPUT: if (!o->dim) bad(g, "operand index"); return F(g, "v[%s]", index_(g, o, o->dim - 1));
@@ -359,7 +414,9 @@ static void atomic(gen *g, const ins *x) {
     static const form IMAGE[] = {{"iadd", "fetch_add"}, {"and", "fetch_and"}, {"or", "fetch_or"}, {"xor", "fetch_xor"}, {"umax", "fetch_max"}, {"umin", "fetch_min"}, {"imax", "fetch_max"}, {"imin", "fetch_min"}, {"exch", "exchange"}, {0}};
     static const form BUFFER[] = {{"iadd", "add"}, {"and", "and"}, {"or", "or"}, {"xor", "xor"}, {"umax", "max"}, {"umin", "min"}, {"imax", "max"}, {"imin", "min"}, {0}};
     int imm = starts(x->name, "imm_"), q = imm; const char *o = strstr(x->name, "atomic_") + 7, *f;
-    if (in(o, "alloc consume")) bad(g, "append/consume counters");
+    if (in(o, "alloc consume")) {      /* the counter that Direct3D keeps beside the buffer */
+        int up = is(o, "alloc"); put(g, op(g, x, 0), F(g, "atomic_fetch_%s_explicit(n%u, 1u, memory_order_relaxed)%s", up ? "add" : "sub", reg(g, op(g, x, 1), 0), up ? "" : " - 1u"), 'u', 0); return;
+    }
     const res *r = memory(g, op(g, x, q));
     if (r->T && !r->has_stride) {
         if (is(o, "cmp_store")) bad(g, "compare-store on an image");
@@ -571,6 +628,7 @@ static void declare(gen *g, const ins *x) {
     else if (in(nm, "dcl_uav_raw dcl_uav_structured")) {
         uint32_t k = slot(g, op(g, x, 0)), st = is(nm, "dcl_uav_raw") ? 0 : rest(g, x, 0); int b = g->nbuf++; ARG("device uint *u%u [[buffer(%d)]]", k, b);
         g->uav[k] = (res){.n = F(g, "u%u", k), .used = 1, .has_stride = 1, .stride = st, .has_slot = 1, .slot = (uint32_t)b}; sep(g, &g->juav, F(g, "[%u, %d, \"buf\", %u, \"uint\", true]", k, b, st));
+        for (int i = 0; i < g->nins; i++) if (in(g->ins[i].name, "imm_atomic_alloc imm_atomic_consume") && reg(g, op(g, &g->ins[i], 1), 0) == k) { b = g->nbuf++; ARG("device atomic_uint *n%u [[buffer(%d)]]", k, b); sep(g, &g->jcount, F(g, "[%u, %d]", k, b)); break; }
     }
     else if (in(nm, "dcl_tgsm_raw dcl_tgsm_structured")) {
         uint32_t k = slot(g, op(g, x, 0)), st = is(nm, "dcl_tgsm_raw") ? 0 : rest(g, x, 0); res *t = &g->tg[k]; uint32_t order = t->used ? t->reg : (uint32_t)g->ntg++;
@@ -601,7 +659,13 @@ static void inputs(gen *g) {
     for (uint32_t i = 0; i < g->isgn.n; i++) {
         const sig *e = &g->isgn.at[i]; const char *n = upper(g, e->name), *sw = let(g, bits((int)e->mask)); uint32_t r = e->reg; int whole = e->type == 1 || e->type == 2;
         if (vs) {
-            if (is(n, "SV_VERTEXID")) { ARG("uint vid [[vertex_id]]"); ARG("uint bvx [[base_vertex]]"); PRE("v[%u].%s = vid - bvx;", r, sw); }
+            if (g->tess) {
+                if (is(n, "SV_VERTEXID")) PRE("v[%u].%s = d_vid;", r, sw);
+                else if (is(n, "SV_INSTANCEID")) PRE("v[%u].%s = d_inst;", r, sw);
+                else if ((e->sv && !is(n, "SV_POSITION")) || r > 31) bad(g, "vertex input %s", e->name);
+                else { const char *T = e->type == 1 ? "uint" : e->type == 2 ? "int" : "float"; PRE("v[%u] = d_attr(T, %u, d_vertex, d_inst, %s);", r, r, whole ? "1u" : "0x3f800000u"); sep(g, &g->jattr, F(g, "[%s, %u, %u, \"%s\"]", quoted(g, e->name), e->idx, r, T)); }
+            }
+            else if (is(n, "SV_VERTEXID")) { ARG("uint vid [[vertex_id]]"); ARG("uint bvx [[base_vertex]]"); PRE("v[%u].%s = vid - bvx;", r, sw); }
             else if (is(n, "SV_INSTANCEID")) { ARG("uint iid [[instance_id]]"); ARG("uint bin [[base_instance]]"); PRE("v[%u].%s = iid - bin;", r, sw); }
             else if (e->sv && !is(n, "SV_POSITION")) bad(g, "vertex input %s", e->name);
             else { const char *T = e->type == 1 ? "uint" : e->type == 2 ? "int" : "float"; IN("%s4 a%u [[attribute(%u)]];", T, r, r); PRE("v[%u] = as_type<uint4>(in.a%u);", r, r); sep(g, &g->jattr, F(g, "[%s, %u, %u, \"%s\"]", quoted(g, e->name), e->idx, r, T)); }
@@ -623,7 +687,7 @@ static void inputs(gen *g) {
     }
 }
 static void outputs(gen *g) {
-    int vs = is(g->kind, "vs"), nclip = 0; uint8_t done[64] = {0};
+    int vs = !is(g->kind, "ps"), nclip = 0; uint8_t done[64] = {0};
     for (uint32_t i = 0; i < g->osgn.n; i++) {
         const sig *e = &g->osgn.at[i]; const char *n = upper(g, e->name); uint32_t r = e->reg; comps c = bits((int)e->mask); int whole = e->type == 1 || e->type == 2;
         if (vs) {
@@ -657,46 +721,122 @@ static void joined(gen *g, text *t, const list *l, const char *between) {
     }
 }
 static uint32_t top(const sigs *s, int *any) { uint32_t m = 0; for (uint32_t i = 0; i < s->n; i++) if (s->at[i].reg < 64) { *any = 1; if (s->at[i].reg > m) m = s->at[i].reg; } return m + 1; }
+static void constants(gen *g, text *T) {
+    if (!g->nicb) return;
+    if (g->nicb % 4) bad(g, "constants");
+    text v = {0}; for (uint32_t k = 0; k < g->nicb; k += 4) sep(g, &v, F(g, "uint4(0x%xu, 0x%xu, 0x%xu, 0x%xu)", g->icb[k], g->icb[k + 1], g->icb[k + 2], g->icb[k + 3]));
+    add(g, T, F(g, "constant uint4 icb[%u] = {%s};\n", g->nicb / 4, str(&v)));
+}
+static int said(gen *g, const char *n, int m) { for (int i = 0; i < g->nins; i++) if (is(g->ins[i].name, n)) return g->ins[i].tok >> 11 & m; return 0; }
+/* a hull shader as a compute shader that runs once for each patch: its phases one after the other, then what the domain shader and Metal's
+   tessellator read */
+static void hull(gen *g, text *T) {
+    int dom = said(g, "dcl_tessellator_domain", 7), part = said(g, "dcl_tessellator_partitioning", 7), prim = said(g, "dcl_tessellator_output_primitive", 7), m = said(g, "dcl_output_control_point_count", 63), dummy = 0, n = 0, need = dom == 3 ? 6 : 4;
+    uint32_t most = 0x42800000, nc = 1, fr[6], fc[6], has = 0; text body = {0}, calls = {0}, take = {0}, give = {0}, params = {0}; g->nh = top(&g->osgn, &dummy);
+    for (int i = 0; i < g->nins; i++) { const char *nm = g->ins[i].name; if (is(nm, "dcl_hs_max_tessfactor")) most = raw(g, &g->ins[i], 0); if (is(nm, "hs_control_point_phase")) g->cpphase = 1; }
+    if (dom != 2 && dom != 3) bad(g, "a domain of lines");
+    if (m < 1 || m > 32) bad(g, "control points");
+    g->epilogue = "return;";
+    struct { uint32_t times; int cp; char *text; } ph[KEEP];
+    for (int i = 0; i < g->nins; i++) {
+        if (!in(g->ins[i].name, "hs_control_point_phase hs_fork_phase hs_join_phase")) continue;
+        int cp = is(g->ins[i].name, "hs_control_point_phase"); uint32_t times = cp ? (uint32_t)m : 1; text t = {0}; if (n == KEEP) bad(g, "phases");
+        g->nxt = 0; g->xt[0].n = 0; g->lines.n = 0;
+        for (int k = i + 1; k < g->nins && !in(g->ins[k].name, "hs_control_point_phase hs_fork_phase hs_join_phase"); k++) {
+            const ins *x = &g->ins[k];
+            if (in(x->name, "dcl_temps dcl_indexableTemp")) declare(g, x);
+            else if (in(x->name, "dcl_hs_fork_phase_instance_count dcl_hs_join_phase_instance_count")) times = raw(g, x, 0);
+            else if (starts(x->name, "dcl_output") && !cp && x->nops) {
+                uint32_t r = reg(g, x->ops[0], 0), v = is(x->name, "dcl_output_siv") ? rest(g, x, 0) : 0; if (r >= 64) bad(g, "patch constants");
+                if (r + 1 > nc) nc = r + 1;
+                if (v >= 11 && v <= 20) { uint32_t f = v < 17 ? v - 11 : v - 17; comps c = bits(x->ops[0]->mask); if (!c.n) bad(g, "patch constants"); fr[f] = r; fc[f] = (uint32_t)c.c[0]; has |= 1u << f; }
+            }
+            if (!is(x->name, "customdata") && !starts(x->name, "dcl_")) one_instruction(g, x);
+        }
+        for (uint32_t k = 0; k < g->xt[0].n; k++) add(g, &t, F(g, "    uint4 r%u = 0;\n", k));
+        for (int k = 1; k <= g->nxt; k++) add(g, &t, F(g, "    uint4 x%u[%u] = {};\n", g->xt[k].reg, g->xt[k].n));
+        for (int k = 0; k < g->lines.n; k++) { if (k) add(g, &t, "\n"); add(g, &t, g->lines.at[k]); }
+        add(g, &t, "\n}\n"); ph[n].times = times; ph[n].cp = cp; ph[n++].text = t.s;
+    }
+    if (g->needlens) { g->lens = g->nbuf++; ARG("constant uint *lens [[buffer(%d)]]", g->lens); }
+    int b = g->nbuf; g->nbuf += 5; ARG("constant d_tess &T [[buffer(%d)]]", b); ARG("device const uint4 *cp [[buffer(%d)]]", b + 1);
+    joined(g, &params, &g->args, ", ");
+    for (int i = 0; i < g->args.n; i++) {      /* the same names, without their places, for the functions the phases become */
+        int seen = 0; for (int k = 0; k < i && !seen; k++) seen = is(g->args.at[k], g->args.at[i]);
+        if (seen) continue;
+        char *a = F(g, "%s", g->args.at[i]), *z = strstr(a, " [["); if (z) *z = 0;
+        sep(g, &take, a); z = a + strlen(a); while (z > a && !strchr(" *&", z[-1])) z--;
+        sep(g, &give, z);
+    }
+    add(g, T, HELP); add(g, T, TESS); constants(g, T);
+    for (int k = 0; k < n; k++) {
+        add(g, &body, F(g, "static void %s_%d(%s, uint pid, uint id, thread uint4 *hp, thread uint4 *pc, thread uint4 *o) {\n    uint4 vId = uint4(id, 0, 0, 0), vPrim = uint4(pid %% T.patches, 0, 0, 0); (void)vId; (void)vPrim;\n", g->fname, k, str(&take)));
+        add(g, &body, ph[k].text);
+        add(g, &calls, F(g, "    for (uint i = 0; i < %u; i++) %s_%d(%s, pid, i, hp, pc, %s);\n", ph[k].times, g->fname, k, str(&give), ph[k].cp ? F(g, "hp + i * %u", g->nh) : "pc"));
+    }
+    uint32_t all = (uint32_t)m * g->nh; add(g, T, str(&body));
+    add(g, T, F(g, "kernel void %s(%s, device uint4 *out [[buffer(%d)]], device uint4 *pcs [[buffer(%d)]], device half *fac [[buffer(%d)]], uint pid [[thread_position_in_grid]]) {\n    if (pid >= T.patches * T.insts) return;\n    uint4 hp[%u] = {}, pc[%u] = {};\n", g->fname, str(&params), b + 2, b + 3, b + 4, g->cpphase ? all : 1, nc));
+    add(g, T, str(&calls));
+    for (int k = 0; k < need; k++) add(g, T, F(g, "    fac[pid * %d + %d] = half(%s);\n", need, k, has >> k & 1 ? F(g, "min(as_type<float>(pc[%u].%c), as_type<float>(0x%xu))", fr[k], C[fc[k]], most) : "0.0f"));
+    if (g->cpphase) add(g, T, F(g, "    for (uint k = 0; k < %u; k++) out[pid * %u + k] = hp[k];\n", all, all));
+    add(g, T, F(g, "    if (T.nc) for (uint k = 0; k < %u; k++) pcs[pid * %u + k] = pc[k];\n}\n", nc, nc));
+    add(g, &g->jtess, F(g, ", \"tess\": [%d, %d, %d, %d, %d], \"hull\": [%d, %d, %d, %d, %u, %u, %d]", b, b + 1, b + 2, b + 3, b + 4, dom, part, prim, m, g->nh, nc, !g->cpphase));
+}
 static void convert(gen *g, text *T, text *J) {
-    int vs = is(g->kind, "vs"), ps = is(g->kind, "ps"), early = 0, any = 0, dummy = 0;
-    if (!vs && !ps && !is(g->kind, "cs")) bad(g, "%s shader", is(g->kind, "gs") ? "geometry" : is(g->kind, "hs") ? "hull" : "domain");
+    int vs = is(g->kind, "vs"), ps = is(g->kind, "ps"), ds = is(g->kind, "ds"), early = 0, any = 0, dummy = 0, placed = !g->osgn.n; const char *patch = ""; text tg = {0};
+    if (is(g->kind, "gs")) bad(g, "geometry shader");
+    for (uint32_t i = 0; i < g->osgn.n; i++) placed |= is(upper(g, g->osgn.at[i].name), "SV_POSITION");
+    if (vs && !g->tess && !placed) bad(g, "vertex shader without a position: made with its hull shader");
     for (int i = 0; i < g->nins; i++) {
         const ins *x = &g->ins[i];
         if (starts(x->name, "sample_c") || starts(x->name, "gather4_c") || starts(x->name, "gather4_po_c")) g->cmp[slot(g, op(g, x, strstr(x->name, "_po") ? 3 : 2))] = 1;
         if (is(x->name, "dcl_globalFlags") && x->tok >> 13 & 1) early = 1;
     }
     for (int i = 0; i < g->nins; i++) declare(g, &g->ins[i]);
-    if (vs || ps) { inputs(g); outputs(g); }
+    g->lens = -1;
+    if (is(g->kind, "hs")) { hull(g, T); goto bindings; }
+    if (vs || ps) inputs(g);
+    if (ps || ds || (vs && !g->tess)) outputs(g);
     uint32_t nv = top(&g->isgn, &any), no = top(&g->osgn, &dummy);
-    g->epilogue = g->sout.n ? F(g, "%s return ret;", str(&g->epi)) : "return;";
+    g->epilogue = g->sout.n ? F(g, "%s return ret;", str(&g->epi)) : g->tess ? F(g, "for (uint k = 0; k < %u; k++) cp[d_id * %u + k] = o[k]; return;", no, no) : "return;";
     for (int i = 0; i < g->nins; i++) if (!is(g->ins[i].name, "customdata") && !starts(g->ins[i].name, "dcl_")) one_instruction(g, &g->ins[i]);
     const struct { int need; const char *name, *type, *at; } system[] = {{g->vTid, "vTid", "uint3", "thread_position_in_grid"}, {g->vGid, "vGid", "uint3", "threadgroup_position_in_grid"},
         {g->vTig, "vTig", "uint3", "thread_position_in_threadgroup"}, {g->vTigf, "vTigf", "uint", "thread_index_in_threadgroup"}, {g->vCov, "vCov", "uint", "sample_mask"}, {g->vPrim, "vPrim", "uint", "primitive_id"}};
-    for (int i = 0; i < 6; i++) if (system[i].need) { ARG("%s %s_ [[%s]]", system[i].type, system[i].name, system[i].at); PRE("uint4 %s = uint4(%s_%s);", system[i].name, system[i].name, system[i].type[4] ? ", 0" : ", 0, 0, 0"); }
-    g->lens = -1; if (g->needlens) { g->lens = g->nbuf++; ARG("constant uint *lens [[buffer(%d)]]", g->lens); }
-    text args = {0}, tg = {0};
+    for (int i = 0; i < 6; i++) if (system[i].need) { if (ds && i == 5) { PRE("uint4 vPrim = uint4(pid %% T.patches, 0, 0, 0);"); continue; } ARG("%s %s_ [[%s]]", system[i].type, system[i].name, system[i].at); PRE("uint4 %s = uint4(%s_%s);", system[i].name, system[i].name, system[i].type[4] ? ", 0" : ", 0, 0, 0"); }
+    if (g->needlens) { g->lens = g->nbuf++; ARG("constant uint *lens [[buffer(%d)]]", g->lens); }
+    if (g->tess) {
+        int b = g->nbuf; g->nbuf += 2; ARG("constant d_tess &T [[buffer(%d)]]", b); ARG("device uint4 *cp [[buffer(%d)]]", b + 1); ARG("uint d_id [[thread_position_in_grid]]");
+        add(g, &g->jtess, F(g, ", \"tess\": [%d, %d], \"nv\": %u", b, b + 1, no));
+    }
+    if (ds) {
+        int b = g->nbuf, dom = said(g, "dcl_tessellator_domain", 7), n = said(g, "dcl_input_control_point_count", 63); g->nbuf += 2 + g->pcs;
+        ARG("constant d_tess &T [[buffer(%d)]]", b); ARG("device const uint4 *cp [[buffer(%d)]]", b + 1); ARG("uint pid [[patch_id]]"); if (g->pcs) ARG("device const uint4 *pcs [[buffer(%d)]]", b + 2);
+        if ((dom != 2 && dom != 3) || n < 1 || n > 32) bad(g, "a domain of lines");
+        ARG("float%d dom [[position_in_patch]]", dom == 2 ? 3 : 2); PRE("uint4 vDom = uint4(as_type<uint%d>(dom), %s);", dom == 2 ? 3 : 2, dom == 2 ? "0" : "0, 0");
+        patch = F(g, "[[patch(%s, %d)]] ", dom == 2 ? "triangle" : "quad", n); add(g, &g->jtess, F(g, ", \"tess\": [%d, %d, %d]", b, b + 1, g->pcs ? b + 2 : -1));
+    }
+    text args = {0};
     if (g->sin.n) { add(g, &args, "In in [[stage_in]]"); if (g->args.n || g->ntg) add(g, &args, ", "); }
     for (int i = 0; i < g->ntg; i++) for (int k = 0; k < KEEP; k++) if (g->tg[k].used && g->tg[k].reg == (uint32_t)i) { ARG("threadgroup uint *%s [[threadgroup(%d)]]", g->tg[k].n, i); sep(g, &tg, F(g, "%u", g->tg[k].words * 4)); }
     joined(g, &args, &g->args, ", ");
     add(g, T, HELP);
-    if (g->nicb) {
-        if (g->nicb % 4) bad(g, "constants");
-        text v = {0}; for (uint32_t k = 0; k < g->nicb; k += 4) sep(g, &v, F(g, "uint4(0x%xu, 0x%xu, 0x%xu, 0x%xu)", g->icb[k], g->icb[k + 1], g->icb[k + 2], g->icb[k + 3]));
-        add(g, T, F(g, "constant uint4 icb[%u] = {%s};\n", g->nicb / 4, str(&v)));
-    }
+    if (g->tess || ds) add(g, T, TESS);
+    constants(g, T);
     if (g->sin.n) { add(g, T, "struct In { "); for (int i = 0; i < g->sin.n; i++) { if (i) add(g, T, " "); add(g, T, g->sin.at[i]); } add(g, T, " };\n"); }
     if (g->sout.n) { add(g, T, "struct Out { "); joined(g, T, &g->sout, " "); add(g, T, " };\n"); }
-    add(g, T, F(g, "%s%s %s(%s) {\n", vs ? "vertex " : ps ? early ? "[[early_fragment_tests]] fragment " : "fragment " : "kernel ", g->sout.n ? "Out" : "void", g->fname, str(&args)));
+    add(g, T, F(g, "%s%s%s %s(%s) {\n", patch, g->tess ? "kernel " : vs || ds ? "vertex " : ps ? early ? "[[early_fragment_tests]] fragment " : "fragment " : "kernel ", g->sout.n ? "Out" : "void", g->fname, str(&args)));
     if (g->sout.n) add(g, T, "    Out ret = {};\n");
     if (any) add(g, T, F(g, "    uint4 v[%u] = {};\n", nv));
     if (g->sout.n) add(g, T, F(g, "    uint4 o[%u] = {}; float oDepth = 0; uint oMask = ~0u; (void)oDepth; (void)oMask;\n", no));
     for (uint32_t k = 0; k < g->xt[0].n; k++) add(g, T, F(g, "    uint4 r%u = 0;\n", k));
     for (int k = 1; k <= g->nxt; k++) add(g, T, F(g, "    uint4 x%u[%u] = {};\n", g->xt[k].reg, g->xt[k].n));
+    if (g->tess) add(g, T, F(g, "    if (d_id >= T.verts * T.insts) return; uint d_inst = d_id / T.verts, d_vid = d_id %% T.verts; if (T.isize && !T.unique) d_vid = d_index(T, d_vid); uint d_vertex = d_vid + (T.isize ? uint(T.base) : T.first);\n    uint4 o[%u] = {};\n", no));
     for (int i = 0; i < g->pre.n; i++) add(g, T, F(g, "    %s\n", g->pre.at[i]));
     for (int i = 0; i < g->lines.n; i++) { if (i) add(g, T, "\n"); add(g, T, g->lines.at[i]); }
     add(g, T, "\n}\n");
-    add(g, J, F(g, "{\"kind\": \"%s\", \"cb\": [%s], \"srv\": [%s], \"uav\": [%s], \"samp\": [%s], \"attr\": [%s], \"targets\": [%s], \"flags\": [%s], \"tgsm\": [%s], \"threads\": [%s], \"nbuf\": %d, \"lens\": %d}",
-        g->kind, str(&g->jcb), str(&g->jsrv), str(&g->juav), str(&g->jsamp), str(&g->jattr), str(&g->jtargets), str(&g->jflags), str(&tg), g->hasthreads ? F(g, "%u, %u, %u", g->threads[0], g->threads[1], g->threads[2]) : "", g->nbuf, g->lens));
+bindings:
+    add(g, J, F(g, "{\"kind\": \"%s\", \"cb\": [%s], \"srv\": [%s], \"uav\": [%s], \"samp\": [%s], \"attr\": [%s], \"targets\": [%s], \"flags\": [%s], \"tgsm\": [%s], \"threads\": [%s], \"nbuf\": %d, \"lens\": %d%s%s}",
+        g->kind, str(&g->jcb), str(&g->jsrv), str(&g->juav), str(&g->jsamp), str(&g->jattr), str(&g->jtargets), str(&g->jflags), str(&tg), g->hasthreads ? F(g, "%u, %u, %u", g->threads[0], g->threads[1], g->threads[2]) : "", g->nbuf, g->lens, str(&g->jtess), g->jcount.n ? F(g, ", \"count\": [%s]", str(&g->jcount)) : ""));
 }
 /* a geometry shader that hands on each of its three vertices unchanged and names the slice from one of their values: which
    register and component of the vertex shader that is */
@@ -719,18 +859,19 @@ static int names_slice(gen *g, uint32_t *r_, int *c_) {
 static void drop(gen *g) { for (block *b = g->mem, *next; b; b = next) { next = b->next; free(b); } g->mem = 0; }
 
 int daisy_dxbc(const void *code, size_t n, const char *name, const void *gs, size_t gn, char **metal, char **bind, char *why, size_t room) {
-    gen *volatile g = calloc(1, sizeof *g); uint32_t r = 0; int c = 0; *metal = *bind = 0;
+    gen *volatile g = calloc(1, sizeof *g); uint32_t r = 0; int c = 0; volatile int tess = 0; *metal = *bind = 0;
     if (!g) return 0;
     g->fname = name; g->ind = 1;
     if (!setjmp(g->out)) {
         text T = {0}, J = {0};
         if (gs) {
             gen *geo = calloc(1, sizeof *geo); if (!geo) bad(g, "out of memory");
-            int ok = 0; if (!setjmp(geo->out)) { parse(geo, gs, gn); ok = names_slice(geo, &r, &c); }
+            int ok = 0; if (!setjmp(geo->out)) { parse(geo, gs, gn); if (is(geo->kind, "hs")) ok = tess = 1; else ok = names_slice(geo, &r, &c); }
             drop(geo); free(geo);
             if (!ok) bad(g, "geometry shader form not handled");
         }
         parse(g, code, n);
+        if (tess) { if (!is(g->kind, "vs")) bad(g, "not a vertex shader"); g->tess = 1; gs = 0; }
         if (is(g->kind, "gs") && !gs && names_slice(g, &r, &c)) add(g, &J, "{\"pass\": 1}");
         else {
             if (gs) for (uint32_t i = 0; i < g->osgn.n; i++) { sig *e = &g->osgn.at[i]; if (e->reg == r && e->mask >> c & 1) { e->name = "SV_RenderTargetArrayIndex"; e->sv = 4; } }

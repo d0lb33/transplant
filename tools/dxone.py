@@ -1,6 +1,6 @@
 """dxone.py <shader.dxbc> <out base> [<geometry shader.dxbc>]: rewrite one Direct3D 11 shader to Metal.
 Writes <out base>.metal (the Metal source, when the shader has code of its own) and <out base>.json (how its
-resources are bound). With a geometry shader given, the vertex shader is rewritten in the form that shader needs.
+resources are bound). With a geometry or hull shader given, the vertex shader is rewritten in the form that shader needs.
 Run by a converted app's shader helper the first time the program creates a shader."""
 import sys; sys.dont_write_bytecode = True
 import os, json
@@ -17,9 +17,12 @@ def one(src, base, gs=None):
     name = os.path.basename(base); b = open(src, 'rb').read()
     try:
         if gs:
-            r = dxbc.slice_gs(dxbc.Shader(open(gs, 'rb').read()))
-            if not r: return 'geometry shader form not handled'
-            text, bind = dxbc.rewrite(b, name, layer=(r[1], r[2]))
+            g = dxbc.Shader(open(gs, 'rb').read())
+            if g.kind == 'hs': text, bind = dxbc.rewrite(b, name, tess=True)
+            else:
+                r = dxbc.slice_gs(g)
+                if not r: return 'geometry shader form not handled'
+                text, bind = dxbc.rewrite(b, name, layer=(r[1], r[2]))
         else:
             text, bind = dxbc.rewrite(b, name)
         put(base + '.metal', text); put(base + '.json', json.dumps(bind))

@@ -43,7 +43,7 @@ enum { K_DEV = 1, K_CTX, K_BUF, K_TEX, K_SRV, K_RTV, K_DSV, K_UAV, K_SH, K_IL, K
 typedef struct { uint32_t fmt, aspect; MTLPixelFormat pf; uint32_t bpp, blk; } fmtinfo;
 /* what a shader reads, out of its description once: constant buffers, resources, images it writes, samplers */
 typedef struct { uint8_t slot, at, tex; uint32_t unit; } bnd;
-struct binds { int n[4], lens, ntg; bnd *of[4]; uint32_t tg[16]; MTLSize threads; };
+struct binds { int n[4], lens, ntg, ncount; uint8_t count[8][2]; /* the slot of a buffer with a counter, and where the counter goes */ bnd *of[4]; uint32_t tg[16]; MTLSize threads; };
 /* A program can have 100,000 of these (Halo: Reach), so what only some kinds need lies behind the object, or in its own block, and is
    NULL in the others: 5 KB for every buffer and view took half a gigabyte. */
 struct element { char sem[32]; uint32_t idx, fmt, slot, off, cls, step; };
@@ -365,6 +365,9 @@ static id<MTLTexture> tview(obj *r, uint32_t fmt, MTLTextureType ty, uint32_t m,
     if (r->bind & 0x40 && (fmt == 47 || fmt == 22)) pf = MTLPixelFormatX32_Stencil8;
     if (pf == r->tex.pixelFormat && ty == r->tex.textureType && !m && nm == r->mips && !s && ns == r->arr) return [r->tex retain];
     if (r->skip) { uint32_t e = m + nm > r->skip ? m + nm - r->skip : 1; m = m > r->skip ? m - r->skip : 0; nm = e - m; }
+    /* X24_TYPELESS_G8_UINT and X32_TYPELESS_G8X24_UINT: Direct3D has the stencil in green, Metal in red. Shaders read green
+       and got 0, so what they made of a stencil was wrong everywhere (the icons of Cohtml's interfaces were solid boxes). */
+    if (pf == MTLPixelFormatX32_Stencil8) return [r->tex newTextureViewWithPixelFormat:pf textureType:ty levels:NSMakeRange(m, nm) slices:NSMakeRange(s, ns) swizzle:MTLTextureSwizzleChannelsMake(MTLTextureSwizzleZero, MTLTextureSwizzleRed, MTLTextureSwizzleZero, MTLTextureSwizzleOne)];
     return [r->tex newTextureViewWithPixelFormat:pf textureType:ty levels:NSMakeRange(m, nm) slices:NSMakeRange(s, ns)]; }
 #include "d3d11_park.h"
 /* what a view made without a description describes: the whole resource */
@@ -403,7 +406,7 @@ M(ID3D11Device, CreateDepthStencilView, uint32_t, obj *t, obj *r, const uint32_t
 static uint64_t fnv(const uint8_t *p, uint64_t n) { uint64_t h = 0xcbf29ce484222325ull; while (n--) { h ^= *p++; h *= 0x100000001b3ull; } return h; }
 static id<MTLFunction> from_source(const char *name, NSString *src) {
     MTLCompileOptions *o = [[MTLCompileOptions new] autorelease]; o.fastMathEnabled = NO; NSError *e = nil;
-    if (strncmp(name, "vs_", 3)) if (@available(macOS 15.0, iOS 18.0, *)) { o.mathMode = MTLMathModeRelaxed; o.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast; }   /* as in tools/build_dx11lib.py */
+    if (strncmp(name, "vs_", 3) && strncmp(name, "ds_", 3)) if (@available(macOS 15.0, iOS 18.0, *)) { o.mathMode = MTLMathModeRelaxed; o.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast; }   /* as in tools/build_dx11lib.py */
     id<MTLLibrary> l = [g_dev newLibraryWithSource:small_source(src) options:o error:&e]; id<MTLFunction> f = small_first(l, [NSString stringWithUTF8String:name]); [l release];
     if (!f) fprintf(stderr, "d3d11: shader source %s did not compile: %s\n", name, e.localizedDescription.UTF8String ?: "no such function");
     return f;
@@ -417,7 +420,7 @@ enum { AHEAD = 1000 };
 static pthread_mutex_t g_madem = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_madec = PTHREAD_COND_INITIALIZER;
 static NSMutableDictionary *g_made;     /* name: [function or null, bindings], [] when it cannot be made, null while a thread makes it */
 static NSMutableSet *g_drawn; static FILE *g_drawnf; static NSOperationQueue *g_ahead; static int g_others;
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || defined(DAISY_SHADERS_HERE)       /* the latter for a test on a Mac */
 /* iOS starts no helper, so the app rewrites a shader itself (w64/dxbc.c, well under a millisecond). The names of the ones
    it drew with are kept in the app's caches. */
 #include "dxbc.h"
@@ -431,7 +434,7 @@ static void drawn_before(void) {       /* with g_madem held */
 }
 static NSArray *make_here(const char *name, const void *code, uint64_t n, const void *gs, uint64_t gn, const char *gsname) {
     char *metal, *bind, why[200] = "";
-    if (!daisy_dxbc(code, n, name, gs, gn, &metal, &bind, why, sizeof why)) { fprintf(stderr, "d3d11: %s cannot be rewritten: %s\n", name, why); return @[]; }
+    if (!daisy_dxbc(code, n, name, gs, gn, &metal, &bind, why, sizeof why)) { if (gs || strncmp(why, "vertex shader without a position", 32)) fprintf(stderr, "d3d11: %s cannot be rewritten: %s\n", name, why); return @[]; }
     id b = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytesNoCopy:bind length:strlen(bind)] options:0 error:nil];
     id<MTLFunction> f = metal ? [from_source(name, [NSString stringWithUTF8String:metal]) autorelease] : nil; int failed = metal && !f; free(metal);
     if (failed || !b) return @[];
@@ -614,12 +617,19 @@ M(ID3D11Query, GetDesc, void, obj *q, uint32_t *d) { d[0] = q->qtype; d[1] = 0; 
 M(ID3D11DepthStencilView, GetDesc, void, obj *v, uint32_t *d) { memset(d, 0, 24); d[0] = v->vfmt; int arr = v->vcount > 1; d[1] = arr ? 4 : 3; d[2] = v->keeps; d[3] = v->vmip; if (arr) { d[4] = v->vslice; d[5] = v->vcount; } }
 M(ID3D11Device, CreatePredicate, uint32_t, obj *t, const uint32_t *d, obj **o) { if (!o) return 1; *o = mk(K_QUERY, "ID3D11Predicate", "ID3D11DeviceChild ID3D11Asynchronous ID3D11Query"); (*o)->qtype = d[0]; (*o)->polls = -1; return 0; }
 M(ID3D11Device, CheckFormatSupport, uint32_t, obj *t, uint32_t f, uint32_t *o) { fmtinfo q = fi(f, 0); int vx = vf(f) != MTLVertexFormatInvalid; if (q.pf == MTLPixelFormatInvalid && !vx) { *o = 0; return E_FAIL; } int dep = f == 20 || f == 40 || f == 45 || f == 55; *o = (vx ? 2 : 0) | (q.pf ? 0x70 | 0x100 | 0x200 | 0x400 | 0x800 : 0) | (dep ? 0x10000 : q.blk == 1 && q.pf ? 0x4000 | 0x8000 | 0x200000 | 0x400000 | 0x1000 : 0) | (f == 57 || f == 42 ? 4 : 0) | (f == 10 || f == 24 || f == 28 || f == 29 || f == 87 || f == 91 ? 0x80000 : 0) /* on a screen: Unreal looks for one that can be */ | 0x800000;
-    /* Typed UAVs backed by shader-writable Metal formats, including the
-       two-channel and packed HDR targets used by compute passes. */
+    /* Typed UAVs: the formats that every device of feature level 11 lets a shader write. Metal writes them all.
+       A program makes no texture in a format that is missing here (16-bit heights of a terrain) */
     switch (f) {
-    case 2:  /* R32G32B32A32_FLOAT maps to writable RGBA32Float */
-    case 10: case 16: case 26: case 28: case 34: case 35:
-    case 41: case 42: case 43: case 54: case 61: case 62:
+    case 2: case 3: case 4:                                    /* R32G32B32A32 */
+    case 10: case 11: case 12: case 13: case 14:               /* R16G16B16A16 */
+    case 16: case 17: case 18:                                 /* R32G32 */
+    case 24: case 25: case 26:                                 /* R10G10B10A2, R11G11B10 */
+    case 28: case 30: case 31: case 32:                        /* R8G8B8A8, without sRGB */
+    case 34: case 35: case 36: case 37: case 38:               /* R16G16 */
+    case 41: case 42: case 43:                                 /* R32 */
+    case 49: case 50: case 51: case 52:                        /* R8G8 */
+    case 54: case 56: case 57: case 58: case 59:               /* R16 */
+    case 61: case 62: case 63: case 64:                        /* R8 */
         *o |= 0x02000000u; break;
     }
     return 0; }
@@ -701,8 +711,12 @@ X(OMSetRenderTargets, void, uint32_t n, obj *const *r, obj *d) { IMMEDIATE(self)
 X(OMGetRenderTargets, void, uint32_t n, obj **r, obj **d) { for (uint32_t i = 0; r && i < n; i++) { r[i] = i < 8 ? ST(self).rtv[i] : 0; if (r[i]) c_addref(r[i]); } if (d) { *d = ST(self).dsv; if (*d) c_addref(*d); } }
 X(OMSetBlendState, void, obj *b, const float *f, uint32_t m) { ST(self).blend = b; for (int i = 0; i < 4; i++) ST(self).bf[i] = f ? f[i] : 1; ST(self).smask = m; }
 X(OMSetDepthStencilState, void, obj *d, uint32_t r) { ST(self).ds = d; ST(self).sref = r; }
-X(OMSetRenderTargetsAndUnorderedAccessViews, void, uint32_t n, obj *const *r, obj *d, uint32_t us, uint32_t un, obj *const *u, const uint32_t *cnt) { if (n != ~0u) { IMMEDIATE(self) end_enc(); for (int i = 0; i < 8; i++) ST(self).rtv[i] = r && i < (int)n ? r[i] : 0; ST(self).dsv = d; } if (un != ~0u) { for (int i = 0; i < 8; i++) ST(self).ouav[i] = 0; for (uint32_t i = 0; i < un && us + i < 8; i++) ST(self).ouav[us + i] = u ? u[i] : 0; } }
-X(CSSetUnorderedAccessViews, void, uint32_t f, uint32_t n, obj *const *u, const uint32_t *c) { for (uint32_t i = 0; i < n && f + i < 8; i++) ST(self).uav[f + i] = u ? u[i] : 0; }
+/* the counter of a buffer that shaders append to and consume from. It belongs to the view and starts at 0; the program sets it when it binds the view. */
+static id<MTLBuffer> counter(obj *v) { if (!v->stg) v->stg = [g_dev newBufferWithLength:16 options:MTLResourceStorageModeShared]; return v->stg; }
+static void count_from(obj *v, uint32_t n) { POOL; if (!v || n == ~0u || v->res->kind != K_BUF || !(v->desc[4] & 6)) return; id<MTLBuffer> b = [[g_dev newBufferWithBytes:&n length:4 options:MTLResourceStorageModeShared] autorelease]; id<MTLBlitCommandEncoder> e = blit(); [e copyFromBuffer:b sourceOffset:0 toBuffer:counter(v) destinationOffset:0 size:4]; [e endEncoding]; }
+X(OMSetRenderTargetsAndUnorderedAccessViews, void, uint32_t n, obj *const *r, obj *d, uint32_t us, uint32_t un, obj *const *u, const uint32_t *cnt) { if (n != ~0u) { IMMEDIATE(self) end_enc(); for (int i = 0; i < 8; i++) ST(self).rtv[i] = r && i < (int)n ? r[i] : 0; ST(self).dsv = d; } if (un != ~0u) { for (int i = 0; i < 8; i++) ST(self).ouav[i] = 0; for (uint32_t i = 0; i < un && us + i < 8; i++) ST(self).ouav[us + i] = u ? u[i] : 0; IMMEDIATE(self) for (uint32_t i = 0; cnt && u && i < un; i++) count_from(u[i], cnt[i]); } }
+X(CSSetUnorderedAccessViews, void, uint32_t f, uint32_t n, obj *const *u, const uint32_t *c) { for (uint32_t i = 0; i < n && f + i < 8; i++) ST(self).uav[f + i] = u ? u[i] : 0; IMMEDIATE(self) for (uint32_t i = 0; c && u && i < n; i++) count_from(u[i], c[i]); }
+X(CopyStructureCount, void, obj *d, uint32_t at, obj *v) { POOL; if (!d || !v || at + 4 > d->buf.length) return; id<MTLBlitCommandEncoder> e = blit(); [e copyFromBuffer:counter(v) sourceOffset:0 toBuffer:d->buf destinationOffset:at size:4]; [e endEncoding]; }
 X(Flush, void, int x) { POOL; flush(0); }
 /* a query that counts goes on counting */
 M(ID3D11DeviceContext, ClearState, void, obj *t) { IMMEDIATE(t) end_enc(); obj *q = ST(t).q; memset(&ST(t), 0, sizeof C); ST(t).smask = ~0u; ST(t).q = q; }
@@ -780,7 +794,7 @@ static id<MTLRenderPipelineState> pso(int later) {
 static struct binds *binds(obj *o) {
     if (o->tab) return o->tab; struct binds *t = calloc(1, sizeof *t); NSDictionary *b = o->bi; static NSString *const names[4] = {@"cb", @"srv", @"uav", @"samp"};
     for (int k = 0; k < 4; k++) { NSArray *l = b[names[k]]; t->of[k] = calloc(l.count + 1, sizeof(bnd)); for (NSArray *a in l) { bnd *q = &t->of[k][t->n[k]++]; q->slot = [a[0] intValue]; q->at = [a[1] intValue]; if (!k && a.count > 2) q->unit = MIN([a[2] intValue], 4096) * 16;   /* the bytes a shader declares */ if (k == 1 || k == 2) { q->tex = [a[2] isEqual:@"tex"]; if (!q->tex) q->unit = [a[3] intValue] ?: 4; } } }
-    t->lens = [b[@"lens"] intValue]; for (NSNumber *n in b[@"tgsm"]) if (t->ntg < 16) t->tg[t->ntg++] = ([n unsignedIntValue] + 15) & ~15u; NSArray *g = b[@"threads"]; if (g.count == 3) t->threads = MTLSizeMake([g[0] intValue], [g[1] intValue], [g[2] intValue]);
+    t->lens = [b[@"lens"] intValue]; for (NSNumber *n in b[@"tgsm"]) if (t->ntg < 16) t->tg[t->ntg++] = ([n unsignedIntValue] + 15) & ~15u; for (NSArray *a in b[@"count"]) if (t->ncount < 8) t->count[t->ncount][0] = [a[0] intValue], t->count[t->ncount++][1] = [a[1] intValue]; NSArray *g = b[@"threads"]; if (g.count == 3) t->threads = MTLSizeMake([g[0] intValue], [g[1] intValue], [g[2] intValue]);
     return o->tab = t; }
 #define ON(s, vertex, fragment, compute) do { if (s == VS) [enc vertex]; else if (s == PS) [enc fragment]; else [enc compute]; } while (0)
 static void usebuf(int s, id enc, id<MTLBuffer> b, NSUInteger off, int ix) {
@@ -794,10 +808,11 @@ static void usetex(int s, id enc, id<MTLTexture> t, int ix) { if (E.tex[s][ix] =
 static void longer(obj *o, NSUInteger need) { id<MTLBuffer> n = [g_dev newBufferWithLength:(need + 255) & ~(NSUInteger)255 options:MTLResourceStorageModeShared]; if (!n) return;
     if (o->usage == 2) memcpy(n.contents, o->buf.contents, o->size); else { id<MTLBlitCommandEncoder> e = blit(); [e copyFromBuffer:o->buf sourceOffset:0 toBuffer:n destinationOffset:0 size:MIN(o->size, o->buf.length)]; [e endEncoding]; }
     [o->buf release]; o->buf = n; }
-static void reach(int s) { stage *g = &C.s[s]; if (!g->sh) return; struct binds *t = binds(g->sh);
+static void reach_(int s, obj *sh) { stage *g = &C.s[s]; if (!sh) return; struct binds *t = binds(sh);
     for (bnd *q = t->of[0], *z = q + t->n[0]; q < z; q++) { obj *o = g->cb[q->slot]; if (!o || !q->unit) continue; NSUInteger need = (NSUInteger)g->cbo[q->slot] * 16 + q->unit, was = o->buf.length; if (need <= was) continue;
-        static int said; if (said++ < 8) fprintf(stderr, "d3d11: %s reads %u bytes of constants from %u in a buffer of %u: zeros past its end\n", g->sh->name, q->unit, g->cbo[q->slot] * 16, o->size);
+        static int said; if (said++ < 8) fprintf(stderr, "d3d11: %s reads %u bytes of constants from %u in a buffer of %u: zeros past its end\n", sh->name, q->unit, g->cbo[q->slot] * 16, o->size);
         longer(o, need); } }
+static void reach(int s) { reach_(s, C.s[s].sh); }
 /* The same for vertices, once per draw: what a vertex reads past the end of a buffer, or from a slot with nothing in it, is zero. A mesh that is
    lit by another's shorter list of colours took what lay behind that in memory, and was white in some frames (Halo: Reach). reads: the vertices
    an unindexed draw goes through, or as many as its indices can name; how many of those there are is what the longest buffer holds. */
@@ -809,22 +824,26 @@ static void reach_vertices(uint64_t reads, uint64_t insts) { obj *il = C.il; uin
         uint64_t n = !(inst >> s & 1) ? reads : step ? (insts + step - 1) / step : 1, need = C.vbo[s] + n * C.vbs[s]; if (need <= o->size || need <= o->buf.length || need > 64u << 20) continue;
         static int said; if (said++ < 8) fprintf(stderr, "d3d11: %s may read %llu bytes of vertices in slot %d from a buffer of %u: zeros past its end\n", C.s[VS].sh->name, need, s, o->size);
         longer(o, need); } }
-static void bindstage(int s, id enc) {
-    stage *g = &C.s[s]; if (!g->sh) return; struct binds *t = binds(g->sh); uint32_t lens[31] = {0};
+/* what the program set for stage s, given to the encoder where a shader of stage as takes it. They differ in a tessellated draw (d3d11_tess.h). */
+static void bindshader(int s, obj *sh, int as, id enc) {
+    stage *g = &C.s[s]; if (!sh) return; struct binds *t = binds(sh); uint32_t lens[31] = {0};
     static id<MTLBuffer> zero; if (!zero) zero = [g_dev newBufferWithLength:65536 options:MTLResourceStorageModeShared];
-    for (bnd *q = t->of[0], *z = q + t->n[0]; q < z; q++) { obj *o = g->cb[q->slot]; usebuf(s, enc, o ? o->buf : zero, o ? (NSUInteger)g->cbo[q->slot] * 16 : 0, q->at); }   /* SetConstantBuffers1 offsets count 16-byte constants */
+    for (bnd *q = t->of[0], *z = q + t->n[0]; q < z; q++) { obj *o = g->cb[q->slot]; usebuf(as, enc, o ? o->buf : zero, o ? (NSUInteger)g->cbo[q->slot] * 16 : 0, q->at); }   /* SetConstantBuffers1 offsets count 16-byte constants */
     for (int k = 1; k < 3; k++) for (bnd *q = t->of[k], *z = q + t->n[k]; q < z; q++) { obj *o = k == 1 ? g->srv[q->slot] : (s == CS ? C.uav : C.ouav)[q->slot];
-        if (q->tex) usetex(s, enc, o ? viewtex(o) : nil, q->at); else if (!o) { static int said; if (E.buf[s][q->at] && E.buf[s][q->at] != zero && said < 4) said++, fprintf(stderr, "d3d11: %s reads buffer %u, and nothing is set there: zeros\n", g->sh->name, q->slot); usebuf(s, enc, zero, 0, q->at); } else { usebuf(s, enc, o->res->buf, (NSUInteger)o->first * q->unit, q->at); uint64_t from = (uint64_t)o->first * q->unit, all = o->res->size; lens[q->at] = from >= all ? 0 : (uint32_t)MIN((uint64_t)o->num * q->unit, all - from); } }
-    for (bnd *q = t->of[3], *z = q + t->n[3]; q < z; q++) { obj *o = g->samp[q->slot]; id<MTLSamplerState> ss = o ? o->ss : g_defsamp; int ix = q->at; if (E.smp[s][ix] == ss && ss) continue; E.smp[s][ix] = ss; ON(s, setVertexSamplerState:ss atIndex:ix, setFragmentSamplerState:ss atIndex:ix, setSamplerState:ss atIndex:ix); }
-    int li = t->lens; if (li >= 0 && (E.lensat[s] != li + 1 || memcmp(lens, E.lens[s], sizeof lens))) { memcpy(E.lens[s], lens, sizeof lens); E.lensat[s] = li + 1; E.buf[s][li] = nil; ON(s, setVertexBytes:lens length:sizeof lens atIndex:li, setFragmentBytes:lens length:sizeof lens atIndex:li, setBytes:lens length:sizeof lens atIndex:li); } }
-/* a geometry shader that only passes vertices on and picks the slice is built into a second form of each vertex shader it fits */
+        if (q->tex) usetex(as, enc, o ? viewtex(o) : nil, q->at); else if (!o) { static int said; if (E.buf[as][q->at] && E.buf[as][q->at] != zero && said < 4) said++, fprintf(stderr, "d3d11: %s reads buffer %u, and nothing is set there: zeros\n", sh->name, q->slot); usebuf(as, enc, zero, 0, q->at); } else { usebuf(as, enc, o->res->buf, (NSUInteger)o->first * q->unit, q->at); uint64_t from = (uint64_t)o->first * q->unit, all = o->res->size; lens[q->at] = from >= all ? 0 : (uint32_t)MIN((uint64_t)o->num * q->unit, all - from); } }
+    for (int i = 0; i < t->ncount; i++) { obj *o = (s == CS ? C.uav : C.ouav)[t->count[i][0]]; usebuf(as, enc, o ? counter(o) : zero, 0, t->count[i][1]); }
+    for (bnd *q = t->of[3], *z = q + t->n[3]; q < z; q++) { obj *o = g->samp[q->slot]; id<MTLSamplerState> ss = o ? o->ss : g_defsamp; int ix = q->at; if (E.smp[as][ix] == ss && ss) continue; E.smp[as][ix] = ss; ON(as, setVertexSamplerState:ss atIndex:ix, setFragmentSamplerState:ss atIndex:ix, setSamplerState:ss atIndex:ix); }
+    int li = t->lens; if (li >= 0 && (E.lensat[as] != li + 1 || memcmp(lens, E.lens[as], sizeof lens))) { memcpy(E.lens[as], lens, sizeof lens); E.lensat[as] = li + 1; E.buf[as][li] = nil; ON(as, setVertexBytes:lens length:sizeof lens atIndex:li, setFragmentBytes:lens length:sizeof lens atIndex:li, setBytes:lens length:sizeof lens atIndex:li); } }
+static void bindstage(int s, id enc) { bindshader(s, C.s[s].sh, s, enc); }
+/* a geometry shader that only passes vertices on and picks the slice is built into a second form of each vertex shader it fits. A vertex shader that
+   feeds a hull shader has a second form too: a compute shader (d3d11_tess.h) */
 static obj *slice_vs(obj *vs, obj *gs) { for (int i = 0; i < 8; i++) if (vs->vgs[i] == gs->id) return vs->var[i]; NSString *s = [NSString stringWithFormat:@"%s__%s", vs->name, gs->name]; obj *o = 0; id<MTLFunction> mf = nil; id mb = nil; if (!g_bind[s] && vs->code && gs->code) made_shader(s.UTF8String, vs->code, vs->ncode, gs->code, gs->ncode, gs->name, &mf, &mb);
     if (g_bind[s] || mb) { o = mk(K_SH, "ID3D11VertexShader", "ID3D11DeviceChild"); snprintf(o->name, 64, "%s", s.UTF8String); o->fn = mf ?: [g_lib newFunctionWithName:s]; o->bi = mb ?: [g_bind[s] retain]; } else fprintf(stderr, "d3d11: no form of %s for %s\n", vs->name, gs->name); for (int i = 0; i < 8; i++) if (!vs->vgs[i]) { vs->vgs[i] = gs->id; vs->var[i] = o; break; } return o; }
 static uint64_t g_reads, g_insts;   /* of the draw that is being made: see reach_vertices */
 static int predraw_(void); static int d11state(id<MTLRenderCommandEncoder> e); static int d11vb(id<MTLRenderCommandEncoder> e);
 static void d11x(int indexed, uint32_t n, uint32_t ni, uint32_t first, int32_t base, uint32_t si);
 static void forget(void) { E.pso = nil; memset(E.buf, 0, sizeof E.buf); memset(E.lensat, 0, sizeof E.lensat); }   /* d11x sets its own pipeline and buffers */
-/* tessellation, or a geometry shader that is more than a pass-through, runs through the Direct3D 12 path (d3d12.h d11x) */
+/* A geometry shader that is more than a pass-through runs through the Direct3D 12 path (d3d12.h d11x), and tessellation that d3d11_tess.h cannot draw. */
 static int x11(void) { return g_hs || g_ds || (g_gs && !g_gs->bi); }
 static int predraw(void) { if (timing) draws++; if (!g_gs || !g_gs->bi || g_hs || !C.s[VS].sh) return predraw_(); obj *vs = C.s[VS].sh, *gs = g_gs, *v = slice_vs(vs, gs); if (!v) return 0; C.s[VS].sh = v; g_gs = 0; int r = predraw_(); g_gs = gs; C.s[VS].sh = vs; return r; }
 static int predraw_(void) {
@@ -847,14 +866,15 @@ static int d11vb(id<MTLRenderCommandEncoder> e) { for (int i = 0; i < 16; i++) i
     if (C.il) for (int i = 0; i < C.il->nel; i++) { uint32_t s = C.il->el[i].slot; if (s < 16 && !C.vb[s]) usebuf(VS, e, zeros(), 0, 30 - s); } bindstage(VS, e); bindstage(PS, e); return 1; }
 static MTLPrimitiveType prim(void) { static const MTLPrimitiveType t[] = {0, MTLPrimitiveTypePoint, MTLPrimitiveTypeLine, MTLPrimitiveTypeLineStrip, MTLPrimitiveTypeTriangle, MTLPrimitiveTypeTriangleStrip}; return t[C.topo]; }
 #include "d3d11_record.h"
-static void drw(uint32_t n, uint32_t inst, uint32_t first, uint32_t fi_) { POOL; if (n && inst && x11()) { d11x(0, n, inst, first, 0, fi_); forget(); return; } if (n && inst) { g_reads = (uint64_t)first + n; g_insts = (uint64_t)fi_ + inst; int go = predraw(); if (g_rec) rec_draw(go ? "d" : "left", n, inst, first, 0, 0); if (go) [g_re drawPrimitives:prim() vertexStart:first vertexCount:n instanceCount:inst baseInstance:fi_]; } }
-static void dri(uint32_t n, uint32_t inst, uint32_t first, int32_t bv, uint32_t fi_) { POOL; if (n && inst && x11()) { d11x(1, n, inst, first, bv, fi_); forget(); return; } if (n && inst && C.ib) { g_reads = C.ibf == 57 ? (uint64_t)MAX(0, (int64_t)bv + 65536) : ~0ull; g_insts = (uint64_t)fi_ + inst; int go = predraw(); if (g_rec) rec_draw(go ? "d" : "left", n, inst, first, bv, 1); if (!go) return; int s = C.ibf == 57; [g_re drawIndexedPrimitives:prim() indexCount:n indexType:s ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32 indexBuffer:C.ib->buf indexBufferOffset:C.ibo + first * (s ? 2 : 4) instanceCount:inst baseVertex:bv baseInstance:fi_]; } }
+#include "d3d11_tess.h"
+static void drw(uint32_t n, uint32_t inst, uint32_t first, uint32_t fi_) { POOL; if (n && inst && x11()) { if (tess(0, n, inst, first, 0, fi_, 0, 0)) return; d11x(0, n, inst, first, 0, fi_); forget(); return; } if (n && inst) { g_reads = (uint64_t)first + n; g_insts = (uint64_t)fi_ + inst; int go = predraw(); if (g_rec) rec_draw(go ? "d" : "left", n, inst, first, 0, 0); if (go) [g_re drawPrimitives:prim() vertexStart:first vertexCount:n instanceCount:inst baseInstance:fi_]; } }
+static void dri(uint32_t n, uint32_t inst, uint32_t first, int32_t bv, uint32_t fi_) { POOL; if (n && inst && x11()) { if (tess(1, n, inst, first, bv, fi_, 0, 0)) return; d11x(1, n, inst, first, bv, fi_); forget(); return; } if (n && inst && C.ib) { g_reads = C.ibf == 57 ? (uint64_t)MAX(0, (int64_t)bv + 65536) : ~0ull; g_insts = (uint64_t)fi_ + inst; int go = predraw(); if (g_rec) rec_draw(go ? "d" : "left", n, inst, first, bv, 1); if (!go) return; int s = C.ibf == 57; [g_re drawIndexedPrimitives:prim() indexCount:n indexType:s ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32 indexBuffer:C.ib->buf indexBufferOffset:C.ibo + first * (s ? 2 : 4) instanceCount:inst baseVertex:bv baseInstance:fi_]; } }
 X(Draw, void, uint32_t n, uint32_t f) { drw(n, 1, f, 0); }
 X(DrawIndexed, void, uint32_t n, uint32_t f, int32_t b) { dri(n, 1, f, b, 0); }
 X(DrawInstanced, void, uint32_t n, uint32_t i, uint32_t f, uint32_t fi_) { drw(n, i, f, fi_); }
 X(DrawIndexedInstanced, void, uint32_t n, uint32_t i, uint32_t f, int32_t b, uint32_t fi_) { dri(n, i, f, b, fi_); }
-X(DrawInstancedIndirect, void, obj *b, uint32_t o) { POOL; if (predraw()) [g_re drawPrimitives:prim() indirectBuffer:b->buf indirectBufferOffset:o]; }
-X(DrawIndexedInstancedIndirect, void, obj *b, uint32_t o) { POOL; if (C.ib && predraw()) [g_re drawIndexedPrimitives:prim() indexType:C.ibf == 57 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32 indexBuffer:C.ib->buf indexBufferOffset:C.ibo indirectBuffer:b->buf indirectBufferOffset:o]; }
+X(DrawInstancedIndirect, void, obj *b, uint32_t o) { POOL; if (x11() && tess(0, 0, 0, 0, 0, 0, b, o)) return; if (predraw()) [g_re drawPrimitives:prim() indirectBuffer:b->buf indirectBufferOffset:o]; }
+X(DrawIndexedInstancedIndirect, void, obj *b, uint32_t o) { POOL; if (x11() && tess(1, 0, 0, 0, 0, 0, b, o)) return; if (C.ib && predraw()) [g_re drawIndexedPrimitives:prim() indexType:C.ibf == 57 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32 indexBuffer:C.ib->buf indexBufferOffset:C.ibo indirectBuffer:b->buf indirectBufferOffset:o]; }
 /* Dispatches that follow each other share an encoder, which runs them in order. One that reads its size from a buffer starts a new one: the buffer may
    be what the dispatch before it wrote. */
 static void disp(uint32_t x, uint32_t y, uint32_t z, obj *ib, uint32_t io) { POOL; obj *s = C.s[CS].sh; if (!s || !s->cps) return; reach(CS); if (!g_ce || ib) { end_enc(); g_ce = [[cb() computeCommandEncoder] retain]; g_ce.label = pass_open(); memset(&E, 0, sizeof E); }

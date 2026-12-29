@@ -18,6 +18,7 @@ imm_atomic_consume imm_atomic_iadd imm_atomic_and imm_atomic_or imm_atomic_xor i
 imm_atomic_umin sync'''.split()
 TEMP, INPUT, OUTPUT, XTEMP, IMM, IMM64, SAMP, RES, CB, ICB, LABEL, PRIMID, ODEPTH, NULL = range(14)
 OMASK, UAV, TGSM, TID, GID, TIG, ICOV, TIGF, ODGE, ODLE = 15, 30, 31, 32, 33, 34, 35, 36, 38, 39
+OCPID, FORKID, JOINID, ICP, OCP, PCONST, DOMAIN = range(22, 29)
 class Bad(Exception): pass
 class Opnd: pass
 class Ins: pass
@@ -103,10 +104,55 @@ static inline uint d_bfi(uint w, uint o, uint a, uint b) { w &= 31; o &= 31; uin
 static inline float d_f16(uint x) { return as_type<half2>(x & 0xffff).x; }
 static inline uint d_t16(float x) { return as_type<uint>(half2(half(x), 0)); }
 '''
+# What the three programs of a tessellated draw share (w64/d3d11_tess.h fills it): the vertex shader and the hull shader run as
+# compute shaders, the domain shader as Metal's vertex function of a patch.
+TESS = """struct d_tess {
+    uint patches, insts, verts, n, unique, isize, first; int base; uint finst, nv, nh, m, nc, through, ilen, capi;
+    device const uint *vb[16]; device const uint *ib; ulong pad; uint vlen[16], vstride[16]; uint4 at[32];
+};
+static inline uint d_index(constant d_tess &T, uint j) { j += T.first; if (j >= T.ilen) return 0; uint w = T.ib[T.isize == 2 ? j >> 1 : j]; return T.isize == 2 ? w >> 16 * (j & 1) & 0xffff : w; }
+static inline uint d_point(constant d_tess &T, uint pid, uint k) { uint i = pid / T.patches, j = (pid % T.patches) * T.n + min(k, T.n - 1); if (T.unique) j = min(d_index(T, j), T.verts - 1); return (i * T.verts + j) * T.nv; }
+static inline uint d_word(constant d_tess &T, uint s, uint a, uint size) { return a + size > T.vlen[s] || a + size < a ? 0 : T.vb[s][a >> 2] >> 8 * (a & 3); }
+static inline uint4 d_attr(constant d_tess &T, uint r, uint vertex_, uint inst, uint one) {
+    uint4 t = T.at[r]; uint s = t.x, f = t.z; if (!f) return uint4(0, 0, 0, one);
+    uint a = t.y + T.vstride[s] * (t.w == 0 ? vertex_ : t.w == ~0u ? T.finst : T.finst + inst / t.w); float4 v;
+    switch (f) {
+    case 2: case 3: case 4: return uint4(d_word(T, s, a, 4), d_word(T, s, a + 4, 4), d_word(T, s, a + 8, 4), d_word(T, s, a + 12, 4));
+    case 6: case 7: case 8: return uint4(d_word(T, s, a, 4), d_word(T, s, a + 4, 4), d_word(T, s, a + 8, 4), one);
+    case 16: case 17: case 18: return uint4(d_word(T, s, a, 4), d_word(T, s, a + 4, 4), 0, one);
+    case 41: case 42: case 43: return uint4(d_word(T, s, a, 4), 0, 0, one);
+    case 10: v = float4(float2(as_type<half2>(d_word(T, s, a, 4))), float2(as_type<half2>(d_word(T, s, a + 4, 4)))); break;
+    case 11: v = float4(unpack_unorm2x16_to_float(d_word(T, s, a, 4)), unpack_unorm2x16_to_float(d_word(T, s, a + 4, 4))); break;
+    case 13: v = float4(unpack_snorm2x16_to_float(d_word(T, s, a, 4)), unpack_snorm2x16_to_float(d_word(T, s, a + 4, 4))); break;
+    case 12: return uint4(uint2(as_type<ushort2>(d_word(T, s, a, 4))), uint2(as_type<ushort2>(d_word(T, s, a + 4, 4))));
+    case 14: return uint4(int4(int2(as_type<short2>(d_word(T, s, a, 4))), int2(as_type<short2>(d_word(T, s, a + 4, 4)))));
+    case 24: v = unpack_unorm10a2_to_float(d_word(T, s, a, 4)); break;
+    case 28: v = unpack_unorm4x8_to_float(d_word(T, s, a, 4)); break;
+    case 87: v = unpack_unorm4x8_to_float(d_word(T, s, a, 4)).zyxw; break;
+    case 31: v = unpack_snorm4x8_to_float(d_word(T, s, a, 4)); break;
+    case 30: return uint4(as_type<uchar4>(d_word(T, s, a, 4)));
+    case 32: return uint4(int4(as_type<char4>(d_word(T, s, a, 4))));
+    case 34: v = float4(float2(as_type<half2>(d_word(T, s, a, 4))), 0, 1); break;
+    case 35: v = float4(unpack_unorm2x16_to_float(d_word(T, s, a, 4)), 0, 1); break;
+    case 37: v = float4(unpack_snorm2x16_to_float(d_word(T, s, a, 4)), 0, 1); break;
+    case 36: return uint4(uint2(as_type<ushort2>(d_word(T, s, a, 4))), 0, 1);
+    case 38: return uint4(uint2(int2(as_type<short2>(d_word(T, s, a, 4)))), 0, 1);
+    case 49: v = float4(unpack_unorm4x8_to_float(d_word(T, s, a, 2)).xy, 0, 1); break;
+    case 50: return uint4(uint2(as_type<uchar4>(d_word(T, s, a, 2)).xy), 0, 1);
+    case 54: v = float4(float(as_type<half2>(d_word(T, s, a, 2)).x), 0, 0, 1); break;
+    case 56: v = float4(unpack_unorm2x16_to_float(d_word(T, s, a, 2)).x, 0, 0, 1); break;
+    case 57: return uint4(d_word(T, s, a, 2) & 0xffff, 0, 0, 1);
+    case 61: v = float4(unpack_unorm4x8_to_float(d_word(T, s, a, 1)).x, 0, 0, 1); break;
+    case 62: return uint4(d_word(T, s, a, 1) & 0xff, 0, 0, 1);
+    default: return uint4(0, 0, 0, one);
+    }
+    return as_type<uint4>(v);
+}
+"""
 class Gen:
     def __init__(g, sh, fname):
         g.s = sh; g.f = fname; g.out = []; g.ind = 1; g.bind = dict(kind=sh.kind, cb=[], srv=[], uav=[], samp=[], attr=[], targets=[], flags=[]); g.nbuf = 0
-        g.tex = {}; g.uav = {}; g.cbs = {}; g.tg = {}; g.smp = {}; g.tmp = 0; g.lit = []; g.xt = {}; g.ps = {}; g.thread = None; g.icb = None; g.sysin = {}; g.n = 0; g.compat = set(); g.need = set()
+        g.tex = {}; g.uav = {}; g.cbs = {}; g.tg = {}; g.smp = {}; g.tmp = 0; g.lit = []; g.xt = {}; g.ps = {}; g.thread = None; g.icb = None; g.sysin = {}; g.n = 0; g.tess = False; g.phase = None; g.cpphase = False; g.compat = set(); g.need = set()
     def w(g, t): g.out.append('    ' * g.ind + t)
     def buf(g): g.nbuf += 1; return g.nbuf - 1
     def index(g, ix):
@@ -114,8 +160,15 @@ class Gen:
         if rel is None: return str(imm)
         e = g.src(rel, [0], 'uint'); return f'({e} + {imm})' if imm else e
     def base(g, o):
-        t = o.type
+        t = o.type; kind = g.s.kind
         if t == TEMP: return f'r{o.idx[0][0]}'
+        if kind == 'hs' and (t in (INPUT, ICP) or t == OCP and not g.cpphase): return f'cp[d_point(T, pid, {g.index(o.idx[0])}) + {g.index(o.idx[1])}]'
+        if kind == 'hs' and t == OCP: return f'hp[({g.index(o.idx[0])}) * {g.nh} + {g.index(o.idx[1])}]'
+        if kind == 'hs' and t == PCONST: return f'pc[{g.index(o.idx[0])}]'
+        if kind == 'ds' and t in (ICP, OCP): return f'cp[(T.through ? d_point(T, pid, {g.index(o.idx[0])}) : (pid * T.m + {g.index(o.idx[0])}) * T.nh) + {g.index(o.idx[1])}]'
+        if kind == 'ds' and t == PCONST: g.need.add('pcs'); return f'pcs[pid * T.nc + {g.index(o.idx[0])}]'
+        if kind == 'ds' and t == DOMAIN: return 'vDom'
+        if kind == 'hs' and t in (OCPID, FORKID, JOINID): return 'vId'
         if t == INPUT: return f'v[{g.index(o.idx[-1])}]'
         if t == OUTPUT: return f'o[{g.index(o.idx[0])}]'
         if t == XTEMP: return f'x{o.idx[0][0]}[{g.index(o.idx[1])}]'
@@ -306,7 +359,9 @@ class Gen:
                 ok = g.inside(o[0], r, f'a{k} + {j}u'); g.w((f'if ({ok}) ' if ok else '') + f'{r["n"]}[a{k} + {j}u] = {g.src(o[-1], [z], "uint")};')
         elif 'atomic_' in nm:
             imm = nm.startswith('imm_'); q = o[1:] if imm else o; r = g.rawptr(q[0]); op = nm.split('atomic_')[1]
-            if op in ('alloc', 'consume'): raise Bad('append/consume counters')
+            if op in ('alloc', 'consume'):     # the counter that Direct3D keeps beside the buffer
+                k = o[1].idx[0][0]; e = f'atomic_fetch_{"add" if op == "alloc" else "sub"}_explicit(n{k}, 1u, memory_order_relaxed)'
+                g.put(o[0], e if op == 'alloc' else e + ' - 1u', 'uint'); return
             if 'T' in r and 'stride' not in r:
                 if op == 'cmp_store': raise Bad('compare-store on an image')
                 f = {'iadd': 'fetch_add', 'and': 'fetch_and', 'or': 'fetch_or', 'xor': 'fetch_xor', 'umax': 'fetch_max', 'umin': 'fetch_min', 'imax': 'fetch_max', 'imin': 'fetch_min', 'exch': 'exchange'}.get(op); T = r['T']
@@ -354,7 +409,8 @@ class Gen:
         return q + (f', {g.src(o, [nc], "uint")}' if arr else '')
     def run(g):
         s = g.s
-        if s.kind in ('gs', 'hs', 'ds'): raise Bad({'gs': 'geometry', 'hs': 'hull', 'ds': 'domain'}[s.kind] + ' shader')
+        if s.kind == 'gs': raise Bad('geometry shader')
+        if s.kind == 'vs' and not g.tess and s.osgn and not any(e['name'].upper() == 'SV_POSITION' for e in s.osgn): raise Bad('vertex shader without a position: made with its hull shader')
         cmp_t = {x.ops[3 if '_po' in x.name else 2].idx[0][0] for x in s.ins if x.name.startswith(('sample_c', 'gather4_c', 'gather4_po_c'))}
         args, temps, siv, interp = [], 0, {}, {}
         for x in s.ins:
@@ -384,6 +440,7 @@ class Gen:
                 args.append(f'{"texture_buffer" if dim == 1 else TEX[dim][0]}<{T}, {acc}> {n} [[texture({ti})]]'); g.uav[k] = dict(n=n, dim=dim, T=T); g.bind['uav'].append([k, ti, 'tex', dim, T, rd])
             elif nm in ('dcl_uav_raw', 'dcl_uav_structured'):
                 k = x.ops[0].idx[0][0]; b = g.buf(); st = x.rest[0] if nm.endswith('structured') else 0; args.append(f'device uint *u{k} [[buffer({b})]]'); g.uav[k] = dict(n=f'u{k}', stride=st, slot=b); g.bind['uav'].append([k, b, 'buf', st, 'uint', True])
+                if any(y.name in ('imm_atomic_alloc', 'imm_atomic_consume') and y.ops[1].idx[0][0] == k for y in s.ins): b = g.buf(); args.append(f'device atomic_uint *n{k} [[buffer({b})]]'); g.bind.setdefault('count', []).append([k, b])
             elif nm == 'dcl_tgsm_structured': k = x.ops[0].idx[0][0]; g.tg[k] = dict(n=f'g{k}', stride=x.rest[0], words=x.rest[0] * x.rest[1] // 4)
             elif nm == 'dcl_tgsm_raw': k = x.ops[0].idx[0][0]; g.tg[k] = dict(n=f'g{k}', stride=0, words=x.rest[0] // 4)
             elif nm == 'dcl_temps': temps = x.raw[0]
@@ -398,7 +455,12 @@ class Gen:
         if kind == 'vs':
             for e in s.isgn:
                 sw = ''.join(C[k] for k in lo(e))
-                if svn(e) == 'SV_VERTEXID': args += ['uint vid [[vertex_id]]', 'uint bvx [[base_vertex]]']; pre.append(f'v[{e["reg"]}].{sw} = vid - bvx;')
+                if g.tess:
+                    if svn(e) == 'SV_VERTEXID': pre.append(f'v[{e["reg"]}].{sw} = d_vid;')
+                    elif svn(e) == 'SV_INSTANCEID': pre.append(f'v[{e["reg"]}].{sw} = d_inst;')
+                    elif e['sv'] and svn(e) != 'SV_POSITION' or e['reg'] > 31: raise Bad('vertex input ' + e['name'])
+                    else: T = {1: 'uint', 2: 'int'}.get(e['type'], 'float'); pre.append(f'v[{e["reg"]}] = d_attr(T, {e["reg"]}, d_vertex, d_inst, {"1u" if T != "float" else "0x3f800000u"});'); g.bind['attr'].append([e['name'], e['idx'], e['reg'], T])
+                elif svn(e) == 'SV_VERTEXID': args += ['uint vid [[vertex_id]]', 'uint bvx [[base_vertex]]']; pre.append(f'v[{e["reg"]}].{sw} = vid - bvx;')
                 elif svn(e) == 'SV_INSTANCEID': args += ['uint iid [[instance_id]]', 'uint bin [[base_instance]]']; pre.append(f'v[{e["reg"]}].{sw} = iid - bin;')
                 elif e['sv'] and svn(e) != 'SV_POSITION': raise Bad('vertex input ' + e['name'])
                 else:
@@ -418,11 +480,12 @@ class Gen:
                     done.add(r); isint = e['type'] in (1, 2); q = {1: 'flat', 3: 'centroid_perspective', 4: 'center_no_perspective', 5: 'centroid_no_perspective', 6: 'sample_perspective', 7: 'sample_no_perspective'}.get(interp.get(r), '')
                     if isint: q = 'flat'
                     sin.append(f'{"uint4" if isint else "float4"} a{r} [[user(r{r}){", " + q if q else ""}]];'); pre.append(f'v[{r}] = {"in.a%d" % r if isint else "as_type<uint4>(in.a%d)" % r};')
-        if kind in ('vs', 'ps'):
+        if kind == 'hs': return g.hull(args)
+        if kind in ('ps', 'ds') or kind == 'vs' and not g.tess:
             done = set(); nclip = 0
             for e in s.osgn:
                 r, n = e['reg'], svn(e)
-                if kind == 'vs':
+                if kind != 'ps':
                     if n == 'SV_POSITION': sout.append('float4 pos [[position]];'); epi.append(f'ret.pos = as_type<float4>(o[{r}]);')
                     elif n == 'SV_CLIPDISTANCE':
                         for k in lo(e): epi.append(f'ret.clip[{nclip}] = as_type<float>(o[{r}].{C[k]});'); nclip += 1
@@ -438,21 +501,34 @@ class Gen:
                     else: raise Bad('pixel output ' + e['name'])
             if nclip: sout.append(f'float clip [[clip_distance]] [{nclip}];'); g.bind['flags'].append('clip')
         E = ' '.join(epi) + ' return ret;' if sout else 'return;'
+        if g.tess: E = f'for (uint k = 0; k < {onr}; k++) cp[d_id * {onr} + k] = o[k]; return;'
         for x in s.ins:
             if x.name == 'customdata' or x.name.startswith('dcl_'): continue
             g.body(x, E)
         # ---- assemble
         for n, a in (('vTid', 'uint3 vTid_ [[thread_position_in_grid]]'), ('vGid', 'uint3 vGid_ [[threadgroup_position_in_grid]]'), ('vTig', 'uint3 vTig_ [[thread_position_in_threadgroup]]'), ('vTigf', 'uint vTigf_ [[thread_index_in_threadgroup]]'), ('vCov', 'uint vCov_ [[sample_mask]]'), ('vPrim', 'uint vPrim_ [[primitive_id]]')):
+            if n == 'vPrim' and kind == 'ds' and n in g.need: pre.append('uint4 vPrim = uint4(pid % T.patches, 0, 0, 0);'); continue
             if n in g.need: args.append(a); pre.append(f'uint4 {n} = uint4({n}_{", 0, 0, 0" if a.startswith("uint ") else ", 0"});')
         if 'lens' in g.need: b = g.buf(); args.append(f'constant uint *lens [[buffer({b})]]'); g.bind['lens'] = b
-        T = HELP
+        patch = ''
+        if g.tess:
+            a, b = g.buf(), g.buf(); args += [f'constant d_tess &T [[buffer({a})]]', f'device uint4 *cp [[buffer({b})]]', 'uint d_id [[thread_position_in_grid]]']; g.bind['tess'] = [a, b]; g.bind['nv'] = onr
+            pre.insert(0, 'if (d_id >= T.verts * T.insts) return; uint d_inst = d_id / T.verts, d_vid = d_id % T.verts; if (T.isize && !T.unique) d_vid = d_index(T, d_vid); uint d_vertex = d_vid + (T.isize ? uint(T.base) : T.first);')
+        if kind == 'ds':
+            a, b = g.buf(), g.buf(); args += [f'constant d_tess &T [[buffer({a})]]', f'device const uint4 *cp [[buffer({b})]]', 'uint pid [[patch_id]]']; g.bind['tess'] = [a, b, -1]
+            if 'pcs' in g.need: b = g.buf(); args.append(f'device const uint4 *pcs [[buffer({b})]]'); g.bind['tess'][2] = b
+            dom = next((x.tok >> 11 & 7 for x in s.ins if x.name == 'dcl_tessellator_domain'), 0); n = next((x.tok >> 11 & 63 for x in s.ins if x.name == 'dcl_input_control_point_count'), 0)
+            if dom not in (2, 3) or not 0 < n < 33: raise Bad('a domain of lines')
+            args.append(('float3' if dom == 2 else 'float2') + ' dom [[position_in_patch]]'); pre.append(f'uint4 vDom = uint4(as_type<{"uint3" if dom == 2 else "uint2"}>(dom), {"0" if dom == 2 else "0, 0"});'); patch = f'[[patch({"triangle" if dom == 2 else "quad"}, {n})]] '
+        T = HELP + (TESS if g.tess or kind == 'ds' else '')
         if g.icb: T += f'constant uint4 icb[{len(g.icb) // 4}] = {{' + ', '.join('uint4(%#xu, %#xu, %#xu, %#xu)' % tuple(g.icb[k:k+4]) for k in range(0, len(g.icb), 4)) + '};\n'
         if sin: T += 'struct In { ' + ' '.join(sin) + ' };\n'; args.insert(0, 'In in [[stage_in]]')
         if sout: T += 'struct Out { ' + ' '.join(dict.fromkeys(sout)) + ' };\n'
         for k, t in g.tg.items(): pre_ = None; args.append(f'threadgroup uint *{t["n"]} [[threadgroup({list(g.tg).index(k)})]]')
         g.bind['tgsm'] = [t['words'] * 4 for t in g.tg.values()]; g.bind['threads'] = list(g.thread or []); g.bind['nbuf'] = g.nbuf; g.bind['lens'] = g.bind.get('lens', -1)
         early = any(x.name == 'dcl_globalFlags' and x.tok >> 13 & 1 for x in s.ins)
-        head = {'vs': 'vertex ', 'ps': ('[[early_fragment_tests]] ' if early else '') + 'fragment ', 'cs': 'kernel '}[kind] + ('Out' if sout else 'void')
+        if g.tess: pre.insert(1, f'uint4 o[{onr}] = {{}};')
+        head = {'vs': 'kernel ' if g.tess else 'vertex ', 'ds': patch + 'vertex ', 'ps': ('[[early_fragment_tests]] ' if early else '') + 'fragment ', 'cs': 'kernel '}[kind] + ('Out' if sout else 'void')
         T += f'{head} {g.f}({", ".join(dict.fromkeys(args))}) {{\n'
         if sout: T += '    Out ret = {};\n'
         if regs: T += f'    uint4 v[{nv}] = {{}};\n'
@@ -461,13 +537,61 @@ class Gen:
         for k, n in g.xt.items(): T += f'    uint4 x{k}[{n}] = {{}};\n'
         T += ''.join(f'    {q}\n' for q in pre) + '\n'.join(g.out) + '\n}\n'
         return T
+    def hull(g, args):
+        """a hull shader as a compute shader that runs once for each patch: its phases one after the other, then what the domain shader and Metal's tessellator read"""
+        s = g.s; say = lambda n, m: next((x.tok >> 11 & m for x in s.ins if x.name == n), 0)
+        dom, part, prim, m = say('dcl_tessellator_domain', 7), say('dcl_tessellator_partitioning', 7), say('dcl_tessellator_output_primitive', 7), say('dcl_output_control_point_count', 63)
+        most = next((x.raw[0] for x in s.ins if x.name == 'dcl_hs_max_tessfactor'), 0x42800000); g.nh = max([e['reg'] for e in s.osgn if e['reg'] < 64], default=0) + 1
+        if dom not in (2, 3): raise Bad('a domain of lines')
+        if not 0 < m < 33: raise Bad('control points')
+        phases, factors, nc = [], {}, 1
+        for x in s.ins:
+            if x.name in ('hs_control_point_phase', 'hs_fork_phase', 'hs_join_phase'): phases.append((x.name, []))
+            elif phases: phases[-1][1].append(x)
+        g.cpphase = any(n == 'hs_control_point_phase' for n, _ in phases); done, calls = [], []
+        for n, l in phases:
+            temps, xt, times = 0, {}, m if n == 'hs_control_point_phase' else 1
+            for x in l:
+                if x.name == 'dcl_temps': temps = x.raw[0]
+                elif x.name == 'dcl_indexableTemp': xt[x.raw[0]] = x.raw[1]
+                elif x.name in ('dcl_hs_fork_phase_instance_count', 'dcl_hs_join_phase_instance_count'): times = x.raw[0]
+                elif x.name.startswith('dcl_output') and n != 'hs_control_point_phase' and x.ops:
+                    r = x.ops[0].idx[0][0]; nc = max(nc, r + 1); v = x.rest[0] if x.name == 'dcl_output_siv' else 0
+                    if 11 <= v <= 20: factors[v - 11 if v < 17 else v - 17] = (r, bits(x.ops[0].mask)[0])
+            g.out = []
+            for x in l:
+                if x.name != 'customdata' and not x.name.startswith('dcl_'): g.body(x, 'return;')
+            done.append((temps, xt, g.out)); calls.append(times)
+        if nc > 64: raise Bad('patch constants')
+        need = 6 if dom == 3 else 4
+        if 'lens' in g.need: b = g.buf(); args.append(f'constant uint *lens [[buffer({b})]]'); g.bind['lens'] = b
+        n = [g.buf() for _ in range(5)]; args.append(f'constant d_tess &T [[buffer({n[0]})]]'); args.append(f'device const uint4 *cp [[buffer({n[1]})]]'); args = list(dict.fromkeys(args))
+        take = ', '.join(a.split(' [[')[0] for a in args); give = ', '.join(a.split(' [[')[0].replace('*', ' ').replace('&', ' ').split(' ')[-1] for a in args)
+        T = HELP + TESS
+        if g.icb: T += f'constant uint4 icb[{len(g.icb) // 4}] = {{' + ', '.join('uint4(%#xu, %#xu, %#xu, %#xu)' % tuple(g.icb[k:k+4]) for k in range(0, len(g.icb), 4)) + '};\n'
+        for k, (temps, xt, out) in enumerate(done):
+            T += f'static void {g.f}_{k}({take}, uint pid, uint id, thread uint4 *hp, thread uint4 *pc, thread uint4 *o) {{\n    uint4 vId = uint4(id, 0, 0, 0), vPrim = uint4(pid % T.patches, 0, 0, 0); (void)vId; (void)vPrim;\n'
+            for j in range(temps): T += f'    uint4 r{j} = 0;\n'
+            for j, c in xt.items(): T += f'    uint4 x{j}[{c}] = {{}};\n'
+            T += '\n'.join(out) + '\n}\n'
+        T += f'kernel void {g.f}({", ".join(args)}, device uint4 *out [[buffer({n[2]})]], device uint4 *pcs [[buffer({n[3]})]], device half *fac [[buffer({n[4]})]], uint pid [[thread_position_in_grid]]) {{\n    if (pid >= T.patches * T.insts) return;\n    uint4 hp[{m * g.nh if g.cpphase else 1}] = {{}}, pc[{nc}] = {{}};\n'
+        for k, times in enumerate(calls):
+            o = f'hp + i * {g.nh}' if phases[k][0] == 'hs_control_point_phase' else 'pc'; T += f'    for (uint i = 0; i < {times}; i++) {g.f}_{k}({give}, pid, i, hp, pc, {o});\n'
+        for k in range(need):
+            r = factors.get(k); T += f'    fac[pid * {need} + {k}] = half({f"min(as_type<float>(pc[{r[0]}].{C[r[1]]}), as_type<float>({most:#x}u))" if r else "0.0f"});\n'
+        if g.cpphase: T += f'    for (uint k = 0; k < {m * g.nh}; k++) out[pid * {m * g.nh} + k] = hp[k];\n'
+        T += f'    if (T.nc) for (uint k = 0; k < {nc}; k++) pcs[pid * {nc} + k] = pc[k];\n}}\n'
+        g.bind['tess'] = n; g.bind['hull'] = [dom, part, prim, m, g.nh, nc, int(not g.cpphase)]
+        g.bind['tgsm'] = []; g.bind['threads'] = []; g.bind['nbuf'] = g.nbuf; g.bind['lens'] = g.bind.get('lens', -1)
+        return T
 
-def rewrite(b, name, layer=None):
+def rewrite(b, name, layer=None, tess=False):
     s = Shader(b)
+    if tess and s.kind != 'vs': raise Bad('not a vertex shader')
     if layer:   # the vertex shader's own output that names the slice becomes the slice
         for e in s.osgn:
             if e['reg'] == layer[0] and e['mask'] >> layer[1] & 1: e['name'] = 'SV_RenderTargetArrayIndex'; e['sv'] = 4
-    g = Gen(s, name); t = g.run(); return t, g.bind
+    g = Gen(s, name); g.tess = tess; t = g.run(); return t, g.bind
 def slice_gs(s):
     """a geometry shader that hands on each of its three vertices unchanged and names the slice from one of their values:
     (what it needs from the vertex shader, register, component) or None"""
