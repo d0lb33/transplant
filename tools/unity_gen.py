@@ -865,7 +865,24 @@ def thunks_c(icalls, pinvokes, pool=64, delegates=()):
         lines, ents = [], []
         for n, nm in enumerate(names):
             s = tab[nm]
-            if ok(s): lines.append(f'{kind.upper()}{g.shapes[s]}({n})'); ents.append(f'{{{cstr(nm)}, (const void *){kind}_{n}}}')
+            if ok(s):
+                if kind == 'ic' and nm == 'Unity.Burst.LowLevel.BurstCompilerService::GetAsyncCompiledAsyncDelegateMethod' and s == 'i(i)':
+                    # Burst direct calls use calli, skipping Marshal's delegate hooks.
+                    # Bind the target while its Windows address is still identifiable.
+                    lines.append(f'''static uint64_t ic_{n}(uint64_t id) {{
+    uint64_t address = call_{g.shapes[s]}(g_ic[{n}], id);
+#if W64_LIFTED
+    void *entry = a64_cbm((void *)(uintptr_t)address, A64_CB_SIG);
+    if ((uintptr_t)entry != address && getenv("DAISY_UNITY_LOG"))
+        fprintf(stderr, "unity: bound Burst callback at %#llx to ARM64\\n", (unsigned long long)address);
+    return (uint64_t)(uintptr_t)entry;
+#else
+    return address;
+#endif
+}}''')
+                else:
+                    lines.append(f'{kind.upper()}{g.shapes[s]}({n})')
+                ents.append(f'{{{cstr(nm)}, (const void *){kind}_{n}}}')
             else:
                 lines.append(f'static void {kind}_{n}(void) {{ unity_stop("{"internal call" if kind == "ic" else "P/Invoke"} with a signature the build could not read:", {cstr(nm)}); }}')
                 ents.append(f'{{{cstr(nm)}, (const void *){kind}_{n}}}')
@@ -986,7 +1003,10 @@ def selftest():
     pinv = [('Steam_API64.dll', 'SteamAPI_Init', 'i()'), ('lib_burst_generated', 'burst.initialize', 'v(@[i(i)])'),
             ('fmod', 'FMOD_System_SetCallback', 'i(i@[i(iiiii)]u)'.replace('u', 'i')), ('x', 'y', 'v(@[?])')]
     dels = [('Game.Native/Callback', 'i(ii)'), ('Game.Log', 'v(ii)'), ('Game.Nested', 'v(@[v()])'), ('Game.Dup', 'v()'), ('Game.Dup', 'i()'), ('Game.Unknown', '?')]
+    icalls.append(('Unity.Burst.LowLevel.BurstCompilerService::GetAsyncCompiledAsyncDelegateMethod', 'i(i)'))
     t, rep = thunks_c(icalls, pinv, delegates=dels)
+    arm('Burst direct calls alone get a lifted callback entry before managed calli',
+        t.count('a64_cbm((void *)(uintptr_t)address, A64_CB_SIG)') == 1)
     arm('script delegate types: decidable ones get an entry, one taking a delegate or unreadable is named, a name with two shapes is dropped',
         rep['delegate_types'] == 2 and rep['delegate_types_undecidable'] == ['Game.Nested', 'Game.Unknown'] and rep['delegate_type_conflicts'] == ['Game.Dup'], rep)
     fp = re.findall(r'^    \{"([^"]+)", dpool_', t, re.M)
