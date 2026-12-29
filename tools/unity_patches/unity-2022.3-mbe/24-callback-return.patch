@@ -1,0 +1,83 @@
+--- a/mono/mini/aot-compiler.c
++++ b/mono/mini/aot-compiler.c
+@@ -5173,7 +5173,14 @@
+ 				}
+ 
+-				if (!export_name && mono_method_signature_internal (method)->param_count !=
+-				    mono_method_signature_internal (mono_get_delegate_invoke_internal (klass))->param_count)
+-					goto infer_delegate;
++				if (!export_name) {
++					/* A placeholder delegate can have the right arity but
++					 * discard a result or require one from a void method.
++					 * Such a wrapper has an invalid evaluation stack. */
++					MonoMethodSignature *actual = mono_method_signature_internal (method);
++					MonoMethodSignature *declared = mono_method_signature_internal (mono_get_delegate_invoke_internal (klass));
++					if (actual->param_count != declared->param_count ||
++					    (actual->ret->type == MONO_TYPE_VOID) != (declared->ret->type == MONO_TYPE_VOID))
++						goto infer_delegate;
++				}
+ 				wrapper = mono_marshal_get_managed_wrapper (method, klass, 0, error);
+ 				mono_error_assert_ok (error);
+@@ -5190,5 +5197,5 @@
+ 				if (n2m_plain_sig (mono_method_signature_internal (method))) {
+ 					ERROR_DECL (callback_error);
+-					wrapper = mono_marshal_get_managed_wrapper (method, NULL, 0, callback_error);
++					wrapper = mono_marshal_get_callback_wrapper (method, callback_error);
+ 					gboolean valid = wrapper && is_ok (callback_error);
+ 					mono_error_cleanup (callback_error);
+--- a/mono/metadata/marshal.c
++++ b/mono/metadata/marshal.c
+@@ -3810,7 +3810,9 @@
+ 
+ static gboolean
+-method_signature_is_blittable (MonoMethodSignature *sig)
+-{
+-	if (!type_is_blittable (sig->ret))
++method_signature_is_blittable (MonoMethodSignature *sig, gboolean callback)
++{
++	/* A reflected MonoPInvokeCallback uses the normal Boolean return
++	 * marshaller. UnmanagedCallersOnly still requires a blittable result. */
++	if (!(callback && !sig->ret->byref && sig->ret->type == MONO_TYPE_BOOLEAN) && !type_is_blittable (sig->ret))
+ 		return FALSE;
+ 
+@@ -3821,4 +3823,13 @@
+ 	}
+ 	return TRUE;
++}
++
++static MonoMethod *
++managed_wrapper (MonoMethod *method, MonoClass *delegate_klass, MonoGCHandle target_handle, MonoError *error, gboolean callback);
++
++MonoMethod *
++mono_marshal_get_callback_wrapper (MonoMethod *method, MonoError *error)
++{
++	return managed_wrapper (method, NULL, 0, error, TRUE);
+ }
+ 
+@@ -3833,4 +3844,10 @@
+ MonoMethod *
+ mono_marshal_get_managed_wrapper (MonoMethod *method, MonoClass *delegate_klass, MonoGCHandle target_handle, MonoError *error)
++{
++	return managed_wrapper (method, delegate_klass, target_handle, error, FALSE);
++}
++
++static MonoMethod *
++managed_wrapper (MonoMethod *method, MonoClass *delegate_klass, MonoGCHandle target_handle, MonoError *error, gboolean callback)
+ {
+ 	MonoMethodSignature *sig, *csig, *invoke_sig;
+@@ -3877,5 +3894,5 @@
+ 			return NULL;
+ 		}
+-		if (!method_signature_is_blittable (invoke_sig)) {
++		if (!method_signature_is_blittable (invoke_sig, callback)) {
+ 			mono_error_set_invalid_program (error, "method %s with UnmanagedCallersOnlyAttribute has non-blittable parameters or return type", mono_method_full_name (method, TRUE));
+ 			return NULL;
+--- a/mono/metadata/marshal.h
++++ b/mono/metadata/marshal.h
+@@ -463,4 +463,6 @@
+ MonoMethod *
+ mono_marshal_get_managed_wrapper (MonoMethod *method, MonoClass *delegate_klass, MonoGCHandle this_loc, MonoError *exernal_error);
++MonoMethod *
++mono_marshal_get_callback_wrapper (MonoMethod *method, MonoError *error);
+ 
+ gpointer

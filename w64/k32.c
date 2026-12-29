@@ -1078,6 +1078,49 @@ K(FindNextFileA, int, fobj *f, uint8_t *o) { return nofind(f) ? 0 : fnext(f, o, 
 K(FindNextFileW, int, fobj *f, uint8_t *o) { return nofind(f) ? 0 : fnext(f, o, 1); }
 K(FindClose, int, fobj *f) { if (nofind(f)) return 0; find_free(f); return 1; }
 #include "directory_query.h"
+/* Recursive enumerators open a child by name relative to the current directory
+   handle. The name is counted in bytes and need not have a trailing zero. */
+typedef struct {
+    uint32_t size;
+    uint64_t root;
+    const query_pattern *name;
+    uint32_t flags;
+    void *security, *quality;
+} nt_attributes;
+K(NtCreateFile, uint32_t, uint64_t *out, uint32_t acc, const nt_attributes *attr, uint64_t *iosb,
+    const int64_t *allocation, uint32_t attrs, uint32_t share, uint32_t disposition, uint32_t options,
+    const void *extended, uint32_t extended_size) {
+    if (!iosb) return 0xc000000d;
+    iosb[1] = 0;
+    if (!out || !attr || attr->size != sizeof *attr || !attr->name) return iosb[0] = 0xc000000d;
+    /* FILE_OPEN, FILE_DIRECTORY_FILE. Don't perform a different operation for
+       callers asking for creation, deletion or non-directory access. */
+    if (!attr->root || disposition != 1 || !(options & 1) || (options & 0x1040) || extended_size)
+        return iosb[0] = 0xc00000bb;
+    if (attr->root < 0x100 || attr->root >= 0x10000) return iosb[0] = 0xc0000008;
+    const query_pattern *s = attr->name;
+    if (!s->text || !s->length || (s->length & 1) || s->length > s->capacity) return iosb[0] = 0xc000000d;
+    char name[1024];
+    int n = w_KERNEL32_WideCharToMultiByte(65001, 0, s->text, s->length / 2, (uint8_t *)name, sizeof name - 1, NULL, NULL);
+    if (n <= 0) return iosb[0] = 0xc0000106;
+    name[n] = 0;
+    if (memchr(name, 0, n) || strpbrk(name, "/\\:") || !strcmp(name, "..") || !strcmp(name, "."))
+        return iosb[0] = 0xc0000033;
+    int parent = FD(attr->root);
+    pthread_mutex_lock(&g_shm);
+    int dir = g_share[parent].on == 2 ? dup(parent) : -1;
+    pthread_mutex_unlock(&g_shm);
+    if (dir < 0) return iosb[0] = 0xc0000008;
+    int fd = openat(dir, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | ((options & 0x200000) ? O_NOFOLLOW : 0));
+    int e = errno;
+    close(dir);
+    if (fd < 0) return iosb[0] = e == ENOENT ? 0xc0000034 : e == ENOTDIR ? 0xc0000103 :
+                                 e == EMFILE || e == ENFILE ? 0xc000011f : 0xc0000022;
+    if (fd >= 0x10000 - 0x100 || !share_open(fd, acc, share)) { close(fd); return iosb[0] = 0xc000011f; }
+    *out = 0x100 + fd;
+    iosb[1] = 1; /* FILE_OPENED */
+    return iosb[0] = 0;
+}
 K(NtQueryDirectoryFile, uint32_t, uint64_t h, void *event, void *routine, void *context, uint64_t *iosb,
     uint8_t *out, uint32_t size, uint32_t kind, uint8_t single, const void *pattern, uint8_t restart) {
     if (!iosb) return 0xc000000d;

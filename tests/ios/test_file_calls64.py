@@ -75,6 +75,7 @@ class FileCalls(unittest.TestCase):
         for a, b in (("K(MultiByteToWideChar,", "K(GetProcessHeap,"), ("static uint32_t sattr(", "static uint32_t attrs("),
                      ("static uint64_t ft(time_t t) {", "K(GetFileAttributesExW,"),
                      ("typedef struct { int kind; DaisyModDir", "static uint64_t ffirst("),
+                     ("static struct { dev_t dev; ino_t ino;", "/* the open flags"),
                      ('#include "directory_query.h"', 'K(GetFullPathNameW,')):
             start = source.index(a)
             body += source[start:source.index(b, start)]
@@ -96,6 +97,21 @@ int main(int argc, char **argv) {
     directory_closed(fd);
     assert(!QUERY(256,1,1,&p,0) && data[64] == 'a');
     directory_closed(fd);
+    assert(share_open(fd, 1, 7));
+    uint16_t child[] = {'s','u','b','!'};
+    query_pattern name = {6, 8, child};
+    nt_attributes attr = {sizeof attr, h, &name};
+    uint64_t sub = 0;
+    #define CHILD(opt) NtCreateFile(&sub,1,&attr,io,0,0,7,1,opt,0,0)
+    assert(CHILD(33) == 0xc0000034 && !io[1]);
+    assert(!mkdirat(fd, "sub", 0700));
+    assert(!CHILD(33) && !io[0] && io[1] == 1 && g_share[FD(sub)].on == 2);
+    assert(NtQueryDirectoryFile(sub,0,0,0,io,data,256,1,1,&p,0) == 0xc000000f);
+    directory_closed(FD(sub)); share_close(FD(sub)); close(FD(sub));
+    name.length = 5; assert(CHILD(33) == 0xc000000d);
+    name.length = 4; child[0] = child[1] = '.'; assert(CHILD(33) == 0xc0000033);
+    assert(CHILD(0x1021) == 0xc00000bb);
+    share_close(fd);
     close(fd);
     assert(QUERY(256,1,1,0,0) == 0xc0000008);
 }
