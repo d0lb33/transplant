@@ -29,6 +29,8 @@ The first build needs Xcode, Git and access to the matching Unity Mono source an
 
 The project keeps the images and the method report under `unity64/images`. Check `skipped.txt` if a call fails at runtime. A change to a managed DLL can affect calls in other assemblies, so the builder validates and caches the set together. It checks the Unity version, compiler, SDK, Mono revision, patches and assembly contents before reuse. A developer can still set `DAISY_UNITY_AOT` to a matching, independently prepared image folder. This automatic step applies only to the Mac Catalyst target.
 
+On Unity 2022.3, a dependency injection library can use an expression that takes an `object[]` and constructs an object from its entries in order. Transplant checks the whole method before binding the delegate to the precompiled `ConstructorInfo.Invoke(object[])`. Supply exactly the constructor arguments with their expected types. Reflection can convert arguments differently and wraps constructor exceptions in `TargetInvocationException`. Expressions that reorder arguments, perform other work or capture state still require code that was compiled ahead of time.
+
 ## 1. Make an isolated working copy
 
 Use a copy you can run and an installer or installed folder you trust. Leave the original intact. Keep media, game files, generated code, profiles, logs, saves and signing material outside the Git checkout. Avoid a shared bundle ID or a shared DAISY title across unrelated games.

@@ -1,0 +1,128 @@
+--- a/mono/metadata/icall.c
++++ b/mono/metadata/icall.c
+@@ -7436,6 +7436,107 @@
+ 	return mono_type_get_object_handle (domain, m_class_get_byval_arg (pklass), error);
+ }
+ 
++#if defined(DISABLE_JIT) && defined(DISABLE_INTERPRETER)
++#include <mono/metadata/opcodes.h>
++
++static gboolean
++factory_signature (MonoMethodSignature *sig, int offset)
++{
++	if (!sig || sig->param_count != offset + 1 || sig->ret->byref || sig->ret->type != MONO_TYPE_OBJECT)
++		return FALSE;
++	if (offset && (sig->hasthis || sig->params [0]->byref || sig->params [0]->type != MONO_TYPE_CLASS))
++		return FALSE;
++	MonoType *array = sig->params [offset];
++	return !array->byref && array->type == MONO_TYPE_SZARRAY && array->data.klass == mono_defaults.object_class;
++}
++
++/* Recognize a closed expression tree whose entire body constructs an
++ * object from successive array elements. Bind the precompiled framework
++ * Invoke(object[]) overload to the existing ConstructorInfo. Never run
++ * emitted code, or treat an arbitrary method token as a constructor. */
++static MonoMethod *
++factory_invoke (MonoReflectionMethodHandle info, MonoClass *delegate_class, MonoObjectHandle receiver)
++{
++	MonoMethod *method = MONO_HANDLE_GETVAL (info, method);
++	MonoClass *owner = mono_handle_class (info);
++	MonoMethod *delegate_invoke = mono_get_delegate_invoke_internal (delegate_class);
++	if (m_class_get_image (owner) != mono_defaults.corlib ||
++	    strcmp (m_class_get_name_space (owner), "System.Reflection.Emit") ||
++	    strcmp (m_class_get_name (owner), "DynamicMethod") ||
++	    !factory_signature (mono_method_signature_internal (method), 1) ||
++	    !delegate_invoke || !factory_signature (mono_method_signature_internal (delegate_invoke), 0))
++		return NULL;
++
++	MonoMethodWrapper *wrapper = (MonoMethodWrapper*)method;
++	MonoMethodHeader *h = wrapper->header;
++	gpointer *data = (gpointer*)wrapper->method_data;
++	if (!h || !data || h->num_clauses || h->num_locals || h->code_size < 6)
++		return NULL;
++	const guint8 *p = h->code, *end = p + h->code_size - 6;
++	if (end [0] != MONO_CEE_NEWOBJ || end [5] != MONO_CEE_RET)
++		return NULL;
++	guint32 count = GPOINTER_TO_UINT (data [0]), token = read32 (end + 1);
++	if (!(token & 1) || token >= count || data [token + 1] != mono_defaults.methodhandle_class)
++		return NULL;
++
++	MonoReflectionDynamicMethodHandle dm = MONO_HANDLE_CAST (MonoReflectionDynamicMethod, info);
++	MonoArrayHandle refs = MONO_HANDLE_NEW_GET (MonoArray, dm, refs);
++	if (MONO_HANDLE_IS_NULL (refs) || token > mono_array_handle_length (refs))
++		return NULL;
++	MONO_HANDLE_ARRAY_GETREF (receiver, refs, token - 1);
++	if (MONO_HANDLE_IS_NULL (receiver))
++		return NULL;
++	MonoClass *klass = mono_handle_class (receiver);
++	if (m_class_get_image (klass) != mono_defaults.corlib ||
++	    strcmp (m_class_get_name_space (klass), "System.Reflection") ||
++	    strcmp (m_class_get_name (klass), "RuntimeConstructorInfo"))
++		return NULL;
++	MonoMethod *ctor = MONO_HANDLE_GETVAL (MONO_HANDLE_CAST (MonoReflectionMethod, receiver), method);
++	if (!ctor || ctor != data [token] || strcmp (ctor->name, ".ctor") ||
++	    m_class_is_valuetype (ctor->klass) || mono_class_is_abstract (ctor->klass) ||
++	    (!method->skip_visibility && (ctor->flags & METHOD_ATTRIBUTE_MEMBER_ACCESS_MASK) != METHOD_ATTRIBUTE_PUBLIC))
++		return NULL;
++	MonoMethodSignature *sig = mono_method_signature_internal (ctor);
++	if (!sig || !sig->hasthis || sig->param_count > 128)
++		return NULL;
++	for (int i = 0; i < sig->param_count; ++i) {
++		MonoType *type = sig->params [i];
++		if (type->byref || type->type == MONO_TYPE_PTR || type->type == MONO_TYPE_FNPTR ||
++		    end - p < 3 || *p++ != MONO_CEE_LDARG_1)
++			return NULL;
++		if (i <= 8) {
++			if (*p++ != MONO_CEE_LDC_I4_0 + i)
++				return NULL;
++		} else if (*p++ != MONO_CEE_LDC_I4_S || *p++ != i) {
++			return NULL;
++		}
++		if (p == end || *p++ != MONO_CEE_LDELEM_REF)
++			return NULL;
++		if (type->type == MONO_TYPE_OBJECT)
++			continue;
++		MonoClass *arg = mono_class_from_mono_type_internal (type);
++		if (end - p < 5 || *p++ != (m_class_is_valuetype (arg) ? MONO_CEE_UNBOX_ANY : MONO_CEE_CASTCLASS))
++			return NULL;
++		guint32 t = read32 (p);
++		if (!(t & 1) || t >= count || data [t + 1] != mono_defaults.typehandle_class || data [t] != arg)
++			return NULL;
++		p += 4;
++	}
++	if (p != end)
++		return NULL;
++	for (; klass; klass = m_class_get_parent (klass)) {
++		gpointer iter = NULL;
++		MonoMethod *candidate;
++		while ((candidate = mono_class_get_methods (klass, &iter))) {
++			if (!strcmp (candidate->name, "Invoke") && !(candidate->flags & METHOD_ATTRIBUTE_STATIC) &&
++			    factory_signature (mono_method_signature_internal (candidate), 0))
++				return candidate;
++		}
++	}
++	return NULL;
++}
++#endif
++
+ MonoObjectHandle
+ ves_icall_System_Delegate_CreateDelegate_internal (MonoReflectionTypeHandle ref_type, MonoObjectHandle target,
+ 						   MonoReflectionMethodHandle info, MonoBoolean throwOnBindFailure, MonoError *error)
+@@ -7482,6 +7583,17 @@
+ 		return_val_if_nok (error, NULL_HANDLE);
+ 	}
+ 
++#if defined(DISABLE_JIT) && defined(DISABLE_INTERPRETER)
++	if (method->wrapper_type == MONO_WRAPPER_DYNAMIC_METHOD && !MONO_HANDLE_IS_NULL (target)) {
++		MonoObjectHandle receiver = MONO_HANDLE_NEW (MonoObject, NULL);
++		MonoMethod *invoke = factory_invoke (info, delegate_class, receiver);
++		if (invoke) {
++			mono_delegate_ctor (delegate, receiver, NULL, invoke, error);
++			return_val_if_nok (error, NULL_HANDLE);
++			return delegate;
++		}
++	}
++#endif
+ 	mono_delegate_ctor (delegate, target, NULL, method, error);
+ 	return_val_if_nok (error, NULL_HANDLE);
+ 	return delegate;
