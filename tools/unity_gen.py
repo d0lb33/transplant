@@ -220,6 +220,28 @@ static void setup_roots(void) {
         track_guest();
     } else fprintf(stderr, "mono_bridge: runtime lacks guest stack scanning hooks\n");
 }
+/* A catch or a finally block can replace the original exception. Log only
+   managed type names, without running exception formatters or logging data. */
+static void *(*exception_class)(void *);
+static const char *(*class_space)(void *), *(*class_name)(void *);
+static void thrown(void *profiler, void *object) {
+    if (!object) return;
+    void *k = exception_class(object);
+    if (k) fprintf(stderr, "mono_bridge: exception %s.%s\n", class_space(k), class_name(k));
+}
+static void trace_exceptions(void) {
+    static char token;
+    if (!getenv("DAISY_UNITY_EXCEPTIONS")) return;
+    void *(*create)(void *) = dlsym(rt_open(), "mono_profiler_create");
+    void (*watch)(void *, void (*)(void *, void *)) = dlsym(rt_open(), "mono_profiler_set_exception_throw_callback");
+    exception_class = dlsym(rt_open(), "mono_object_get_class");
+    class_space = dlsym(rt_open(), "mono_class_get_namespace");
+    class_name = dlsym(rt_open(), "mono_class_get_name");
+    if (create && watch && exception_class && class_space && class_name) {
+        void *h = create(&token);
+        if (h) watch(h, thrown);
+    }
+}
 #else
 static void track_guest(void) {}
 static void setup_roots(void) {}
@@ -509,6 +531,7 @@ def bridge_c(names, legacy=False, assemblies=()):
                      'prepare_managed(files);',
                      '/* Windows CoreFX directory watches need ThreadPoolBoundHandle, which the Mac runtime lacks. */',
                      'setenv("MONO_MANAGED_WATCHER", "1", 0);',
+                     'trace_exceptions();',
                      'void (*files_hook)(int (*)(int, int), int) = dlsym(rt_open(), "mono_unity_set_file_hook");',
                      'if (files_hook) files_hook(w64_unity_file, 0x100);',
                      'rt("mono_dl_fallback_register")((uintptr_t)aot_open, (uintptr_t)aot_symbol, (uintptr_t)aot_close, 0, 0, 0, 0, 0);',

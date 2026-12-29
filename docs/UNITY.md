@@ -338,6 +338,17 @@ streamed assemblies into the sandbox before Mono initializes. The translated mod
 When Unity opens its Windows Mono DLL, the loader selects the native bridge. Use the same environment variable
 on each new build of the game. A normal build without it omits the bridge.
 
+To refresh the generated callbacks and signed libraries in an existing Catalyst project, set
+`DAISY_UNITY_AOT` to the complete output directory when running `tools/rebuild_ios.py <project> build`.
+This keeps the existing translations. Use a new build when the game modules or translator change.
+
+The Catalyst bridge registers the Windows stacks and register files of threads calling Mono with the
+Boehm collector. Full collections also scan the native stacks. The 2022.3 runtime uses full collections
+because the generated code lacks the write barriers required by incremental collection. Directory
+watches default to Mono's managed watcher. File handles opened by Windows calls can pass through
+`SafeFileHandle` to Mono streams. Set `DAISY_UNITY_EXCEPTIONS=1` for a diagnostic launch to see the
+managed exception types in throw order, including exceptions a game handles internally.
+
 The compiler and runtime use the same common patches followed by patches for their branch.
 The Unity 2022.3 fork needs a shared encoding for indirect native calls. Its AOT runtime also needs ordinary
 thread data allocations on Apple silicon. Check `skipped.txt` and the runtime log even when every assembly
