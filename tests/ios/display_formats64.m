@@ -12,8 +12,8 @@ int main(void) { @autoreleasepool {
     init();
     for (int i = 0; i < 6; i++) { assert(!support(0, yes[i], &o) && (o & 0x80000) && (o & 0x4000)); }    // on a screen, and drawn into
     for (int i = 0; i < 6; i++) { support(0, no[i], &o); assert(!(o & 0x80000)); }
-    static const uint32_t write[] = {16, 26, 34, 35};
-    for (int i = 0; i < 4; i++) {
+    static const uint32_t write[] = {2, 16, 26, 34, 35};
+    for (size_t i = 0; i < sizeof write / sizeof *write; i++) {
         assert(!support(0, write[i], &o) && (o & 0x02000000) && !(o & 0x80000));
         MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fi(write[i], 0).pf
             width:32 height:32 mipmapped:NO];

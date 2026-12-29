@@ -617,6 +617,7 @@ M(ID3D11Device, CheckFormatSupport, uint32_t, obj *t, uint32_t f, uint32_t *o) {
     /* Typed UAVs backed by shader-writable Metal formats, including the
        two-channel and packed HDR targets used by compute passes. */
     switch (f) {
+    case 2:  /* R32G32B32A32_FLOAT maps to writable RGBA32Float */
     case 10: case 16: case 26: case 28: case 34: case 35:
     case 41: case 42: case 43: case 54: case 61:
         *o |= 0x02000000u; break;
