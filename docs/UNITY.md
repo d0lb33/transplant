@@ -206,10 +206,15 @@ the embedding calls itself (`mono_set_dirs`, `mono_domain_assembly_open`, `mono_
 chaining on (`mono_set_signal_chaining`, which Unity calls), so a fault in AOT code becomes a
 NullReferenceException and any other fault reaches w64's exception dispatch as before. Engine threads are pthreads
 under w64's CreateThread and attach with `mono_thread_attach`. On x86-64 their stacks are the native stacks and the
-collector scans them as usual. **On arm64 it does not see the engine's registers or stack:** lifted code keeps its
-registers in a heap `cpu_t` and its stack in a separate 64 MB mapping (`w64/a64glue.c`, `a64_cpu`). The bridge
-must push, per attached thread, the live part of that stack (`rsp` to its top) and the `cpu_t` registers as roots
-(bdwgc's push-other-roots hook), through an accessor a64glue does not have yet.
+collector scans them as usual. On ARM64, translated code keeps registers in a heap `cpu_t` and its stack
+in a separate mapping. The Catalyst bridge registers both with Boehm through `a64_track_roots`.
+The collector's push-other-roots hook calls `a64_push_roots` to scan the registers and the live stack
+from `rsp` to the top.
+
+Unity stops collection while workers trace the objects that must stay alive during asset unloading.
+The thread that stopped collection holds the allocation lock until those workers finish.
+The two liveness traversal calls therefore walk existing roots without registering new stacks.
+Any worker that later calls managed code registers its stack at that point.
 
 **4.9 Exceptions thrown by internal calls.** `mono_raise_exception` from inside an engine function unwinds to the
 managed handler by the runtime's own frame records, dropping the engine's frames between. On x86-64 that is the
