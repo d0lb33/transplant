@@ -173,8 +173,16 @@ image turns into a delegate with `ldftn` + `newobj`, which a program written for
 only when the delegate type reaches native code from that image (a P/Invoke parameter, `[UnmanagedFunctionPointer]`,
 or the image calls `GetFunctionPointerForDelegate`) and only when every value in the signature crosses without
 conversion (primitives, pointers, enums, blittable structs, a by-value bool). The rest (strings, SafeHandle, arrays,
-objects; SafeHandle crashed the marshaller on mscorlib) is named under `print-skipped` and fails at the call. A delegate over an instance method (a lambda that captures, or one the C# compiler places on its `<>c`
-singleton) needs a wrapper per target object, which only a code generator can make: it fails at the call by name.
+objects) is named under `print-skipped` and fails at the call.
+
+On Apple silicon the 2022.3 runtime also supports closed delegates returning void with two by-value
+`IntPtr` or `UIntPtr` arguments and no custom marshalling. This includes lambdas that capture state.
+Patch 28 gives each live delegate one of 4,096 precompiled entries. The entry passes its own address
+to the runtime, which looks up the delegate, attaches the calling thread and invokes the delegate in
+its home domain. The caller must keep the delegate alive while native code holds the pointer.
+Mono's existing weak table releases the entry at finalization. The Windows bridge reuses the same
+mapping when the entry is used again. Other closed signatures still need a compatible AOT wrapper.
+The signed fixture in `tests/unity/calli_test.sh` exercises both static and captured callbacks.
 
 **4.6 Where the AOT images are found.** Each image ships beside its assembly as `<Assembly>.dll.dylib` (one
 universal file, x86_64 + arm64) in the app's copy of `X_Data/Managed`: the runtime opens `<image path>.dylib`

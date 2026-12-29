@@ -53,8 +53,14 @@ clang -arch arm64 -dynamiclib -undefined dynamic_lookup Call.s -o Call.dll.dylib
 cat > probe.c <<'C'
 #include <mono/jit/jit.h>
 #include <mono/metadata/assembly.h>
+#include <pthread.h>
 #include <stdio.h>
 static int add(int a, int b) { return a + b; }
+typedef void (*callback)(intptr_t, intptr_t);
+static void *worker(void *context) {
+    (*(callback *)context)(13, 7);
+    return NULL;
+}
 int main(int argc, char **argv) {
     mono_set_assemblies_path(argv[1]);
     mono_jit_set_aot_mode(MONO_AOT_MODE_FULL);
@@ -75,7 +81,6 @@ int main(int argc, char **argv) {
     compare same = *(compare *)mono_object_unbox(result);
     if (!same || !same(fn, fn) || same(fn, NULL)) return 5;
     puts("passed: reflected callback with a void placeholder returned true and false");
-    typedef void (*callback)(intptr_t, intptr_t);
     callback entries[1024];
     MonoMethod *collect = mono_class_get_method_from_name(klass, "Collect", 0);
     method = mono_class_get_method_from_name(klass, "Capture", 1);
@@ -89,6 +94,9 @@ int main(int argc, char **argv) {
         }
         mono_runtime_invoke(collect, NULL, NULL, &exc);
         if (exc) return 8;
+        pthread_t thread;
+        if (pthread_create(&thread, NULL, worker, &entries[513]) || pthread_join(thread, NULL)) return 10;
+        total += 513 + 13 + 7;
         for (int i = 0; i < 1024; i++) {
             entries[i](11, 31);
             total += i + 42;
@@ -98,7 +106,7 @@ int main(int argc, char **argv) {
             }
         }
     }
-    puts("passed: live closures, pointer identity, collection and reuse across 6144 bindings");
+    puts("passed: live closures, native threads, pointer identity, collection and reuse across 6144 bindings");
 }
 C
 clang -arch arm64 -I"$prefix/include/mono-2.0" probe.c -L"$out/runtime" -lmono-2.0 -Wl,-rpath,"$out/runtime" -o probe
