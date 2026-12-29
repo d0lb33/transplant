@@ -507,6 +507,8 @@ def bridge_c(names, legacy=False, assemblies=()):
                      '#if TARGET_OS_MACCATALYST',
                      'static const char *const files[] = {' + ''.join(cstr(s) + ', ' for s in assemblies) + 'NULL};',
                      'prepare_managed(files);',
+                     '/* Windows CoreFX directory watches need ThreadPoolBoundHandle, which the Mac runtime lacks. */',
+                     'setenv("MONO_MANAGED_WATCHER", "1", 0);',
                      'void (*files_hook)(int (*)(int, int), int) = dlsym(rt_open(), "mono_unity_set_file_hook");',
                      'if (files_hook) files_hook(w64_unity_file, 0x100);',
                      'rt("mono_dl_fallback_register")((uintptr_t)aot_open, (uintptr_t)aot_symbol, (uintptr_t)aot_close, 0, 0, 0, 0, 0);',
@@ -981,6 +983,8 @@ def selftest():
     nW = len(re.findall(r'^W64\(mono_bridge, ', b, re.M))
     arm(f'the bridge has one W64 entry per name ({len(names)})', nW == len(names), nW)
     arm('mono_jit_init_version sets full AOT (no interpreter) before init', b.index('m(3, 0') < b.index('uint64_t r = f_(a0', b.index('W64(mono_bridge, mono_jit_init_version')), '')
+    arm('Catalyst defaults to the managed directory watcher before Mono starts',
+        b.index('setenv("MONO_MANAGED_WATCHER", "1", 0)') < b.index('uint64_t r = f_(a0', b.index('W64(mono_bridge, mono_jit_init_version')), '')
     arm('... and on the legacy runtime, which has only mono_jit_set_aot_only, sets that before init', b.index('mono_jit_set_aot_only"))) m(1, 0') < b.index('uint64_t r = f_(a0', b.index('W64(mono_bridge, mono_jit_init_version')), '')
     arm('mono_set_dirs translates both path arguments', 'a0 = wpath(a0);\n    a1 = wpath(a1);' in b[b.index('mono_set_dirs, '):], '')
     config = b.split('W64(mono_bridge, mono_config_parse,')[1].split('\n}')[0]

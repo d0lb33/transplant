@@ -1,15 +1,29 @@
 /* The add-on answers of w64/steam_account.c, through the table a game calls. */
 #include "../../w64/steam_account.c"
-#include <assert.h>
+#include "../../w64/steam_none.c"
 #undef NDEBUG
+#include <assert.h>
+uint64_t a64_call64(uint64_t fn, int n, const uint64_t *args) { assert(0); return 0; }
 const uint32_t pe2_ios_steam_appid = 100;
-uint64_t pe2_ios_steam_id(void) { return 1; }
+static uint64_t profile;
+uint64_t pe2_ios_steam_id(void) { return profile; }
 int pe2_ios_steam_dlc(uint32_t app) { return app == 101 ? 2 : app == 102 ? 1 : 0; }
 int pe2_ios_steam_dlc_at(int i, uint32_t *app, const char **name) { if (i < 0 || i > 2) return 0; *app = 101 + (uint32_t)i; *name = "Campaign"; return 1; }
 uint32_t pe2_ios_steam_depot(int i) { return i < 2 ? 7 + (uint32_t)i : 0; }
 uint32_t pe2_ios_steam_build(void) { return 55; }
 
 int main(void) {
+    const char *apps = "STEAMAPPS_INTERFACE_VERSION008";
+    assert(!w_steam_api64_SteamAPI_Init());
+    assert(!w_steam_api64_SteamAPI_ISteamClient_GetISteamApps((void *)1, 1, 1, apps));
+    profile = 1;
+    assert(w_steam_api64_SteamAPI_Init());
+    void *client = w_steam_api64_SteamInternal_CreateInterface("SteamClient017");
+    assert(client && w_steam_api64_SteamAPI_ISteamClient_GetISteamApps(client, 1, 1, apps) == w64_steam_interface(apps));
+    assert(!w_steam_api64_SteamAPI_ISteamClient_GetISteamApps(client, 0, 1, apps));
+    assert(!w_steam_api64_SteamAPI_ISteamClient_GetISteamApps(client, 1, 2, apps));
+    w_steam_api64_SteamAPI_Shutdown();
+    assert(!w_steam_api64_SteamAPI_ISteamClient_GetISteamApps(client, 1, 1, apps));
     for (char v = '3'; v <= '9'; v++) {
         char name[] = "STEAMAPPS_INTERFACE_VERSION000"; name[29] = v; void *o = w64_steam_interface(name); assert(o && o == w64_steam_interface(name)); void **t = *(void ***)o;
 #define M(i, ...) ((WINAPI64 int8_t (*)(void *, __VA_ARGS__))t[i])

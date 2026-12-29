@@ -45,4 +45,41 @@ W64(steam_api64, SteamInternal_ContextInit, void *, void **data) {
 W64(steam_api64, SteamInternal_CreateInterface, void *, const char *version) { return g_started ? w64_steam_interface(version) : 0; }
 W64(steam_api64, SteamInternal_FindOrCreateUserInterface, void *, int32_t user, const char *version) { return g_started ? w64_steam_interface(version) : 0; }
 W64(steam_api64, SteamInternal_FindOrCreateGameServerInterface, void *, int32_t user, const char *version) { return 0; }
+/* The flat C API asks the client for the same versioned user interfaces.
+   Only the current local user and pipe are available in this provider. */
+static void *client_interface(void *client, int32_t user, int32_t pipe, const char *version) {
+    if (!g_started || !client || user != g_started || pipe != g_started) return NULL;
+    return w64_steam_interface(version);
+}
+#define STEAM_GET(kind) \
+    W64(steam_api64, SteamAPI_ISteamClient_GetISteam##kind, void *, void *client, int32_t user, int32_t pipe, const char *version) \
+    { return client_interface(client, user, pipe, version); }
+STEAM_GET(User)
+STEAM_GET(Friends)
+STEAM_GET(Matchmaking)
+STEAM_GET(MatchmakingServers)
+STEAM_GET(GenericInterface)
+STEAM_GET(UserStats)
+STEAM_GET(Apps)
+STEAM_GET(Networking)
+STEAM_GET(RemoteStorage)
+STEAM_GET(Screenshots)
+STEAM_GET(GameSearch)
+STEAM_GET(HTTP)
+STEAM_GET(Controller)
+STEAM_GET(UGC)
+STEAM_GET(AppList)
+STEAM_GET(Music)
+STEAM_GET(MusicRemote)
+STEAM_GET(HTMLSurface)
+STEAM_GET(Inventory)
+STEAM_GET(Video)
+STEAM_GET(ParentalSettings)
+STEAM_GET(Input)
+STEAM_GET(Parties)
+STEAM_GET(RemotePlay)
+#undef STEAM_GET
+W64(steam_api64, SteamAPI_ISteamClient_GetISteamUtils, void *, void *client, int32_t pipe, const char *version) {
+    return client_interface(client, g_started, pipe, version);
+}
 #endif
