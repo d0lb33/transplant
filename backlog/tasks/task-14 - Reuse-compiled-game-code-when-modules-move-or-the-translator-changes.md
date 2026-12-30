@@ -37,6 +37,8 @@ A large game with hundreds of modules compiles all of its code again when a DLL 
 Satisfactory's 503 DLLs in another order, with one more and with 20 left out: none moves (408 of 417 did before). Slate module, old to new translator: 3,741 of 3,793 functions kept, 27 to 1.9 s of processor time, same object as a first compile; a first compile costs about 3% more. The benchmark of tests/arm64 takes the same cycles: 64-bit -0.3%, 32-bit +0.3%. The first build after this change compiles a game in full, since the translated text changes once.
 
 Correction: of three files compared, two are byte for byte the same as a first compile. In the third, one of 4,258 functions has x4 and x5 exchanged throughout, from the same source text: the compiler's choice depends on what came before it in the file. Compared instruction by instruction, nothing else differs.
+
+Correction: the 3% for a first compile came from comparing two runs of the new method. The one file compared with the old method took 33 to 35 s of processor time, against 63 to 65 s before. How long a whole first build of a large game takes was not measured.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
