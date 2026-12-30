@@ -397,16 +397,30 @@ int w64_make_room(uint64_t n) {
     pthread_mutex_lock(&g_vam); uint64_t had = va_lend(1); pthread_mutex_unlock(&g_vam); int kept = !had && w64_spare_lend(n);
     static _Atomic int said; if ((had || kept) && said++ < 8) fprintf(stderr, "vm: the system had no room for %llu KB: %s\n", (unsigned long long)n >> 10, had ? "what the program does not use is given back" : "it gets a part of what was kept aside");
     return had || kept; }
+#ifdef W64_TEST_LIST
+static void (*g_count)(vmf_use *) = vmf_count;
+#else
+#define g_count vmf_count
+#endif
+static _Atomic int g_lent, g_looking;
+static void va_lend_now(void) { pthread_mutex_lock(&g_vam); if (va_lend(0)) g_lent = 1; pthread_mutex_unlock(&g_vam); }
+/* What is free takes a call for each of some thousand parts, up to a tenth of a second on a slow core. The program often holds the lock of its
+   own allocator meanwhile, and all its threads waited: Satisfactory stuttered every two seconds. So another thread looks, one at a time. A block
+   that finds no room before that is done makes its own (VirtualAlloc, w64_make_room). */
+static void va_look(void) {
+    if (__c11_atomic_exchange(&g_looking, 1, 5)) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        vmf_use u; g_count(&u); if (u.free > 1024ull << 20) { g_looking = 0; return; }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{   /* the program may wait for g_vam */
+            uint64_t had = u.free < 384ull << 20 ? w64_spare_drop() : 0; if (had) fprintf(stderr, "vm: the %llu MB for large blocks are given back: addresses are few\n", (unsigned long long)had >> 20);
+            va_lend_now(); g_looking = 0; }); }); }
 /* Before the program gets n bytes more. */
 static void va_few(uint64_t n) {
-    static _Atomic uint64_t since; static _Atomic int lent; int on = va_tight();
-    if (!on) return; vmf_use u;
+    static _Atomic uint64_t since; int on = va_tight(); if (!on) return;
     static _Atomic int kept; if (!kept++) {   /* before they fall apart */
-        vmf_count(&u); uint64_t had = w64_spare_keep(u.most / 3); if (had) fprintf(stderr, "vm: %llu MB are kept aside for large blocks\n", (unsigned long long)had >> 20); }
-    if ((since += n) < (lent ? 256ull : 64ull) << 20) return;
-    since = 0; if (on < 2) { vmf_count(&u); if (u.free > 1024ull << 20) return;
-        uint64_t had = u.free < 384ull << 20 ? w64_spare_drop() : 0; if (had) fprintf(stderr, "vm: the %llu MB for large blocks are given back: addresses are few\n", (unsigned long long)had >> 20); }
-    pthread_mutex_lock(&g_vam); if (va_lend(0)) lent = 1; pthread_mutex_unlock(&g_vam);
+        vmf_use u; g_count(&u); uint64_t had = w64_spare_keep(u.most / 3); if (had) fprintf(stderr, "vm: %llu MB are kept aside for large blocks\n", (unsigned long long)had >> 20); }
+    if ((since += n) < (g_lent ? 256ull : 64ull) << 20) return;
+    since = 0; if (on < 2) va_look(); else va_lend_now();
 }
 /* What a program commits in a reservation is a piece of a file too (disk_memory.h), or it counts against the limit of iOS: all of Unity's own
    heap did. The system knows only pages of 16 KB and what they may do, so each 64 KB of the reservation notes which of its pages are

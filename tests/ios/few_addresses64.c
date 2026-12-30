@@ -60,7 +60,24 @@ static void gaps(void) {
         pthread_t t[4]; for (uint64_t i = 0; i < 4; i++) pthread_create(&t[i], 0, turns, (void *)(i + 1)); for (int i = 0; i < 4; i++) pthread_join(t[i], 0);
         for (int i = 0; i < n; i++) assert(p[i][0] == i % 251 + 1 && VF((uint64_t)p[i], 0, 0x8000)); w64_disk_use(&all, &left, &big); assert(all == left && all <= 64 * MB); }
     w64_nomap = 0; }
+/* what is free is looked at by another thread, one at a time, and no block waits for it */
+static _Atomic int g_gate = 1, g_looks, g_here; static _Atomic uint64_t g_says = 4096 * MB; static pthread_t g_first;
+static void slowly(vmf_use *u) { if (pthread_equal(pthread_self(), g_first)) g_here++; g_looks++; while (!g_gate) usleep(500); *u = (vmf_use){.free = g_says, .most = 1536 * MB}; }
+static void looked(int n) { for (int i = 0; i < 10000 && (g_looks < n || g_looking); i++) usleep(1000); assert(g_looks == n && !g_looking); }
+static void behind(void) {
+    setenv("W64_FEW", "1", 1); g_first = pthread_self(); g_count = slowly;
+    uint64_t a = (uint64_t)VA(0, 512 * MB, 0x2000, 1); assert(a && VA(a, MB, 0x1000, 4) && w64_spare_size() == 512 * MB); looked(2); assert(g_here == 1);   /* the first look, before anything runs, is the only one here */
+    void *p[40]; g_gate = 0; g_says = 100 * MB; for (int i = 0; i < 20; i++) p[i] = few(); while (g_looks < 3) usleep(500); for (int i = 20; i < 40; i++) p[i] = few();
+    assert(g_looks == 3 && g_looking && g_here == 1 && !is_free(a + 511 * MB, 0x4000));   /* all of them came at once */
+    w64_nomap = 1; uint8_t *in = VA(0, 40 * MB, 0x3000, 4); assert(in && w64_spare_in(in) && !in[40 * MB - 1]);   /* a block without room does not wait for it */
+    void *rest = w64_spare_take(w64_spare_size() - 40 * MB); assert(rest); uint8_t *out = VA(0, 40 * MB, 0x3000, 4); w64_nomap = 0; assert(!out && is_free(a + 100 * MB, 400 * MB) && g_looks == 3);   /* it takes back what is unused itself */
+    assert(!w64_unmap(rest, w64_spare_size() - 40 * MB) && VF((uint64_t)in, 0, 0x8000)); g_gate = 1; looked(3); assert(!w64_spare_size());
+    uint64_t b = (uint64_t)VA(0, 512 * MB, 0x2000, 1); assert(VA(b, MB, 0x1000, 4)); for (int i = 0; i < 4; i++) VF((uint64_t)few(), 0, 0x8000); looked(g_looks); for (int i = 0; i < 10000 && !is_free(b + 100 * MB, 400 * MB); i++) usleep(1000);
+    assert(is_free(b + 100 * MB, 400 * MB) && VA(b + 200 * MB, MB, 0x1000, 4) && g_here == 1);   /* what is lent later comes back when the program gets there */
+    pthread_t t[4]; for (uint64_t i = 0; i < 4; i++) pthread_create(&t[i], 0, turns, (void *)(i + 1)); for (int i = 0; i < 4; i++) pthread_join(t[i], 0);
+    for (int i = 0; i < 40; i++) assert(VF((uint64_t)p[i], 0, 0x8000)); looked(g_looks); assert(g_here == 1 && VF(a, 0, 0x8000) && VF(b, 0, 0x8000)); }
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "behind")) { behind(); puts("ok"); return 0; }
     if (argc > 1 && !strcmp(argv[1], "gaps")) { gaps(); puts("ok"); return 0; }
     if (argc > 1 && !strcmp(argv[1], "aside")) { aside(); puts("ok"); return 0; }
     if (argc > 1) {   /* the list is full and there is no page for a longer one */
