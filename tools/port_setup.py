@@ -2033,6 +2033,11 @@ SIGNAL = re.compile(r"pe2: signal (\d+) ")
 INSIDE = re.compile(r"pe2: in n_([A-Za-z0-9]+(?:_\d+)?)_(\w+)")       # the runtime's own function (runtime/pe2.h, NATIVE)
 ENDED = re.compile(r"\] .* exited normally|(?:\] .* exited \(code |w64: ExitProcess\()(\d+)(?: at|\))")
 SAYS = re.compile(r"pe2: the game says: (?:.*? \| )?(.+)")
+BOX64 = re.compile(r"^w64: MessageBox \[([^\]]*)\] (.+)")
+ATTACH_BOX64 = re.compile(r"^w64: MessageBox during process attach of (.+) \((?:DllMain|TLS)\)$")
+CODE_REFUSAL64 = re.compile(r"^w64: .+ \(([^()]+)\) asked for (?:writable )?executable memory outside every library "
+                            r"with (VirtualAlloc|VirtualProtect): refused\b")
+ALLOCATIONS64 = re.compile(r"^w64: attach (.+) w_KERNEL32_VirtualAlloc calls=(\d+) rax-zero=(\d+)\b")
 SEND = "Use Export and send the report to someone who can help with Transplant"
 
 
@@ -2053,6 +2058,39 @@ def own_words(data, since):
                     found.append((st.st_mtime, os.path.join(root, n)))
     lines = [t.strip() for t in Path(max(found)[1]).read_text("utf-8", "replace").splitlines() if t.strip()] if found else []
     return next((t[:300] for t in reversed(lines) if re.search(r"[A-Za-z]{3}", t)), "")
+
+
+def memory_error64(lines):
+    """Correlate an error dialog with a logged refusal. A caller can recover
+    from a refusal, and a failed allocation count alone gives no reason."""
+    for i in range(len(lines) - 1, 0, -1):
+        if not lines[i].startswith("w64: MessageBox ["):
+            continue
+        box = BOX64.match(lines[i])
+        if not box or not re.search(r"\b(error|fatal|failed|failure)\b", lines[i], re.I):
+            return None
+        # With no trace require adjacent events. With tracing the intervening
+        # summary identifies the DLL that displayed the message.
+        owner = ATTACH_BOX64.match(lines[i - 1])
+        count = None
+        for j in range(i - 1, -1, -1):
+            line = lines[j]
+            if line.startswith("w64: MessageBox [") or ENDED.search(line):
+                break
+            allocation = ALLOCATIONS64.match(line)
+            if allocation and owner and allocation[1] == owner[1] and count is None:
+                count = allocation[2], allocation[3]
+            denied = CODE_REFUSAL64.match(line)
+            if denied and (not owner or owner[1] == denied[1]):
+                module, api = denied.groups()
+                detail = f"Transplant refused a request for executable memory from {module} through {api}."
+                if api == "VirtualAlloc" and count and count[0] == count[1] and int(count[0]) > 1:
+                    detail += f" All {int(count[0]):,} VirtualAlloc calls recorded during initialization failed."
+                return detail + " The program may require that memory to continue.", box[2].strip()[:300]
+            if not owner:
+                break
+        return None
+    return None
 
 
 def reason(lines, port, build, words=""):
@@ -2099,12 +2137,16 @@ def reason(lines, port, build, words=""):
         if inside:
             return answer("The game crashed inside Transplant", f"It was in {inside[2]} of {inside[1]}, which Transplant has its own version of. Your game files are not the cause.")
         return answer("The game crashed", "The log has the place where it happened.")
+    if failed and calls:
+        dll, function = calls[-1].groups()
+        return answer("The game closed after a missing function call",
+                      f"It ended with code {ended[1]}. The last call Transplant reported missing was {function} from {dll}. "
+                      "That may be why it closed.")
+    if refusal := memory_error64(lines):
+        detail, message = refusal
+        said = words or message
+        return answer("The game reported an error after an executable memory request failed", detail)
     if failed:
-        if calls:
-            dll, function = calls[-1].groups()
-            return answer("The game closed after a missing function call",
-                          f"It ended with code {ended[1]}. The last call Transplant reported missing was {function} from {dll}. "
-                          "That may be why it closed.")
         return answer("The game closed itself", f"It ended with code {ended[1]}, which usually means that something went wrong.")
     if ended:
         return answer("The game closed normally", "The log has no sign of a problem.", "")

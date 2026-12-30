@@ -374,6 +374,15 @@ class Variants(unittest.TestCase):
         self.assertIn("route", self.edit("provider", "guest", "kernel32.dll")["problem"])
 
     @unittest.skipUnless(capstone, "needs capstone")
+    def test_wintrust_limit_only_for_host(self):
+        self.dll("entry.dll", "wintrust.dll:WinVerifyTrust")
+        self.edit("new", "Trust")
+        self.assertNotIn("Authenticode", str(self.edit("check")["plan"]["limits"]))
+        plan = self.edit("provider", "guest", "entry.dll")["plan"]
+        self.assertIn("wintrust.dll", plan["host"])
+        self.assertIn("Authenticode", str(plan["limits"]))
+
+    @unittest.skipUnless(capstone, "needs capstone")
     def test_supplied_copy_never_falls_back(self):
         self.dll("steam_api64.dll")
         replacement = self.base / "Steam_API64.dll"

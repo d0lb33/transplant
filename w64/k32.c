@@ -165,10 +165,26 @@ const char *w64_cwdwin(void) {
     char cwd[PATH_MAX];
     return getcwd(cwd, sizeof cwd) && host_to_windows(cwd, b, sizeof b) ? b : w64_install_dir();
 }
-int w64_fullpath(const char *n, char *o, int c) { char t[2300]; if (!strncmp(n, "\\\\", 2) || !strncmp(n, "//", 2)) { int k = snprintf(o, c, "%s", n); return k; } if (n[0] && n[1] == ':') snprintf(t, sizeof t, "%s", n); else if (n[0] == '\\' || n[0] == '/') snprintf(t, sizeof t, "C:%s", n); else snprintf(t, sizeof t, "%s\\%s", w64_cwdwin(), n); int slash = 0, k = 0; for (char *q = t; *q; q++) if (*q == '/') *q = '\\'; size_t tl = strlen(t); slash = tl > 3 && t[tl - 1] == '\\';
+int w64_fullpath(const char *n, char *o, int c) {
+    char t[2300];
+    if (!strncmp(n, "\\\\", 2) || !strncmp(n, "//", 2)) return snprintf(o, c, "%s", n);
+    /* C: and C:child start at the current directory on C. Only C:\ starts
+       at its root. C is the one drive for which we keep a working directory. */
+    if ((n[0] == 'C' || n[0] == 'c') && n[1] == ':' && !w64_sep(n[2]))
+        snprintf(t, sizeof t, "%s%s%s", w64_cwdwin(), n[2] ? "\\" : "", n + 2);
+    else if (n[0] && n[1] == ':') snprintf(t, sizeof t, "%s", n);
+    else if (w64_sep(n[0])) snprintf(t, sizeof t, "C:%s", n);
+    else snprintf(t, sizeof t, "%s\\%s", w64_cwdwin(), n);
+    for (char *q = t; *q; q++) if (*q == '/') *q = '\\';
+    size_t tl = strlen(t);
+    int slash = tl > 3 && t[tl - 1] == '\\', k;
     o[0] = t[0]; o[1] = ':'; k = 2; char *p = t + 2, *seg; while ((seg = strsep(&p, "\\"))) { if (!*seg || !strcmp(seg, ".")) continue; if (!strcmp(seg, "..")) { while (k > 2 && o[--k] != '\\') ; if (k < 2) k = 2; continue; } if (k + (int)strlen(seg) + 2 >= c) break; o[k++] = '\\'; strcpy(o + k, seg); k += strlen(seg); } if (k == 2 || slash) o[k++] = '\\'; o[k] = 0; return k; }
 static void nar(const uint16_t *w, char *b, int n) { int i = 0; for (; w[i] && i < n - 1; i++) b[i] = (char)w[i]; b[i] = 0; }
-K(GetModuleHandleW, void *, const uint16_t *n) { if (!n) return (void *)(w64_main ? w64_main->base : 0); char b[128]; nar(n, b, 128); return w64_module(b); }
+K(GetModuleHandleW, void *, const uint16_t *n) {
+    char b[1024];
+    if (n) nar(n, b, sizeof b);
+    return w64_module_handle(n ? b : NULL);
+}
 /* LOAD_LIBRARY_SEARCH_SYSTEM32 alone leaves the game's folder out, so a proxy gets the library it stands in for */
 static void *load_from(const char *n, uint32_t fl) {
     char s[1100];
@@ -216,15 +232,16 @@ out: pthread_mutex_unlock(&lk); return r; }
 const char *w64_mod_realcase(const char *nm) { return mod_realcase(nm); }   /* loader.c: argv[0] */
 static int module_path(const w64_mod *m, const char *name, char s[512]) {
     extern const char *w64_planned_path(const w64_mod *);
+    const char *base = w64_exedir(), *file = m ? w64_planned_path(m) : NULL;
+    if (file) base = w64_install_dir();
 #ifndef DAISY_MANAGED
     extern const char *w64_native_image(uint64_t);
-    if (!m && w64_native_image((uintptr_t)name)) return snprintf(s, 512, "C:\\Windows\\System32\\%s", name);
+    if (!m && (file = w64_native_image((uintptr_t)name))) base = "C:\\Windows\\System32";
 #endif
-    const char *p = m ? w64_planned_path(m) : NULL;
-    if (!p) return snprintf(s, 512, W64_PATHFMT, w64_exedir(), mod_realcase(name));
-    int n = snprintf(s, 512, W64_PATHFMT, w64_install_dir(), p);
+    int n = snprintf(s, 512, W64_PATHFMT, base, file ? file : mod_realcase(name));
     for (char *q = s; *q; q++) if (*q == '/') *q = '\\';
-    return n;
+    if (w64_log_modules()) fprintf(stderr, "w64: module path %s%s\n", s, n >= 512 ? " (truncated)" : "");
+    return n >= 512 ? 511 : n;
 }
 K(GetModuleFileNameA, uint32_t, void *h, char *b, uint32_t n) { const char *nm = w64_main ? w64_main->name : "app.exe"; const w64_mod *w64_mod_at(uint64_t), *q = h ? w64_mod_at((uint64_t)h) : 0; if (q) nm = q->name; else if (h && (uint64_t)h > 0x10000) nm = W64_NATNAME(h); char s[512]; int k = module_path(h ? q : w64_main, nm, s); for (int i = 0; i <= k && i < (int)n; i++) b[i] = s[i]; if (k >= (int)n) { if (n) b[n - 1] = 0; err(122); return n; } return k; }
 K(GetModuleFileNameW, uint32_t, void *h, uint16_t *b, uint32_t n) { const char *nm = w64_main ? w64_main->name : "app.exe"; const w64_mod *w64_mod_at(uint64_t), *q = h ? w64_mod_at((uint64_t)h) : 0; if (q) nm = q->name; else if (h && (uint64_t)h > 0x10000) nm = W64_NATNAME(h); char s[512]; module_path(h ? q : w64_main, nm, s); uint16_t t[512]; int k = mod_u16(s, t, 512); for (int i = 0; i <= k && i < (int)n; i++) b[i] = t[i]; if (k >= (int)n) { if (n) b[n - 1] = 0; err(122); return n; } return k; }
@@ -974,7 +991,18 @@ K(ReleaseSRWLockShared, void, uint64_t *l) { slim_unlock(l, 0); }
 K(SwitchToThread, int, void) { sched_yield(); return 1; }
 K(SetThreadPriority, int, void *t, int p) { obj *o = tobj(t); if (p == 0x10000 || p == 0x20000) return 1; if (!o) { err(6); return 0; } o->prio = p; if (o == g_self) prio_self(); return 1; }   /* (background mode is no priority) */
 K(GetCurrentThread, void *, void) { return (void *)-2; }
-K(GetModuleHandleExW, int, uint32_t f, const void *n, void **o) { const w64_mod *w64_mod_at(uint64_t); if (!(f & 4) && n) { char b[1024]; nar(n, b, 1024); *o = w64_module(b); if (!*o) err(126); return *o != 0; } const w64_mod *m = f & 4 ? w64_mod_at((uint64_t)n) : w64_main; *o = m ? (void *)m->base : 0; return m != 0; }
+K(GetModuleHandleExW, int, uint32_t f, const void *n, void **o) {
+    if (f & 4) {   /* GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS */
+        const w64_mod *w64_mod_at(uint64_t);
+        const w64_mod *m = w64_mod_at((uint64_t)n);
+        *o = m ? (void *)m->base : NULL;
+#if W64_LIFTED
+        if (!m && w64_system_region) *o = w64_system_region((uintptr_t)n, NULL);
+#endif
+        if (!*o) err(126);
+    } else *o = w_KERNEL32_GetModuleHandleW(n);
+    return *o != NULL;
+}
 
 /* ---- second group for whole games */
 int w64_wide(const uint16_t *w, char *o, int n) { return wide(w, o, n); }
@@ -988,7 +1016,12 @@ static uint64_t ft(time_t t) { return t * 10000000ull + 116444736000000000ull; }
 K(GetFileAttributesExW, int, const uint16_t *n, int l, uint8_t *o) { char b[1024], p[1024]; struct stat s; if (!wide(n, b, 1024) || !hpath(b, p, 1024)) { if (getenv("W64_FTRACE")) fprintf(stderr, "w64: GetFileAttributesExW(%s) bad path\n", n ? b : "(null)"); return 0; } if (stat(p, &s)) { if (getenv("W64_FTRACE")) fprintf(stderr, "w64: GetFileAttributesExW(%s) -> %s: %s\n", b, p, strerror(errno)); herr(); return 0; } uint32_t a = sattr(&s), hi = (uint32_t)(s.st_size >> 32), lo = (uint32_t)s.st_size; uint64_t t[3] = {ft(s.st_ctime), ft(s.st_atime), ft(s.st_mtime)}; memcpy(o, &a, 4); memcpy(o + 4, t, 24); memcpy(o + 28, &hi, 4); memcpy(o + 32, &lo, 4); return 1; }
 static int mkd(const char *p) { if (mkdir(p, 0755)) { if (errno == EEXIST) err(183); else herr(); return 0; } return 1; }
 K(CreateDirectoryA, int, const char *n, void *s) { char p[1024]; return hpath(n, p, 1024) && mkd(p); }
-K(CreateDirectoryW, int, const uint16_t *n, void *s) { char b[1024], p[1024]; return wide(n, b, 1024) && hpath(b, p, 1024) && mkd(p); }
+K(CreateDirectoryW, int, const uint16_t *n, void *s) {
+    char b[1024] = {0}, p[1024];
+    int ok = wide(n, b, 1024) && hpath(b, p, 1024) && mkd(p);
+    if (!ok && getenv("W64_FTRACE")) fprintf(stderr, "w64: CreateDirectoryW(%s) failed, error %u\n", b, *(uint32_t *)(w64_teb() + 0x68));
+    return ok;
+}
 static int rmd(const char *p) { if (rmdir(p)) { herrp(p); return 0; } return 1; }   /* a folder with files in it: 145, as on Windows */
 K(RemoveDirectoryA, int, const char *n) { char p[1024]; return hpath(n, p, 1024) && rmd(p); }
 K(RemoveDirectoryW, int, const uint16_t *n) { char b[1024], p[1024]; return wide(n, b, 1024) && hpath(b, p, 1024) && rmd(p); }
@@ -1159,7 +1192,17 @@ K(GetFullPathNameW, uint32_t, const uint16_t *n, uint32_t c, uint16_t *o, uint16
 K(GetTempPathW, uint32_t, uint32_t n, uint16_t *o) { char t[200]; int k = tmpw(t, sizeof t); if (!o || (uint32_t)k + 1 > n) return k + 1; return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)t, -1, o, n) - 1; }
 K(GetCurrentDirectoryW, uint32_t, uint32_t n, uint16_t *o) { int k = w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)w64_cwdwin(), -1, 0, 0); if (!o || n < (uint32_t)k) return k; return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)w64_cwdwin(), -1, o, n) - 1; }   /* too little room: the size with the 0 */
 extern int w64_argc; extern char **w64_argv; static uint16_t g_cmdw[4096]; static char g_cmda[4096];
-const char *w64_cmdline(void) { if (!g_cmda[0]) { int k = snprintf(g_cmda, 4096, "\"%s\\%s\"", w64_exedir(), w64_main ? w64_main->name : "app.exe"); for (int i = 1; i < w64_argc && k < 4000; i++) k += snprintf(g_cmda + k, 4096 - k, strchr(w64_argv[i], ' ') ? " \"%s\"" : " %s", w64_argv[i]); for (int i = 0; i <= k; i++) g_cmdw[i] = (uint8_t)g_cmda[i]; } return g_cmda; }
+const char *w64_cmdline(void) {
+    if (!g_cmda[0]) {
+        char path[512];
+        module_path(w64_main, w64_main ? w64_main->name : "app.exe", path);
+        int k = snprintf(g_cmda, sizeof g_cmda, "\"%s\"", path);
+        for (int i = 1; i < w64_argc && k < sizeof g_cmda - 1; i++)
+            k += snprintf(g_cmda + k, sizeof g_cmda - k, strchr(w64_argv[i], ' ') ? " \"%s\"" : " %s", w64_argv[i]);
+        mod_u16(g_cmda, g_cmdw, sizeof g_cmdw / sizeof *g_cmdw);
+    }
+    return g_cmda;
+}
 K(GetCommandLineA, const char *, void) { return w64_cmdline(); }
 K(GetCommandLineW, const uint16_t *, void) { w64_cmdline(); return g_cmdw; }
 K(GetStartupInfoA, void, uint8_t *o) { memset(o, 0, 104); o[0] = 104; }
@@ -1282,7 +1325,17 @@ static void *g_flsf[128]; static uint8_t g_flsu[128];
 static void **flsv(int make) { void ***x = (void ***)(w64_teb() + 0x17c8); if (!*x && make) *x = calloc(128, sizeof(void *)); return *x; }
 K(FlsAlloc, uint32_t, void *f) { for (int i = 0; i < 128; i++) if (!__sync_lock_test_and_set(&g_flsu[i], 1)) { g_flsf[i] = f; return i; } err(1128); return ~0u; }
 K(FlsFree, int, uint32_t i) { if (i >= 128 || !g_flsu[i]) { err(87); return 0; } void **v = flsv(0); if (v && v[i] && g_flsf[i]) ((WINAPI64 void (*)(void *))A64_FN(g_flsf[i]))(v[i]); if (v) v[i] = 0; g_flsf[i] = 0; g_flsu[i] = 0; return 1; }
-K(FlsGetValue, void *, uint32_t i) { if (i >= 128) { err(87); return 0; } err(0); void **v = flsv(0); return v ? v[i] : 0; }
+/* FlsGetValue2 reads the same slot without changing the thread's last error,
+   even when the slot has no value yet. */
+K(FlsGetValue2, void *, uint32_t i) {
+    void **v = flsv(0);
+    return v && i < 128 ? v[i] : NULL;
+}
+K(FlsGetValue, void *, uint32_t i) {
+    if (i >= 128) { err(87); return NULL; }
+    err(0);
+    return w_KERNEL32_FlsGetValue2(i);
+}
 K(FlsSetValue, int, uint32_t i, void *v) { if (i >= 128) { err(87); return 0; } void **b = flsv(1); if (!b) { err(8); return 0; } b[i] = v; return 1; }
 /* a thread is ending (w64/loader.c, its thread block's destructor): its fiber-local callbacks, then its mutexes */
 /* threads that ended lately, for a message sent or posted to one (user32: SendMessage gives up, PostThreadMessage fails) */
@@ -1617,7 +1670,11 @@ K(DeviceIoControl, int, void *h, uint32_t c, void *a, uint32_t b, void *d, uint3
 K(CreateHardLinkW, int, const void *a, const void *b, void *s) { err(1); return 0; }
 K(GetSystemDefaultLangID, uint16_t, void) { return 0x409; }
 K(IsWow64Process, int, void *p, int *o) { *o = 0; return 1; }
-K(GetModuleHandleExA, int, uint32_t f, const void *n, void **o) { if (!(f & 4) && n) { *o = w64_module(n); if (!*o) err(126); return *o != 0; } return w_KERNEL32_GetModuleHandleExW(f, n, o); }
+K(GetModuleHandleExA, int, uint32_t f, const void *n, void **o) {
+    if (f & 4) return w_KERNEL32_GetModuleHandleExW(f, n, o);
+    *o = w64_module_handle(n);
+    return *o != NULL;
+}
 K(SetFilePointerExDummy, int, void) { return 0; }
 K(GetNumberOfProcessorsDummy, int, void) { return 0; }
 K(SetUnhandledExceptionFilterDummy, int, void) { return 0; }

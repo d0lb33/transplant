@@ -87,8 +87,12 @@ int w64_codegen(uint64_t addr, uint64_t n, uint32_t prot, const char *call, uint
     if (m && last != m) { cached = gen_of(m); last = m; }
     int g = m ? cached : -1;
     if (g < 0 || GEN[g].fallback) {
-        static int told; if (told++ < 4) fprintf(stderr, "w64: %s (%s) asked for %s memory outside every library with %s: refused, it goes on without it\n",
-                                                 g >= 0 ? GEN[g].name : "code no generator explains", m ? m->name : "?", (prot & 0xcc) ? "writable executable" : "executable", call);
+        static unsigned told;
+        if (__atomic_load_n(&told, __ATOMIC_RELAXED) < 4 && __atomic_fetch_add(&told, 1, __ATOMIC_RELAXED) < 4)
+            fprintf(stderr, "w64: %s (%s) asked for %s memory outside every library with %s: refused by the ahead-of-time runtime. %s\n",
+                    g >= 0 ? GEN[g].name : "unknown generator", m ? m->name : "?",
+                    (prot & 0xcc) ? "writable executable" : "executable", call,
+                    g >= 0 ? "Returning to the caller." : "The caller may require this allocation.");
         return 1;
     }
     char b[500];

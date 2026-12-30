@@ -291,6 +291,38 @@ Start with automatic discovery on a disposable copy. Compare actual loader messa
 
 For iOS, choose **either** `--auto` **or** an explicit ordered list after the EXE. PE32 automatic discovery replaces the supplied list and handles `steam_api.dll` separately. An explicit list must include all required guest DLLs. Avoid registering two implementations for one DLL. For titles needing Steam, use the supported ownership verification path described in [IOS.md](IOS.md). Keep provisioning files private and use fresh output directories for different titles. A working custom installation is weak evidence for a stock store build.
 
+To compare DLL startup order on an ARM64 Mac, quit the 64-bit game and run `open --env W64_DELAY_LOAD=1 "$app"`. When every slot for a delayed guest DLL points to a translated helper, the loader leaves those slots for the program to resolve. Look for `defers` in the log and compare the DLL's first use with a normal launch. An explicit load or another module's ordinary import can still start the DLL. Host libraries, old address-based descriptors and incomplete helper tables keep the usual binding behavior. Leave `W64_EAGER` unset during this test.
+
+For a 64-bit program that stops while opening a library, `open --env W64_MODULE_LOG=1 "$app"` records failed library and handle lookups, module paths and the size of each PSAPI enumeration. A failed handle lookup before a successful library load is normal. Compare the bytes requested and needed to check for a short buffer. Keep the log private since it can include local paths. Use `W64_EXC=1` to see Windows exceptions in the same launch.
+
+Both levels identify a message box shown on the thread running a process attach callback. The log names the library and distinguishes a TLS callback from DllMain. On ARM64, `W64_MODULE_LOG=2` also reports the first direct access to each system image that Transplant provides and marks accesses on that thread. Looking up a library by name does not count as reading the image. This diagnostic puts each system image in a separate mapping and uses a page fault to record the first access. Use it outside a debugger and compare with a normal launch. Neither setting changes the game's own DLLs.
+
+For a focused WinTrust check, close the app and run `open --env W64_WINTRUST_LOG=1 "$app"`. Search the log for `w64: wintrust` and `first access to system image wintrust.dll`. Registration, import binding, a successful name lookup and a read of the image are separate events. Only a `wintrust call` line shows that Transplant handled a verification API call. It records the policy, action, result and thread's last error. A guest implementation has its own behavior. The first-access diagnostic uses the same page fault mechanism as `W64_MODULE_LOG=2`.
+
+On ARM64, the PE export directory for a Windows system module lists callable functions that Transplant provides. Its size, sections and ordinals can differ from a particular Windows release. `VirtualQuery` reports guest page permissions. Code runs through the ARM64 dispatcher and the host mapping stays nonexecutable.
+
+The host implementations of `WinVerifyTrust` and `WinVerifyTrustEx` recognize the generic v2 file policy, unsigned PE files, missing files and the VERIFY/CLOSE state lifecycle. A successful CLOSE only releases state. Transplant has no Authenticode verifier for signed files. Certificate-bearing images and unsupported policies fail closed. A certificate table or a trusted certificate chain alone cannot prove a file's integrity.
+
+To narrow a startup failure to one DLL, run `open --env W64_ATTACH_LOG=example.dll "$app"` on an ARM64 Mac with the app closed. Use the DLL's filename, including the extension. Search the log for `w64: attach`. The trace follows the thread running that DLL's process attach callbacks, suspending while another DLL initializes. It counts calls completed through the Windows dispatcher, including calls from dependencies on that thread. Inline and fast-path calls can be absent.
+
+Look for changes to the thread's Windows last error, file access and share flags, and requested read sizes. The first 48 details are printed as they occur. At a message box and on return the log summarizes up to 128 distinct functions and shows the last 12 calls in order. For module paths, `full` includes both possible truncations and exact fits including the terminator. The RAX counts describe the integer return register. Ignore them for void functions. Zero or all ones can be valid, and a last error can survive a successful call. Add `--env W64_FTRACE=1` for file paths across all threads and keep those logs private.
+
+For a detailed trace, close the app and set both flags for one launch.
+
+```sh
+open --env W64_ATTACH_LOG=example.dll --env W64_ATTACH_DETAIL=1 "$app"
+```
+
+Search the app's DAISY Logs for `w64: detail`. Each pair shares a number within that attach. The entry line identifies TLS or DllMain and records the input before the function can change it. An unmatched entry can mean the call is still running. The return line gives raw RAX, the two Windows last-error values and elapsed nanoseconds, including any nested calls. Ignore RAX for void or floating-point results. The existing dispatcher coverage limits still apply.
+
+Common Windows calls have named x64 argument slots in hex, including stack arguments. Use the low 32 bits for a DWORD. Other calls show the first four integer registers without assuming a signature. Depending on the API, outputs include paths, module handles, required and transferred byte counts, file metadata, clocks and fixed-size structures in little-endian hex. The trace escapes control characters and limits paths to 384 code units and handle arrays to 64 entries. Unreadable memory is marked. File payloads, environment blocks, command lines and text conversion buffers are never dumped by this trace.
+
+For a successful `VirtualQuery`, compare `allocation` with the module handle. The `base` and `region` fields describe the page range, `initial` is AllocationProtect and `protection` is the current page mode. The record also includes the state and type.
+
+`GetSystemInfo` and `GetNativeSystemInfo` report the page size and allocation granularity. For `VirtualAlloc` failures, check the protection argument and the runtime's refusal message before diagnosing a shortage of memory. The [ahead-of-time runtime](CODEGEN.md) can return error 8 for a request for writable executable memory outside an image. The runtime limits these warnings to four. The attach summary counts all completed calls even when the detailed trace reaches its limit.
+
+The default is 16,384 pairs. Add `--env W64_ATTACH_LIMIT=500` to change the limit (1–100,000). Counts continue past the limit. A message box or a return reports how many pairs were omitted. Check Previous.log and Older.log too if the log rotated. Keep these logs private because they include paths, addresses and register contents. Detailed tracing changes timing. Leave the diagnostic flags unset for normal play.
+
 ### Mac Direct3D 11 geometry and tessellation
 
 Tessellation without a geometry shader needs no conversion ([how it works](IOS.md#direct3d-11-shaders)). For the rest, if an effect is absent, look for `geometry or tessellation stages not converted yet` and `.reqx` files under the private `learn` directory. Exercise the affected scene to collect all the variants. The Mac app converter passes a copy of this directory through `--sc` on a subsequent build. For a faster iteration on an existing w64 build, prepare the resources separately.

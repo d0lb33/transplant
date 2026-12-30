@@ -1,6 +1,7 @@
 /* Windows calls that engines (Unreal, Unity) make: fibers, threads, processors, timers, device and security queries.
    Where this Mac has no such thing the call fails with the Windows code for that; it does not pretend to succeed. */
 #include "w64.h"
+#include "providers.h"
 #include "disk_memory.h"
 #include <pthread.h>
 #include <stdio.h>
@@ -104,12 +105,13 @@ K(CreateWaitableTimerW, void *, void *s, int man, const void *n) { H void *(*f)(
 FAIL(KERNEL32, InitializeProcThreadAttributeList, 50) FAIL(KERNEL32, UpdateProcThreadAttribute, 50) RET(KERNEL32, DeleteProcThreadAttributeList, 0) FAIL(KERNEL32, ReadConsoleA, 6) FAIL(KERNEL32, SetConsoleScreenBufferSize, 6) FAIL(KERNEL32, SetConsoleWindowInfo, 6) FAIL(KERNEL32, GetDllDirectoryW, 0)
  RET(KERNEL32, RegisterApplicationRestart, 0) RET(KERNEL32, UnregisterApplicationRestart, 0) RET(KERNEL32, GetApplicationRestartSettings, 0x80070490) FAIL(KERNEL32, ReadDirectoryChangesW, 50)
 /* the program first, then its libraries. psapi.dll has these functions without the K32 (loader.c) */
-uint32_t w64_native_modules(uint64_t *, uint32_t);
 const char *w64_native_image(uint64_t);
-K(K32EnumProcessModules, int, void *p, uint64_t *o, uint32_t n, uint32_t *need) { extern const w64_mod *w64_main; const w64_mod *w64_mod_nth(int); uint32_t k = 0; if (!need || (n && !o)) { err(87); return 0; }
-    if (n >= 8) o[0] = w64_main->base; k = 1; const w64_mod *m; for (int i = 0; (m = w64_mod_nth(i)); i++) if (m != w64_main) { if ((uint64_t)(k + 1) * 8 <= n) o[k] = m->base; k++; }
-    uint32_t room = n / 8 > k ? n / 8 - k : 0;
-    *need = (k + w64_native_modules(room ? o + k : NULL, room)) * 8; return 1; }
+K(K32EnumProcessModules, int, void *p, uint64_t *o, uint32_t n, uint32_t *need) {
+    if (!need || (n && !o)) { err(87); return 0; }
+    uint32_t native, total = w64_process_modules(o, n / 8, &native);
+    *need = total * 8;
+    if (w64_log_modules()) fprintf(stderr, "w64: EnumProcessModules %u guest, %u host, %u bytes requested, %u needed\n", total - native, native, n, *need);
+    return 1; }
 K(K32EnumProcessModulesEx, int, void *p, uint64_t *o, uint32_t n, uint32_t *need, uint32_t f) { return w_KERNEL32_K32EnumProcessModules(p, o, n, need); }
 K(K32GetModuleFileNameExW, uint32_t, void *p, void *m, uint16_t *o, uint32_t n) { H uint32_t (*f)(void *, uint16_t *, uint32_t) = w64_native_fn("KERNEL32.dll", "GetModuleFileNameW"); return f(m, o, n); }
 K(K32GetModuleBaseNameW, uint32_t, void *p, void *m, uint16_t *o, uint32_t n) { uint16_t b[1024]; int k = w_KERNEL32_K32GetModuleFileNameExW(p, m, b, 1024), s = 0; for (int i = 0; i < k; i++) if (b[i] == '\\') s = i + 1; int i = 0; for (; s + i < k && i < (int)n - 1; i++) o[i] = b[s + i]; o[i] = 0; return i; }
@@ -117,8 +119,10 @@ K(K32GetModuleInformation, int, void *p, uint64_t m, uint64_t *o, uint32_t n) {
     if (!o || n < 24) { err(122); return 0; }
     const w64_mod *w64_mod_at(uint64_t); const w64_mod *q = w64_mod_at(m);
     if (q) { o[0] = q->base; o[1] = q->size; o[2] = q->base + q->entry; return 1; }
-    if (!w64_native_image(m)) { err(6); return 0; }
-    o[0] = m; o[1] = 4096; o[2] = 0; return 1;   /* nat_handle: one page without an entry point */
+    uint32_t w64_native_size(uint64_t);
+    uint32_t size = w64_native_size(m);
+    if (!size) { err(6); return 0; }
+    o[0] = m; o[1] = size; o[2] = 0; return 1;
 }
 K(GetDateFormatEx, int, void *l, uint32_t f, void *t, void *m, void *o, int n, void *c) { H int (*g)(uint32_t, uint32_t, void *, void *, void *, int) = w64_native_fn("KERNEL32.dll", "GetDateFormatW"); return g(0x409, f, t, m, o, n); }
 K(GetTimeFormatEx, int, void *l, uint32_t f, void *t, void *m, void *o, int n) { H int (*g)(uint32_t, uint32_t, void *, void *, void *, int) = w64_native_fn("KERNEL32.dll", "GetTimeFormatW"); return g(0x409, f, t, m, o, n); }
@@ -187,7 +191,6 @@ int w64_sid_member(const void *sid);   /* gap2.c: the accounts the program runs 
 W64(advapi32, CheckTokenMembership, int, void *t, void *s, int *m) { *m = w64_sid_member(s); return 1; }
 #define CRY(n) FAIL(crypt32, n, 0x80092004)
 CRY(CertNameToStrW) CRY(CryptMsgClose) CRY(CryptMsgGetParam) CRY(CertGetEnhancedKeyUsage) CRY(CertGetIntendedKeyUsage)   /* stores, chains and the chain policy: cert.c */
-RET(wintrust, WinVerifyTrust, 0x800b0100)
 /* ---- devices: none listed (an empty set, not a failure: sys.m) */
 /* Configuration Manager still has a root. It has no parent and there
    are no Windows device instances below it in our SetupDi inventory.

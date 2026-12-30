@@ -1,5 +1,6 @@
 """Exercise both directions of the install mapping with an architecture subfolder."""
 import sandbox  # noqa: F401  first: no test uses a person's folders
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -27,6 +28,12 @@ class InstallPath(unittest.TestCase):
                 with self.subTest(mode=mode, install=install.name):
                     run = subprocess.run([probe, install, mode], cwd=root, capture_output=True, text=True, timeout=10)
                     self.assertEqual(run.returncode, 0, run.stderr)
+            for logging in ("0", "1"):
+                run = subprocess.run([probe, root, "command"], cwd=root, capture_output=True, text=True,
+                                     env=dict(os.environ, W64_MODULE_LOG=logging), timeout=10)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual("MixedCase.exe" in run.stderr, logging == "1")
+                self.assertNotIn("private-argument", run.stderr)
 
     def test_executable_current_directory_and_saved_paths(self):
         src = (ROOT / "w64/k32.c").read_text()

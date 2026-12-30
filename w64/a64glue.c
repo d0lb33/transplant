@@ -14,6 +14,7 @@
      seh.s does in x86 assembly are done here on the register file. */
 #include "disk_memory.h"
 #include "w64.h"
+#include "providers.h"
 #include <TargetConditionals.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -276,6 +277,8 @@ static a64_blk block_at(uint64_t a) {
     if (lo == r->code->count || m[lo].orig != a) return 0;
     return m[lo].fn;
 }
+/* The loader may leave a delay slot untouched only if dispatch can enter it. */
+int a64_has_block(uint64_t address) { return block_at(address) != NULL; }
 static const a64_thunk *g_thk; static unsigned long g_nthk;
 static int thk_cmp(const void *a, const void *b) { uintptr_t x = (uintptr_t)((const a64_thunk *)a)->fn, y = (uintptr_t)((const a64_thunk *)b)->fn; return x < y ? -1 : x > y; }
 static void thk_init(void) {
@@ -283,11 +286,19 @@ static void thk_init(void) {
     a64_thunk *s = malloc(n ? n : 1); if (n) memcpy(s, t, n); g_nthk = n / sizeof *t;
     qsort(s, g_nthk, sizeof *s, thk_cmp); g_thk = s;
 }
-static const a64_thunk *thunk_at(uint64_t a) {
+static const a64_thunk *registered_thunk(uint64_t a) {
     static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, thk_init);
     unsigned long lo = 0, hi = g_nthk;
     while (lo < hi) { unsigned long mid = (lo + hi) / 2; if ((uint64_t)(uintptr_t)g_thk[mid].fn < a) lo = mid + 1; else hi = mid; }
     return lo < g_nthk && (uint64_t)(uintptr_t)g_thk[lo].fn == a ? &g_thk[lo] : 0;
+}
+int a64_registered(uint64_t a) { return registered_thunk(a) != NULL; }
+extern uint64_t w64_image_function(uint64_t) __attribute__((weak_import));
+static const a64_thunk *thunk_at(uint64_t a) {
+    const a64_thunk *t = registered_thunk(a);
+    if (t || !w64_image_function) return t;
+    uint64_t fn = w64_image_function(a);
+    return fn ? registered_thunk(fn) : NULL;
 }
 
 uint8_t w64_missing_tab[16 * 4096];              /* missing imports: addresses only, never run */
@@ -503,10 +514,16 @@ static a64_blk a64_next(cpu_t *c) {
             if ((t = thunk_at(a))) { const char *nm = t->name ? t->name : ""; e->a = a; e->t = t; e->maths = maths(nm); quick(a, nm); }
         }
         if (t) {
-            static int tr = -1; if (tr < 0) tr = getenv("W64_ITRACE") != 0;   /* debugging aid: every Windows call, its first arguments and result */
+            static __thread int tr = -1;
+            if (tr < 0) tr = (getenv("W64_ITRACE") ? 1 : 0) | (getenv("W64_ATTACH_LOG") ? 2 : 0);
             if (e->maths) a64_fpmode(a64_fpcr() & ~A64_AH);
-            if (tr) { uint64_t a1 = c->r[1], a2 = c->r[2]; t->thunk(c); fprintf(stderr, "w64: call %s(%#llx, %#llx) = %#llx from %#llx\n", t->name ? t->name : "?",
-                (unsigned long long)a1, (unsigned long long)a2, (unsigned long long)c->r[0], (unsigned long long)LD64(0, c->r[4])); }
+            if (tr) {
+                uint64_t a1 = c->r[1], a2 = c->r[2];
+                if (tr & 2) w64_attach_thunk(t, c);
+                else t->thunk(c);
+                if (tr & 1) fprintf(stderr, "w64: call %s(%#llx, %#llx) = %#llx from %#llx\n", t->name ? t->name : "?",
+                    (unsigned long long)a1, (unsigned long long)a2, (unsigned long long)c->r[0], (unsigned long long)LD64(0, c->r[4]));
+            }
             else t->thunk(c);
         } else if (a - (uintptr_t)w64_missing_tab < sizeof w64_missing_tab) c->r[0] = w64_missing((uint32_t)((a - (uintptr_t)w64_missing_tab) / 16));
         else if (a == (uintptr_t)a64_fiber_end) { w64_tend(0); pthread_exit(0); }
@@ -682,7 +699,7 @@ void a64_fiber_switch(void **save, void *to) {
 }
 
 /* ---------------------------------------------------------------- calls into the program from native code */
-static int a64_prog(uint64_t a) { return reg_at(a) != 0; }
+static int a64_prog(uint64_t a) { return reg_at(a) != 0 || (w64_image_function && w64_image_function(a)); }
 static const a64_mod64 *a64_code_at(uint64_t a) { const a64_reg *r = reg_at(a); return r ? r->code : 0; }
 #include "a64entry.h"
 /* a memory fault in lifted code: the row of the instruction (runtime/arm64/pinned.h) gives its guest address, and the guest
@@ -772,6 +789,8 @@ static void on_stop(int s, siginfo_t *si, void *uc) {
 static void on_fault(int s, siginfo_t *si, void *uc_) {
     ucontext_t *uc = uc_; uint64_t pc = uc->uc_mcontext->__ss.__pc;
     if (stack_back((uint64_t)(uintptr_t)si->si_addr)) return;
+    extern int w64_image_access(uintptr_t, uintptr_t);
+    if (pc != (uintptr_t)si->si_addr && w64_image_access((uintptr_t)si->si_addr, t_cpu ? t_cpu->fsbase : 0)) return;
     if (a64_entry_fault(si, uc)) return;   /* a jump to the program's code from ours (w64/a64entry.h) */
     if (t_cpu && t_lv && in_lifted(pc)) {
         /* ESR's WnR bit (ISS bit 6) says a write; Windows' first parameter is 0 for a read, 1 for a write */

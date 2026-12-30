@@ -100,7 +100,20 @@ static void inherit(int lfd, int fd) { pthread_mutex_lock(&g_m); int i = slot(lf
 static void rearm(int fd, uint32_t b) { pthread_mutex_lock(&g_m); int i = slot(fd, 0); if (i >= 0) g_s[i].armed |= b & g_s[i].want; pthread_mutex_unlock(&g_m); }
 #define WS(n, r, ...) W64(wsock32, n, r, __VA_ARGS__)
 static void *ext_fn(const void *guid, uint32_t len);   /* the extension functions WSAIoctl hands out (end of file) */
-WS(WSAStartup, uint32_t, uint16_t v, uint8_t *d) { memset(d, 0, 408); memcpy(d, &v, 2); memcpy(d + 2, &v, 2); return 0; }
+/* WSADATA on Win64 has the limits and vendor pointer before its strings.
+   The low byte is the major version. wHighVersion is independent of the
+   version agreed with the caller. */
+WS(WSAStartup, uint32_t, uint16_t v, uint8_t *d) {
+    if (!d) return 10014;  /* WSAEFAULT */
+    unsigned major = v & 255, minor = v >> 8;
+    uint16_t selected = major == 1 ? (minor ? 0x101 : 1) : major == 2 && minor < 2 ? v : 0x202;
+    uint16_t fields[] = {selected, 0x202, major == 1 ? 32767 : 0, major == 1 ? 65467 : 0};
+    memset(d, 0, 408);
+    memcpy(d, fields, sizeof fields);
+    memcpy(d + 16, "WinSock 2.0", sizeof "WinSock 2.0");
+    memcpy(d + 273, "Running", sizeof "Running");
+    return major ? 0 : 10092;  /* WSAVERNOTSUPPORTED */
+}
 WS(WSACleanup, int, void) { return 0; }
 WS(WSAGetLastError, int, void) { return g_e; }
 WS(WSASetLastError, void, int e) { g_e = e; }

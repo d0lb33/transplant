@@ -590,6 +590,8 @@ def _resolve(view, name, choice, inspect, imports_only, *, trials=(), progress=N
     suggestions = sorted(rel for p, (rel, _) in view.items() if p not in seen and Path(p).name in likely
                          and p not in modes and Path(p).name not in host | blocked)
     limits = ["Translated libraries stay loaded until this game exits."]
+    if "wintrust.dll" in host:
+        limits.append("Transplant can report unsigned files through WinTrust. Authenticode signature verification is unavailable.")
     limits.extend(f"{dll} is not available. A library that calls it can stop the game."
                   for dll in sorted(unavailable))
     if steam == "bridge":

@@ -213,11 +213,20 @@ U(GetDialogBaseUnits, int, void) { return 16 << 16 | 8; }
 U(GetNextDlgTabItem, void *, void *d, void *c, int b) { return W(d) ? tabnext(W(d), W(c), b) : 0; } U(GetNextDlgGroupItem, void *, void *d, void *c, int b) { return c; }
 U(GetComboBoxInfo, int, void *h, uint8_t *o) { w64win *w = W(h); if (!w || !w->ctl) return 0; cmb *c = w->ctl; memset(o + 4, 0, 60); P64(o, 40) = w; P64(o, 48) = c->ed; return 1; }
 /* ---- message boxes */
+#ifndef DAISY_W32
+#include "providers.h"
+#endif
+static void log_message_box(NSString *a, NSString *b) {
+#ifndef DAISY_W32
+    w64_log_attach_event("MessageBox");
+#endif
+    fprintf(stderr, "w64: MessageBox [%s] %s\n", b.UTF8String, a.UTF8String);
+}
 #if TARGET_OS_IOS
 static int msgbox(const uint16_t *t, const uint16_t *c, uint32_t f, w64win *o) {
     (void)o;
     NSString *a = t ? ns(t) : @"", *b = c ? ns(c) : @"";
-    fprintf(stderr, "w64: MessageBox [%s] %s\n", b.UTF8String, a.UTF8String);
+    log_message_box(a, b);
     const char *auto_ = getenv("W64_MSGBOX"); if (auto_) return atoi(auto_);
     static NSString *const nm[] = {@"", @"OK", @"Cancel", @"Abort", @"Retry", @"Ignore", @"Yes", @"No", @"", @"", @"Try Again", @"Continue"};
     static const int set[7][4] = {{1}, {1, 2}, {3, 4, 5}, {6, 7, 2}, {6, 7}, {4, 2}, {2, 10, 11}};
@@ -243,7 +252,7 @@ static int msgbox(const uint16_t *t, const uint16_t *c, uint32_t f, w64win *o) {
     return r;
 }
 #else
-static int msgbox(const uint16_t *t, const uint16_t *c, uint32_t f, w64win *o) { NSString *a = t ? ns(t) : @"", *b = c ? ns(c) : @""; fprintf(stderr, "w64: MessageBox [%s] %s\n", b.UTF8String, a.UTF8String); const char *auto_ = getenv("W64_MSGBOX"); if (auto_) return atoi(auto_); if (!g_app) { on_main(^{ [NSApplication sharedApplication]; [NSApp setActivationPolicy:w64_plugin_mode ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular]; [NSApp finishLaunching]; g_app = 1; }); } w64_surface_flush(); static NSString *const nm[] = {@"", @"OK", @"Cancel", @"Abort", @"Retry", @"Ignore", @"Yes", @"No", @"", @"", @"Try Again", @"Continue"}; static const int set[7][4] = {{1}, {1, 2}, {3, 4, 5}, {6, 7, 2}, {6, 7}, {4, 2}, {2, 10, 11}}; const int *s = set[(f & 15) > 6 ? 0 : f & 15]; __block int r = 1; on_main(^{ @autoreleasepool { NSAlert *al = [NSAlert new]; al.messageText = b; al.informativeText = a; al.alertStyle = (f & 0xf0) == 0x10 ? NSAlertStyleCritical : NSAlertStyleInformational; int k = 0; for (; k < 4 && s[k]; k++) { NSButton *bt = [al addButtonWithTitle:nm[s[k]]]; if (s[k] == 2) bt.keyEquivalent = @"\e"; } [NSApp activateIgnoringOtherApps:YES]; al.window.level = NSModalPanelWindowLevel; NSModalResponse q = [al runModal]; int ix = (int)(q - NSAlertFirstButtonReturn); r = ix >= 0 && ix < k ? s[ix] : s[0]; } }); return r; }
+static int msgbox(const uint16_t *t, const uint16_t *c, uint32_t f, w64win *o) { NSString *a = t ? ns(t) : @"", *b = c ? ns(c) : @""; log_message_box(a, b); const char *auto_ = getenv("W64_MSGBOX"); if (auto_) return atoi(auto_); if (!g_app) { on_main(^{ [NSApplication sharedApplication]; [NSApp setActivationPolicy:w64_plugin_mode ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular]; [NSApp finishLaunching]; g_app = 1; }); } w64_surface_flush(); static NSString *const nm[] = {@"", @"OK", @"Cancel", @"Abort", @"Retry", @"Ignore", @"Yes", @"No", @"", @"", @"Try Again", @"Continue"}; static const int set[7][4] = {{1}, {1, 2}, {3, 4, 5}, {6, 7, 2}, {6, 7}, {4, 2}, {2, 10, 11}}; const int *s = set[(f & 15) > 6 ? 0 : f & 15]; __block int r = 1; on_main(^{ @autoreleasepool { NSAlert *al = [NSAlert new]; al.messageText = b; al.informativeText = a; al.alertStyle = (f & 0xf0) == 0x10 ? NSAlertStyleCritical : NSAlertStyleInformational; int k = 0; for (; k < 4 && s[k]; k++) { NSButton *bt = [al addButtonWithTitle:nm[s[k]]]; if (s[k] == 2) bt.keyEquivalent = @"\e"; } [NSApp activateIgnoringOtherApps:YES]; al.window.level = NSModalPanelWindowLevel; NSModalResponse q = [al runModal]; int ix = (int)(q - NSAlertFirstButtonReturn); r = ix >= 0 && ix < k ? s[ix] : s[0]; } }); return r; }
 #endif
 U(MessageBoxW, int, void *w, const uint16_t *t, const uint16_t *c, uint32_t f) { return msgbox(t, c, f, W(w)); }
 U(MessageBoxA, int, void *w, const char *t, const char *c, uint32_t f) { uint16_t *a = w16(t), *b = w16(c); int r = msgbox(a, b, f, 0); free(a); free(b); return r; }

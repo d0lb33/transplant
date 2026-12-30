@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <stdatomic.h>
 #ifdef __aarch64__
 #define A64_BUILD 1
 #else
@@ -42,6 +43,10 @@ static struct { const uint8_t *start; uint64_t len, zero; } g_tls[W64_MAXMODS];
 static void ***g_tarr; static int g_ntarr, g_captarr; static pthread_mutex_t g_tlsm = PTHREAD_MUTEX_INITIALIZER;
 static void tls_fill(void **arr, uint32_t i) { void *o = arr[i]; arr[i] = calloc(1, g_tls[i].len + g_tls[i].zero + 16); if (g_tls[i].len) memcpy(arr[i], g_tls[i].start, g_tls[i].len); free(o); }
 static const w64_mod *g_mods[W64_MAXMODS]; static int g_nmods;
+/* Native handles live for the process lifetime. Remember how many preceded
+   each guest, so PSAPI can enumerate both in registration order. */
+static pthread_mutex_t native_lock = PTHREAD_MUTEX_INITIALIZER;
+static int native_count, native_before[W64_MAXMODS];
 /* LuaJIT writes machine code while it runs; DAISY only runs code it rewrote. See VirtualAlloc in k32.c. */
 int w64_has_luajit(void) {
     static int found;
@@ -395,11 +400,35 @@ const w64_mod *w64_mod_at(uint64_t);
    W64_EAGER=1 starts everything at once, as before. */
 static uint8_t g_need[W64_MAXMODS], g_needok;
 static int app_index(const char *dll) { if (bridged_mono(dll)) return -1; if (plan) return plan_index(dll); for (int i = 0; i < W64_MAXMODS && app_mods[i]; i++) if (!strcasecmp(app_mods[i]->name, dll)) return i; return -1; }
-static void need_of(const w64_mod *m) {   /* mark every library m links to, normally or delay-loaded, and theirs */
+/* Compare startup with the linker's delay helper. Keep binding host imports,
+   old VA descriptors and tables without a full set of translated thunks.
+   Both the startup walk and later LoadLibrary calls must make the same choice. */
+static int delay_helper(const w64_mod *m, const uint32_t *d, int index) {
+    extern int a64_has_block(uint64_t) __attribute__((weak_import));
+    if (index < 0 || !getenv("W64_DELAY_LOAD") || getenv("W64_EAGER") || !a64_has_block ||
+        d[0] != 1 || !d[2] || !d[3] || !d[4] || d[2] + 8ull > m->size ||
+        d[3] + 8ull > m->size || d[4] + 8ull > m->size) return 0;
+    const uint64_t *iat = AT(m, d[3], uint64_t), *names = AT(m, d[4], uint64_t);
+    size_t count = (m->size - (d[3] > d[4] ? d[3] : d[4])) / 8;
+    for (size_t k = 0; k < count; k++) {
+        if (!names[k]) return k != 0;
+        if (iat[k] - m->base >= m->size || !a64_has_block(iat[k])) return 0;
+    }
+    return 0;
+}
+static void need_of(const w64_mod *m) {
     uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t); if (nt[0] != 0x4550) return; uint32_t imp = nt[(24 + 112 + 8) / 4], dly = nt[(24 + 112 + 104) / 4];
     uint64_t pref = *(uint64_t *)((uint8_t *)nt + 24 + 24);
     for (uint32_t *d = AT(m, imp, uint32_t); imp && d[3]; d += 5) { int i = app_index(AT(m, d[3], char)); if (i >= 0 && !g_need[i]) { g_need[i] = 1; need_of(app_mods[i]); } }
-    for (uint32_t *d = AT(m, dly, uint32_t); dly && d[1]; d += 8) { int va = !(d[0] & 1); uint64_t v = d[1]; int i = app_index(AT(m, va ? (uint32_t)(v >= pref ? v - pref : v >= (uint64_t)m->base ? v - (uint64_t)m->base : v) : d[1], char));   /* as DLY_RVA in w64_load */ if (i >= 0 && !g_need[i]) { g_need[i] = 1; need_of(app_mods[i]); } }
+    for (uint32_t *d = AT(m, dly, uint32_t); dly && d[1]; d += 8) {
+        uint64_t v = d[1];
+        if (!(d[0] & 1)) v = v >= pref ? v - pref : v >= m->base ? v - m->base : v;
+        int i = app_index(AT(m, v, char));
+        if (i >= 0 && !g_need[i] && !delay_helper(m, d, i)) {
+            g_need[i] = 1;
+            need_of(app_mods[i]);
+        }
+    }
 }
 /* An import cycle can use an export as soon as its image is mapped. But even the first TLS
    callback may call through the other image's imports and use its thread storage. Bind the
@@ -420,14 +449,23 @@ static int attach_module(const w64_mod *m, const module_load *load);
    Thread notifications, in contrast, go only to modules that have completed attach. */
 static void register_module(const w64_mod *m) {
     if (g_nmods == W64_MAXMODS) { fprintf(stderr, "w64: more than %d modules\n", W64_MAXMODS); abort(); }
+#if W64_LIFTED
+    if (w64_image_modes) w64_image_modes(m);
+#endif
+    pthread_mutex_lock(&native_lock);
+    native_before[g_nmods] = native_count;
     g_mods[g_nmods++] = m;
+    pthread_mutex_unlock(&native_lock);
     hooks(m);
 }
 static void unregister_module(const w64_mod *m) {
+    pthread_mutex_lock(&native_lock);
     for (int i = 0; i < g_nmods; i++) if (g_mods[i] == m) {
         memmove(g_mods + i, g_mods + i + 1, (--g_nmods - i) * sizeof *g_mods);
+        memmove(native_before + i, native_before + i + 1, (g_nmods - i) * sizeof *native_before);
         break;
     }
+    pthread_mutex_unlock(&native_lock);
 }
 static void load_result(int i, int bad) {
     loads[i].state = bad ? failed : ready;
@@ -511,6 +549,13 @@ static void *missing_import(const w64_mod *m, const char *dll, const char *fn) {
     fprintf(stderr, "w64: missing %s in %s\n", w, m->name);
     return missing_stub(w);
 }
+static void *nat_handle(const char *name);
+static void *native_library(const char *b);
+static void trust_lookup(const char *dll, const char *origin, const char *fn, const char *provider, void *address) {
+    if ((*dll == 'w' || *dll == 'W') && !strcasecmp(dll, "wintrust.dll") && w64_wintrust_log())
+        fprintf(stderr, "w64: wintrust %s %.160s provider=%s %s\n",
+                origin, fn, provider, address ? "resolved" : "missing");
+}
 static int bind_module(const w64_mod *m, module_load *load) {
     uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t), imp = nt[(24 + 112 + 8) / 4], tls = nt[(24 + 112 + 72) / 4], dly = nt[(24 + 112 + 104) / 4], miss = 0, n = 0;
     if (nt[0] != 0x4550) { fprintf(stderr, "w64: %s is not mapped at %#llx\n", m->name, m->base); return 1; }
@@ -521,9 +566,12 @@ static int bind_module(const w64_mod *m, module_load *load) {
         const w64_mod *from;
         dll = import_name(dll);
         if (!import_module(dll, &from)) return 1;
+        int bound_native = 0;
         for (; *t; t++, iat++, n++) {
             char ord[16]; const char *fn = ord; if (*t >> 63) snprintf(ord, 16, "#%d", (int)(*t & 0xffff)); else fn = AT(m, (uint32_t)*t + 2, char);
             void *f = from ? w64_export(from, fn) : find_native(dll, fn);
+            trust_lookup(dll, "import", fn, from ? "guest" : "host", f);
+            if (!from && f) bound_native = 1;
             if (plan && !f && (from || !strncasecmp(dll, "steam", 5))) {
                 fprintf(stderr, "w64: %s needs missing %s!%s\n", m->name, dll, fn);
                 return 1;
@@ -535,9 +583,15 @@ static int bind_module(const w64_mod *m, module_load *load) {
             if (f && g_calls && !from && !((uint8_t *)f >= (uint8_t *)w64_missing_tab && (uint8_t *)f < (uint8_t *)w64_missing_tab + 16 * 4096) && w64_in_text(f)) { char *w; asprintf(&w, "%s!%s", dll, fn); f = traced(w, f); } static int rg = -1; if (rg < 0) rg = getenv("W64_REGS") != 0; if (f && rg && !strstr(fn, "Rtl") && !strstr(fn, "RaiseEx") && !strstr(fn, "jmp") && !strstr(fn, "@") && !strstr(fn, "Frame") && !strstr(fn, "_C_spec") && strncasecmp(dll, "vcruntime", 9) && strncasecmp(dll, "msvcp", 5) && (w64_mod_at((uint64_t)f) == 0) && *(uint8_t *)f != 0) { if (!strstr(fn, "_iob") && !strstr(fn, "_acmdln") && !strstr(fn, "_environ")) f = checked(strdup(fn), f); }
             *iat = (uint64_t)f;
         }
+        /* A direct import loads its provider before the first callback.
+           Use a stable registry name, never a pointer into the guest IAT.
+           Do not turn a missing stub or a delay import into a loaded DLL. */
+        if (bound_native) {
+            const char *name = native_library(dll);
+            if (name) nat_handle(name);
+        }
     }
-    /* delay-load imports (data directory 13): resolved now, like normal imports, so the linker's lazy helper is never
-       reached. Descriptor = 8 dwords: attributes, dll name, module handle, IAT, name table, bound, unload, time stamp. */
+    /* Delay-load descriptor: attributes, DLL name, module handle, IAT, name table, bound, unload, time stamp. */
     /* The old descriptor form (attributes bit 0 clear, still written by GNU ld) holds addresses, not offsets: each one
        is made an offset from the image's preferred base, and so are the name-table entries. */
     uint64_t pref = *(uint64_t *)((uint8_t *)nt + 24 + 24);
@@ -547,14 +601,21 @@ static int bind_module(const w64_mod *m, module_load *load) {
         const char *dll = AT(m, va ? DLY_RVA(d[1]) : d[1], char); uint64_t *t = AT(m, va ? DLY_RVA(d[4]) : d[4], uint64_t), *iat = AT(m, va ? DLY_RVA(d[3]) : d[3], uint64_t);
         const w64_mod *from;
         dll = import_name(dll);
-        if (!import_module(dll, &from)) return 1;
+        int index = app_index(dll), delayed = delay_helper(m, d, index);
+        if (delayed) {
+            /* Validate the selected image's exports without attaching it. */
+            from = app_mods[index];
+            fprintf(stderr, "w64: %s defers %s until first use\n", m->name, dll);
+        } else if (!import_module(dll, &from)) return 1;
         for (; *t; t++, iat++, n++) {
             char ord[16]; const char *fn = ord; if (*t >> 63) snprintf(ord, 16, "#%d", (int)(*t & 0xffff)); else fn = AT(m, (va ? DLY_RVA(*t) : (uint32_t)*t) + 2, char);
             void *f = from ? w64_export(from, fn) : find_native(dll, fn);
+            trust_lookup(dll, "delay-import", fn, from ? "guest" : "host", f);
             if (plan && !f && (from || !strncasecmp(dll, "steam", 5))) {
                 fprintf(stderr, "w64: %s needs missing %s!%s\n", m->name, dll, fn);
                 return 1;
             }
+            if (delayed) continue;
             if (!f) { f = missing_import(m, dll, fn); miss++; }
             *iat = (uint64_t)f;
         }
@@ -584,12 +645,147 @@ static void w64_v8_jitless(const w64_mod *m) {
     fprintf(stderr, "w64: %s V8 --jitless %s\n", m->name, *flag ? "enabled" : "unavailable");
 }
 
+/* Keep a small history on the attaching thread. A DLL can show a dialog and
+   never return, so report before displaying it as well as on return. */
+enum { TRACE_APIS = 128, TRACE_LAST = 12, TRACE_DETAILS = 48 };
+typedef struct {
+    const char *name;
+    unsigned calls, zeros, invalid, changes;
+    uint32_t min_capacity, max_length, full;
+    int module_path;
+} attach_api;
+typedef struct {
+    const char *name, *value;
+    uint32_t before, after;
+} attach_recent;
+typedef struct {
+    const char *dll;
+    unsigned calls, used, overflow, details;
+    unsigned detail_limit, entered;
+    attach_api api[TRACE_APIS];
+    attach_recent last[TRACE_LAST];
+} attach_trace;
+static __thread attach_trace *tracing;
+uint32_t *w64_attach_error(void) {
+    return tracing ? (uint32_t *)(w64_teb() + 0x68) : NULL;
+}
+
+void w64_attach_call(const char *name, uint64_t result, uint32_t before, uint32_t after,
+                     uint32_t second, uint32_t third, uint32_t fourth) {
+    attach_trace *t = tracing;
+    if (!t) return;
+    if (!name) name = "?";
+    const char *value = !result ? "zero" : result == UINT64_MAX ? "all-ones" : "other";
+    t->last[t->calls++ % TRACE_LAST] = (attach_recent){name, value, before, after};
+    unsigned i = 0;
+    while (i < t->used && t->api[i].name != name && strcmp(t->api[i].name, name)) i++;
+    if (i == TRACE_APIS) t->overflow++;
+    else {
+        attach_api *a = &t->api[i];
+        if (i == t->used) {
+            a->name = name;
+            a->min_capacity = UINT32_MAX;
+            if (!strcmp(name, "w_KERNEL32_GetModuleFileNameW") || !strcmp(name, "w_KERNEL32_GetModuleFileNameA"))
+                a->module_path = 3;
+            if (!strcmp(name, "w_KERNEL32_K32GetModuleFileNameExW") || !strcmp(name, "w_KERNEL32_K32GetModuleFileNameExA"))
+                a->module_path = 4;
+            t->used++;
+        }
+        if (a->module_path) {
+            uint32_t capacity = a->module_path == 4 ? fourth : third;
+            if (capacity < a->min_capacity) a->min_capacity = capacity;
+            if (result > a->max_length) a->max_length = (uint32_t)result;
+            /* Includes a name that fits exactly, with just its terminator to spare. */
+            if (!capacity || result >= capacity - 1) a->full++;
+        }
+        a->calls++;
+        a->zeros += result == 0;
+        a->invalid += result == UINT64_MAX;
+        a->changes += before != after;
+    }
+    /* Only decode scalar flags and byte counts. Never dereference a guest argument. */
+    int open = !strcmp(name, "w_KERNEL32_CreateFileW") || !strcmp(name, "w_KERNEL32_CreateFileA");
+    int read = !strcmp(name, "w_KERNEL32_ReadFile");
+    int dir = !strcmp(name, "w_KERNEL32_CreateDirectoryW") || !strcmp(name, "w_KERNEL32_CreateDirectoryA");
+    if ((open || read || dir || before != after) && t->details++ < TRACE_DETAILS) {
+        char args[64] = "";
+        if (open) snprintf(args, sizeof args, " access=%#x share=%#x", second, third);
+        if (read) snprintf(args, sizeof args, " requested=%u", third);
+        fprintf(stderr, "w64: attach %s #%u %s%s result=%s last-error=%u->%u\n",
+                t->dll, t->calls, name, args, value, before, after);
+    }
+}
+static const char *attaching_name, *attaching_phase;
+#if W64_LIFTED
+#include "attach_detail.h"
+#endif
+static void attach_summary(const char *event) {
+    attach_trace *t = tracing;
+    if (!t) return;
+    if (t->detail_limit)
+        fprintf(stderr, "w64: detail %s %s entered=%u omitted=%u\n", t->dll, event, t->entered,
+                t->entered > t->detail_limit ? t->entered - t->detail_limit : 0);
+    fprintf(stderr, "w64: attach %s %s calls=%u ungrouped=%u omitted-details=%u\n",
+            t->dll, event, t->calls, t->overflow, t->details > TRACE_DETAILS ? t->details - TRACE_DETAILS : 0);
+    for (unsigned i = 0; i < t->used; i++) {
+        const attach_api *a = &t->api[i];
+        fprintf(stderr, "w64: attach %s %s calls=%u rax-zero=%u rax-all-ones=%u last-error-changes=%u\n",
+                t->dll, a->name, a->calls, a->zeros, a->invalid, a->changes);
+        if (a->module_path)
+            fprintf(stderr, "w64: attach %s %s min-capacity=%u max-length=%u full=%u\n",
+                    t->dll, a->name, a->min_capacity, a->max_length, a->full);
+    }
+    for (unsigned i = t->calls > TRACE_LAST ? t->calls - TRACE_LAST : 0; i < t->calls; i++) {
+        const attach_recent *r = &t->last[i % TRACE_LAST];
+        fprintf(stderr, "w64: attach %s recent #%u %s rax=%s last-error=%u->%u\n",
+                t->dll, i + 1, r->name, r->value, r->before, r->after);
+    }
+}
+
+/* The loader lock serializes process attach. Only the owning thread reads
+   the description. A nested LoadLibrary restores its caller's phase. */
+static _Atomic uintptr_t attaching_teb;
+void w64_log_attach_event(const char *event) {
+    if (tracing && !strcmp(event, "MessageBox")) attach_summary(event);
+    uintptr_t owner = atomic_load_explicit(&attaching_teb, memory_order_relaxed);
+    if (owner && owner == (uintptr_t)pthread_getspecific(g_key))
+        fprintf(stderr, "w64: %s during process attach of %s (%s)\n", event, attaching_name, attaching_phase);
+}
 static int attach_module(const w64_mod *m, const module_load *load) {
     uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t), tls = nt[(24 + 112 + 72) / 4];
     uint64_t *td = tls ? AT(m, tls, uint64_t) : 0;
-    if (td) for (uint64_t *cb = (uint64_t *)td[3]; cb && *cb; cb++) A64_ONCE(*cb, m->base, 1, 0);
+    uint64_t *cb = td ? (uint64_t *)td[3] : NULL;
     int dll = (nt[22 / 4] >> 16) & 0x2000, ok = 1;
-    if (dll && m->entry) ok = (int)A64_ONCE(m->base + m->entry, m->base, 1, 0);
+    const char *target = getenv("W64_ATTACH_LOG");
+    attach_trace *previous = tracing;
+    tracing = target && *target && !strcasecmp(target, m->name) ? calloc(1, sizeof *tracing) : NULL;
+    if (tracing) tracing->dll = m->name;
+#if W64_LIFTED
+    if (tracing) tracing->detail_limit = attach_detail_limit();
+#endif
+    int log = w64_log_modules() || tracing || attaching_name;
+    const char *outer = attaching_name, *phase = attaching_phase;
+    if (log) {
+        attaching_name = m->name;
+        if (!outer) atomic_store(&attaching_teb, (uintptr_t)w64_teb());
+        attaching_phase = "TLS";
+        if (cb && *cb) w64_log_attach_event("enter");
+    }
+    for (; cb && *cb; cb++) A64_ONCE(*cb, m->base, 1, 0);
+    if (dll && m->entry) {
+        if (log) { attaching_phase = "DllMain"; w64_log_attach_event("enter"); }
+        ok = (int)A64_ONCE(m->base + m->entry, m->base, 1, 0);
+    }
+    if (log) {
+        attaching_name = outer;
+        attaching_phase = phase;
+        if (!outer) atomic_store(&attaching_teb, 0);
+    }
+    if (tracing) {
+        attach_summary(ok ? "returned" : "failed");
+        free(tracing);
+    }
+    tracing = previous;
     fprintf(stderr, "w64: %s at %#llx, %u imports (%u missing), DllMain %s\n", m->name, m->base, load->imports, load->missing, ok ? "ok" : "FAILED");
     if (ok) {
         if (dll) w64_v8_jitless(m);
@@ -615,38 +811,126 @@ static void w64_thread_notify(uint32_t reason) {
     }
     if (locked) loader_leave();
 }
-/* A handle to one of our own (native) DLLs starts with its name (the rest of the runtime reads the handle as the
-   name), and is also a minimal PE image: e_lfanew at 0x3c, NT headers at 0x40 with an empty import and export table.
-   Godot parses the headers of a library it loaded (LoadLibraryA, then the import directory) and read wild memory when
-   the handle was only the name. A built module's handle is its base. */
-#include <pthread.h>
-static struct { const char *name; uint8_t *img; } native_images[256];
-static int native_count;
-static pthread_mutex_t native_lock = PTHREAD_MUTEX_INITIALIZER;
+/* An HMODULE is the base of an image. Programs such as Godot read its headers
+   directly. Keep native names in the registry, outside the guest-visible DOS
+   header. No executable pages are needed for a registered Windows function. */
+#include "image_exports.h"
+#if W64_LIFTED
+/* Level 2 logs the first direct access to each system image. Only use
+   dedicated mappings, never change permissions on a page of the heap.
+   Images live for the whole process. Publish the complete line before
+   returning the handle so the fault handler needs no locks or formatting. */
+static struct {
+    uint8_t *base;
+    char line[384];
+    size_t length, size;
+    _Atomic int reported;
+} watched_images[256];
+static _Atomic unsigned nwatched;
+#define ATTACH_PREFIX "process attach thread, "
+int w64_image_access(uintptr_t address, uintptr_t teb) {
+    unsigned count = atomic_load_explicit(&nwatched, memory_order_acquire);
+    for (unsigned i = 0; i < count; i++) {
+        typeof(watched_images[0]) *w = &watched_images[i];
+        if (address - (uintptr_t)w->base >= w->size) continue;
+        if (mprotect(w->base, w->size, PROT_READ | PROT_WRITE)) return 0;
+        if (!atomic_exchange_explicit(&w->reported, 1, memory_order_relaxed)) {
+            size_t skip = teb && teb == atomic_load_explicit(&attaching_teb, memory_order_relaxed)
+                          ? 0 : sizeof ATTACH_PREFIX - 1;
+            write(2, w->line + skip, w->length - skip);
+        }
+        return 1;
+    }
+    return 0;
+}
+static void watch_image(uint8_t *m, size_t size, const char *name) {
+    unsigned i = atomic_load_explicit(&nwatched, memory_order_relaxed);
+    if (i == 256 || mprotect(m, size, PROT_NONE)) return;
+    typeof(watched_images[0]) *w = &watched_images[i];
+    w->base = m;
+    w->size = size;
+    snprintf(w->line, sizeof w->line, ATTACH_PREFIX "w64: first access to system image %.255s\n", name);
+    w->length = strlen(w->line);
+    atomic_store_explicit(&nwatched, i + 1, memory_order_release);
+}
+#endif
 static void *nat_handle(const char *name) {
     pthread_mutex_lock(&native_lock); void *r = 0;
     for (int i = 0; i < native_count; i++) if (!strcasecmp(native_images[i].name, name)) { r = native_images[i].img; break; }
     if (!r && native_count < 256) {
-        uint8_t *m = 0; if (posix_memalign((void **)&m, 4096, 4096) == 0) {
-            memset(m, 0, 4096); snprintf((char *)m, 0x3c, "%s", name); *(uint32_t *)(m + 0x3c) = 0x40;
+        uint8_t *m = NULL;
+        system_image image = {.name = name, .size = 4096};
+#if W64_LIFTED
+        image_names(&image);
+        const char *level = getenv("W64_MODULE_LOG");
+        int watch = (level && !strcmp(level, "2")) || (!strcasecmp(name, "wintrust.dll") && w64_wintrust_log());
+        /* Keep heap allocations outside the pages occupied by an image. */
+        m = mmap(NULL, image.size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (m != MAP_FAILED) {
+#else
+        if (m || posix_memalign((void **)&m, 4096, image.size) == 0) {
+#endif
+            image.img = m;
+            memset(m, 0, image.size); memcpy(m, "MZ", 2); *(uint32_t *)(m + 0x3c) = 0x40;
             uint8_t *nh = m + 0x40; memcpy(nh, "PE\0\0", 4); *(uint16_t *)(nh + 4) = 0x8664; *(uint16_t *)(nh + 20) = 0xf0; *(uint16_t *)(nh + 22) = 0x2022;
             uint8_t *oh = nh + 24; *(uint16_t *)oh = 0x20b; *(uint64_t *)(oh + 24) = (uint64_t)m; *(uint32_t *)(oh + 32) = 0x1000; *(uint32_t *)(oh + 36) = 0x200;
-            *(uint32_t *)(oh + 56) = 0x1000; *(uint32_t *)(oh + 60) = 0x200; *(uint32_t *)(oh + 108) = 16;
+            *(uint32_t *)(oh + 56) = image.size; *(uint32_t *)(oh + 60) = 0x200; *(uint32_t *)(oh + 108) = 16;
             *(uint32_t *)(oh + 112) = 0x240; *(uint32_t *)(oh + 116) = 40;     /* exports: none (a zeroed directory) */
             *(uint32_t *)(oh + 120) = 0x200; *(uint32_t *)(oh + 124) = 20;     /* imports: the all-zero descriptor that ends the list */
-            native_images[native_count].name = name; native_images[native_count++].img = m; r = m;
+#if W64_LIFTED
+            image_directory(&image);
+            if (watch) watch_image(m, image.size, name);
+#endif
+            native_images[native_count++] = image; r = m;
+#if W64_LIFTED
+            atomic_store_explicit(&published_images, native_count, memory_order_release);
+#endif
+            if (!strcasecmp(name, "wintrust.dll") && w64_wintrust_log())
+                fprintf(stderr, "w64: wintrust registered host image bytes=%u exports=%u\n", image.size, image.count);
             if (plan) fprintf(stderr, "w64: provider %s host handle\n", name);
-        }
+        } else free(image.functions);
     }
-    pthread_mutex_unlock(&native_lock); return r ? r : (void *)name;
+    pthread_mutex_unlock(&native_lock);
+    if (!r) *(uint32_t *)(w64_teb() + 0x68) = 8;
+    return r;
 }
-/* Only handles the program has opened, never the whole table of available functions. */
+/* These three Windows libraries are present before the program's entry point.
+   They share implementations in find_native, but each has its own HMODULE. */
+static void system_modules(void) {
+    static const char *const names[] = {"ntdll.dll", "KERNEL32.dll", "KERNELBASE.dll"};
+    for (int i = 0; i < 3; i++) if (app_index(names[i]) == -1) nat_handle(names[i]);
+}
+/* The initial modules, direct imports and handles the program has opened. */
 uint32_t w64_native_modules(uint64_t *out, uint32_t slots) {
     pthread_mutex_lock(&native_lock);
     uint32_t n = native_count;
     for (uint32_t i = 0; i < n && i < slots; i++) out[i] = (uintptr_t)native_images[i].img;
     pthread_mutex_unlock(&native_lock);
     return n;
+}
+/* Include the program during dependency startup, even before it registers.
+   Do not take the loader lock here. A callback may be waiting on the caller. */
+uint32_t w64_process_modules(uint64_t *out, uint32_t slots, uint32_t *host) {
+    extern const w64_mod *w64_main;
+    pthread_mutex_lock(&native_lock);
+    uint32_t count = 0;
+    if (w64_main) {
+        if (slots) out[0] = w64_main->base;
+        count++;
+    }
+    int j = 0;
+    for (int i = 0; i <= g_nmods; i++) {
+        int limit = i == g_nmods ? native_count : native_before[i];
+        for (; j < limit; j++, count++)
+            if (count < slots) out[count] = (uintptr_t)native_images[j].img;
+        if (i < g_nmods && g_mods[i] != w64_main) {
+            if (count < slots) out[count] = g_mods[i]->base;
+            count++;
+        }
+    }
+    *host = native_count;
+    pthread_mutex_unlock(&native_lock);
+    return count;
 }
 const char *w64_native_image(uint64_t base) {
     const char *name = NULL;
@@ -655,30 +939,49 @@ const char *w64_native_image(uint64_t base) {
     pthread_mutex_unlock(&native_lock);
     return name;
 }
-static void *w64_module_(const char *name);
+uint32_t w64_native_size(uint64_t base) {
+    uint32_t size = 0;
+    pthread_mutex_lock(&native_lock);
+    for (int i = 0; i < native_count; i++) if ((uintptr_t)native_images[i].img == base) { size = native_images[i].size; break; }
+    pthread_mutex_unlock(&native_lock);
+    return size;
+}
+static void *w64_module_(const char *name, int load);
 /* a library DAISY left out because it links Chromium (daisy64.py: CEF makes its code while it runs) opens as an empty
    module whose every function answers 0: a program that requires the file to open (OBS 32 checks its core plug-ins by
    name) starts, and the plug-in's start function answering 0 reads as "declined to start", as on a PC without it */
 __attribute__((weak)) const char *const app_standins[] = {0};   /* the build's list (mods.c) replaces it */
 static const char *standin(const char *b) { for (int i = 0; app_standins[i]; i++) if (!strcasecmp(app_standins[i], b)) return app_standins[i]; return 0; }
 static WINAPI64 uint64_t standin_zero(void) { return 0; }
-void *w64_module(const char *name) {
+static void *module_handle(const char *name, int load) {
     if (bridged_mono(name)) return nat_handle("mono_bridge.dll");
-    void *h = w64_module_(name);
+    void *h = w64_module_(name, load);
     if (!h) {
-        if (plan) *(uint32_t *)(w64_teb() + 0x68) = plan_index(name) >= 0 ? 1114 : 126;
+        if (!load || plan) *(uint32_t *)(w64_teb() + 0x68) = load && plan_index(name) >= 0 ? 1114 : 126;
+        if (w64_log_modules()) fprintf(stderr, "w64: %s failed for %s\n", load ? "LoadLibrary" : "GetModuleHandle", name);
         return NULL;
     }
     if (plan && plan_index(name) >= 0) return h;
     for (int i = 0; i < g_nmods; i++) if ((void *)g_mods[i]->base == h) return h;
     return nat_handle(h);
 }
-static void *w64_module_(const char *name) {
+void *w64_module(const char *name) { return module_handle(name, 1); }
+/* GetModuleHandle can see a registered dependency during process attach,
+   but must never start a guest DLL just because its image was translated. */
+void *w64_module_handle(const char *name) {
+    extern const w64_mod *w64_main;
+    if (!name) return w64_main ? (void *)w64_main->base : NULL;
+    loader_enter();
+    void *h = module_handle(name, 0);
+    loader_leave();
+    return h;
+}
+static void *w64_module_(const char *name, int load) {
     if (plan) {
         int i = plan_index(name);
         if (i == -2) return NULL;
         if (i >= 0) {
-            const w64_mod *m = load_index(i);
+            const w64_mod *m = load ? load_index(i) : w64_mod_at(app_mods[i]->base);
             return m ? (void *)m->base : NULL;
         }
     }
@@ -696,9 +999,17 @@ static void *w64_module_(const char *name) {
     for (int i = 0; i < g_nmods; i++) if (!strcasecmp(g_mods[i]->name, b)) return (void *)g_mods[i]->base;
     int index = app_index(b);
     if (index >= 0) {
+        if (!load) return NULL;
         const w64_mod *d = load_index(index);
         return d ? (void *)d->base : NULL;
     }
+    void *native = native_library(b);
+    if (native) return native;
+    if (missn < 64) { char *q = strdup(b); __atomic_store_n(&missd[missn], q, __ATOMIC_RELEASE); missn++; }
+    if (getenv("W64_STRICT") || getenv("W64_SOFT")) fprintf(stderr, "w64: no DLL %s\n", b);
+    return 0;
+}
+static void *native_library(const char *b) {
     unsigned long n; const w64_native *r = (void *)getsectiondata((void *)&_mh_execute_header, "__DATA", "w64nat", &n);
     for (unsigned long i = 0; i < n / sizeof *r; i++) if (!strcasecmp(r[i].dll, b)) return (void *)r[i].dll;
     if (!strcasecmp(b, "combase.dll")) return (void *)"combase.dll";   /* C++/WinRT opens it by name for RoGetActivationFactory (see find_native) */
@@ -707,10 +1018,14 @@ static void *w64_module_(const char *name) {
     if (!strcasecmp(b, "msftedit.dll") || !strcasecmp(b, "riched20.dll") || !strcasecmp(b, "riched32.dll")) return (void *)"user32.dll";
     if (!strcasecmp(b, "security.dll")) return (void *)"secur32.dll"; if (!strcasecmp(b, "shfolder.dll")) return (void *)"shell32.dll";
     if (!strncasecmp(b, "api-ms-win-crt", 14) || !strcasecmp(b, "ucrtbase.dll")) return (void *)"msvcrt.dll";
-    if (!strncasecmp(b, "api-ms-win-core", 15) || !strcasecmp(b, "ntdll.dll") || !strcasecmp(b, "kernelbase.dll")) return (void *)"KERNEL32.dll";
-    if (missn < 64) { char *q = strdup(b); __atomic_store_n(&missd[missn], q, __ATOMIC_RELEASE); missn++; }
-    if (getenv("W64_STRICT") || getenv("W64_SOFT")) fprintf(stderr, "w64: no DLL %s\n", b);
+    if (!strcasecmp(b, "ntdll.dll")) return (void *)"ntdll.dll";
+    if (!strcasecmp(b, "kernelbase.dll")) return (void *)"KERNELBASE.dll";
+    if (!strncasecmp(b, "api-ms-win-core", 15)) return (void *)"KERNEL32.dll";
     return 0;
+}
+static void *no_proc(void) {
+    *(uint32_t *)(w64_teb() + 0x68) = 127;   /* ERROR_PROC_NOT_FOUND */
+    return NULL;
 }
 void *w64_proc(void *h, const char *fn) {
     /* no address in the first 64 KB is a library's: Epic's online services ask 0xe08 for a function and expect none */
@@ -723,21 +1038,22 @@ void *w64_proc(void *h, const char *fn) {
     char ob[16]; if (!h) return 0; if ((uint64_t)fn < 0x10000) { for (int i = 0; i < g_nmods; i++) if ((void *)g_mods[i]->base == h) { const w64_mod *m = g_mods[i]; uint32_t *nt = AT(m, *AT(m, 0x3c, uint32_t), uint32_t), *d = AT(m, nt[(24 + 112) / 4], uint32_t); uint32_t k = (uint32_t)(uint64_t)fn - d[4]; if (!nt[(24 + 112) / 4] || k >= d[5]) return 0; uint32_t r = AT(m, d[7], uint32_t)[k]; return r ? AT(m, r, void) : 0; } snprintf(ob, 16, "#%d", (int)(uint64_t)fn); fn = ob; }
     for (int i = 0; i < g_nmods; i++) if ((void *)g_mods[i]->base == h) {
         void *f = w64_export(g_mods[i], fn);
-        if (!f && plan) {
-            *(uint32_t *)(w64_teb() + 0x68) = 127;
-            fprintf(stderr, "w64: missing %s!%s\n", w64_planned_path(g_mods[i]), fn);
-        }
-        return f;
+        trust_lookup(g_mods[i]->name, "GetProcAddress", fn, "guest", f);
+        if (!f && plan) fprintf(stderr, "w64: missing %s!%s\n", w64_planned_path(g_mods[i]), fn);
+        return f ? f : no_proc();
     }
+    const char *dll = w64_native_image((uintptr_t)h);
+    if (!dll) { *(uint32_t *)(w64_teb() + 0x68) = 126; return NULL; }
     /* kernel32.dll itself does not export the WaitOnAddress family (it lives in KernelBase / api-ms-win-core-synch):
        VLC asks kernel32 for it, and when it is found skips setting up its condition-variable calls, then calls one
        through a null pointer. A program's import of it from the api set still binds. */
-    if (!strncasecmp((const char *)h, "kernel32", 8) && (!strcmp(fn, "WaitOnAddress") || !strcmp(fn, "WakeByAddressAll") || !strcmp(fn, "WakeByAddressSingle"))) return 0;
-    if (standin((const char *)h)) return (void *)standin_zero;
-    { extern int w64_plugin_mode; if (!w64_plugin_mode && !strcmp(fn, "wine_get_version")) return 0; }   /* natives.c */
-    void *f = find_native(h, fn);
-    if (!f && getenv("W64_SOFT")) fprintf(stderr, "w64: GetProcAddress failed for %s!%s\n", (const char *)h, fn);
-    return f;
+    if (!strncasecmp(dll, "kernel32", 8) && (!strcmp(fn, "WaitOnAddress") || !strcmp(fn, "WakeByAddressAll") || !strcmp(fn, "WakeByAddressSingle"))) return no_proc();
+    if (standin(dll)) return (void *)standin_zero;
+    { extern int w64_plugin_mode; if (!w64_plugin_mode && !strcmp(fn, "wine_get_version")) return no_proc(); }   /* natives.c */
+    void *f = find_native(dll, fn);
+    trust_lookup(dll, "GetProcAddress", fn, "host", f);
+    if (!f && getenv("W64_SOFT")) fprintf(stderr, "w64: GetProcAddress failed for %s!%s\n", dll, fn);
+    return f ? f : no_proc();
 }
 const w64_mod *w64_mod_nth(int i) { return i >= 0 && i < g_nmods ? g_mods[i] : 0; }
 const w64_mod *w64_mod_at(uint64_t a) { for (int i = 0; i < g_nmods; i++) if (a - g_mods[i]->base < g_mods[i]->size) return g_mods[i]; return 0; }
@@ -749,7 +1065,11 @@ const w64_mod *w64_mod_at_safe(uint64_t a) {
     return 0; }
 int w64_argc; char **w64_argv; const w64_mod *w64_main;
 /* what a library may ask about the program while it loads */
-void w64_prepare(const w64_mod *m, int argc, char **argv) { if (w64_main) return; w64_argc = argc; w64_argv = argv; w64_main = m; static char a0[300]; const char *w64_exedir(void), *w64_mod_realcase(const char *); snprintf(a0, sizeof a0, "%s\\%s", w64_exedir(), w64_mod_realcase(m->name));   /* the name as it is on disk: programs build paths from argv[0] (Unity its <exe>_Data folder) */ if (argc > 0) argv[0] = a0; *(uint64_t *)(w64_peb + 0x10) = m->base; if (getenv("W64_ROOT") && chdir(getenv("W64_ROOT"))) perror("W64_ROOT"); if (getenv("W64_SUB") && *getenv("W64_SUB") && chdir(getenv("W64_SUB"))) perror("W64_SUB"); }
+void w64_prepare(const w64_mod *m, int argc, char **argv) {
+    if (w64_main) return;
+    w64_argc = argc; w64_argv = argv; w64_main = m;
+    system_modules();
+    static char a0[300]; const char *w64_exedir(void), *w64_mod_realcase(const char *); snprintf(a0, sizeof a0, "%s\\%s", w64_exedir(), w64_mod_realcase(m->name));   /* the name as it is on disk: programs build paths from argv[0] (Unity its <exe>_Data folder) */ if (argc > 0) argv[0] = a0; *(uint64_t *)(w64_peb + 0x10) = m->base; if (getenv("W64_ROOT") && chdir(getenv("W64_ROOT"))) perror("W64_ROOT"); if (getenv("W64_SUB") && *getenv("W64_SUB") && chdir(getenv("W64_SUB"))) perror("W64_SUB"); }
 int w64_run(const w64_mod *m, int argc, char **argv) { w64_prepare(m, argc, argv); if (w64_load(m)) return 1; return ((WINAPI64 int (*)(void))A64_FN((void *)(m->base + m->entry)))(); }
 /* A raw guest address is valid in an import slot. An internal C call needs its ARM thunk. */
 static void *runtime_proc(const char *dll, const char *fn) {

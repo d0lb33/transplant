@@ -23,8 +23,9 @@ The decision table (docs/CODEGEN.md):
       version and the Mac framework it would take
   PCRE2/SLJIT JIT -> lift: the JIT gets no code memory and the library falls back to its interpreter, as on a CPU
       without JIT support
-  any other generator (V8, SpiderMonkey, asmjit, Xbyak, LLVM, Mono/CoreCLR JIT, HotSpot, emulator dynarecs, hooking
-      libraries) -> stop by name when it asks for executable memory, naming the library and the generator
+  MinHook and Detours -> lift the library. The caller must handle a failed hook.
+  Other recognized generators (V8, SpiderMonkey, asmjit, Xbyak, LLVM, Mono/CoreCLR JIT, HotSpot, emulator dynarecs)
+      -> stop by name when they ask for executable memory, naming the library and the generator
 """
 import sys; sys.dont_write_bytecode = True
 import os, re, json, struct, hashlib, shutil, subprocess, tempfile
@@ -32,11 +33,9 @@ import os, re, json, struct, hashlib, shutil, subprocess, tempfile
 H = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # ---------------------------------------------------------------- generators by their bytes
-# (name, patterns, goes on when refused code memory). The patterns are strings each generator's own code carries; one
-# hit names it. Kept specific: a library that only mentions a name is not counted twice. A hooking library goes on too:
-# MinHook and Detours report a failed trampoline allocation and the program runs without that hook (a crash reporter,
-# an overlay, an input or frame limiter); in a lifted program a hook could not take effect anyway, since the bytes it
-# patches are not what runs.
+# (name, patterns, return a refusal to the caller). A string match can identify
+# a generator. A statically linked copy can lack all of these strings. Whether
+# a failed hook is optional depends on the calling program.
 GENERATORS = [
     ('LuaJIT', (b'LuaJIT 2.',), True),
     ('PCRE2 JIT', (b'pcre2_jit_compile', b'PCRE2 JIT'), True),
@@ -211,7 +210,8 @@ def decide(folder):
             if g and g[0] not in ('LuaJIT', 'Chromium Embedded Framework'):
                 out['generic'].append(dict(module=os.path.relpath(p, folder), generator=g[0], calls=makes,
                                            route='lift' if g[1] else 'stop',
-                                           why=(f'{g[0]} goes on without its hooks when it gets no code memory' if g[0].startswith('function hooking') else
+                                           why=('Transplant cannot run dynamically generated hooks. A program that requires them may stop.'
+                                                if g[0].startswith('function hooking') else
                                                 f'{g[0]} falls back to its interpreter when it gets no code memory' if g[1] else
                                                 f'{g[0]} writes machine code while the program runs; it stops by name when it asks for executable memory')))
     lj = out['luajit']
@@ -510,6 +510,7 @@ def selftest():
         pe(os.path.join(g, 'game.exe'), [], {'lua51.dll': ['lua_pushnumber']})
         pe(os.path.join(g, 'dyn.dll'), [], {'kernel32.dll': ['VirtualAlloc', 'VirtualProtect']}, extra=b'asmjit::x86::Assembler')
         pe(os.path.join(g, 'regex.dll'), [], {'kernel32.dll': ['VirtualAlloc']}, extra=b'pcre2_jit_compile_8')
+        pe(os.path.join(g, 'overlay.dll'), [], {'kernel32.dll': ['VirtualAlloc']}, extra=b'MH_CreateHook')
         pe(os.path.join(g, 'plain.dll'), [], {'kernel32.dll': ['VirtualAlloc']}, extra=b'nothing to see')
         open(os.path.join(g, 'scripts', 'main.lua'), 'w').write('print("hi")\n')
         m, e, i = pe_exports_imports(os.path.join(g, 'dyn.dll'))
@@ -519,6 +520,9 @@ def selftest():
         arm('LuaJIT 2.1 is found by its exports and version string, and takes the swap route (no bytecode, no FFI)',
             lj.get('version') == '2.1.1700000000' and lj.get('route') == 'swap', lj)
         gen = {x['module']: x for x in r['generic']}
+        overlay = gen.get('overlay.dll', {})
+        arm('a MinHook reference warns that the caller may require hooks without excluding the DLL',
+            overlay.get('route') == 'lift' and 'MinHook' in overlay['generator'] and 'may stop' in overlay['why'], overlay)
         arm('asmjit in a library that asks for code memory is named, and stops by name', gen.get('dyn.dll', {}).get('generator') == 'asmjit' and gen['dyn.dll']['route'] == 'stop', gen)
         arm('PCRE2\'s JIT falls back to its interpreter: lifted, not stopped', gen.get('regex.dll', {}).get('route') == 'lift', gen)
         arm('a library that allocates memory but names no generator is not reported (negative control)', 'plain.dll' not in gen, gen)
@@ -571,8 +575,10 @@ def selftest():
         else:
             r = subprocess.run([exe_], capture_output=True, text=True, timeout=60, env=dict(os.environ, W64_NOALERT='1'))
             got = dict(ln.split('=', 1) for ln in r.stdout.split() if '=' in ln)
-            arm('a hooking library (MinHook) asking for writable code is refused and goes on, never stopped', got.get('hook') == 'refused', got)
-            arm('a request no generator explains is refused and goes on (as before the check), never stopped', got.get('plain') == 'refused', got)
+            arm('a MinHook allocation refusal returns to the caller', got.get('hook') == 'refused', got)
+            arm('an unknown request returns a refusal without assuming the caller can recover',
+                got.get('plain') == 'refused' and 'plain.dll' in r.stderr and
+                'The caller may require this allocation.' in r.stderr, r.stderr)
             arm('LuaJIT is refused its code memory (its interpreter runs)', got.get('luajit') == 'refused', got)
             arm('V8 asking for writable code still stops by name (positive control)', got.get('v8') == 'stopped', got)
             arm('memory inside a library and memory without execute pass through untouched', got.get('inside') == 'passed' and got.get('noexec') == 'passed', got)
