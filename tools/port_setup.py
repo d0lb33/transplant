@@ -1380,22 +1380,56 @@ def game_shaders(dest, port, started=lambda p: None, own=False):
         print("Some shaders could not be prepared. The next build will try again", flush=True)
 
 
+def archives_of(folder):
+    """What tools/dx12_library.py reads of a game: [name, size, date] of each archive, whatever else changed in the game.
+    Dates count in steps of two seconds, as some drives keep them, so moving the game changes nothing here."""
+    found = []
+    for root, _, names in os.walk(folder):
+        for n in names:
+            if n.lower().endswith((".utoc", ".ucas")) and not n.startswith("._"):
+                st = os.stat(os.path.join(root, n))
+                found.append([os.path.relpath(os.path.join(root, n), folder), st.st_size, st.st_mtime_ns // 2_000_000_000])
+    return sorted(found)
+
+
+def same_library(dest, library, mark):
+    """The folder of another file set, or of the game without one, whose Direct3D 12 library was made from the same archives."""
+    shared = places.shared(dest)
+    for home in (shared, *sorted((shared / "Sets").glob("*"))):
+        other = library_place(home)
+        if other != library and game_place.read(other / "dx12.json") == mark:
+            return other
+    return None
+
+
 def library_12(dest, port, library, sdk, started=lambda p: None):
     """Every Direct3D 12 shader in the game's files, ready for any root signature (tools/dx12_library.py): nobody has to play first,
-    on a Mac or a phone. Made once, and again when the game, the tools or the system it is for change."""
+    on a Mac or a phone. Made once for all file sets, and again when the archives, the tools or the system it is for change."""
     tools, out, note = HERE / "tools", library / "sc" / "dx12.own", library / "dx12.json"
     used = [tools / f for f in ("dx12_library.py", "dx12_own.py", "unreal_archives.py", "convert_learned_stages.py", "msc12/target_os.c")]
     unpacks = bool(unreal_archives.unpacker() or unreal_archives.cargo())
     loose = sorted(p.stem for p in (library / "dxil").glob("own_*.dxc"))
-    if not loose and not any(Path(port["folder"]).rglob("*.utoc")):
+    archives = archives_of(port["folder"])
+    if not loose and not archives:
         out.unlink(missing_ok=True)
         return
-    mark, failed = [fingerprint(port["folder"]), hashlib.sha256(b"".join(f.read_bytes() for f in used) + repr((sdk, unpacks, loose)).encode()).hexdigest()], False
-    try:
-        if json.loads(note.read_text()) == mark:
-            return
-    except (OSError, ValueError):
-        pass
+    mark, failed = [archives, hashlib.sha256(b"".join(f.read_bytes() for f in used) + repr((sdk, unpacks, loose)).encode()).hexdigest()], False
+    if game_place.read(note) == mark:
+        return
+    if other := same_library(dest, library, mark):
+        note.unlink(missing_ok=True)
+        out.unlink(missing_ok=True)
+        if (made := other / "sc" / "dx12.own").is_file():       # there is none if the archives have no shaders
+            out.parent.mkdir(parents=True, exist_ok=True)
+            part = out.with_name(out.name + ".part")
+            part.unlink(missing_ok=True)
+            if not game_place.clone(made, part):
+                shutil.copy2(made, part)
+            os.replace(part, out)
+        library.mkdir(parents=True, exist_ok=True)
+        game_place.write(note, mark)
+        print("The Direct3D 12 shaders of the game's files are those of another file set", flush=True)
+        return
     say("start", 0.017, "Looking for Direct3D 12 shaders in the game's archives")
     out.unlink(missing_ok=True)             # one of another system or version is worse than none
     note.unlink(missing_ok=True)

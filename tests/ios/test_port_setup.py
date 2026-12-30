@@ -700,6 +700,39 @@ class BuildTest(Case):
             port_setup.library_12(self.tmp, port, mac, "maccatalyst")
             self.assertFalse((mac / "sc/dx12.own").exists())
 
+    def test_file_sets_share_the_direct3d_12_shaders_of_the_same_archives(self):
+        port, ran = {"title": "My Game", "exe": "mygame.exe", "bits": 64, "folder": str(self.game)}, []
+
+        def tool(command, **_):
+            ran.append(command[5])
+            Path(command[5]).parent.mkdir(parents=True, exist_ok=True)
+            Path(command[5]).write_text(f"library {len(ran)}")
+            return mock.Mock(wait=lambda: 0, stdout=io.StringIO(""))
+        shared = places.shared(self.tmp)
+        plain, one, two = (port_setup.library_place(d) for d in (shared, shared / "Sets/1", shared / "Sets/2"))
+        with mock.patch.object(port_setup.subprocess, "Popen", tool), mock.patch.object(port_setup, "say"), \
+                mock.patch.object(port_setup.unreal_archives, "unpacker", lambda: None):
+            (self.game / "a.utoc").write_bytes(b"1")
+            (self.game / "a.ucas").write_bytes(b"1")
+            port_setup.library_12(self.tmp, port, plain, "iphoneos")
+            (self.game / "added.dll").write_bytes(b"new")           # a set changes other files, and those have today's date
+            port_setup.library_12(self.tmp, port, one, "iphoneos")
+            port_setup.library_12(self.tmp, port, plain, "iphoneos")
+            self.assertEqual(len(ran), 1)
+            self.assertEqual((one / "sc/dx12.own").read_text(), "library 1")
+            port_setup.library_12(self.tmp, port, two, "iphonesimulator")       # never one of another system
+            self.assertEqual(len(ran), 2)
+            (self.game / "a.ucas").write_bytes(b"22")               # an update of the game
+            port_setup.library_12(self.tmp, port, one, "iphoneos")
+            self.assertEqual((one / "sc/dx12.own").read_text(), "library 3")
+            self.assertEqual((plain / "sc/dx12.own").read_text(), "library 1")
+            port_setup.library_12(self.tmp, port, plain, "iphoneos")
+            self.assertEqual((len(ran), (plain / "sc/dx12.own").read_text()), (3, "library 3"))
+            before = port_setup.archives_of(self.game)
+            for f in self.game.glob("a.u*"):                        # a drive that keeps dates less exactly
+                os.utime(f, ns=(0, f.stat().st_mtime_ns // 2_000_000_000 * 2_000_000_000))
+            self.assertEqual(port_setup.archives_of(self.game), before)
+
     def test_direct3d_9_shaders_of_the_other_build_are_taken(self):
         phone, mac = self.tmp / "iphone", self.tmp / "mac"
         port_setup.other_airs(phone, mac)                       # there was none

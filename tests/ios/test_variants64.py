@@ -99,6 +99,28 @@ class Variants(unittest.TestCase):
             with self.subTest(op=op, value=value), self.assertRaises(game_place.Problem):
                 self.edit(op, value, path)
 
+    def test_adding_the_same_file_again_does_not_change_the_game(self):
+        """A build adds the libraries that a game lacks each time. With a new date the game was searched and zipped again."""
+        source = self.base / "runtime.dll"
+        source.write_bytes(b"library")
+        choice = {"files": {}, "choices": {}}
+        variants64.add(self.port, choice, source, "runtime.dll")
+        kept = variants64.given(self.port, choice["files"]["runtime.dll"])
+        os.utime(kept, (1_000_000_000, 1_000_000_000))
+
+        def mark():
+            view = variants64.inputs(self.port, self.game, choice)
+            with variants64.materialize(self.port, self.game, choice, snapshot=view) as copy:
+                return game_place.fingerprint(copy)
+        before = mark()
+        variants64.add(self.port, choice, source, "runtime.dll")
+        self.assertEqual(kept.stat().st_mtime, 1_000_000_000)
+        self.assertEqual(mark(), before)
+        kept.write_bytes(b"damaged")                    # and one that is not what it was is put right
+        variants64.add(self.port, choice, source, "runtime.dll")
+        self.assertEqual(kept.read_bytes(), b"library")
+        self.assertEqual(sorted(p.name for p in kept.parent.iterdir()), [kept.name])
+
     def test_32_bit_same_name_twice_is_said(self):
         self.small()
         (self.game / "bin").mkdir()

@@ -278,7 +278,7 @@ def rewrite(dest, places, was=None, now=None):
                 one["zip"] = moved(one["zip"])
         return v
     change("zip.json", zips)
-    for path in [p for name in ("shaders.json", "dx12.json") for p in where.shared(dest).rglob(name)]:
+    for path in where.shared(dest).rglob("shaders.json"):        # dx12.json goes by dates that every drive keeps
         change(path, shaders)
     for path in [*dest.glob("done-*.json"), dest / "progress.json"]:
         change(path.name, done)

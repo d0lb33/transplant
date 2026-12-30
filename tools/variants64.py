@@ -79,7 +79,10 @@ def add(dest, choice, source, into):
                     shutil.copyfileobj(source_file, tmp)
                 tmp.close()
                 sha = game_data.sha256(tmp.name)
-                os.replace(tmp.name, given(dest, sha))
+                kept = given(dest, sha)
+                # A build adds the libraries that the game lacks each time. A new date would make the whole game look changed
+                if not (kept.is_file() and not kept.is_symlink() and game_data.sha256(kept) == sha):
+                    os.replace(tmp.name, kept)
             finally:
                 Path(tmp.name).unlink(missing_ok=True)
         old = next((p for p in choice["files"] if key(p) == key(path)), path)
