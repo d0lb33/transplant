@@ -22,7 +22,7 @@ stops the program and names it, and the lift reports every such mnemonic with it
 """
 import os
 import bisect, functools, gc, pickle, re, struct
-import sys, traceback
+import sys, traceback, zlib
 from collections import defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -300,7 +300,7 @@ class Lifter:
         self.pinned = True
         self.precise = self.bits == 64
         self.xpassed = {f'xmm{k}' for k in range(6 if self.bits == 64 else 8)}
-        self.PROTO = self.HEAD = 'A64_BLOCK void {}(A64_PARAMS)'
+        self.PROTO, self.HEAD = 'A64_BLOCK void {}(A64_PARAMS)', 'A64_OWN({})'
         self.LOAD, self.SYNC, self.RELOAD = 'A64_LOCALS', 'A64_SYNC', 'A64_RELOAD'
         self.SYNC0, self.RELOAD0 = self.SYNC, self.RELOAD
 
@@ -2005,12 +2005,13 @@ class Lifter:
         # each file declares only the blocks it names: one header declaring every block was re-read by every file
         # (ScummVM: 3.7 million blocks, a 256 MB header, 3 GB and most of the time per file, about 4 hours in all)
         with open(os.path.join(outdir, f'{prefix}.h'), 'w') as f:
-            f.write(gen + '#pragma once\n' + g64 + '#include "x86cpu.h"\n' + (KEEP_HELPERS if self.precise else ''))
+            f.write(gen + '#pragma once\n' + g64 + '#include "x86cpu.h"\n' + (OWN if self.pinned else '') + (KEEP_HELPERS if self.precise else ''))
         def decls(names): return ''.join(f'__attribute__((visibility("hidden"))) {self.PROTO.format(n)};\n' for n in sorted(names))
         named = re.compile(r'\b' + re.escape(prefix) + r'_B[0-9a-f]+\b')
-        files = [os.path.join(outdir, f'{prefix}_{k:03d}.c') for k in range((len(order) + shard_blocks - 1) // shard_blocks)]
+        cuts = shards(order, shard_blocks)
+        files = [os.path.join(outdir, f'{prefix}_{k:03d}.c') for k in range(len(cuts))]
         def shard(k):
-            body = ''.join(self.block(r) for r in order[k * shard_blocks:(k + 1) * shard_blocks])
+            body = ''.join(self.block(r) for r in order[slice(*cuts[k])])
             with open(files[k], 'w') as f:
                 f.write(gen + f'#include "{prefix}.h"\n' + decls(set(named.findall(body))) + sect + body)
         self.spread(shard, len(files))
@@ -3401,6 +3402,28 @@ class Disc64:
                 if not self.in_code(t) or (not bound and (not f or not f[0] <= t < f[1])): break
                 out.add(t); self.cases.add(t)
         return out
+
+
+# A block is defined under a name of its own that has the block's symbol. To the compiler it is then not the function that
+# others in the file go on to, so nothing it finds out about one gets into another: each can be compiled alone, and kept
+# (tools/guest_parts.py)
+OWN = """#define A64_OWN(b) __attribute__((visibility("hidden"))) A64_BLOCK void b##_own(A64_PARAMS) __asm__("_" #b); A64_BLOCK void b##_own(A64_PARAMS)
+"""
+
+
+def shards(order, usual):
+    """[(first, end)] of the blocks for each file, at most half as many again as usual. A list that is too long is cut in its
+    middle half at the block whose address says so and not after a certain number of them: with a few blocks more or less
+    the cuts stay where they were, and so do the files between them (tools/guest_parts.py)."""
+    out, todo = [], [(0, len(order))] if order else []
+    while todo:
+        a, b = todo.pop()
+        if b - a <= usual * 3 // 2:
+            out.append((a, b)); continue
+        n = max(1, (b - a) // 4)
+        at = min(range(a + n, b - n + 1), key=lambda i: (zlib.crc32(b'%d' % order[i]), i))
+        todo += [(at, b), (a, at)]
+    return out
 
 
 STRING_OPS = {f'{p}{b}{s}' for p in ('', 'rep ', 'repe ', 'repne ') for b in ('movs', 'stos', 'lods', 'cmps', 'scas') for s in 'bwdq'}

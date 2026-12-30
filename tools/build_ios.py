@@ -45,6 +45,7 @@ import fault_rows  # noqa: E402
 import guest_archive  # noqa: E402
 import game_data  # noqa: E402
 import lift_cache  # noqa: E402
+import module_places  # noqa: E402
 import places  # noqa: E402
 import buildcache  # noqa: E402
 import build_jobs  # noqa: E402
@@ -927,14 +928,34 @@ def bases64(sizes, sdk, base=None):
     return [base + sum(room[:i]) for i in range(len(room))]
 
 
-def layout64(sdk, files, regs, moves, sizes, kept64, lift=None, missing=None):
+def rooms64(size, sdk):
+    """How far the next module may be, the widest first: more modules fit an iPhone's addresses with less between them."""
+    wide = (size + 0x2ffffff) & ~0xffffff
+    return [wide, *((size + 0x10000 + k - 1) & -k for k in (16 << 20, 1 << 20))] if sdk == "iphoneos" else [wide]
+
+
+def settled64(record, names):
+    """bases64 for a game that remembers where its modules are (tools/module_places.py). names: of the modules that move"""
+    def bases(sizes, sdk):
+        phone = sdk == "iphoneos"
+        low, high = (DEVICE_FLOOR64, DEVICE_TOP64) if phone else (MAC_BASE64, MAC_BASE64 + (1 << 38))
+        return record.settle(sdk, names, sizes, lambda: bases64(sizes, sdk), lambda n: rooms64(n, sdk), low, high, down=phone, least=0x10000)
+    return bases
+
+
+def keep64(record, names, sizes, at):
+    sdk = "iphoneos" if all(DEVICE_FLOOR64 <= a < DEVICE_TOP64 for a in at) else "maccatalyst"
+    record.keep(sdk, names, sizes, at, lambda n: rooms64(n, sdk), DEVICE_TOP64 if sdk == "iphoneos" else MAC_BASE64 + (1 << 38))
+
+
+def layout64(sdk, files, regs, moves, sizes, kept64, lift=None, missing=None, bases=bases64):
     """Where a game's modules are: an iPhone's addresses also for a Mac Catalyst app, so that both use the same translated and
     compiled code. A game that already has code for the Mac's own addresses, such as from the desktop build, stays there while
     that leaves the least to compile. It needs most of the game compiled for it: after an update a few files that did not change
     must not decide, or an iPhone's build compiles everything once more. kept64: whether a translation is kept, lift: translates
-    for a layout, missing: how many parts of it have to be compiled. Returns (the address of each module or None, what to say)"""
+    for a layout, missing: how many parts of it have to be compiled. bases: the addresses for a system. Returns (the address of each module or None, what to say)"""
     def place(system):
-        at = iter(bases64(sizes, system))
+        at = iter(bases(sizes, system))
         return tuple(next(at) if m else None for m in moves)
     ways, own = {}, None
     try:
@@ -1293,7 +1314,11 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
     sdk_modes = ["iphoneos", "iphonesimulator"] if args.sdk == "both" else [args.sdk]
     # Modules lift independently: in parallel, capped by memory (a big DLL's lift takes gigabytes). The addresses are
     # in the code, so two SDKs with different ones need two lifts.
-    regs = [f"m{i}" for i in range(len(order))]
+    # Both the address and the number are in the code, so a game keeps them for each module, whatever order they come in.
+    places64 = module_places.Record(None if args.base64 else args.places)
+    names64 = module_places.names_of(order)
+    regs = [f"m{n}" for n in places64.number(names64)]
+    moving = [n for n, m in zip(names64, moves) if m]
 
     def lift(place, d=src_dir, targets=" and ".join(sdk_modes)):
         os.makedirs(d, exist_ok=True)
@@ -1332,8 +1357,9 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
                 return sum(told_each("saved", ex.map(_missing_part64, jobs, chunksize=4), len(jobs)))
 
         layouts[shared], why = layout64(shared, ready or order, regs, moves, [p.size for p, m in zip(parsed, moves) if m], kept64,
-                                       *((once, missing) if args.sdk != "both" else ()))
+                                       *((once, missing) if args.sdk != "both" else ()), bases=settled64(places64, moving))
         print(f"Addresses of the modules: {why}", flush=True)
+        keep64(places64, moving, [p.size for p, m in zip(parsed, moves) if m], [b for b in layouts[shared] if b is not None])
     for sdk_name in sdk_modes:
         if sdk_name in layouts:
             continue
@@ -1346,6 +1372,9 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
                                  " and ".join(sdk for sdk, at in layouts.items() if at == place))
         for msg in lifted[place][3]:
             buildcache.stats.module(msg)
+    for old in Path(src_dir).glob("m[0-9]*.s"):          # of a module that this build does not have
+        if old.stem not in regs:
+            old.unlink()
 
     mods_c = os.path.join(src_dir, "mods.c")
     with open(mods_c, "w") as f:
@@ -1898,6 +1927,7 @@ def main():
     p.add_argument("--build-number", type=int, default=1, help="Positive CFBundleVersion for matching crash reports")
     p.add_argument("--build", action="store_true", help="Build unsigned Release products for the chosen SDKs")
     p.add_argument("--ipa", type=Path, help="Build and verify an unsigned device IPA, checksum and symbols")
+    p.add_argument("--places", type=Path, metavar="FILE", help="Where this game's modules are, kept between its builds so that their code is reused")
     p.add_argument("--base64", help="Base virtual address for 64-bit modules (default: near the top of the addresses an iPhone has)")
     p.add_argument("--args", default="", help="Command-line options the program starts with, separated by commas. With --launcher they follow the ones it gives")
     p.add_argument("--offline", action="store_true", help="Disable outbound network access for 64-bit programs")
@@ -2053,9 +2083,10 @@ def run_xcode(outdir, name, gamedir, target, env, external_data, package=None, q
                         app, gamedir, package, "--symbols"], check=True, env=env)
 
 
-def guest_modules(gamedir, outdir, exe_path, dlls, sdk, min_ios, dev_dir, near=None, added=()):
+def guest_modules(gamedir, outdir, exe_path, dlls, sdk, min_ios, dev_dir, near=None, added=(), places=None):
     """(jobs, regs) of one 32-bit program: it stays at its own address, and its DLLs go around it. added: paths of DLLs that
-    are not the game's and go in the app. They come last, so the game's keep their addresses, and their place starts with "/"."""
+    are not the game's and go in the app. They come last, so the game's keep their addresses, and their place starts with "/".
+    places: the file that remembers the addresses (tools/module_places.py)."""
     jobs, regs, base = [], [], 0x01000000
     exe_lo = exe_hi = 0
     added = [a for a in added if os.path.basename(a).lower() not in {d.lower() for d in dlls}]
@@ -2076,9 +2107,20 @@ def guest_modules(gamedir, outdir, exe_path, dlls, sdk, min_ios, dev_dir, near=N
         jobs.append((path, daisy_build.prefix(name), mb, os.path.join(outdir, daisy_build.prefix(name)), sdk, min_ios, dev_dir))
         regs.append((os.path.basename(path), daisy_build.prefix(name), size,
                      os.path.relpath(path, gamedir).replace(os.sep, "/") if own else "/" + os.path.basename(path)))
-    if base > 0x1e800000:
-        raise SystemExit("Modules exceed 32-bit guest address limit (0x1e800000).")
-    return jobs, regs
+    names, sizes = module_places.names_of([j[0] for j in jobs[1:]]), [r[2] for r in regs[1:]]
+
+    def first():
+        if base > 0x1e800000:
+            raise SystemExit("Modules exceed 32-bit guest address limit (0x1e800000).")
+        return [j[2] for j in jobs[1:]]
+
+    def rooms(size):
+        return [(size + 0xffff) & ~0xffff]
+    record = module_places.Record(places)
+    system = "32:" + os.path.basename(exe_path).lower()             # a launcher has addresses of its own
+    at = record.settle(system, names, sizes, first, rooms, 0x01000000, 0x1e800000, blocked=[(exe_lo, (exe_hi + 0xffff) & ~0xffff)])
+    record.keep(system, names, sizes, at, rooms, 0x1e800000)
+    return [jobs[0], *((*j[:2], a, *j[3:]) for j, a in zip(jobs[1:], at))], regs
 
 
 def archive_guest(outdir, app_name, jobs, regs, optional, target, env):
@@ -2127,7 +2169,7 @@ def build_ios_32(args, gamedir, outdir, app_name, bundle_id, env, sdk, exe_path)
 
     added = args.runtime_dll      # the game can do without one that cannot be translated, as it did before
     optional |= {daisy_build.prefix(os.path.basename(a)) for a in added} - {daisy_build.prefix(d) for d in dlls}
-    jobs, regs = guest_modules(gamedir, outdir, exe_path, dlls, sdk, args.min_ios, dev_dir, near, added)
+    jobs, regs = guest_modules(gamedir, outdir, exe_path, dlls, sdk, args.min_ios, dev_dir, near, added, args.places)
     ldir, ljobs, lregs, loptional = os.path.join(outdir, "launcher"), [], [], set()
     if args.launcher:
         os.makedirs(ldir, exist_ok=True)
@@ -2138,7 +2180,7 @@ def build_ios_32(args, gamedir, outdir, app_name, bundle_id, env, sdk, exe_path)
             loptional = {daisy_build.prefix(d) for d in opt}
         print("launcher:", os.path.relpath(args.launcher, gamedir), "with", " ".join(ldlls) if ldlls else "no DLLs", flush=True)
         loptional |= {daisy_build.prefix(os.path.basename(a)) for a in added} - {daisy_build.prefix(d) for d in ldlls}
-        ljobs, lregs = guest_modules(gamedir, ldir, args.launcher, ldlls, sdk, args.min_ios, dev_dir, lnear, added)
+        ljobs, lregs = guest_modules(gamedir, ldir, args.launcher, ldlls, sdk, args.min_ios, dev_dir, lnear, added, args.places)
     elif os.path.isdir(ldir):       # of an earlier build with these files; the app starts what it finds
         shutil.rmtree(ldir)
 

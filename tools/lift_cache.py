@@ -88,9 +88,8 @@ def lift64(path, pfx, b, src_dir, note=""):
 def _object32(key, folder, prefix, cc, env):
     # The map includes the generated header, CPU headers and pe2.h. Probe the
     # compiler too, so changing SDK, target, options or compiler defeats the shortcut.
-    import sign_masks
     return buildcache.compiler_input(cc, os.path.join(folder, prefix + "_map.c"),
-                                     key, ("file", sign_masks.__file__), env=env)
+                                     key, *buildcache._after(), env=env)
 
 
 def lift32(path, prefix, base, folder, obj, stamp, cc, env):

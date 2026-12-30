@@ -226,8 +226,8 @@ def _remember(seen, was, note):
 
 def _after():
     """what else a kept object depends on: the step after the compiler"""
-    import sign_masks
-    return (('file', sign_masks.__file__),)
+    import guest_parts, sign_masks
+    return (('file', sign_masks.__file__), ('file', guest_parts.__file__))
 
 # How translated code is linked. Each of its files has a `ret` of its own that its returns jump to (runtime/arm64/pinned.h).
 # With -O the linker keeps one of all those that are the same, and in a large game each return then gets there in up to
@@ -238,7 +238,7 @@ def compile_guest(cc, src, obj, env=None, wider=None):
     """compiles one C file of a translated program (tools/sign_masks.py), or takes the object of an earlier build that was
     made from exactly the same. For the Mac and for iOS alike: a change of what may be reused belongs here, not in a builder.
     wider: a key for a file whose text does not show all it uses. Returns the CompletedProcess"""
-    import sign_masks
+    import guest_parts
     k, same = _guest_input(cc, src, _after(), env) if root() else (None, None)
     k = k or (wider if root() else None)
     reused = bool(k) and get('guest-obj', k, {'o': obj})
@@ -249,7 +249,7 @@ def compile_guest(cc, src, obj, env=None, wider=None):
         result = subprocess.CompletedProcess(cc, 0, '', '')
         result.reused = reused
         return result
-    r = sign_masks.compile(cc, src, obj, env=env)
+    r = guest_parts.compile(cc, src, obj, env=env)
     if k and r.returncode == 0:
         put('guest-obj', k, {'o': obj})
         if same: _name(same, k)

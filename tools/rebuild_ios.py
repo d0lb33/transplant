@@ -61,7 +61,7 @@ def digest(*paths):
 def modules(src, state=None):
     """(prefix, name, base, size) of each translated module, in load order."""
     out = []
-    for pfx in state["modules"] if state else sorted((p.stem for p in src.glob("m[0-9]*.s")), key=lambda p: int(p[1:])):
+    for pfx in state["modules"] if state else re.findall(r"&(m\d+)_mod\b", re.search(r"app_mods\[\] = \{([^}]*)\}", (src / "mods.c").read_text())[1]):
         t = (src / f"{pfx}.s").read_text()
         base, size = re.search(r"\.quad (0x[0-9a-f]+), (0x[0-9a-f]+), 0x", t).groups()
         name = bytes(int(x) for x in t.rsplit(".byte ", 1)[1].split(",")).rstrip(b"\0").decode("utf-8", "surrogateescape")

@@ -1697,6 +1697,7 @@ def build_port(dest, target, folder=None, plan=None, no_zip=False, *, unpacked=N
         modules = [plan["exe"]]
         flags = [*options(port), "--providers64", str(out / "selection.json")]
     command = [sys.executable, "-I", "-B", "-u", str(HERE / "tools" / "build_ios.py"), folder, str(out), *modules, *flags]
+    command += ["--places", str(places.shared(dest) / "modules.json")]       # one for all its file sets, and for the Mac and iOS
     command += [x for a in late for x in ("--late-dll", a)]
     command += [x for a in runtime for x in ("--runtime-dll", a)]
     command += [x for v in videos for x in ("--video", v)]
