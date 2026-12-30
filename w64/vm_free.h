@@ -46,7 +46,7 @@ static inline size_t vmf_text(char *s, size_t cap, const vmf_map *m, const char 
     return k < cap ? k : cap;
 }
 /* What is free as a whole and in one part, and what the rest is used for: the kinds of memory that hold the most (mach/vm_statistics.h). */
-typedef struct { uint64_t free, most, kinds[257]; unsigned parts; } vmf_use;   /* 256: files */
+typedef struct { uint64_t free, most, kinds[257], gaps[3]; unsigned parts; } vmf_use;   /* 256: files. gaps: what is free in parts under 1 MB, 16 MB and 64 MB */
 static inline void vmf_count(vmf_use *u) {
     uint64_t lo = 0x100000000ull, top = vmf_top(&lo), at = lo; *u = (vmf_use){0};
     for (;;) {
@@ -54,14 +54,14 @@ static inline void vmf_count(vmf_use *u) {
         struct vm_region_submap_info_64 i; mach_msg_type_number_t c = VM_REGION_SUBMAP_INFO_COUNT_64;
         int end = vm_region_recurse_64(mach_task_self(), &a, &n, &depth, (vm_region_recurse_info_t)&i, &c) != KERN_SUCCESS || (top && a >= top);
         uint64_t stop = end ? top : (uint64_t)a;
-        if (stop > at) { u->free += stop - at; if (stop - at > u->most) u->most = stop - at; }
+        if (stop > at) { u->free += stop - at; uint64_t g = (stop - at) >> 20; if (g < 64) u->gaps[g < 1 ? 0 : g < 16 ? 1 : 2] += stop - at; if (stop - at > u->most) u->most = stop - at; }
         if (end) return;
         if (n < 64ull << 30) u->kinds[i.external_pager ? 256 : i.user_tag & 255] += n;   /* a larger one is what iOS keeps from every app */
         u->parts++; at = (uint64_t)a + n;
     }
 }
 static inline size_t vmf_use_text(char *s, size_t cap, const vmf_use *u) {
-    size_t k = (size_t)snprintf(s, cap, "addresses: %llu MB free, %llu MB of it in one part; used in %u parts", u->free >> 20, u->most >> 20, u->parts); uint64_t under = ~0ull; int before = -1;
+    size_t k = (size_t)snprintf(s, cap, "addresses: %llu MB free, %llu MB of it in one part (under 1 MB: %llu, under 16: %llu, under 64: %llu); used in %u parts", u->free >> 20, u->most >> 20, u->gaps[0] >> 20, u->gaps[1] >> 20, u->gaps[2] >> 20, u->parts); uint64_t under = ~0ull; int before = -1;
     for (int n = 0; n < 8 && k < cap; n++) {
         int b = -1; for (int i = 0; i < 257; i++) if ((u->kinds[i] < under || (u->kinds[i] == under && i > before)) && (b < 0 || u->kinds[i] > u->kinds[b])) b = i;
         if (b < 0 || u->kinds[b] < 16 << 20) break;

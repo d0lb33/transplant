@@ -1,5 +1,5 @@
 """An iPhone has about 6 GB of addresses for all of an app. A 64-bit program that reserves much more than it uses gets its reservation, and the unused
-end is given back when addresses get few. No block of the program is put there meanwhile: Unreal
+end is given back when addresses get few. One large piece is kept aside for a block that fits nowhere else. No block of the program is put there meanwhile: Unreal
 tells objects that are never deleted by their address in its reservation. A block that cannot be recorded is refused: Unreal stops when it frees one that Windows does not know."""
 import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
@@ -17,7 +17,7 @@ class FewAddresses(unittest.TestCase):
             probe = Path(tmp) / "probe"
             subprocess.run(["clang", "-arch", "arm64", "-O1", "-g", "-Wno-everything", "-DW64_TEST_LIST", *(f"-I{ROOT / d}" for d in ("w64", "runtime", "runtime/arm64")),
                             "-undefined", "dynamic_lookup", Path(__file__).with_name("few_addresses64.c"), ROOT / "w64/disk_memory.c", "-o", probe], check=True)
-            for args, says in (([], "are given back"), (["list"], "no block of the program is there")):
+            for args, says in (([], "are given back"), (["list"], "no block of the program is there"), (["aside"], "there is no other room")):
                 run = subprocess.run([probe, *args], capture_output=True, text=True, timeout=60, env={**os.environ, "W64_FEW": "2"})
                 self.assertEqual((run.returncode, run.stdout), (0, "ok\n"), run.stderr[-2000:])
                 self.assertIn(says, run.stderr)

@@ -19,7 +19,7 @@ class ThreadStacks(unittest.TestCase):
             self.assertEqual((run.returncode, run.stdout), (0, "passed\n"), run.stderr[-2000:])
             said = [x for x in run.stderr.splitlines() if x.startswith("vm: a test of 8192 KB was refused; ")]
             self.assertEqual(len(said), 4, run.stderr[-2000:])
-            self.assertRegex(said[0], r"MB of memory in use, \d+ MB left; addresses: \d+ MB free, \d+ MB of it in one part; used in \d+ parts")
+            self.assertRegex(said[0], r"MB of memory in use, \d+ MB left; addresses: \d+ MB free, \d+ MB of it in one part \(under 1 MB: \d+, under 16: \d+, under 64: \d+\); used in \d+ parts")
 
     def test_a_window_without_memory_for_its_picture(self):
         """Every drawing call asks w64_surface first, and leaves when there is none."""

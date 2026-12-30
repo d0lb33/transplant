@@ -40,4 +40,17 @@ static inline void *w64_alloc(uint64_t n, int zero) {
     p = zero ? calloc(1, n ? n : 1) : malloc(n ? n : 1); if (!p || !w64_lent(p, n)) return p;
     free(p); return w64_elsewhere(n); }
 void *w64_realloc(void *p, uint64_t n);
+/* Free addresses fall apart into small pieces while a program runs: Satisfactory had 2.4 GB of them, none larger than 92 MB, and stopped when it
+   asked for 153 MB. So one large piece is kept aside for a block that has no room anywhere else.
+   w64_spare_keep: takes it, once; the bytes. w64_spare_take: n bytes of it on a 64 KB boundary, not accessible, or 0. w64_spare_in: p is in it.
+   w64_unmap: munmap for a whole block that can be from it. w64_spare_drop: lets go of it if nothing is in it. */
+uint64_t w64_spare_keep(uint64_t n);
+void *w64_spare_take(uint64_t n);
+int w64_spare_in(const void *p);
+int w64_unmap(void *p, uint64_t n);
+uint64_t w64_spare_drop(void);
+/* The system refused n bytes of its own, such as a texture: 1 if there is more room now, and it is worth another try. What the program never used
+   of its reservations and stacks goes first, then the end of what is kept aside (w64_spare_lend, 0 if that is in use). Ask at most 4 times. */
+int w64_make_room(uint64_t n);
+int w64_spare_lend(uint64_t n);
 #endif

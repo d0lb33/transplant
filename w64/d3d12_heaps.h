@@ -11,7 +11,8 @@ static int overlaps12(t12 *h, uint64_t a, uint64_t b, int tex) { for (uint32_t i
 static void shared12(t12 *h, uint64_t off, t12 *o, MTLTextureDescriptor *t) { uint64_t size = RD64(h->desc, 0); if (!drawn12(o) || RD32(h->desc, 8) != 1) return;
     MTLSizeAndAlign z = [g_dev heapTextureSizeAndAlignWithDescriptor:t]; o->from = off; o->till = off + z.size; if (!z.size || off % z.align || o->till > size) return;
     pthread_mutex_lock(&g12inmu); if (!h->mh && h->alone + z.size > size && overlaps12(h, o->from, o->till, 1)) { MTLHeapDescriptor *d = [[MTLHeapDescriptor new] autorelease]; d.type = MTLHeapTypePlacement; d.storageMode = MTLStorageModePrivate; d.hazardTrackingMode = MTLHazardTrackingModeUntracked; d.size = size;
-        if ((h->mh = [g_dev newHeapWithDescriptor:d])) { resident(h->mh, 1); h->memk = 3; h->mem = size; g12mem[3].n++; g12mem[3].b += (int64_t)size; g12turns.heaps += (int64_t)size; } }
+        h->mh = [g_dev newHeapWithDescriptor:d]; for (int i = 0; !h->mh && i < 4 && w64_make_room(size); i++) h->mh = [g_dev newHeapWithDescriptor:d];
+        if (h->mh) { resident(h->mh, 1); h->memk = 3; h->mem = size; g12mem[3].n++; g12mem[3].b += (int64_t)size; g12turns.heaps += (int64_t)size; } }
     id<MTLHeap> m = [h->mh retain]; pthread_mutex_unlock(&g12inmu); if (m && (o->tex = [m newTextureWithDescriptor:t offset:off])) o->mh = m; else [m release]; }
 static void enter12(t12 *h, uint64_t off, t12 *o) { if (!o->buf && !drawn12(o)) return; if (o->buf) { o->from = off; o->till = off + o->buf.length; } pthread_mutex_lock(&g12inmu);
     if (o->buf) { if ((o->turns = overlaps12(h, o->from, o->till, 0))) g12turns.bufs += (int64_t)o->mem; } else if (o->mh) { t_addref(h); g12turns.n++; g12turns.b += (int64_t)(o->till - o->from); } else h->alone += o->till - o->from;

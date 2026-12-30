@@ -287,7 +287,7 @@ static id<MTLBuffer> filed(uint32_t size, uint32_t usage, uint32_t bind, uint32_
     if (!b) { if (small) w64_pages_give(p, n); else munmap(p, n); } return b; }
 static uint32_t mkbuffer(const uint32_t *d, void **init, obj **out) { POOL;
     if (!out) return 1; obj *o = mk(K_BUF, "ID3D11Buffer", "ID3D11DeviceChild ID3D11Resource"); o->size = d[0]; o->usage = d[1]; o->bind = d[2]; o->cpu = d[3]; o->misc = d[4]; o->stride = d[5];
-    o->buf = filed(d[0], d[1], d[2], d[3]); if (!o->buf) o->buf = [g_dev newBufferWithLength:(d[0] + 255) & ~255u options:MTLResourceStorageModeShared]; if (init && init[0]) memcpy(o->buf.contents, init[0], d[0]);
+    o->buf = filed(d[0], d[1], d[2], d[3]); if (!o->buf) o->buf = [g_dev newBufferWithLength:(d[0] + 255) & ~255u options:MTLResourceStorageModeShared]; for (int i = 0; !o->buf && i < 4 && w64_make_room(d[0]); i++) o->buf = [g_dev newBufferWithLength:(d[0] + 255) & ~255u options:MTLResourceStorageModeShared]; if (init && init[0]) memcpy(o->buf.contents, init[0], d[0]);
     *out = o; return 0; }
 M(ID3D11Device, CreateBuffer, uint32_t, obj *t, const uint32_t *d, void **init, obj **out) { return mkbuffer(d, init, out); }
 /* D3D11 creates resources from any thread. A texture's initial data is written through its own command buffer, committed
@@ -348,7 +348,7 @@ static id<MTLTexture> newtex(obj *o, int parts) { fmtinfo f = fi(o->fmt, o->bind
     MTLTextureDescriptor *t = [MTLTextureDescriptor new]; t.pixelFormat = f.pf; t.width = mipd(w, o->skip); t.height = mipd(h, o->skip); t.mipmapLevelCount = mips - o->skip; t.storageMode = MTLStorageModePrivate; t.usage = MTLTextureUsageShaderRead | (recast(fmt, bind) ? MTLTextureUsagePixelFormatView : 0) | (bind & 0x60 ? MTLTextureUsageRenderTarget : 0) | (bind & 0x80 ? MTLTextureUsageShaderWrite : 0); if ((bind & 0x80) && (f.pf == MTLPixelFormatR32Uint || f.pf == MTLPixelFormatR32Sint)) { if (@available(macOS 14.0, *)) t.usage |= MTLTextureUsageShaderAtomic; }
     if (misc & 1 && f.blk == 1) t.usage |= MTLTextureUsageRenderTarget;
     t.textureType = textype(o); if (dim == 3) t.depth = dep; else if (misc & 4) t.arrayLength = arr > 6 ? arr / 6 : 1; else { t.arrayLength = arr; if (samp > 1) t.sampleCount = samp; }
-    id<MTLTexture> x = parts ? tiles_make(o, t) : nil; if (!parts) x = [g_dev newTextureWithDescriptor:t]; [t release]; return x; }
+    id<MTLTexture> x = parts ? tiles_make(o, t) : nil; if (!parts) { x = [g_dev newTextureWithDescriptor:t]; for (int i = 0; !x && i < 4 && w64_make_room([g_dev heapTextureSizeAndAlignWithDescriptor:t].size); i++) x = [g_dev newTextureWithDescriptor:t]; } [t release]; return x; }
 static void movable(obj *o);
 static uint32_t mktex(int dim, uint32_t w, uint32_t h, uint32_t dep, uint32_t mips, uint32_t arr, uint32_t fmt, uint32_t samp, uint32_t usage, uint32_t bind, uint32_t cpu, uint32_t misc, uint64_t *init, obj **out) { POOL;
     fmtinfo f = fi(fmt, bind & 0x40); if (f.pf == MTLPixelFormatInvalid) { fprintf(stderr, "d3d11: texture format %u not handled\n", fmt); return E_INVALIDARG; }

@@ -27,7 +27,23 @@ static void outside(void) {   /* Unreal tells objects that are never deleted by 
         assert(w64_lend(to, to) && !w64_lent(was, n)); }
     pthread_t t[6]; for (uint64_t i = 0; i < 6; i++) pthread_create(&t[i], 0, busy, (void *)(i + 1)); for (int i = 0; i < 6; i++) pthread_join(t[i], 0); }
 static void *few(void) { void *p = VA(0, 65 * MB, 0x3000, 4); assert(p); return p; }   /* reaches the next look at what is free */
+extern int w64_nomap; uint64_t w64_spare_size(void);
+static void aside(void) {   /* no room for a large block but in what is kept aside, which stays whole */
+    uint64_t first = (uint64_t)VA(0, 65536, 0x2000, 1); assert(first && w64_spare_size()); uint64_t all = w64_spare_size(); w64_nomap = 1; assert(!w64_spare_take(all + 65536));
+    for (int turn = 0; turn < 20; turn++) {
+        uint64_t n = 40 * MB + 0x5000; uint8_t *p = VA(0, n, 0x3000, 4), *q = VA(0, 20 * MB, 0x3000, 4); assert(p && q && w64_spare_in(p) && w64_spare_in(q) && !((uint64_t)p & 0xffff) && !inside(q, 20 * MB, (uint64_t)p, n));
+        assert(!p[0] && !p[n - 1] && !q[0]); memset(p, 7, n); memset(q, 8, 20 * MB); assert(p[n - 1] == 7 && !w64_spare_drop());
+        uint8_t *h = w64_alloc(18 * MB, 1); assert(h && w64_spare_in(h) && !h[0] && malloc_size(h) >= 18 * MB); memset(h, 9, 18 * MB); assert(q[0] == 8 && p[0] == 7);
+        assert(VF((uint64_t)p + MB, MB, 0x4000)); pthread_mutex_lock(&g_vam); va_lend(1); pthread_mutex_unlock(&g_vam); assert(!is_free((uint64_t)p + 39 * MB, MB));   /* a part is dropped: nothing of it is lent */
+        assert(!VA(0, 512 * MB, 0x3000, 4) && last() == 8); free(h); assert(VF((uint64_t)p, 0, 0x8000) && VF((uint64_t)q, 0, 0x8000)); assert(!is_free((uint64_t)p, MB)); }
+    /* the system asks for its own: what the program never used first, then a part of what is kept aside, never one in use */
+    w64_nomap = 0; uint64_t r = (uint64_t)VA(0, 512 * MB, 0x2000, 1); w64_nomap = 1; assert(r && VA(r, MB, 0x1000, 4) && w64_make_room(40 * MB) && is_free(r + 100 * MB, 400 * MB) && w64_spare_size() == all);
+    uint8_t *in = VA(0, 20 * MB, 0x3000, 4); assert(in && w64_spare_in(in)); memset(in, 3, 20 * MB); assert(w64_make_room(40 * MB) && w64_spare_size() == all - 42 * MB && !w64_spare_in((void *)((uint64_t)in + all - 42 * MB)));
+    assert(!w64_make_room(all) && in[20 * MB - 1] == 3 && VF((uint64_t)in, 0, 0x8000) && VF(r, 0, 0x8000)); all -= 42 * MB;
+    void *most = w64_spare_take(all); assert(most && !w64_spare_take(65536) && !w64_unmap(most, all)); w64_nomap = 0;
+    assert(w64_spare_drop() == all && !w64_spare_in(most) && is_free((uint64_t)most, all) && !w64_spare_drop()); assert(VF(first, 0, 0x8000)); }
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "aside")) { aside(); puts("ok"); return 0; }
     if (argc > 1) {   /* the list is full and there is no page for a longer one */
         enum { N = 16384 }; static void *p[N]; for (int i = 0; i < N; i++) assert((p[i] = VA(0, 65536, 0x3000, 4)));
         g_novas = 1; assert(!VA(0, 65536, 0x3000, 4) && last() == 8 && !VA(0, 65536, 0x2000, 4)); g_novas = 0;
