@@ -27,7 +27,7 @@ uint64_t w64_lent(const void *p, uint64_t n) {
     uint64_t a = (uint64_t)p; for (int i = 0, k = g_nlent; i < k; i++) { uint64_t to = g_lent[i].to; if (a < to && a + n > g_lent[i].from) return to; } return 0; }
 void *w64_map(uint64_t hint, uint64_t n, int tag) {
 #ifdef W64_TEST_LIST
-    extern int w64_nomap; if (w64_nomap) { errno = ENOMEM; return MAP_FAILED; }
+    extern uint64_t w64_nomap; if (w64_nomap && n >= w64_nomap) { errno = ENOMEM; return MAP_FAILED; }
 #endif
     int low = 0;   /* the system looks upward from the hint, then from the lowest address: each part that was given back is stepped over */
     for (int i = 2 * g_nlent + 3; i; i--) {
@@ -70,7 +70,7 @@ uint64_t w64_spare_drop(void) {
     pthread_mutex_lock(&g_sparemu); uint64_t a = g_spare, n = a && !g_spareused ? g_spareend - a : 0; if (n) { g_spare = 0; munmap((void *)a, n); } pthread_mutex_unlock(&g_sparemu); return n; }
 
 #ifdef W64_TEST_LIST
-int w64_nomap;   /* the system has no room */
+uint64_t w64_nomap;   /* the system has no room for so many bytes; 0: it has */
 uint64_t w64_spare_size(void) { return g_spare ? g_spareend - g_spare : 0; }
 #endif
 static uint64_t whole(uint64_t n) { uint64_t p = (uint64_t)getpagesize() - 1; return (n + p) & ~p; }
@@ -100,16 +100,17 @@ void *w64_disk_memory(void *at, uint64_t n) {
     int keep = errno; void *m = file_memory(at, whole(n), PROT_READ | PROT_WRITE, 0); errno = keep; return m; }
 
 /* Unreal's allocator takes its memory in pieces of 64 KB: Satisfactory holds 2.4 GB in 40,000 of them. A file for each is too many, so
-   they are cut from files of 64 MB. What was given back is zeroed when it is taken again, and a file that is all free is let go. */
+   they are cut from files of 64 MB, or of 32 or 16 where free addresses have no larger part. What was given back is zeroed when it is taken again, and a file that is all free is let go. */
 #define CUT 65536ull
 #define CUTS 1024
-struct cutter { uint8_t *p; int fd, left, from; uint64_t used[CUTS / 64], old[CUTS / 64]; };
+#define CUTS_LEAST 256   /* a block below W64_BIG fits in one */
+struct cutter { uint8_t *p; int fd, cuts, left, from; uint64_t used[CUTS / 64], old[CUTS / 64]; };
 static struct cutter *g_cut[1024]; static int g_ncut, g_last, g_wait; static pthread_mutex_t g_cutmu = PTHREAD_MUTEX_INITIALIZER;
 static int bit(const uint64_t *b, int i) { return b[i >> 6] >> (i & 63) & 1; }
 static int cut(struct cutter *c, int k) {   /* k free places in a row, or -1; from: nothing below is free */
     if (c->left < k) return -1;
-    while (c->from < CUTS && bit(c->used, c->from)) c->from++;
-    for (int i = c->from, n = 0; i < CUTS; i++) { if (!(i & 63) && !n && c->used[i >> 6] == ~0ull) { i += 63; continue; } if (bit(c->used, i)) n = 0; else if (++n == k) return i - k + 1; }
+    while (c->from < c->cuts && bit(c->used, c->from)) c->from++;
+    for (int i = c->from, n = 0; i < c->cuts; i++) { if (!(i & 63) && !n && c->used[i >> 6] == ~0ull) { i += 63; continue; } if (bit(c->used, i)) n = 0; else if (++n == k) return i - k + 1; }
     return -1; }
 void *w64_pages_take(uint64_t n) {
     if (g_off() || !n || n >= W64_BIG) return 0;
@@ -117,9 +118,10 @@ void *w64_pages_take(uint64_t n) {
     for (int i = 0; i < g_ncut && at < 0; i++) { int j = (g_last + i) % g_ncut; c = g_cut[j]; if ((at = cut(c, k)) >= 0) g_last = j; }
     if (at < 0 && g_wait) g_wait--;      /* the disk was full a moment ago */
     else if (at < 0 && g_ncut < 1024 && (c = calloc(1, sizeof *c))) { more_files();
-        uint64_t size = CUT * CUTS; uint8_t *room = w64_map(0x20000000000ull, size + CUT, -1);   /* files are mapped on 16 KB, programs want 64 */
+        uint64_t size = CUT * CUTS; uint8_t *room;   /* files are mapped on 16 KB, programs want 64 */
+        while ((room = w64_map(0x20000000000ull, size + CUT, -1)) == MAP_FAILED && size > CUT * CUTS_LEAST) size /= 2;
         uint8_t *q = room == MAP_FAILED ? 0 : (uint8_t *)(((uint64_t)room + CUT - 1) & ~(CUT - 1));
-        if (q && file_memory(q, size, PROT_NONE, &c->fd)) { if (q > room) munmap(room, (size_t)(q - room)); if (room + CUT > q) munmap(q + size, (size_t)(room + CUT - q)); c->p = q; c->left = CUTS; g_last = g_ncut; g_cut[g_ncut++] = c; at = 0; }
+        if (q && file_memory(q, size, PROT_NONE, &c->fd)) { if (q > room) munmap(room, (size_t)(q - room)); if (room + CUT > q) munmap(q + size, (size_t)(room + CUT - q)); c->p = q; c->left = c->cuts = (int)(size / CUT); g_last = g_ncut; g_cut[g_ncut++] = c; at = 0; }
         else { if (q) munmap(room, size + CUT); free(c); g_wait = 4096; }
     }
     uint64_t dirty[W64_BIG / CUT / 64 + 1] = {0};
@@ -129,11 +131,11 @@ void *w64_pages_take(uint64_t n) {
     errno = keep; return p; }
 int w64_pages_give(void *a, uint64_t n) {
     uint8_t *p = a; int yes = 0, keep = errno; pthread_mutex_lock(&g_cutmu);
-    for (int j = 0; j < g_ncut && !yes; j++) { struct cutter *c = g_cut[j]; if (p < c->p || p >= c->p + CUT * CUTS) continue;
+    for (int j = 0; j < g_ncut && !yes; j++) { struct cutter *c = g_cut[j]; if (p < c->p || p >= c->p + CUT * c->cuts) continue;
         int at = (int)((uint64_t)(p - c->p) / CUT), k = (int)((n + CUT - 1) / CUT); yes = 1;
         if (mmap(p, k * CUT, PROT_NONE, MAP_SHARED | MAP_FIXED, c->fd, (off_t)(at * CUT)) == MAP_FAILED) break;   /* then it stays taken */
         for (int i = at; i < at + k; i++) c->used[i >> 6] &= ~(1ull << (i & 63)); c->left += k; if (at < c->from) c->from = at;
-        if (c->left == CUTS && g_ncut > 1) { munmap(c->p, CUT * CUTS); close(c->fd); free(c); g_cut[j] = g_cut[--g_ncut]; g_last = 0; } }
+        if (c->left == c->cuts && g_ncut > 1) { munmap(c->p, CUT * c->cuts); close(c->fd); free(c); g_cut[j] = g_cut[--g_ncut]; g_last = 0; } }
     pthread_mutex_unlock(&g_cutmu); errno = keep; return yes; }
 
 /* What a program commits inside a reservation has its address already: Unity reserves regions of 256 MB and commits 64 KB and more at a time,
@@ -147,7 +149,7 @@ uint32_t w64_sheet_take(void *at, int k) {
     else if (from < 0) {
         for (j = 0; j < g_nsheet && g_sheet[j]; j++) ;
         struct cutter *c = j < 1024 ? calloc(1, sizeof *c) : 0; more_files();
-        if (c && (c->fd = file_of(CUT * CUTS)) >= 0) { c->left = CUTS; g_sheet[j] = c; g_sheets++; if (j == g_nsheet) g_nsheet++; from = 0; } else { free(c); g_sheetwait = 4096; } }
+        if (c && (c->fd = file_of(CUT * CUTS)) >= 0) { c->left = c->cuts = CUTS; g_sheet[j] = c; g_sheets++; if (j == g_nsheet) g_nsheet++; from = 0; } else { free(c); g_sheetwait = 4096; } }
     if (from >= 0) { struct cutter *c = g_sheet[j]; uint8_t *p = at;
         if (mmap(p, k * CUT, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, c->fd, (off_t)(from * CUT)) == (void *)p) {
             for (int i = from; i < from + k; i++) { if (bit(c->old, i)) memset(p + (i - from) * CUT, 0, CUT); c->used[i >> 6] |= 1ull << (i & 63); c->old[i >> 6] |= 1ull << (i & 63); }
@@ -235,7 +237,7 @@ static malloc_zone_t g_zone = {.size = z_size, .malloc = z_malloc, .calloc = z_c
 static void add(void) { malloc_zone_register(&g_zone); }
 
 void w64_disk_use(uint64_t *all, uint64_t *left, uint64_t *big) {   /* what the files above take of the addresses, and how much of it is free */
-    uint64_t f = 0, b = 0; pthread_mutex_lock(&g_cutmu); *all = CUT * CUTS * (uint64_t)g_ncut; for (int i = 0; i < g_ncut; i++) f += CUT * (uint64_t)g_cut[i]->left; pthread_mutex_unlock(&g_cutmu);
+    uint64_t f = 0, b = 0; pthread_mutex_lock(&g_cutmu); *all = 0; for (int i = 0; i < g_ncut; i++) *all += CUT * (uint64_t)g_cut[i]->cuts, f += CUT * (uint64_t)g_cut[i]->left; pthread_mutex_unlock(&g_cutmu);
     pthread_mutex_lock(&g_mu); for (int i = 0; i < g_top; i++) b += g_big[i].n; pthread_mutex_unlock(&g_mu); *left = f; *big = b; }
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static void *keep_big(uint8_t *p, uint64_t n) {

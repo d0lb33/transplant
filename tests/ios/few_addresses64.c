@@ -27,7 +27,7 @@ static void outside(void) {   /* Unreal tells objects that are never deleted by 
         assert(w64_lend(to, to) && !w64_lent(was, n)); }
     pthread_t t[6]; for (uint64_t i = 0; i < 6; i++) pthread_create(&t[i], 0, busy, (void *)(i + 1)); for (int i = 0; i < 6; i++) pthread_join(t[i], 0); }
 static void *few(void) { void *p = VA(0, 65 * MB, 0x3000, 4); assert(p); return p; }   /* reaches the next look at what is free */
-extern int w64_nomap; uint64_t w64_spare_size(void);
+extern uint64_t w64_nomap; uint64_t w64_spare_size(void);
 static void aside(void) {   /* no room for a large block but in what is kept aside, which stays whole */
     uint64_t first = (uint64_t)VA(0, 65536, 0x2000, 1); assert(first && w64_spare_size()); uint64_t all = w64_spare_size(); w64_nomap = 1; assert(!w64_spare_take(all + 65536));
     for (int turn = 0; turn < 20; turn++) {
@@ -42,7 +42,26 @@ static void aside(void) {   /* no room for a large block but in what is kept asi
     assert(!w64_make_room(all) && in[20 * MB - 1] == 3 && VF((uint64_t)in, 0, 0x8000) && VF(r, 0, 0x8000)); all -= 42 * MB;
     void *most = w64_spare_take(all); assert(most && !w64_spare_take(65536) && !w64_unmap(most, all)); w64_nomap = 0;
     assert(w64_spare_drop() == all && !w64_spare_in(most) && is_free((uint64_t)most, all) && !w64_spare_drop()); assert(VF(first, 0, 0x8000)); }
+/* small blocks stay in files when no part of what is free is large enough for the usual ones */
+static void *turns(void *seed) {
+    enum { N = 60 }; uint8_t *p[N] = {0}; uint64_t n[N]; uint32_t x = (uint32_t)(uint64_t)seed;
+    for (int i = 0; i < 4000; i++) { x = x * 1664525 + 1013904223; int k = (x >> 8) % N; if (p[k]) { assert(p[k][0] == k + 1 && p[k][n[k] - 1] == k + 1 && VF((uint64_t)p[k], 0, 0x8000)); p[k] = 0; continue; }
+        n[k] = (x >> 16) % 9 ? 65536 : 65536 * (1 + (x >> 20) % 200); p[k] = VA(0, n[k], 0x3000, 4); assert(p[k] && !((uint64_t)p[k] & 0xffff) && !p[k][0] && !p[k][n[k] - 1]); p[k][0] = p[k][n[k] - 1] = k + 1; }
+    for (int k = 0; k < N; k++) if (p[k]) assert(VF((uint64_t)p[k], 0, 0x8000)); return 0; }
+static void gaps(void) {
+    static uint8_t *p[4000]; uint64_t all, left, big, most[] = {0, 64 * MB, 32 * MB, 16 * MB}, size[] = {64 * MB, 32 * MB, 16 * MB, 0};
+    for (int s = 0; s < 4; s++) {
+        w64_nomap = most[s]; uint64_t had, was; w64_disk_use(&had, &was, &big); int n = 0;
+        while (n < 1200) { p[n] = VA(0, 65536, 0x3000, 4); if (!p[n]) break; assert(!p[n][0] && !p[n][65535]); memset(p[n], n % 251 + 1, 65536); n++; }
+        w64_disk_use(&all, &left, &big); assert(n == 1200); uint64_t need = 1200 * 65536ull - was;   /* what was free is used first */
+        assert(all - had == (size[s] ? (need + size[s] - 1) / size[s] * size[s] : 0));
+        for (int i = 0; i < n; i++) assert(p[i][0] == i % 251 + 1 && p[i][65535] == i % 251 + 1);
+        uint8_t *wide = VA(0, 15 * MB, 0x3000, 4); assert(wide && !wide[0] && !wide[15 * MB - 1]); assert(VF((uint64_t)wide, 0, 0x8000));   /* the largest that is cut */
+        pthread_t t[4]; for (uint64_t i = 0; i < 4; i++) pthread_create(&t[i], 0, turns, (void *)(i + 1)); for (int i = 0; i < 4; i++) pthread_join(t[i], 0);
+        for (int i = 0; i < n; i++) assert(p[i][0] == i % 251 + 1 && VF((uint64_t)p[i], 0, 0x8000)); w64_disk_use(&all, &left, &big); assert(all == left && all <= 64 * MB); }
+    w64_nomap = 0; }
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "gaps")) { gaps(); puts("ok"); return 0; }
     if (argc > 1 && !strcmp(argv[1], "aside")) { aside(); puts("ok"); return 0; }
     if (argc > 1) {   /* the list is full and there is no page for a longer one */
         enum { N = 16384 }; static void *p[N]; for (int i = 0; i < N; i++) assert((p[i] = VA(0, 65536, 0x3000, 4)));
