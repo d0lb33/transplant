@@ -1,0 +1,39 @@
+--- a/external/bdwgc/allchblk.c
++++ b/external/bdwgc/allchblk.c
+@@ -418,6 +418,10 @@
+   #   define UNMAP_THRESHOLD 6
+   #endif
+ #endif
++
++    /* The fixed number above hid what a collection asks for: 0 is never, and 1,
++     * which GC_force_unmap_on_gcollect sets, is every free block. */
++    if (GC_unmap_threshold == 0) return;
+ 
+     for (i = 0; i <= N_HBLK_FLS; ++i) {
+       struct hblk * h;
+@@ -429,8 +433,9 @@
+ 
+         threshold = (unsigned short)(GC_gc_no - UNMAP_THRESHOLD);
+         last_rec = hhdr -> hb_last_reclaimed;
+-        if ((last_rec > GC_gc_no || last_rec < threshold)
+-            && threshold < GC_gc_no /* not recently wrapped */) {
++        if (GC_unmap_threshold == 1
++            || ((last_rec > GC_gc_no || last_rec < threshold)
++                && threshold < GC_gc_no /* not recently wrapped */)) {
+                 sz = hhdr -> hb_sz;
+           GC_unmap((ptr_t)h, sz);
+           hhdr -> hb_flags |= WAS_UNMAPPED;
+--- a/mono/metadata/boehm-gc.c
++++ b/mono/metadata/boehm-gc.c
+@@ -217,6 +217,11 @@
+ 	GC_set_warn_proc (mono_gc_warning);
+ 	GC_set_finalize_on_demand (1);
+ 	GC_set_finalizer_notifier(mono_gc_finalize_notify);
++#ifdef DISABLE_JIT
++	/* A phone has no swap space. The player collects after it loaded a level, and
++	   blocks that are empty then would stay for six more collections. */
++	GC_set_force_unmap_on_gcollect (1);
++#endif
+ 
+ 	GC_init_gcj_malloc (5, NULL);
+ 	GC_init_gcj_vector (VECTOR_PROC_INDEX, GC_gcj_vector_proc);

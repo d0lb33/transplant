@@ -37,6 +37,8 @@ void *w64_proc_or_missing(const char *dll, const char *name);
 #define E_NOINTERFACE 0x80004002u
 #define E_FAIL 0x80004005u
 typedef struct obj obj;
+#include "disk_memory.h"
+#include <sys/mman.h>
 #include "private_data.h"
 #include "../runtime/small_formats.h"
 enum { K_DEV = 1, K_CTX, K_BUF, K_TEX, K_SRV, K_RTV, K_DSV, K_UAV, K_SH, K_IL, K_BLEND, K_DS, K_RS, K_SAMP, K_QUERY, K_FACTORY, K_ADAPTER, K_OUTPUT, K_SWAP, K_DXGIDEV, K_DEFER, K_LIST };
@@ -56,7 +58,7 @@ struct obj { void **vt; int ref, kind, gone; uint64_t id; const char *iface, *al
     /* layout */ struct element *el; int nel;
     /* state */ uint32_t *st; id<MTLDepthStencilState> dss, kept[4]; id<MTLSamplerState> ss;
     /* query */ uint32_t qtype; uint64_t qser; int polls; uint32_t *qoff; int nq; uint64_t qval;
-    /* swap chain, with win and back above */ CAMetalLayer *layer;
+    /* swap chain, with win and back above */ union { CAMetalLayer *layer; struct tiles *tiles; /* of a texture: d3d11_tiles.h */ };
     /* deferred context, command list (d3d11_deferred.h) */ struct tape *tape; struct cstate *own; };
 static id<MTLDevice> g_dev; static id<MTLCommandQueue> g_q; static id<MTLCommandBuffer> g_cb, g_last; static id<MTLRenderCommandEncoder> g_re; static id<MTLComputeCommandEncoder> g_ce; static id<MTLLibrary> g_lib; static NSDictionary *g_bind;
 static obj *g_device, *g_ctx; static NSMutableDictionary *g_pso; static id<MTLBuffer> g_vis; static uint32_t g_visn; static id<MTLSamplerState> g_defsamp;
@@ -105,7 +107,7 @@ static int still_set(const obj *o) {
     for (int i = 0; i < 16; i++) if (C.vb[i] == o) return 1; for (int i = 0; i < 8; i++) if (C.rtv[i] == o || C.uav[i] == o || C.ouav[i] == o) return 1;
     return C.il == o || C.ib == o || C.dsv == o || C.blend == o || C.ds == o || C.rs == o || C.q == o; }
 static WINAPI64 uint32_t c_release(obj *o);
-static void park_forget(obj *o); static void wake(obj *r, int why); static int copy_to_file(obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj *s, uint32_t ss, const uint32_t *b); static int update_file(obj *o, uint32_t sub, const uint8_t *p, uint32_t rowp, uint32_t slp, const uint32_t *box); static int start_in_file(obj *o, const uint64_t *init);
+static void tiles_drop(obj *o); static void tiles_queue(id<MTLCommandQueue> q); static void tiles_free(id<MTLCommandBuffer> c); static void park_forget(obj *o); static void wake(obj *r, int why); static int copy_to_file(obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj *s, uint32_t ss, const uint32_t *b); static int update_file(obj *o, uint32_t sub, const uint8_t *p, uint32_t rowp, uint32_t slp, const uint32_t *box); static int start_in_file(obj *o, const uint64_t *init);
 #if TARGET_OS_IOS
 #include "fullscreen.h"
 #endif
@@ -113,7 +115,7 @@ static void destroy(obj *o) {
 #if TARGET_OS_IOS
     if (o->kind == K_SWAP) full_gone(o);
 #endif
-    park_forget(o);
+    park_forget(o); tiles_drop(o);
     [o->buf release]; [o->tex release]; [o->stg release]; [o->dss release]; for (int i = 0; i < 4; i++) [o->kept[i] release]; [o->ss release]; [o->fn release]; [o->cps release]; [o->wcb release]; [o->ucb release]; free(o->shadow); free(o->stgpitch); if (o->tab) { for (int i = 0; i < 4; i++) free(o->tab->of[i]); free(o->tab); }
     if (o->res) c_release(o->res); free(o); }
 static void reap(void) { for (int more = 2; more-- > 0;) { pthread_mutex_lock(&g_gonem); obj **l = g_gone; uint32_t n = g_ngone, kept = 0; g_gone = 0; g_ngone = g_maxgone = 0;
@@ -270,16 +272,22 @@ static void watched(id<MTLCommandBuffer> c) { uint32_t from = g_passes_from + 1,
     for (uint32_t k = from; !known && k <= to && k < from + 100; k++) pass_says("may be in", k); }]; }
 static id<MTLCommandBuffer> cb(void) { if (nclr) clears(); if (!g_cb) { static MTLCommandBufferDescriptor *d; if (!d) { d = [MTLCommandBufferDescriptor new]; d.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus; } g_cb = [[g_q commandBufferWithDescriptor:d] retain]; } return g_cb; }
 static void new_queue(void) { static int n; g_failed = 0; if (n++ >= 20) return; [g_last waitUntilCompleted]; g_failed = 0; id<MTLCommandQueue> q = [g_dev newCommandQueue]; if (!q) return;   /* the old one stays: another thread may be uploading through it */
-    g_q = q; fprintf(stderr, "d3d11: drawing goes on in a new queue (%d%s)\n", n, n == 20 ? ", the last" : ""); }
+    tiles_queue(q); g_q = q; fprintf(stderr, "d3d11: drawing goes on in a new queue (%d%s)\n", n, n == 20 ? ", the last" : ""); }
 static void hand_woken(void);
-static void flush(int wait) { end_enc(); if (g_ngone) reap(); if (nclr) clears(); hand_woken(); if (g_cb) { if (timing) time_buffer(g_cb); if (g_rec) rec_late(g_cb); numbered(g_cb); watched(g_cb); GPU_TIME(g_cb); [g_cb commit]; [g_last release]; g_last = g_cb; g_cb = nil; if (g_failed) new_queue(); } if (wait && g_last) { time_wait(g_last); } }
+static void flush(int wait) { end_enc(); if (g_ngone) reap(); if (nclr) clears(); hand_woken(); if (g_cb) { if (timing) time_buffer(g_cb); if (g_rec) rec_late(g_cb); numbered(g_cb); watched(g_cb); GPU_TIME(g_cb); tiles_free(g_cb); [g_cb commit]; [g_last release]; g_last = g_cb; g_cb = nil; if (g_failed) new_queue(); } if (wait && g_last) { time_wait(g_last); } }
 static id<MTLBlitCommandEncoder> blit(void) { end_enc(); return [cb() blitCommandEncoder]; }
 static uint32_t mipd(uint32_t v, uint32_t m) { v >>= m; return v ? v : 1; }
 static void pitch(const obj *t, uint32_t m, uint32_t *row, uint32_t *rows) { fmtinfo f = fi(t->fmt, t->bind & 0x40); *row = (mipd(t->w, m) + f.blk - 1) / f.blk * f.bpp; *rows = (mipd(t->h, m) + f.blk - 1) / f.blk; }
 /* ---- creation */
+/* A large buffer that only the GPU writes is in a file (disk_memory.h), so that iOS does not count it. The rest behind its size is zero, as for others. */
+static id<MTLBuffer> filed(uint32_t size, uint32_t usage, uint32_t bind, uint32_t cpu) {
+    if (size < 65536 || usage > 1 || cpu || bind & 4) return nil;
+    NSUInteger n = ((NSUInteger)size + 65535) & ~(NSUInteger)65535; int small = n < W64_BIG; void *p = small ? w64_pages_take(n) : w64_disk_memory(0, n); if (!p) return nil;
+    id<MTLBuffer> b = [g_dev newBufferWithBytesNoCopy:p length:n options:MTLResourceStorageModeShared deallocator:^(void *q, NSUInteger l) { if (small) w64_pages_give(q, l); else munmap(q, l); }];
+    if (!b) { if (small) w64_pages_give(p, n); else munmap(p, n); } return b; }
 static uint32_t mkbuffer(const uint32_t *d, void **init, obj **out) { POOL;
     if (!out) return 1; obj *o = mk(K_BUF, "ID3D11Buffer", "ID3D11DeviceChild ID3D11Resource"); o->size = d[0]; o->usage = d[1]; o->bind = d[2]; o->cpu = d[3]; o->misc = d[4]; o->stride = d[5];
-    o->buf = [g_dev newBufferWithLength:(d[0] + 255) & ~255u options:MTLResourceStorageModeShared]; if (init && init[0]) memcpy(o->buf.contents, init[0], d[0]);
+    o->buf = filed(d[0], d[1], d[2], d[3]); if (!o->buf) o->buf = [g_dev newBufferWithLength:(d[0] + 255) & ~255u options:MTLResourceStorageModeShared]; if (init && init[0]) memcpy(o->buf.contents, init[0], d[0]);
     *out = o; return 0; }
 M(ID3D11Device, CreateBuffer, uint32_t, obj *t, const uint32_t *d, void **init, obj **out) { return mkbuffer(d, init, out); }
 /* D3D11 creates resources from any thread. A texture's initial data is written through its own command buffer, committed
@@ -296,6 +304,7 @@ static int halved(const obj *o, uint32_t blk) {
     uint32_t big = o->w > o->h ? o->w : o->h, small = o->w > o->h ? o->h : o->w;
     return on && blk > 1 && o->dim == 2 && o->usage < 2 && o->bind == 8 && !(o->misc & ~4u) && o->samples == 1 && big >= 1024 && small >= 16 && o->mips > 4;
 }
+#include "d3d11_tiles.h"
 static __thread int t_creating; static __thread id<MTLCommandBuffer> t_last;   /* this thread's last committed upload */
 static void upload(obj *o, uint32_t sub, const uint8_t *p, uint32_t rowp, uint32_t slp, const uint32_t *box) {
     uint32_t m = sub % o->mips, a = sub / o->mips; if (m < o->skip || (!t_creating && update_file(o, sub, p, rowp, slp, box))) return; fmtinfo f = fi(o->fmt, o->bind & 0x40); uint32_t x = box ? box[0] : 0, y = box ? box[1] : 0, z = box ? box[2] : 0, w = box ? box[3] - x : mipd(o->w, m), h = box ? box[4] - y : mipd(o->h, m), d = box ? box[5] - z : o->dim == 3 ? mipd(o->d, m) : 1;
@@ -328,18 +337,18 @@ static void upload(obj *o, uint32_t sub, const uint8_t *p, uint32_t rowp, uint32
         [b release]; return;
     }
     static int ul = -1; if (ul < 0) ul = getenv("W64_UPLOADLOG") != 0; if (ul) fprintf(stderr, "d3d11: upload fmt %u -> mtl %lu, %ux%ux%u level %u slice %u, row %u; texture %lux%lu, %lu levels, %lu slices\n", o->fmt, (unsigned long)o->tex.pixelFormat, w, h, d, m, a, row, (unsigned long)o->tex.width, (unsigned long)o->tex.height, (unsigned long)o->tex.mipmapLevelCount, (unsigned long)o->tex.arrayLength);
-    id<MTLCommandBuffer> uc = t_creating ? [g_q commandBuffer] : nil; id<MTLBlitCommandEncoder> e = uc ? [uc blitCommandEncoder] : blit(); MTLBlitOption op = o->tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 ? MTLBlitOptionDepthFromDepthStencil : MTLBlitOptionNone;
+    written(o, sub, x, y, w, h); id<MTLCommandBuffer> uc = t_creating ? [g_q commandBuffer] : nil; id<MTLBlitCommandEncoder> e = uc ? [uc blitCommandEncoder] : blit(); MTLBlitOption op = o->tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 ? MTLBlitOptionDepthFromDepthStencil : MTLBlitOptionNone;
     [e copyFromBuffer:b sourceOffset:0 sourceBytesPerRow:row sourceBytesPerImage:(NSUInteger)row * rows sourceSize:MTLSizeMake(w, h, d) toTexture:o->tex destinationSlice:a destinationLevel:m - o->skip destinationOrigin:MTLOriginMake(x, y, z) options:op]; [e endEncoding]; if (uc) { [uc commit]; [t_last release]; t_last = [uc retain]; } [b release]; }
 /* Whether a texture can be looked at in formats that lay its bits out differently: made without a type, or written as an image.
    Metal keeps what is drawn to any other compressed on the chip, and views that only add or drop sRGB need no permission. */
 static int recast(uint32_t fmt, uint32_t bind) { switch (fmt) { case 90: case 92: return bind & 0x80; case 1: case 9: case 15: case 19: case 23: case 27: case 33: case 39: case 44: case 48: case 53: case 60: case 79: case 82: case 94: return 1; } return bind & 0x80 && fmt >= 41 && fmt <= 43; }
 static MTLTextureType textype(const obj *o) { return o->dim == 3 ? MTLTextureType3D : o->misc & 4 ? o->arr > 6 ? MTLTextureTypeCubeArray : MTLTextureTypeCube : o->samples > 1 ? o->arr > 1 ? MTLTextureType2DMultisampleArray : MTLTextureType2DMultisample : o->arr > 1 ? MTLTextureType2DArray : MTLTextureType2D; }
-/* the Metal texture that o's description asks for, with nothing in it */
-static id<MTLTexture> newtex(const obj *o) { fmtinfo f = fi(o->fmt, o->bind & 0x40); uint32_t w = o->w, h = o->h, dep = o->d, mips = o->mips, arr = o->arr, fmt = o->fmt, samp = o->samples, bind = o->bind, misc = o->misc; int dim = o->dim;
+/* the Metal texture that o's description asks for, with nothing in it. parts: only one that gets its memory in parts (d3d11_tiles.h), or nil */
+static id<MTLTexture> newtex(obj *o, int parts) { fmtinfo f = fi(o->fmt, o->bind & 0x40); uint32_t w = o->w, h = o->h, dep = o->d, mips = o->mips, arr = o->arr, fmt = o->fmt, samp = o->samples, bind = o->bind, misc = o->misc; int dim = o->dim;
     MTLTextureDescriptor *t = [MTLTextureDescriptor new]; t.pixelFormat = f.pf; t.width = mipd(w, o->skip); t.height = mipd(h, o->skip); t.mipmapLevelCount = mips - o->skip; t.storageMode = MTLStorageModePrivate; t.usage = MTLTextureUsageShaderRead | (recast(fmt, bind) ? MTLTextureUsagePixelFormatView : 0) | (bind & 0x60 ? MTLTextureUsageRenderTarget : 0) | (bind & 0x80 ? MTLTextureUsageShaderWrite : 0); if ((bind & 0x80) && (f.pf == MTLPixelFormatR32Uint || f.pf == MTLPixelFormatR32Sint)) { if (@available(macOS 14.0, *)) t.usage |= MTLTextureUsageShaderAtomic; }
     if (misc & 1 && f.blk == 1) t.usage |= MTLTextureUsageRenderTarget;
     t.textureType = textype(o); if (dim == 3) t.depth = dep; else if (misc & 4) t.arrayLength = arr > 6 ? arr / 6 : 1; else { t.arrayLength = arr; if (samp > 1) t.sampleCount = samp; }
-    id<MTLTexture> x = [g_dev newTextureWithDescriptor:t]; [t release]; return x; }
+    id<MTLTexture> x = parts ? tiles_make(o, t) : nil; if (!parts) x = [g_dev newTextureWithDescriptor:t]; [t release]; return x; }
 static void movable(obj *o);
 static uint32_t mktex(int dim, uint32_t w, uint32_t h, uint32_t dep, uint32_t mips, uint32_t arr, uint32_t fmt, uint32_t samp, uint32_t usage, uint32_t bind, uint32_t cpu, uint32_t misc, uint64_t *init, obj **out) { POOL;
     fmtinfo f = fi(fmt, bind & 0x40); if (f.pf == MTLPixelFormatInvalid) { fprintf(stderr, "d3d11: texture format %u not handled\n", fmt); return E_INVALIDARG; }
@@ -348,7 +357,7 @@ static uint32_t mktex(int dim, uint32_t w, uint32_t h, uint32_t dep, uint32_t mi
     o->w = w; o->h = h; o->d = dep; o->mips = mips; o->arr = arr; o->fmt = fmt; o->samples = samp ? samp : 1; o->dim = dim; o->usage = usage; o->bind = bind; o->cpu = cpu; o->misc = misc;
     if (usage == 3 || usage == 2) { o->stgpitch = calloc(16 + (size_t)arr * mips, 4); o->stgoff = o->stgpitch + 16; uint32_t n = 0; for (uint32_t a = 0; a < arr; a++) for (uint32_t m = 0; m < mips; m++) { uint32_t r, rs; pitch(o, m, &r, &rs); r = (r + 255) & ~255u; o->stgpitch[m] = r; o->stgoff[a * mips + m] = n; n += r * rs * (dim == 3 ? mipd(dep, m) : 1); } o->stg = [g_dev newBufferWithLength:n options:MTLResourceStorageModeShared]; }
     if (usage == 3) { if (init) for (uint32_t s = 0; s < arr * mips; s++) { uint32_t r, rs; pitch(o, s % mips, &r, &rs); for (uint32_t y = 0; y < rs; y++) memcpy((uint8_t *)o->stg.contents + o->stgoff[s] + y * o->stgpitch[s % mips], (uint8_t *)init[2*s] + y * (uint32_t)init[2*s+1], r); } *out = o; return 0; }
-    if (halved(o, f.blk)) o->skip = 1; if (start_in_file(o, init)) { movable(o); *out = o; return 0; } o->tex = newtex(o); if (!o->tex) return E_FAIL;
+    if (halved(o, f.blk)) o->skip = 1; if (!init && (o->tex = newtex(o, 1))) { *out = o; return 0; } if (start_in_file(o, init)) { movable(o); *out = o; return 0; } o->tex = newtex(o, 0); if (!o->tex) return E_FAIL;
     if (init) { t_creating = 1; for (uint32_t s = 0; s < arr * mips; s++) if (init[2*s]) upload(o, s, (void *)init[2*s], (uint32_t)init[2*s+1], init[2*s+1] >> 32, 0); t_creating = 0; }
     movable(o); *out = o; return 0; }
 M(ID3D11Device, CreateTexture2D, uint32_t, obj *t, const uint32_t *d, uint64_t *i, obj **o) { return mktex(2, d[0], d[1], 1, d[2], d[3], d[4], d[5], d[7], d[8], d[9], d[10], i, o); }
@@ -906,7 +915,8 @@ static void copysub(obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj
     if (d->kind != K_BUF && ((d->tex && ds % d->mips < d->skip) || (s->tex && ss % s->mips < s->skip))) {   /* a level that is not kept */
         static int said; if (!(d->tex && ds % d->mips < d->skip) && !said++) fprintf(stderr, "d3d11: a copy from the largest level of a texture kept at half its size is left out\n"); return; }
     if (g_rec) fprintf(g_rect, "copy %llu.%u %llu.%u\n", d->id, ds, s->id, ss);
-    if (copy_to_file(d, ds, x, y, z, s, ss, box)) return; wake(s, 2); wake(d, 2); if ((s->moves && !s->tex) || (d->moves && !d->tex)) return; id<MTLBlitCommandEncoder> e = blit();
+    if (copy_to_file(d, ds, x, y, z, s, ss, box)) return; wake(s, 2); wake(d, 2); if ((s->moves && !s->tex) || (d->moves && !d->tex)) return;
+    if (d->tiles) { uint32_t m = ss % s->mips; if (box) written(d, ds, x, y, box[3] - box[0], box[4] - box[1]); else written(d, ds, x, y, mipd(s->w, m), mipd(s->h, m)); } id<MTLBlitCommandEncoder> e = blit();
     if (d->kind == K_BUF) { uint32_t o = box ? box[0] : 0, n = box ? box[3] - box[0] : s->size; [e copyFromBuffer:s->buf sourceOffset:o toBuffer:d->buf destinationOffset:x size:n]; [e endEncoding]; return; }
     uint32_t sm = ss % s->mips, dm = ds % d->mips; fmtinfo f = fi(s->fmt, s->bind & 0x40); MTLSize sz = box ? MTLSizeMake(box[3] - box[0], box[4] - box[1], box[5] - box[2]) : MTLSizeMake(mipd(s->w, sm), mipd(s->h, sm), s->dim == 3 ? mipd(s->d, sm) : 1); MTLOrigin so = box ? MTLOriginMake(box[0], box[1], box[2]) : MTLOriginMake(0, 0, 0), dd = MTLOriginMake(x, y, z); uint32_t rows = (uint32_t)(sz.height + f.blk - 1) / f.blk, sl = sm - (s->tex ? s->skip : 0), dl = dm - (d->tex ? d->skip : 0);
     if (s->tex && d->tex) [e copyFromTexture:s->tex sourceSlice:ss / s->mips sourceLevel:sl sourceOrigin:so sourceSize:sz toTexture:d->tex destinationSlice:ds / d->mips destinationLevel:dl destinationOrigin:dd];
@@ -920,7 +930,7 @@ X(CopySubresourceRegion, void, obj *d, uint32_t ds, uint32_t x, uint32_t y, uint
 X(CopySubresourceRegion1, void, obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj *s, uint32_t ss, const uint32_t *box, uint32_t fl) { POOL; copysub(d, ds, x, y, z, s, ss, box); copied(d, s); }   /* the copy flags only allow a driver to skip work */
 X(CopyResource, void, obj *d, obj *s) { POOL; uint32_t n = d->kind == K_BUF ? 1 : d->mips * d->arr; for (uint32_t i = 0; i < n; i++) copysub(d, i, 0, 0, 0, s, i, 0); copied(d, s); }
 X(GenerateMips, void, obj *v) { POOL; if (v->tex && v->tex.mipmapLevelCount > 1) { id<MTLBlitCommandEncoder> e = blit(); [e generateMipmapsForTexture:v->tex]; [e endEncoding]; } }
-X(ResolveSubresource, void, obj *d, uint32_t ds, obj *s, uint32_t ss, uint32_t f) { POOL; wake(s, 2); wake(d, 2); end_enc(); MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor]; p.colorAttachments[0].texture = s->tex; p.colorAttachments[0].slice = ss; p.colorAttachments[0].loadAction = MTLLoadActionLoad; p.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve; p.colorAttachments[0].resolveTexture = d->tex; p.colorAttachments[0].resolveLevel = ds % d->mips; p.colorAttachments[0].resolveSlice = ds / d->mips; [[cb() renderCommandEncoderWithDescriptor:p] endEncoding]; }
+X(ResolveSubresource, void, obj *d, uint32_t ds, obj *s, uint32_t ss, uint32_t f) { POOL; wake(s, 2); wake(d, 2); if (d->tiles) written(d, ds, 0, 0, mipd(d->w, ds % d->mips), mipd(d->h, ds % d->mips)); end_enc(); MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor]; p.colorAttachments[0].texture = s->tex; p.colorAttachments[0].slice = ss; p.colorAttachments[0].loadAction = MTLLoadActionLoad; p.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve; p.colorAttachments[0].resolveTexture = d->tex; p.colorAttachments[0].resolveLevel = ds % d->mips; p.colorAttachments[0].resolveSlice = ds / d->mips; [[cb() renderCommandEncoderWithDescriptor:p] endEncoding]; }
 /* an image is cleared by a render pass that only clears; its texture must have been made drawable */
 static void clear_image(obj *v, const double *c) { end_enc(); if (!(v->res->tex.usage & MTLTextureUsageRenderTarget)) { static int n; if (n++ < 3) fprintf(stderr, "d3d11: clear of a not drawable image, format %u\n", v->vfmt); return; } uint32_t nk = v->res->dim == 3 ? (uint32_t)(v->res->d >> v->vmip ? v->res->d >> v->vmip : 1) : v->vcount ? v->vcount : 1; for (uint32_t k = 0; k < nk; k++) { MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor]; attach(p.colorAttachments[0], v); if (v->res->dim == 3) p.colorAttachments[0].depthPlane = k; else if (k) p.colorAttachments[0].slice = v->vslice + k; p.colorAttachments[0].loadAction = MTLLoadActionClear; p.colorAttachments[0].clearColor = MTLClearColorMake(c[0], c[1], c[2], c[3]); [[cb() renderCommandEncoderWithDescriptor:p] endEncoding]; } }
 X(ClearUnorderedAccessViewUint, void, obj *v, const uint32_t *c) { POOL; if (v->res->kind == K_BUF) { id<MTLBuffer> s = [g_dev newBufferWithLength:v->res->size options:MTLResourceStorageModeShared]; for (uint32_t i = 0; i < v->res->size / 4; i++) ((uint32_t *)s.contents)[i] = c[0]; id<MTLBlitCommandEncoder> e = blit(); [e copyFromBuffer:s sourceOffset:0 toBuffer:v->res->buf destinationOffset:0 size:v->res->size & ~3u]; [e endEncoding]; [s release]; } else { double k[4]; for (int i = 0; i < 4; i++) k[i] = c[i]; clear_image(v, k); } }
@@ -1093,7 +1103,7 @@ M(IDXGISwapChain, Present, uint32_t, obj *s, uint32_t sync, uint32_t fl) { WAIT_
         } else present_draw(src, dr.texture);   /* another format or size (Retina, a resized window): drawn, not copied; nothing was shown before */
         SHOW(cb(), dr); }
     const char *sd = getenv("W64_SHOT"); static uint64_t at; if (!at) at = getenv("W64_SHOT_AT") ? strtoull(getenv("W64_SHOT_AT"), 0, 0) : 30; if (sd && n % at == 0) { id<MTLBuffer> b = [g_dev newBufferWithLength:s->st[0] * s->st[1] * 4 options:MTLResourceStorageModeShared]; id<MTLBlitCommandEncoder> e = [cb() blitCommandEncoder]; [e copyFromTexture:s->back->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(s->st[0], s->st[1], 1) toBuffer:b destinationOffset:0 destinationBytesPerRow:s->st[0] * 4 destinationBytesPerImage:s->st[0] * s->st[1] * 4]; [e endEncoding]; flush(1); FILE *f = fopen(sd, "wb"); if (f) { fwrite(b.contents, 1, b.length, f); fclose(f); } }
-    rec_present(s->back->tex); flush(0); park(); FRAME_SHOWN(); return 0; } }
+    rec_present(s->back->tex); flush(0); park(); tiles_say(); FRAME_SHOWN(); return 0; } }
 
 /* 11.1 and DXGI 1.2 */
 M(IDXGIFactory2, CreateSwapChainForHwnd, uint32_t, obj *t, void *dev, void *hwnd, const uint32_t *d, void *fs, void *out, obj **o) { @autoreleasepool { init(); uint32_t k[18] = {d[0], d[1], 0, 1, d[2], 0, 0, d[4] ? d[4] : 1, d[5], d[6], d[7]}; memcpy(k + 12, &hwnd, 8); k[14] = 1; k[15] = d[9]; k[16] = d[11]; *o = mkswap(k); if (is12(dev)) sw12_make(*o, dev, d[7]); return 0; } }

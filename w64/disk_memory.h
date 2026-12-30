@@ -12,6 +12,17 @@ void *w64_disk_alloc(uint64_t n);
    w64_pages_give takes back exactly what was given, whatever was mapped over it since, or answers 0 when it is not from here. */
 void *w64_pages_take(uint64_t n);
 int w64_pages_give(void *p, uint64_t n);
+/* the same for what is committed inside a reservation of the program: k pieces of 64 KB, zeroed and not accessible yet, over what is mapped
+   at `at`. The first one's name, and the others follow it; 0, and nothing in them, if it cannot be done. w64_sheet_give takes one back that is
+   no longer mapped. w64_sheet_use: what the files hold, and how much of it is free. */
+uint32_t w64_sheet_take(void *at, int k);
+void w64_sheet_give(uint32_t name);
+void w64_sheet_use(uint64_t *all, uint64_t *left);
+/* the same for the heap of a runtime with a garbage collector: n zeroed bytes, whole host pages, that are never given back. NULL if it cannot
+   be done. w64_heap_again makes a part accessible again that the runtime mapped over with nothing, with undefined contents: 0 if it cannot. */
+void *w64_heap_take(size_t n);
+int w64_heap_again(void *at, size_t n);
+uint64_t w64_heap_use(void);
 /* addresses: of the files for small blocks, what is free of that, and of the large blocks */
 void w64_disk_use(uint64_t *all, uint64_t *left, uint64_t *big);
 /* A program can tell its own blocks by their address: Unreal takes every object inside a 512 MB reservation for one that is never deleted.

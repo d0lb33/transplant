@@ -1,6 +1,6 @@
 {
   "about": "The version of a .transplant package (tools/build_library.py, ios/Library.m). headers: the sum of the headers that it covers, as they are now. After an edit of one that a compiled game does not notice, put the new sum in headers. After any other edit put it in headers and version, and empty fits. fits: older versions whose packages still run.",
-  "headers": "a253099807948ee5",
+  "headers": "fa90c64f8838e30b",
   "version": "f20d49f62226aa43",
   "fits": []
 }

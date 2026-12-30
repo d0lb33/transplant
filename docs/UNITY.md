@@ -394,7 +394,11 @@ and separate images.
 
 The Catalyst bridge registers the Windows stacks and register files of threads calling Mono with the
 Boehm collector. Full collections also scan the native stacks. The 2022.3 runtime uses full collections
-because the generated code lacks the write barriers required by incremental collection. Directory
+because the generated code lacks the write barriers required by incremental collection. When the game asks for
+a collection, as Unity does after loading a scene, blocks of the C# heap that are empty go back to the system at
+once (patch 34). `GC_UNMAP_THRESHOLD=0` keeps them, to compare. The heap itself is in temporary files, which do
+not count against the memory limit of iOS (patch 35: the bridge gives the collector `w64_heap_take`).
+`W64_DISK_MEMORY=0` turns that off, with all other memory in files. Directory
 watches default to Mono's managed watcher. File handles opened by Windows calls can pass through
 `SafeFileHandle` to Mono streams. Set `DAISY_UNITY_EXCEPTIONS=1` for a diagnostic launch to see the
 managed exception types in throw order, including exceptions a game handles internally.

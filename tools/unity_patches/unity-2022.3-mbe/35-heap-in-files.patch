@@ -1,0 +1,65 @@
+--- a/external/bdwgc/alloc.c
++++ b/external/bdwgc/alloc.c
+@@ -1388,7 +1388,7 @@
+         /* Exceeded self-imposed limit */
+         return(FALSE);
+     }
+-    space = GET_MEM(bytes);
++    space = GET_HEAP_MEM(bytes);
+     GC_add_to_our_memory((ptr_t)space, bytes);
+     if (space == 0) {
+         WARN("Failed to expand heap by %" WARN_PRIdPTR " bytes\n",
+--- a/external/bdwgc/include/private/gcconfig.h
++++ b/external/bdwgc/include/private/gcconfig.h
+@@ -3640,6 +3640,8 @@
+ # else
+     ptr_t GC_unix_get_mem(size_t bytes);
+ #   define GET_MEM(bytes) (struct hblk *)GC_unix_get_mem(bytes)
++    ptr_t GC_unix_get_heap_mem(size_t bytes);
++#   define GET_HEAP_MEM(bytes) (struct hblk *)GC_unix_get_heap_mem(bytes)
+ # endif
+ #endif /* GC_PRIVATE_H */
+ 
+--- a/external/bdwgc/os_dep.c
++++ b/external/bdwgc/os_dep.c
+@@ -2488,6 +2488,30 @@
+   }
+ #endif /* HAIKU */
+ 
++/* The program can have the heap in memory of its own, such as files that
++ * iOS does not count against its limit. take gives zeroed whole pages or 0,
++ * and again makes pages accessible that GC_unmap mapped over. Set it before
++ * GC_init. Only the heap: the rest is also asked for while threads stand. */
++static void *(*GC_disk_take)(size_t);
++static int (*GC_disk_again)(void *, size_t);
++
++GC_API void GC_CALL GC_set_disk_memory(void *(*take)(size_t),
++                                       int (*again)(void *, size_t))
++{
++    GC_disk_take = take;
++    GC_disk_again = again;
++}
++
++#ifdef GET_HEAP_MEM
++  ptr_t GC_unix_get_heap_mem(size_t bytes)
++  {
++    void *result = GC_disk_take != 0 && !GC_pages_executable
++                        ? (*GC_disk_take)(bytes) : 0;
++
++    return result != 0 ? (ptr_t)result : GC_unix_get_mem(bytes);
++  }
++#endif
++
+ #ifdef USE_MUNMAP
+ 
+ /* For now, this only works on Win32/WinCE and some Unix-like   */
+@@ -2657,7 +2681,8 @@
+ #         endif
+ #         undef IGNORE_PAGES_EXECUTABLE
+ #       else
+-          if (mprotect(start_addr, len, (PROT_READ | PROT_WRITE)
++          if (GC_disk_again != 0 ? !(*GC_disk_again)(start_addr, len)
++              : mprotect(start_addr, len, (PROT_READ | PROT_WRITE)
+                             | (GC_pages_executable ? PROT_EXEC : 0)) != 0) {
+             ABORT_ARG3("mprotect remapping failed",
+                        " at %p (length %lu), errcode= %d",

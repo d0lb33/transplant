@@ -211,7 +211,18 @@ W64(KERNEL32, VirtualQuery, uint64_t, const void *a, uint64_t *i, uint64_t n) {
     }
     uint32_t pr = b.protection & 4 ? (b.protection & 2 ? 0x40 : 0x20) : b.protection & 2 ? 4 : b.protection & 1 ? 2 : 1; const w64_mod *w64_mod_at(uint64_t); const w64_mod *m = w64_mod_at(ad);
     uint8_t *tb = w64_teb(); if (tb) { uint64_t hi = *(uint64_t *)(tb + 8), lo = *(uint64_t *)(tb + 16); if (ad >= lo && ad < hi) { if (q < lo) q = lo; sz = hi - q; } }
-    int w64_va_at(uint64_t, uint64_t *, uint64_t *); uint64_t vb, ve; if (!m && w64_va_at(ad, &vb, &ve)) { if (q + sz > ve) sz = ve - q; q = vb > q ? (sz -= vb - q, vb) : q; } else vb = q;
+    int w64_va_at(uint64_t, uint64_t *, uint64_t *); uint64_t vb, ve; if (!m && w64_va_at(ad, &vb, &ve)) { if (q + sz > ve) sz = ve - q; q = vb > q ? (sz -= vb - q, vb) : q;
+        /* What a program commits in one reservation can be pieces of several files. For Windows they are one region. */
+        while (q + sz < ve) {
+            vm_region_basic_info_data_64_t d; c = VM_REGION_BASIC_INFO_COUNT_64; o = MACH_PORT_NULL;
+#if TARGET_OS_IOS
+            vm_address_t r = q + sz; vm_size_t more = 0; kr = vm_region_64(mach_task_self(), &r, &more, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&d, &c, &o);
+#else
+            mach_vm_address_t r = q + sz; mach_vm_size_t more = 0; kr = mach_vm_region(mach_task_self(), &r, &more, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&d, &c, &o);
+#endif
+            if (o != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), o);
+            if (kr != KERN_SUCCESS || r != q + sz || d.protection != b.protection) break;
+            sz = r + more < ve ? r + more - q : ve - q; } } else vb = q;
     i[0] = ad; i[1] = m ? m->base : vb; ((uint32_t *)i)[4] = pr; i[3] = q + sz - ad;
 #if W64_LIFTED
     if (m) {

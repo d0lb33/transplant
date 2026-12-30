@@ -18,8 +18,8 @@ class DiskMemory(unittest.TestCase):
                             Path(__file__).with_name("disk_memory64.c"), ROOT / "w64/disk_memory.c", "-o", probe], check=True)
             files = Path(tmp) / "files"
             files.mkdir()
-            for args, env, want in (([], {"TMPDIR": str(files)}, "counted 0\nsmall counted 0\nok\n"), (["off"], {"W64_DISK_MEMORY": "0"}, "ordinary 1\nsmall ordinary 1\nok\n"),
-                                    (["off"], {"TMPDIR": "/nowhere"}, "ordinary 1\nsmall ordinary 1\nok\n")):
+            for args, env, want in (([], {"TMPDIR": str(files)}, "counted 0\nsmall counted 0\nreserved counted 0\nheap counted 0\nok\n"), (["off"], {"W64_DISK_MEMORY": "0"}, "ordinary 1\nsmall ordinary 1\nreserved ordinary 1\nok\n"),
+                                    (["off"], {"TMPDIR": "/nowhere"}, "ordinary 1\nsmall ordinary 1\nreserved ordinary 1\nok\n")):
                 run = subprocess.run([probe, *args], capture_output=True, text=True, timeout=60, env={**os.environ, **env})
                 self.assertEqual((run.returncode, run.stdout), (0, want), run.stderr[-2000:])
             self.assertEqual(list(files.iterdir()), [])

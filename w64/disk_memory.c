@@ -40,18 +40,24 @@ void *w64_map(uint64_t hint, uint64_t n, int tag) {
 static uint64_t whole(uint64_t n) { uint64_t p = (uint64_t)getpagesize() - 1; return (n + p) & ~p; }
 
 static int g_off(void) { static int on = -1; if (on < 0) { const char *e = getenv("W64_DISK_MEMORY"); on = !e || atoi(e); } return !on; }
-/* a private file of n bytes that has its space on the disk, mapped; -1 in *keep: the mapping keeps it */
-static void *file_memory(void *at, uint64_t n, int prot, int *keep) {
+/* a private file of n bytes that has its space on the disk, or -1 */
+static int file_of(uint64_t n) {
     char path[1024], dir[900]; const char *t = getenv("TMPDIR"); if (!t || !*t) t = confstr(_CS_DARWIN_USER_TEMP_DIR, dir, sizeof dir) ? dir : "/tmp";
-    struct statfs fs; void *m = MAP_FAILED; int fd = -1;
+    struct statfs fs; int fd = -1;
     if (!statfs(t, &fs) && (uint64_t)fs.f_bavail * fs.f_bsize > n + SPARE && snprintf(path, sizeof path, "%s/transplant.XXXXXX", t) < (int)sizeof path && (fd = mkstemp(path)) >= 0) {
         unlink(path);
         fstore_t room = {F_ALLOCATEALL, F_PEOFPOSMODE, 0, (off_t)n, 0};
-        if (!fcntl(fd, F_PREALLOCATE, &room) && !ftruncate(fd, (off_t)n)) m = mmap(at, n, prot, MAP_SHARED | (at ? MAP_FIXED : 0), fd, 0);
-        if (keep && m != MAP_FAILED) { fcntl(fd, F_SETFD, FD_CLOEXEC); *keep = fd; } else close(fd);
+        if (fcntl(fd, F_PREALLOCATE, &room) || ftruncate(fd, (off_t)n)) { close(fd); fd = -1; } else fcntl(fd, F_SETFD, FD_CLOEXEC);
     }
-    static _Atomic int said; if (m == MAP_FAILED && !said++) fprintf(stderr, "w64: %llu MB stay in ordinary memory: no temporary file for them\n", (unsigned long long)(n >> 20));
+    static _Atomic int said; if (fd < 0 && !said++) fprintf(stderr, "w64: %llu MB stay in ordinary memory: no temporary file for them\n", (unsigned long long)(n >> 20));
+    return fd; }
+/* the same, mapped; -1 in *keep: the mapping keeps it */
+static void *file_memory(void *at, uint64_t n, int prot, int *keep) {
+    int fd = file_of(n); if (fd < 0) return 0;
+    void *m = mmap(at, n, prot, MAP_SHARED | (at ? MAP_FIXED : 0), fd, 0); if (keep && m != MAP_FAILED) *keep = fd; else close(fd);
     return m == MAP_FAILED ? 0 : m; }
+/* iOS lets an app open 256 files, and those that are cut into pieces stay open */
+static void more_files(void) { static int once; struct rlimit l; if (!once++ && !getrlimit(RLIMIT_NOFILE, &l) && l.rlim_cur < 1024) { l.rlim_cur = l.rlim_max < 1024 ? l.rlim_max : 1024; setrlimit(RLIMIT_NOFILE, &l); } }
 
 void *w64_disk_memory(void *at, uint64_t n) {
     if (g_off() || !n || n > 1ull << 40) return 0;
@@ -74,8 +80,7 @@ void *w64_pages_take(uint64_t n) {
     int k = (int)((n + CUT - 1) / CUT), at = -1, keep = errno; struct cutter *c = 0; uint8_t *p = 0; pthread_mutex_lock(&g_cutmu);
     for (int i = 0; i < g_ncut && at < 0; i++) { int j = (g_last + i) % g_ncut; c = g_cut[j]; if ((at = cut(c, k)) >= 0) g_last = j; }
     if (at < 0 && g_wait) g_wait--;      /* the disk was full a moment ago */
-    else if (at < 0 && !g_ncut && ({ struct rlimit l; if (!getrlimit(RLIMIT_NOFILE, &l) && l.rlim_cur < 1024) { l.rlim_cur = l.rlim_max < 1024 ? l.rlim_max : 1024; setrlimit(RLIMIT_NOFILE, &l); } 0; })) ;   /* iOS lets an app open 256 files, and these stay open */
-    else if (at < 0 && g_ncut < 1024 && (c = calloc(1, sizeof *c))) {
+    else if (at < 0 && g_ncut < 1024 && (c = calloc(1, sizeof *c))) { more_files();
         uint64_t size = CUT * CUTS; uint8_t *room = w64_map(0x20000000000ull, size + CUT, -1);   /* files are mapped on 16 KB, programs want 64 */
         uint8_t *q = room == MAP_FAILED ? 0 : (uint8_t *)(((uint64_t)room + CUT - 1) & ~(CUT - 1));
         if (q && file_memory(q, size, PROT_NONE, &c->fd)) { if (q > room) munmap(room, (size_t)(q - room)); if (room + CUT > q) munmap(q + size, (size_t)(room + CUT - q)); c->p = q; c->left = CUTS; g_last = g_ncut; g_cut[g_ncut++] = c; at = 0; }
@@ -94,6 +99,59 @@ int w64_pages_give(void *a, uint64_t n) {
         for (int i = at; i < at + k; i++) c->used[i >> 6] &= ~(1ull << (i & 63)); c->left += k; if (at < c->from) c->from = at;
         if (c->left == CUTS && g_ncut > 1) { munmap(c->p, CUT * CUTS); close(c->fd); free(c); g_cut[j] = g_cut[--g_ncut]; g_last = 0; } }
     pthread_mutex_unlock(&g_cutmu); errno = keep; return yes; }
+
+/* What a program commits inside a reservation has its address already: Unity reserves regions of 256 MB and commits 64 KB and more at a time,
+   1.2 GB in all. The same files, but nothing of them is mapped except where the program wants it. A piece is named by file and place. */
+static struct cutter *g_sheet[1024]; static int g_nsheet, g_sheets, g_lastsheet, g_sheetwait;
+uint32_t w64_sheet_take(void *at, int k) {
+    if (g_off() || k < 1 || k > CUTS) return 0;
+    int keep = errno, j = -1, from = -1; uint32_t name = 0; pthread_mutex_lock(&g_cutmu);
+    for (int i = 0; i < g_nsheet && from < 0; i++) { int n = (g_lastsheet + i) % g_nsheet; if (g_sheet[n] && (from = cut(g_sheet[n], k)) >= 0) j = n; }
+    if (from < 0 && g_sheetwait) g_sheetwait--;   /* the disk was full a moment ago */
+    else if (from < 0) {
+        for (j = 0; j < g_nsheet && g_sheet[j]; j++) ;
+        struct cutter *c = j < 1024 ? calloc(1, sizeof *c) : 0; more_files();
+        if (c && (c->fd = file_of(CUT * CUTS)) >= 0) { c->left = CUTS; g_sheet[j] = c; g_sheets++; if (j == g_nsheet) g_nsheet++; from = 0; } else { free(c); g_sheetwait = 4096; } }
+    if (from >= 0) { struct cutter *c = g_sheet[j]; uint8_t *p = at;
+        if (mmap(p, k * CUT, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, c->fd, (off_t)(from * CUT)) == (void *)p) {
+            for (int i = from; i < from + k; i++) { if (bit(c->old, i)) memset(p + (i - from) * CUT, 0, CUT); c->used[i >> 6] |= 1ull << (i & 63); c->old[i >> 6] |= 1ull << (i & 63); }
+            mprotect(p, k * CUT, PROT_NONE); c->left -= k; g_lastsheet = j; name = (uint32_t)(j * CUTS + from + 1); }
+        else mmap(p, k * CUT, PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0); }
+    pthread_mutex_unlock(&g_cutmu); errno = keep; return name; }
+void w64_sheet_give(uint32_t name) {
+    int j = (int)(name - 1) / CUTS, i = (int)(name - 1) % CUTS; pthread_mutex_lock(&g_cutmu); struct cutter *c = g_sheet[j];
+    c->used[i >> 6] &= ~(1ull << (i & 63)); c->left++; if (i < c->from) c->from = i;
+    if (c->left == CUTS && g_sheets > 1) { close(c->fd); free(c); g_sheet[j] = 0; g_sheets--; }
+    pthread_mutex_unlock(&g_cutmu); }
+void w64_sheet_use(uint64_t *all, uint64_t *left) {
+    *all = *left = 0; pthread_mutex_lock(&g_cutmu); for (int i = 0; i < g_nsheet; i++) if (g_sheet[i]) { *all += CUT * CUTS; *left += CUT * (uint64_t)g_sheet[i]->left; } pthread_mutex_unlock(&g_cutmu); }
+
+/* The heap of a runtime with a garbage collector, such as Unity's for C#: it grows in blocks and never gives one back, but drops parts and
+   takes them up again. It calls with its own lock held, and only while its threads run. The blocks lie one behind the other in files of
+   64 MB. What was dropped has its old contents when it is taken up: the collector clears what it hands out, as for all it uses again. */
+static struct { uint64_t a, n, at; int fd; } g_heap[4096]; static int g_nheap, g_heapfd = -1; static uint64_t g_heapat, g_heapend, g_heapall; static pthread_mutex_t g_heapmu = PTHREAD_MUTEX_INITIALIZER;
+void *w64_heap_take(size_t n) {
+    if (g_off() || !n || n != whole(n) || n > 1ull << 36) return 0;
+    int keep = errno; void *p = 0; pthread_mutex_lock(&g_heapmu);
+    if (g_nheap < 4096) {
+        if (g_heapfd < 0 || g_heapend - g_heapat < n) {   /* the last file stays open for its blocks */
+            uint64_t size = n > CUT * CUTS ? n : CUT * CUTS; more_files(); int fd = file_of(size);
+            if (fd >= 0) { g_heapfd = fd; g_heapat = 0; g_heapend = size; } }
+        if (g_heapfd >= 0 && g_heapend - g_heapat >= n && (p = w64_map(0, n, -1)) != MAP_FAILED) {
+            if (mmap(p, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, g_heapfd, (off_t)g_heapat) != p) { munmap(p, n); p = 0; }
+            else { g_heap[g_nheap].a = (uint64_t)p; g_heap[g_nheap].n = n; g_heap[g_nheap].at = g_heapat; g_heap[g_nheap++].fd = g_heapfd; g_heapat += n; g_heapall += n; } }
+        else p = 0; }
+    pthread_mutex_unlock(&g_heapmu); errno = keep; return p; }
+int w64_heap_again(void *at, size_t n) {
+    uint64_t a = (uint64_t)at, e = a + n; int ok = 1; pthread_mutex_lock(&g_heapmu);
+    while (ok && a < e) { uint64_t to = e; int i = 0;   /* free parts of neighbouring blocks are one for the collector, and some can be ordinary memory */
+        for (; i < g_nheap && !(a >= g_heap[i].a && a < g_heap[i].a + g_heap[i].n); i++) if (g_heap[i].a > a && g_heap[i].a < to) to = g_heap[i].a;
+        if (i < g_nheap) { if (to > g_heap[i].a + g_heap[i].n || to < e) to = g_heap[i].a + g_heap[i].n < e ? g_heap[i].a + g_heap[i].n : e;
+            ok = mmap((void *)a, to - a, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, g_heap[i].fd, (off_t)(g_heap[i].at + a - g_heap[i].a)) == (void *)a; }
+        else ok = !mprotect((void *)a, to - a, PROT_READ | PROT_WRITE);
+        a = to; }
+    pthread_mutex_unlock(&g_heapmu); return ok; }
+uint64_t w64_heap_use(void) { return g_heapall; }
 
 /* A zone of the system's allocator, so that every free, realloc and malloc_size finds these blocks. */
 #define BIGS 2048

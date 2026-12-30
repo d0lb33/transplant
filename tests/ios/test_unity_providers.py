@@ -35,7 +35,7 @@ class UnityProviders(unittest.TestCase):
                             *([] if bridge else ["-DWITHOUT_BRIDGE"]),
                             *(f"-I{ROOT / d}" for d in ("w64", "runtime", "runtime/arm64")),
                             "-undefined", "dynamic_lookup", Path(__file__).with_name("unity_providers64.c"),
-                            ROOT / "w64/loader.c", home / "thunks.c", "-o", probe], check=True)
+                            ROOT / "w64/loader.c", ROOT / "w64/disk_memory.c", home / "thunks.c", "-o", probe], check=True)
             result = subprocess.run([probe], capture_output=True, text=True, timeout=20)
             self.assertEqual((result.returncode, result.stdout), (0, "passed\n"), result.stderr)
 

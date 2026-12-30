@@ -45,7 +45,7 @@ static void unshelve(obj *o) { struct shelf *s = o->shelf; o->shelf = 0; give_pl
 static void woken(void) { if (!g_wakecb) return; [g_wakee endEncoding]; [g_wakee release]; if (g_wakeev) [g_wakecb encodeSignalEvent:g_wakeev value:g_wakeval + 1]; [g_wakecb commit]; if (g_wakeev) g_wakeval++; [g_wakecb release]; g_wakee = nil; g_wakecb = nil; }
 enum { Drawn, Written, Copied }; static uint32_t g_why[3];   /* what brought them back */
 static void wake_locked(obj *r, int why) { r->seen = g_sec; if (!r->shelf) return;
-    @autoreleasepool { r->tex = newtex(r); if (!r->tex) { static int said; if (!said++) fprintf(stderr, "d3d11: no memory to bring a texture back\n"); return; }
+    @autoreleasepool { r->tex = newtex(r, 0); if (!r->tex) { static int said; if (!said++) fprintf(stderr, "d3d11: no memory to bring a texture back\n"); return; }
         if (!g_wakecb) { g_wakecb = [[g_q commandBuffer] retain]; g_wakee = [[g_wakecb blitCommandEncoder] retain]; }
         at_work(r->shelf, g_wakecb); each_level(r, g_wakee, 1); unshelve(r); [r->wcb release]; r->wcb = nil; g_nwoken++; g_why[why]++;
         for (obj *v = r->views; v; v = v->views) v->tex = tview(r, v->vfmt, v->look[0], v->look[1], v->look[2], v->look[3], v->look[4]); } }
