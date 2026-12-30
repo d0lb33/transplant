@@ -22,7 +22,7 @@ enum Places {
 
     /// It answers in a moment, and nothing can be shown before it has.
     private static func ask() -> Answer {
-        if Demo.on { return Answer(id: id, home: "/Users/you/Transplant", games: "/Users/you/Transplant/Games", cache: "", logs: NSTemporaryDirectory(), support: NSTemporaryDirectory(), usual: "/Users/you/Transplant", containers: NSTemporaryDirectory(), cacheLimit: 60 << 30) }
+        if Demo.on { return Answer(id: id, home: "/Users/you/Transplant", games: "/Users/you/Transplant/Games", cache: "", logs: NSTemporaryDirectory(), support: NSTemporaryDirectory(), usual: "/Users/you/Transplant", containers: NSTemporaryDirectory(), cacheLimit: 60_000_000_000) }
         let p = Process(), out = Pipe()
         p.executableURL = python; p.arguments = ["-I", "-B", engine.path + "/tools/places.py"]
         p.environment = environment
@@ -47,12 +47,10 @@ enum Places {
     }
 }
 
-/// Moves the shared folder, and says how large its parts are.
+/// Moves the shared folder, and keeps the limit of its cache.
 @MainActor @Observable final class SharedFolder {
     static let shared = SharedFolder()
-    struct Sizes: Equatable { var games: Int64 = 0, builds: Int64 = 0, cache: Int64 = 0 }
     private(set) var place = Places.now
-    private(set) var sizes: Sizes?
     private(set) var moving = false
     private(set) var clearing = false
     private(set) var fraction = 0.0
@@ -63,24 +61,6 @@ enum Places {
     @ObservationIgnored var busy: () -> Bool = { false }     // a build or a move of one game
 
     func look() { Places.look(); place = Places.now; changed() }
-
-    func measure() async {
-        guard !Demo.on, place.problem.isEmpty else { sizes = Sizes(games: 42_600_000_000, builds: 9_100_000_000, cache: 14_200_000_000); return }
-        let p = place
-        sizes = await Task.detached(priority: .utility) {
-            let games = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: p.games), includingPropertiesForKeys: nil)) ?? []
-            return Sizes(games: Self.size(games.map { $0.appending(path: "Original").path }), builds: Self.size(games.map { $0.appending(path: "Builds").path } + [p.phoneApp]), cache: Self.size([p.cache]))
-        }.value
-    }
-    private nonisolated static func size(_ paths: [String]) -> Int64 {
-        let there = paths.filter(FileManager.default.fileExists(atPath:))
-        guard !there.isEmpty else { return 0 }
-        let p = Process(), out = Pipe()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/du"); p.arguments = ["-sk"] + there
-        p.standardOutput = out; p.standardError = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return 0 }
-        return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n").compactMap { $0.split(separator: "\t").first.flatMap { Int64($0) } }.reduce(0, +) * 1024
-    }
 
     func choose() {
         guard !moving, !busy() else { problem = "Wait for the build or move that is running, then try again."; return }
@@ -106,7 +86,7 @@ enum Places {
             await withCheckedContinuation { c in DispatchQueue.global().async { ended.wait(); c.resume() } }
             if p.terminationStatus != 0, p.terminationReason == .exit { problem = String(decoding: said, as: UTF8.self).split(separator: "\n").last.map(String.init) ?? "The folder could not be moved. Nothing was changed." }
         } catch { problem = error.localizedDescription }
-        look(); await measure()
+        look(); await SpaceUse.shared.look(after: true)
     }
     func stopMoving() { running?.terminate() }
 
@@ -128,13 +108,13 @@ enum Places {
     func clearCache() async {
         guard !clearing, !busy(), !Demo.on else { if busy() { problem = "Wait for the build that is running, then try again." }; return }
         clearing = true; defer { clearing = false }
-        let cache = URL(fileURLWithPath: place.cache)
+        let cache = URL(fileURLWithPath: place.cache).appending(path: "build")
         let why = await Task.detached { () -> String? in
             do { for f in try FileManager.default.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil) { try FileManager.default.removeItem(at: f) }; return nil }
             catch CocoaError.fileReadNoSuchFile { return nil }
             catch { return error.localizedDescription }
         }.value
         problem = why ?? ""
-        await measure()
+        await BuildCache.shared.look(); await SpaceUse.shared.look(after: true)
     }
 }

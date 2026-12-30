@@ -126,6 +126,7 @@ def prepare(exe, out, game, env, verify, step):
             except (SystemExit, OSError, ValueError) as error:
                 print(f"Rechecking Unity images: {error}", flush=True)
             else:
+                buildcache.still_used(KIND, k)
                 print(f"Reusing {len(dlls)} Unity assemblies from this project", flush=True)
                 step("unity", len(dlls), len(dlls))
                 return found

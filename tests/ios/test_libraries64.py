@@ -448,17 +448,30 @@ class Libraries(unittest.TestCase):
                 port_setup.checked(self.settings(libraries=bad))
 
     def test_a_file_set_has_them_too(self):
-        self.program(names=["talk.dll", "broken.dll"], need="msvcp140.dll")
+        """All that a build without a set has: one that asks for something that is not there, and what needs that one."""
+        self.program(names=["talk.dll", "broken.dll", "above.dll", "wrong.dll"], need="msvcp140.dll")
         library(self.kit / "msvcp140.dll")
         library(self.game / "x/talk.dll")
-        library(self.game / "y/broken.dll", "wldap32.dll")          # a set needs all that its libraries ask for
+        library(self.game / "Bin/broken.dll", "gpu_lib.dll")
+        library(self.game / "Bin/above.dll", "broken.dll")
+        library(self.game / "Bin/wrong.dll", "talk.dll:missing")    # this can never work
         library(self.game / "Bin/steam_api64.dll")
         dest = port_setup.save(self.dest, self.settings(libraries={}, game_files="blocks"))
         answer = port_setup.variant(dest, {"op": "steam", "value": "game"})
         self.assertEqual(answer["problem"], "")
         plan = answer["plan"]
-        self.assertEqual({m["path"] for m in plan["modules"]}, {"Bin/play.exe", "Bin/steam_api64.dll", "Bin/msvcp140.dll", "x/talk.dll"})
-        self.assertTrue(any("y/broken.dll is left out" in t for t in plan["limits"]))
+        self.assertEqual({m["path"] for m in plan["modules"]}, {"Bin/play.exe", "Bin/steam_api64.dll", "Bin/msvcp140.dll", "x/talk.dll", "Bin/broken.dll", "Bin/above.dll"})
+        self.assertTrue(any("gpu_lib.dll is not available" in t for t in plan["limits"]))
+        self.assertTrue(any("Bin/wrong.dll is left out" in t for t in plan["limits"]))
+        self.assertEqual(plan["host"].count("gpu_lib.dll"), 0)
+        # the builder checks the plan again, without knowing how it was found
+        name, choice = variants64.active(dest)
+        view = {variants64.key(p): (p, Path(s)) for p, s in ((m["path"], self.game / m["path"]) for m in plan["modules"]) if s.is_file()}
+        view["bin/msvcp140.dll"] = ("Bin/msvcp140.dll", self.kit / "msvcp140.dll")
+        again = variants64.resolve(view, name, plan)
+        self.assertEqual({**again, "limits": plan["limits"]}, plan)
+        # one that the person chose has to be complete
+        self.assertIn("Missing dependency gpu_lib.dll", port_setup.variant(dest, {"op": "provider", "value": "guest", "path": "Bin/broken.dll"})["problem"])
         self.assertEqual(answer["files"], {})                                 # the set itself has only the Steam choice
         self.assertFalse((self.game / "Bin/msvcp140.dll").exists())
 
@@ -476,15 +489,15 @@ class Libraries(unittest.TestCase):
             plan = variants64.resolve(view, "Test", choice, added=list(files), progress=lambda *a: reports.append(a))
         self.assertCountEqual([call.args[1] for call in read.call_args_list], [*files, "Bin/play.exe"])
         paths = [m["path"] for m in plan["modules"]]
-        self.assertEqual(paths, ["shared.dll", "good.dll", "last.dll", "Bin/play.exe"])
+        self.assertEqual(paths, ["lost.dll", "shared.dll", "good.dll", "last.dll", "Bin/play.exe"])
         self.assertEqual([call.args[0] for call in digest.call_args_list], [self.game / p for p in paths])
         self.assertEqual(set(plan["choices"]), set(paths[:-1]))
-        self.assertIn("missing export shared.dll!missing", plan["limits"][1])
-        self.assertIn("Missing dependency nowhere.dll", plan["limits"][2])
+        self.assertIn("nowhere.dll is not available", plan["limits"][1])
+        self.assertIn("missing export shared.dll!missing", plan["limits"][2])
         self.assertEqual([n for label, n, _ in reports if label == "Checking optional libraries"], list(range(6)))
-        self.assertEqual(reports[-1], ("Hashing modules", 4, 4))
-        expected = variants64.resolve(view, "Test", choice, imports_only={"bad.dll", "lost.dll"})
-        self.assertEqual(plan, dict(expected, choices=plan["choices"], limits=plan["limits"]))
+        self.assertEqual(reports[-1], ("Hashing modules", 5, 5))
+        expected = variants64.resolve(view, "Test", dict(choice, automatic=["lost.dll"]), imports_only={"bad.dll"})
+        self.assertEqual(plan, dict(expected, choices=plan["choices"], limits=plan["limits"], automatic=plan["automatic"]))
 
         # A later request sees the changed file even when path and file set have not changed.
         library(self.game / "bad.dll", "shared.dll")

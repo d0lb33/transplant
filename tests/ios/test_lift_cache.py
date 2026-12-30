@@ -85,7 +85,7 @@ class Translation(unittest.TestCase):
         self.assertEqual(run("compressed", False), expected)
         (entry / ".sums").unlink()
         self.assertEqual(run("missing", False), expected)
-        (entry / "image").write_bytes(b"bad")
+        (entry / "image.gz").write_bytes(b"bad")
         self.assertEqual(run("damaged", False), expected)
         with mock.patch.dict(os.environ, DAISY_BUILD_CACHE="off"):
             self.assertEqual(run("uncached", False), expected)

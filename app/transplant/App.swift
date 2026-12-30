@@ -39,12 +39,14 @@ final class Delegate: NSObject, NSApplicationDelegate {
             guard ask.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
             SharedFolder.shared.stopMoving()
         }
-        guard phone || !busy.isEmpty else { return .terminateNow }
+        let waiting = Demo.on ? 0 : BuildQueue.shared.waiting.count
+        guard phone || !busy.isEmpty || waiting > 0 else { return .terminateNow }
         let ask = NSAlert()
-        ask.messageText = "Stop building \(busy.first?.title ?? "Transplant for iPhone and iPad")?"
-        ask.informativeText = "Finished parts are kept, so the next build continues from there."
+        ask.messageText = busy.isEmpty && !phone ? "Quit and empty the build queue?" : "Stop building \(busy.first?.title ?? "Transplant for iPhone and iPad")?"
+        ask.informativeText = (busy.isEmpty && !phone ? "" : "Finished parts are kept, so the next build continues from there.") + (waiting == 0 ? "" : " \(waiting == 1 ? "One build that is" : "\(waiting) builds that are") waiting will not be made.")
         ask.addButton(withTitle: "Keep Building"); ask.addButton(withTitle: "Stop and Quit")
         guard ask.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        BuildQueue.shared.clear()
         busy.forEach { $0.stop() }
         if phone { PhoneApp.shared.stop() }
         return .terminateNow
@@ -59,6 +61,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
             .commands {
                 CommandGroup(replacing: .newItem) {
                     Button("Add Game…") { Delegate.library.choose() }.keyboardShortcut("o")
+                    Button("Add Builds…") { Delegate.library.addingBuilds = true }.disabled(Delegate.library.ports.isEmpty)
                     Divider()
                     Button("Get Transplant for iPhone and iPad…") { Delegate.library.gettingApp = true }
                     Divider()
@@ -71,6 +74,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 }
                 CommandGroup(before: .toolbar) {
                     Button("Devices") { let n = Nearby.shared.devices; Delegate.library.show(n.first.map { .one($0.id) } ?? .new) }.keyboardShortcut("d", modifiers: [.command, .shift])
+                    Button("Builds") { Delegate.library.showBuilds() }.keyboardShortcut("b", modifiers: [.command, .shift])
+                    Button("Storage") { Delegate.library.showStorage() }.keyboardShortcut("s", modifiers: [.command, .shift])
                     Button("Library") { Delegate.library.selected = nil }.keyboardShortcut("[")
                     Divider()
                 }
@@ -104,7 +109,7 @@ struct GameCommands: View {
     var library: Library
     var body: some View {
         if let port = library.selected {
-            Button("Build") { Task { await port.build() } }.keyboardShortcut("b").disabled(!port.canBuild)
+            Button(BuildQueue.shared.waits ? "Add to Build Queue" : "Build") { port.queue() }.keyboardShortcut("b").disabled(!port.canBuild || !BuildQueue.shared.takes(port, port.target))
             Button("Stop Building") { port.stop() }.keyboardShortcut(".").disabled(!port.building)
             Button("Play") { Task { await port.open() } }.keyboardShortcut("r").disabled(port.macApp == nil || port.playing || port.building)
             Button("Find Out Why It Closed") { Task { await port.findOut() } }.disabled(port.macApp == nil || port.asking || port.playing || port.building)

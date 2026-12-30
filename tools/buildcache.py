@@ -4,7 +4,7 @@ a change to DAISY's own runtime reuses them and only compiles and links what cha
 whole compile). A step whose inputs changed in any byte has another key and is made again.
 
   DAISY_BUILD_CACHE=<folder>   where (default: Cache/build in the shared folder, tools/places.py); "off": nothing kept or reused
-  DAISY_BUILD_CACHE_GB=<n>     the most it holds (default: places.cache_limit); the least recently used go first
+  DAISY_BUILD_CACHE_GB=<n>     how much it should hold (default: places.cache_limit). Over it, a build says so and deletes nothing
   buildcache.py --selftest"""
 import sys; sys.dont_write_bytecode = True
 import ctypes, fcntl, gzip, hashlib, json, time, os, re, shlex, shutil, subprocess, tempfile, zlib
@@ -246,14 +246,29 @@ def compile_guest(cc, src, obj, env=None, wider=None):
         reused = 'shared' if same and _from_other(cc, same, obj, env) else False
     if reused:
         if same and reused is True and not has('guest-obj', _named(same)): _name(same, k)
+        _pin_parts(k if reused is True else _named(same))
         result = subprocess.CompletedProcess(cc, 0, '', '')
         result.reused = reused
         return result
     r = guest_parts.compile(cc, src, obj, env=env)
     if k and r.returncode == 0:
-        put('guest-obj', k, {'o': obj})
+        with tempfile.TemporaryDirectory() as t:
+            own = {}
+            if getattr(r, 'parts', None):               # its functions, which the next version of this file needs
+                own['p'] = os.path.join(t, 'p')
+                with open(own['p'], 'w') as f: f.write(r.parts)
+            put('guest-obj', k, {'o': obj, **own})
         if same: _name(same, k)
     return r
+
+def _pin_parts(k):
+    """an object that is reused keeps the functions it was made from, though nothing reads them now"""
+    r = root()
+    try:
+        with open(os.path.join(r, 'guest-obj', k, 'p')) as f: parts = f.read()
+        os.utime(os.path.join(r, 'guest-parts', parts))
+        _pin(r, 'guest-parts', parts)
+    except (OSError, TypeError): pass
 
 def ready(cc, src, env=None):
     """whether compile_guest would find this part"""
@@ -308,14 +323,59 @@ def _lock(folder, exclusive=False):
 
 
 _SESSION = 'DAISY_BUILD_SESSION'
+# A file that lists the entries one build of a game used (tools/pieces.py). While the game is in the library they do not
+# count as old (delete). A build writes <file>.new and puts it in place when it is finished; until then both count.
+PIECES = 'DAISY_BUILD_PIECES'
+
+
+def _lines(path):
+    try:
+        with open(path) as f: return f.read().splitlines()
+    except OSError: return []
+
+
+@contextmanager
+def _listing():
+    path = os.environ.get(PIECES)
+    if not path:
+        yield
+        return
+    new = path + '.new'
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if stopped := _lines(new):                      # what a build that was stopped had made is of use to this one
+        with open(path, 'a') as f: f.write('\n'.join(stopped) + '\n')
+    open(new, 'w').close()
+    yield
+    now = set(_lines(new))                          # not after an error: then both stay
+    for whole in [n for n in now if n.startswith(KEEP)]:
+        now.remove(whole)
+        kind = whole[len(KEEP):]
+        now.update(l for l in _lines(path) + _lines(path + '.old') if kind == '*' or l.startswith(kind + '/'))
+    with open(new, 'w') as f: f.write(''.join(f'{l}\n' for l in sorted(now)))
+    os.replace(new, path)
+
+
+KEEP = 'keep '
+
+
+def still_used(kind='*', k=None):
+    """A builder found its last result in the project and did not ask the cache: what it used stays on the game's list."""
+    if not root(): return
+    if k and has(kind, k): _pin(root(), kind, k)
+    else: _pin(root(), f'{KEEP}{kind}', None)
 
 
 def _pin(r, kind, k):
     # One append per entry. Spawned workers inherit the build's journal name.
     name = os.environ.get(_SESSION)
     if name and os.path.dirname(name) == r:
-        with open(name, 'ab', buffering=0) as f:
-            f.write(f'{kind}/{k}\n'.encode())
+        line = (f'{kind}/{k}\n' if k else f'{kind}\n').encode()
+        for path in (name, os.environ.get(PIECES)):
+            if not path: continue
+            try:
+                with open(path if path == name else path + '.new', 'ab', buffering=0) as f: f.write(line)
+            except OSError:
+                if path == name: raise
 
 
 @contextmanager
@@ -343,17 +403,18 @@ def session():
         return
     os.environ[_SESSION] = journal.name
     try:
-        yield
+        with _listing():
+            yield
     finally:
         if previous: os.environ[_SESSION] = previous
         else: os.environ.pop(_SESSION, None)
         try:
             with _lock(r, True):
-                # Include this build in the protected set until pruning finishes.
-                _prune(r)
+                _tidy(r)
                 os.unlink(journal.name)
+            _told(r)
         except OSError as e:
-            print(f'buildcache: could not prune ({e})', file=sys.stderr)
+            print(f'buildcache: could not tidy ({e})', file=sys.stderr)
         finally:
             journal.close()
 
@@ -366,7 +427,9 @@ def _copy(src, dst):
 
 
 def _compressed(kind, name):
-    return kind in ('lift32', 'lift64') and name.endswith(('.c', '.h'))
+    """What is kept with gzip. Objects take 28% of their size so, at 180 MB/s, and are back at 500 MB/s."""
+    return (kind in ('lift32', 'lift64') and name.endswith(('.c', '.h')) or (kind, name) in (('guest-obj', 'o'), ('lift64', 'image'))
+            or kind in ('unity-arm64', 'macarm64-obj'))
 
 
 def get(kind, k, files):
@@ -403,9 +466,22 @@ def get(kind, k, files):
         return False
 
 
+_full = False
+def _room(r):
+    """Whether the disk has room for more. Else the build goes on, and what it makes is not kept."""
+    global _full
+    try:
+        if shutil.disk_usage(os.path.dirname(r) if not os.path.isdir(r) else r).free >= SPARE: return True
+    except OSError: return True
+    if not _full: print('buildcache: the disk is almost full, so new pieces are not kept for the next build', file=sys.stderr)
+    _full = True
+    return False
+
+
 def put(kind, k, files):
     r = root()
     if not r: return
+    if not _room(r): return
     parent = os.path.join(r, kind)
     d = os.path.join(parent, k)
     try:
@@ -429,7 +505,7 @@ def put(kind, k, files):
                 _pin(r, kind, k)
                 if os.path.isdir(d): shutil.rmtree(d)
                 os.replace(t, d)
-                if os.path.dirname(os.environ.get(_SESSION, '')) != r: _prune(r)
+                if os.path.dirname(os.environ.get(_SESSION, '')) != r: _tidy(r)
     except OSError as e:
         print(f'buildcache: not kept ({e})', file=sys.stderr)
 
@@ -445,41 +521,62 @@ def _active(path):
     return False
 
 
-def prune(r):
-    with _lock(r, True):
-        _prune(r)
+def _of_games(but=None):
+    """the entries that the builds of the games in the library used. but: leaves out the lists in this folder"""
+    import pieces
+    return {l for p in pieces.lists() if p.parent != but for l in _lines(p)}
 
 
-def _prune(r):
-    cap = places.cache_limit(r)
-    protected = set()
+SPARE = 5 * places.GB         # with less than this free on the disk, a build keeps nothing more
+
+
+def _tidy(r):
+    """Clears up after builders that were killed. The entries that are in use now are the answer. No entry goes here: nothing
+    leaves the cache unless the person says so (delete)."""
+    used = set()
     for name in os.listdir(r):
+        path = os.path.join(r, name)
         if name.startswith('.active-'):
-            path = os.path.join(r, name)
-            if _active(path):
-                with open(path) as f: protected.update(f.read().splitlines())
-            else:
-                os.unlink(path)
-    total, candidates = 0, []
+            if _active(path): used.update(_lines(path))
+            else: os.unlink(path)
+        elif os.path.isdir(path):
+            for k in os.listdir(path):
+                if k.startswith('.put-') and not _active(os.path.join(path, k, '.writing')):
+                    shutil.rmtree(os.path.join(path, k), ignore_errors=True)
+    return used
+
+
+def _entries(r):
+    """(its name, its size, its folder) of each"""
     for kind in os.listdir(r):
         kd = os.path.join(r, kind)
-        if not os.path.isdir(kd): continue
-        for k in os.listdir(kd):
+        for k in os.listdir(kd) if os.path.isdir(kd) else ():
             d = os.path.join(kd, k)
-            if not os.path.isdir(d): continue
-            if k.startswith('.put-'):
-                if not _active(os.path.join(d, '.writing')): shutil.rmtree(d, ignore_errors=True)
-                continue
-            size = sum(os.path.getsize(os.path.join(dp, n)) for dp, _, fn in os.walk(d) for n in fn)
-            total += size
-            if f'{kind}/{k}' not in protected:
-                candidates.append((os.stat(d).st_mtime, size, d))
-    for _, size, d in sorted(candidates):
-        if total <= cap: break
-        shutil.rmtree(d)
-        total -= size
+            if os.path.isdir(d) and not k.startswith('.put-'):
+                yield f'{kind}/{k}', sum(os.path.getsize(os.path.join(dp, n)) for dp, _, fn in os.walk(d) for n in fn), d
+
+
+def delete(game=None):
+    """Removes what no game in the library lists, or what only this game does (the folder of its lists). A build in progress
+    keeps what it uses. Returns how many bytes went."""
+    r, gone = root(), 0
+    if not r or not os.path.isdir(r): return 0
+    with _lock(r, True):
+        used, others = _tidy(r), _of_games(game)
+        mine = {l for p in sorted(game.glob('*.txt*')) for l in _lines(p)} if game else None
+        for name, size, d in list(_entries(r)):
+            if name in used or name in others or mine is not None and name not in mine: continue
+            shutil.rmtree(d)
+            gone += size
+    return gone
+
+
+def _told(r):
+    """After a build: whether the cache is over its limit"""
+    cap, total = places.cache_limit(r), sum(size for _, size, _ in _entries(r))
     if total > cap:
-        print(f'buildcache: active builds need {total / (1 << 30):.2f} GiB, above the {cap / (1 << 30):g} GiB limit', file=sys.stderr)
+        print(f'buildcache: the build cache has {total / places.GB:.1f} GB, above its limit of {cap / places.GB:g} GB. Nothing was deleted. '
+              'Raise the limit on the Storage page of the Transplant app, or delete what no game uses: tools/port_setup.py cache --delete old', file=sys.stderr)
 
 
 def selftest():
@@ -487,7 +584,7 @@ def selftest():
     def arm(name, ok, got):
         nonlocal fails; fails += not ok; print(f'{"ok  " if ok else "FAIL"} {name}: {got}')
     with tempfile.TemporaryDirectory(prefix='buildcache-selftest.') as t:
-        os.environ['DAISY_BUILD_CACHE'] = os.path.join(t, 'c'); os.environ['DAISY_BUILD_CACHE_GB'] = str(100 / (1 << 30))   # room for one 3-byte entry and its sum
+        os.environ['DAISY_BUILD_CACHE'] = os.path.join(t, 'c'); os.environ['DAISY_BUILD_CACHE_GB'] = str(100 / places.GB)   # room for one 3-byte entry and its sum
         a = os.path.join(t, 'a.o'); open(a, 'wb').write(b'one')
         k1 = key('ilc', ('file', a)); put('x', k1, {'a.o': a})
         out = os.path.join(t, 'out', 'a.o')
@@ -496,7 +593,9 @@ def selftest():
         k2 = key('ilc', ('file', a))
         arm('one changed byte of an input is another key: nothing reused', k2 != k1 and not get('x', k2, {'a.o': out}), (k1[:8], k2[:8]))
         put('x', k2, {'a.o': a})
-        arm('over its size the least recently used entry goes', not os.path.isdir(os.path.join(t, 'c', 'x', k1)), sorted(os.listdir(os.path.join(t, 'c', 'x'))))
+        arm('over its size nothing goes by itself', os.path.isdir(os.path.join(t, 'c', 'x', k1)), sorted(os.listdir(os.path.join(t, 'c', 'x'))))
+        delete(); arm('what no game uses goes when asked', not os.listdir(os.path.join(t, 'c', 'x')), os.listdir(os.path.join(t, 'c', 'x')))
+        put('x', k2, {'a.o': a})
         os.environ['DAISY_BUILD_CACHE'] = 'off'
         arm('DAISY_BUILD_CACHE=off reuses nothing', not get('x', k2, {'a.o': out}), 'off')
     print(f'buildcache selftest: {fails} failed'); return 1 if fails else 0

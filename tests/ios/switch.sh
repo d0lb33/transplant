@@ -44,7 +44,10 @@ if sys.argv[2] == "reused" and (c["modules_translated"] or c["c_compiled"]):
 P
 }
 one=library two=mac; [ "${FIRST:-}" = mac ] && one=mac two=library
+said() { "$py" -I -B tools/port_setup.py forecast "$port" | "$py" -I -B -c 'import json,sys; f=json.load(sys.stdin)[sys.argv[1]]; print("forecast", sys.argv[1], f); sys.exit(f["state"] != sys.argv[2] and "FAILED: not " + sys.argv[2])' "$1" "$2"; }
+said $one first
 build $one first
+said $one ready; said $two ready       # what the app says before a build
 before="$(ls -lT "$port/Builds/Shared/shaders11/shaders.metallib")"
 build $two reused; build $one reused; build $two reused
 [ "$(ls -lT "$port/Builds/Shared/shaders11/shaders.metallib")" = "$before" ] || { echo "FAILED: the shaders were made again"; exit 1; }

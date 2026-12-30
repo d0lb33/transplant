@@ -22,6 +22,7 @@ struct Topic: Identifiable, Hashable {
             .note("Transplant only reads the folder you drop. It never changes it.")]),
         Topic(id: "build", title: "Building", symbol: "hammer", parts: [
             .text("Building translates the game’s code, prepares its graphics and packs its files. The game’s page shows each part and about how long it still takes."),
+            .point("list.number", "Several games, or overnight", "Press Build on more games, or choose Add Builds under Builds in the sidebar. They are built one after another, and your Mac stays awake until all are done. If one fails, the next one still starts."),
             .point("clock", "The first build is the long one", "It keeps finished pieces in the build cache, so building again after a change of settings is much quicker."),
             .point("cup.and.saucer", "Leave it running", "Keep the Mac plugged in for a large game. You can use other apps, though they may feel slower."),
             .point("exclamationmark.triangle", "If it stops", "The page says why. Show Log has every detail, and Export Settings and Logs makes one file for someone who can help. It has no game files in it.")]),
@@ -50,7 +51,7 @@ struct Topic: Identifiable, Hashable {
             .point("signature", "Signing and certificate", "Apple’s proof of who made an app. A device only runs what is signed for it."),
             .point("paintbrush", "Shaders", "Small programs that draw a game’s graphics. Preparing them ahead of time avoids stutter while you play."),
             .point("puzzlepiece.extension", "Libraries (.dll)", "Parts of a game’s program in files of their own. Transplant finds the ones a game needs."),
-            .point("archivebox", "Build cache", "Finished pieces of earlier builds. It makes the next build quicker, and you can clear it at any time.")]),
+            .point("archivebox", "Build cache", "Finished pieces of earlier builds. It makes the next build quicker. Storage shows how full it is, and nothing in it is deleted unless you choose it.")]),
         Topic(id: "help", title: "If Something Goes Wrong", symbol: "lifepreserver", parts: [
             .point("moon.zzz", "The game closes by itself", "On its page, press Find Out Why. Transplant reads the log of the last run and says what it can tell."),
             .point("photo", "Black screen or missing graphics", "Build again with the game’s suggested settings. If the game lets you pick, try another DirectX version in its launch options."),

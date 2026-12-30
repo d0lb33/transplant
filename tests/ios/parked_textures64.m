@@ -34,7 +34,7 @@ int main(void) { @autoreleasepool {
     all_leave(); assert(k[5]->shelf); uint8_t *z = malloc(300 * 200 * 8); for (int i = 0; i < 300 * 200 * 8; i++) z[i] = px(6, 0, i); memset(z, 0, 8); uint32_t box[6] = {0, 0, 0, 1, 1, 1}; upload(k[5], 0, z, 8, 8, box); assert(!same_as(k[5], 6)); all_leave(); assert(k[5]->shelf); for (int i = 0; i < 8; i++) z[i] = px(6, 0, i); upload(k[5], 0, z, 8, 8, box); if (!same_as(k[5], 6)) puts("lost what was written"); free(z);
     /* one that is used stays */
     for (int i = 0; i < 25; i++) { viewtex(v[1]); settle(); usleep(100000); } assert(k[1]->tex && !k[1]->shelf);
-    sleep(3); uint32_t before = g_sec; settle(); assert(g_sec > before && g_sec <= before + 2 && k[1]->tex);   /* a pause is not time without use */
+    viewtex(v[1]); sleep(3); uint32_t before = g_sec; settle(); assert(g_sec > before && g_sec <= before + 2 && k[1]->tex);   /* a pause is not time without use */
     /* a new view of one that is away; the texture and its views go while it is away */
     all_leave(); obj *late = 0; assert(k[2]->shelf && !w_ID3D11Device_CreateShaderResourceView(0, k[2], 0, &late) && !late->tex && viewtex(late) && v[2]->tex); c_release(late); reap(); assert(k[2]->views == v[2]); if (!same_as(k[2], 3)) puts("wrong after a new view");
     all_leave(); for (int i = 0; i < n; i++) { c_release(v[i]); c_release(k[i]); } c_release(low); reap(); assert(!g_nmov && !g_nparked && !g_parked);

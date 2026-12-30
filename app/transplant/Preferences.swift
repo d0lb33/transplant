@@ -15,7 +15,6 @@ struct Preferences: View {
 
 struct StorageTab: View {
     var folder = SharedFolder.shared
-    @State private var clearing = false
     var body: some View {
         Form {
             Section {
@@ -23,30 +22,14 @@ struct StorageTab: View {
             } header: { Text("Transplant folder") } footer: {
                 Text("Moving it takes your games, settings and builds along. Nothing has to be built again. Saves are kept by macOS with each game and do not move.").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
-            Section("In the folder") {
-                size("Your games", "The copies Transplant works with, and their zips", folder.sizes?.games)
-                size("Builds", "The apps and packages made from them", folder.sizes?.builds)
+            Section {
                 LabeledContent {
-                    HStack {
-                        if folder.clearing { ProgressView().controlSize(.small) } else { amount(folder.sizes?.cache) }
-                        Button("Clear…") { clearing = true }.disabled(folder.clearing || folder.sizes?.cache == 0)
-                    }
-                } label: { Text("Build cache"); Text("Finished pieces of builds, so that the next one is quicker. Safe to clear") }
-                Picker(selection: Binding { folder.cacheGB ?? 0 } set: { folder.cacheGB = $0 == 0 ? nil : $0 }) {
-                    Text("Automatic").tag(0)
-                    Divider()
-                    ForEach([10, 20, 40, 60, 100, 200], id: \.self) { Text("\($0) GB").tag($0) }
-                } label: { Text("Largest cache"); Text("The oldest pieces go first. Automatic now allows \(folder.place.cacheLimit.formatted(.byteCount(style: .memory)))") }
+                    Button("Show Storage") { Delegate.library.showStorage() }
+                } label: { Text("What takes room"); Text("Each game's files, zips and builds, and the build cache with its limit") }
             }
         }
         .formStyle(.grouped)
-        .task { await folder.measure() }
-        .confirmationDialog("Clear the build cache?", isPresented: $clearing) {
-            Button("Clear Cache", role: .destructive) { Task { await folder.clearCache() } }
-        } message: { Text("Your games, builds, settings and saves stay. The next build of each game takes as long as the first one did.") }
     }
-    private func size(_ title: String, _ about: String, _ n: Int64?) -> some View { LabeledContent { amount(n) } label: { Text(title); Text(about) } }
-    @ViewBuilder private func amount(_ n: Int64?) -> some View { if let n { Text(n.formatted(.byteCount(style: .file))).monospacedDigit() } else { ProgressView().controlSize(.small) } }
 }
 
 struct MacTab: View {

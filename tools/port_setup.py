@@ -47,6 +47,8 @@ import build as daisy_build  # noqa: E402
 import build_ios  # noqa: E402
 import build_jobs  # noqa: E402
 import buildcache  # noqa: E402
+import pieces  # noqa: E402
+import storage  # noqa: E402
 import game_data  # noqa: E402
 import dx12_merged  # noqa: E402
 import dx12_shaders  # noqa: E402
@@ -1520,38 +1522,39 @@ def build_port_mac64(dest, port, settings, started, plan=None, unpacked=None):
         record.update(providers=plan, modules=[m["path"] for m in plan["modules"]])
     note.write_text(json.dumps(record, indent=1, ensure_ascii=False))
     tail = []
-    child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-                             env=env, start_new_session=True)
-    started(child)
-    reused = total_modules = 0
-    with open(dest / "mac.log", "w") as log:
-        Status.now.set(log=True)
-        for text in child.stdout:
-            log.write(text)
-            log.flush()
-            text = text.rstrip("\n")
-            print(text, flush=True)
-            tail = (tail + [text])[-200:]
-            if text.startswith("@JOBS "):
-                build_jobs.note(record, text)
-                note.write_text(json.dumps(record, indent=1, ensure_ascii=False))      # a build that is stopped keeps it too
-            if text.startswith("@CACHE "):
-                record["cache"] = json.loads(text[7:])
-            if m := re.fullmatch(r"@MODULES (\d+)", text):
-                total_modules = int(m[1])
-            if ": reused translation" in text:
-                reused += 1
-            if m := re.match(r"@P (data|rewrite|compile) ([0-9.]+)$", text):
-                stage, v = m.group(1), float(m.group(2))
-                if stage == "data":
-                    bar(0.01 + 0.04 * v, "Copying the game files", v, 1, "data", "percent")
-                elif stage == "rewrite":
-                    bar(0.05 + 0.20 * v, f"Reused {reused} of {total_modules} translations" if reused else "Translating the game", v, 1, "translate", "percent")
-                else:
-                    bar(0.25 + 0.70 * v, "Compiling and reusing game code", v, 1, "compile", "percent")
-    failed = child.wait()
-    record.update(ended=now(), result="failed: " + explain(tail) if failed else "finished")
-    note.write_text(json.dumps(record, indent=1, ensure_ascii=False))
+    with listed(dest, "desktop", env, record):
+        child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                                 env=env, start_new_session=True)
+        started(child)
+        reused = total_modules = 0
+        with open(dest / "mac.log", "w") as log:
+            Status.now.set(log=True)
+            for text in child.stdout:
+                log.write(text)
+                log.flush()
+                text = text.rstrip("\n")
+                print(text, flush=True)
+                tail = (tail + [text])[-200:]
+                if text.startswith("@JOBS "):
+                    build_jobs.note(record, text)
+                    note.write_text(json.dumps(record, indent=1, ensure_ascii=False))      # a build that is stopped keeps it too
+                if text.startswith("@CACHE "):
+                    record["cache"] = json.loads(text[7:])
+                if m := re.fullmatch(r"@MODULES (\d+)", text):
+                    total_modules = int(m[1])
+                if ": reused translation" in text:
+                    reused += 1
+                if m := re.match(r"@P (data|rewrite|compile) ([0-9.]+)$", text):
+                    stage, v = m.group(1), float(m.group(2))
+                    if stage == "data":
+                        bar(0.01 + 0.04 * v, "Copying the game files", v, 1, "data", "percent")
+                    elif stage == "rewrite":
+                        bar(0.05 + 0.20 * v, f"Reused {reused} of {total_modules} translations" if reused else "Translating the game", v, 1, "translate", "percent")
+                    else:
+                        bar(0.25 + 0.70 * v, "Compiling and reusing game code", v, 1, "compile", "percent")
+        failed = child.wait()
+        record.update(ended=now(), result="failed: " + explain(tail) if failed else "finished")
+        note.write_text(json.dumps(record, indent=1, ensure_ascii=False))
     if failed:
         raise Problem(explain(tail))
     app = out / f"{name}.app"
@@ -1566,6 +1569,40 @@ def build_port_mac64(dest, port, settings, started, plan=None, unpacked=None):
     say("done", 1.0, "Done")
     Status.now.set(done=done)
     print("@DONE " + json.dumps(done), flush=True)
+
+
+def in_cache(dest, settings):
+    """(settings, file set, the game's files) as tools/pieces.py compares them with those of the last build."""
+    name, choice = variants64.active(dest)
+    folder = settings["folder"]
+    return {**settings, "set": choice}, variant_id(name) if choice else "", fingerprint(folder) if os.path.isdir(folder) else None
+
+
+@contextlib.contextmanager
+def listed(dest, target, env, record):
+    """The build in this block lists what it uses of the cache. record: gets what the build says about itself.
+    A list that cannot be written stops no build: the app then only cannot say what the next one will find."""
+    path = None
+    with contextlib.suppress(OSError, ValueError, Problem):
+        settings, name, mark = in_cache(dest, saved(dest))
+        path = pieces.begin(dest, target, name, settings, mark, env)
+    try:
+        yield
+    finally:
+        if path:
+            with contextlib.suppress(OSError):
+                pieces.end(path, record, record["result"] == "finished")
+
+
+def forecasts(dest):
+    """What a build for each system would find in the cache, for the Transplant app."""
+    dest = Path(dest).expanduser().resolve()
+    settings = saved(dest)
+    if settings.get("mac_profile"):
+        return {}
+    settings, name, mark = in_cache(dest, settings)
+    made = pieces.made_with(settings["bits"])
+    return {t: pieces.forecast(dest, t, settings, name, mark, made) for t in ("mac", "library", "iphone")}
 
 
 def app_folder(dest, target, sdk=""):
@@ -1807,36 +1844,37 @@ def build_port(dest, target, folder=None, plan=None, no_zip=False, *, unpacked=N
     if fresh:
         fresh.unlink(missing_ok=True)       # of one that was stopped
     failed = 0
-    with open(dest / f"{target}.log", "w") as log:
-        Status.now.set(log=True)
-        for step in [command] + ([[sys.executable, "-I", "-B", "-u", str(HERE / "tools" / "build_library.py"), "game", str(out), str(fresh)]] if fresh else []):
-            if step is not command:
-                say("app", 0.9, "Packing the game")
-            child = subprocess.Popen(step, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-                                     env=env, start_new_session=True)
-            for text in child.stdout:
-                if text.startswith("@S "):
-                    progress.step(text)
-                    continue
-                log.write(text)
-                log.flush()
-                text = text.rstrip("\n")
-                print(text, flush=True)
-                tail = (tail + [text])[-200:]
-                if text.startswith("@JOBS "):
-                    build_jobs.note(record, text)
-                    note.write_text(json.dumps(record, indent=1, ensure_ascii=False))
-                if text.startswith("@CACHE "):
-                    record["cache"] = json.loads(text[7:])
-                progress.line(text)
-            failed = child.wait()
-            if failed:
-                break
-    progress.stop.set()
-    if fresh and not failed:
-        os.replace(fresh, package)
-    record.update(ended=now(), result="failed: " + explain(tail) if failed else "finished")
-    note.write_text(json.dumps(record, indent=1, ensure_ascii=False))
+    with listed(dest, target, env, record):
+        with open(dest / f"{target}.log", "w") as log:
+            Status.now.set(log=True)
+            for step in [command] + ([[sys.executable, "-I", "-B", "-u", str(HERE / "tools" / "build_library.py"), "game", str(out), str(fresh)]] if fresh else []):
+                if step is not command:
+                    say("app", 0.9, "Packing the game")
+                child = subprocess.Popen(step, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                                         env=env, start_new_session=True)
+                for text in child.stdout:
+                    if text.startswith("@S "):
+                        progress.step(text)
+                        continue
+                    log.write(text)
+                    log.flush()
+                    text = text.rstrip("\n")
+                    print(text, flush=True)
+                    tail = (tail + [text])[-200:]
+                    if text.startswith("@JOBS "):
+                        build_jobs.note(record, text)
+                        note.write_text(json.dumps(record, indent=1, ensure_ascii=False))
+                    if text.startswith("@CACHE "):
+                        record["cache"] = json.loads(text[7:])
+                    progress.line(text)
+                failed = child.wait()
+                if failed:
+                    break
+        progress.stop.set()
+        if fresh and not failed:
+            os.replace(fresh, package)
+        record.update(ended=now(), result="failed: " + explain(tail) if failed else "finished")
+        note.write_text(json.dumps(record, indent=1, ensure_ascii=False))
     if failed:
         raise Problem(explain(tail))
     if make:
@@ -2340,6 +2378,11 @@ def main():
     s.add_argument("port")
     s = sub.add_parser("settle")
     s.add_argument("port")
+    s = sub.add_parser("forecast", help="how much of a game's next build is in the cache")
+    s.add_argument("port")
+    sub.add_parser("storage", help="what Transplant keeps on this Mac, how large it is and where")
+    s = sub.add_parser("cache", help="what the build cache holds. Nothing in it is deleted unless you ask")
+    s.add_argument("--delete", metavar="old | port folder", help="old: what no game in the library uses. A port folder: what only that game uses")
     s = sub.add_parser("why")
     s.add_argument("port")
     args = p.parse_args()
@@ -2381,6 +2424,16 @@ def main():
         dest = Path(args.port).expanduser().resolve()
         with game_place.held(dest):
             print(json.dumps(game_kept.settle(dest), ensure_ascii=False))
+    elif args.cmd == "forecast":
+        print(json.dumps(forecasts(args.port)))
+    elif args.cmd == "storage":
+        print(json.dumps(storage.everything(), ensure_ascii=False))
+    elif args.cmd == "cache":
+        if args.delete:
+            if args.delete != "old" and not (Path(args.delete) / PORT).is_file():
+                raise Problem(f"There is no game in {args.delete}")
+            buildcache.delete(None if args.delete == "old" else places.shared(Path(args.delete).expanduser().resolve()) / pieces.FOLDER)
+        print(json.dumps(pieces.usage(), ensure_ascii=False))
     elif args.cmd == "why":
         print(json.dumps(why(args.port), ensure_ascii=False))
     else:

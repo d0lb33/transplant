@@ -103,6 +103,7 @@ W64(oleaut32, SafeArrayCreate, uint8_t *, uint16_t vt, uint32_t nd, const uint32
     for (uint32_t d = 0; d < nd; d++) memcpy(sa + 24 + 8 * (nd - 1 - d), b + 2 * d, 8);
     uint64_t n = sa_count(sa); *(void **)(sa + 16) = calloc(n ? n : 1, sa_esize(vt)); return sa;
 }
+W64(oleaut32, SafeArrayCreateVector, uint8_t *, uint16_t vt, int32_t first, uint32_t n) { uint32_t b[2] = {n, (uint32_t)first}; return w_oleaut32_SafeArrayCreate(vt, 1, b); }
 W64(oleaut32, SafeArrayDestroy, uint32_t, uint8_t *sa) { if (!sa) return 0; if (*(uint32_t *)(sa + 8)) return 0x8002000Du; sa_clear_cells(sa, 0, sa_count(sa)); free(*(void **)(sa + 16)); free(sa - 16); return 0; }
 W64(oleaut32, SafeArrayGetDim, uint32_t, uint8_t *sa) { return sa ? *(uint16_t *)sa : 0; }
 W64(oleaut32, SafeArrayGetElemsize, uint32_t, uint8_t *sa) { return sa ? *(uint32_t *)(sa + 4) : 0; }

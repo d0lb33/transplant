@@ -27,7 +27,7 @@ FOLDERS = ("runtime", "w64", "ios", "macios/kit", "pe2mac", "app/transplant/Tran
 # m32/shim/plugipc.h: w64/plugwin.h includes it
 FILES = ("m32/shim/plugipc.h", "LICENSE", "tools/apiargs.json.gz", "tools/pack_blocks.c", "tools/d3d9_recipes.c", "tools/shtool.c",
          "tools/unity_aot.sh")
-TOOLS = """port_setup port_config places build build_ios build_jobs build_library buildcache lift_cache guest_parts module_places sign_masks rebuild_ios guest_archive
+TOOLS = """port_setup port_config places build build_ios build_jobs build_library buildcache lift_cache guest_parts module_places pieces storage sign_masks rebuild_ios guest_archive
 fault_rows a64thunks package_ios prepare_pe intake anticheat libraries64 clrmeta variants64 ms_runtime steam_appid steamstub unreal_starter unity_regions unity unity_gen unity_cache
 game_data game_kept game_place movies find_d3d9_shaders ios_shaderlib find_d3d11_shaders unity_shaders build_dx11lib dx12_shaders dx12_merged
 dx12_library dx12_own convert_learned_stages gsmerge stagemerge unreal_archives dxil_kit steam_ios_helper steam_ios_wifi steam_sdk gen_steam

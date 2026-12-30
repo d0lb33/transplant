@@ -46,6 +46,9 @@ run() {
     grep -q "^paint: passed" "$log" || { echo "FAILED: the Mac app"; tail -20 "$log"; exit 1; }
 }
 build mac first; run
+for t in mac library; do        # what the app says before the next build
+    "$py" -I -B tools/port_setup.py forecast "$port" | "$py" -I -B -c 'import json,sys; f=json.load(sys.stdin)[sys.argv[1]]; print("forecast", sys.argv[1], f); sys.exit(f["state"] != "ready" and "FAILED: not ready")' $t
+done
 build library reused
 made="$(ls "$port"/Builds/iOS/App/shaders-air 2>/dev/null | grep -c '\.air$' || true)"
 [ "$made" -ge 2 ] || { echo "FAILED: the iPhone's build has $made of the shaders that the Mac met"; exit 1; }

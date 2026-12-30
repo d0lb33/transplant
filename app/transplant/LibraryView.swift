@@ -5,11 +5,13 @@ struct Main: View {
     @Bindable var library: Library
     @State private var over = false
 
-    enum Place: Hashable { case shelf(Library.Shelf), game(Port) }        // the devices are a list of their own, under this one
+    enum Place: Hashable { case shelf(Library.Shelf), page(Library.Page), game(Port) }        // the devices are a list of their own, under this one
     private var place: Binding<Place?> {
-        Binding { library.device != nil ? nil : library.selected.map(Place.game) ?? .shelf(library.shelf) } set: { new in
+        Binding { library.device != nil ? nil : library.page.map(Place.page) ?? library.selected.map(Place.game) ?? .shelf(library.shelf) } set: { new in
             switch new {
             case .shelf(let s): library.selected = nil; library.shelf = s
+            case .page(.builds): library.showBuilds()
+            case .page(.storage): library.showStorage()
             case .game(let p): library.selected = p
             case nil: break
             }
@@ -49,6 +51,7 @@ struct Main: View {
         }
         .modifier(RenameAlert(library: library))
         .sheet(item: $library.choosing) { SavesSheet(choice: $0) }
+        .sheet(isPresented: $library.addingBuilds) { AddBuildsSheet(library: library) }
         .sheet(isPresented: $library.gettingApp) { PhoneAppSheet() }
         .sheet(isPresented: Binding { ThisMac.shared.asking } set: { ThisMac.shared.asking = $0 }) { SetupSheet() }
         .modifier(Questions(library: library))
@@ -63,6 +66,8 @@ struct Main: View {
                             .badge(shelf == .all ? 0 : library.ports.filter(shelf.holds).count)
                             .tag(Place.shelf(shelf))
                     }
+                    Label("Builds", systemImage: "hammer.fill").badge(BuildQueue.shared.count).tag(Place.page(.builds))
+                    Label("Storage", systemImage: "internaldrive").tag(Place.page(.storage))
                 }
                 if !library.found.isEmpty {
                     Section("Games") {
@@ -79,6 +84,8 @@ struct Main: View {
             Group {
                 if case .new? = library.device { NewDevicePage(library: library) }
                 else if case .one(let id)? = library.device, let d = Nearby.shared.devices.first(where: { $0.id == id }) { DevicePage(library: library, device: d).id(id) }
+                else if library.page == .builds { BuildsPage(library: library) }
+                else if library.page == .storage { StoragePage(library: library) }
                 else if let port = library.selected { GamePage(library: library, port: port).id(ObjectIdentifier(port)) }
                 else { Shelf(library: library) }
             }
@@ -129,6 +136,7 @@ struct SidebarRow: View {
                 if port.building { ProgressView(value: port.fraction).controlSize(.mini) }
             }
             Spacer(minLength: 0)
+            if BuildQueue.shared.waiting.contains(where: { $0.port === port }) { Image(systemName: "clock").foregroundStyle(.secondary).accessibilityLabel("In the build queue") }
             if port.status == .attention || port.status == .away { Image(systemName: port.status.symbol).foregroundStyle(.orange).accessibilityLabel(port.status.rawValue) }
         }
         .help(port.title)
@@ -141,7 +149,10 @@ struct GameMenu: View {
     var body: some View {
         Button("Show Game") { library.selected = port }
         if port.building { Button("Stop Building") { port.stop() } }
-        else { Button(["mac": "Build for This Mac", "library": "Build for iPhone and iPad"][port.target] ?? "Build Separate App") { Task { await port.build() } }.disabled(!port.canBuild) }
+        Menu(BuildQueue.shared.waits ? "Add to Build Queue" : "Build") {
+            ForEach(port.targets, id: \.self) { t in Button("For \(t == "iphone" ? "a Separate App" : Port.name(t))") { port.queue(t) }.disabled(!BuildQueue.shared.takes(port, t)) }
+        }
+        if BuildQueue.shared.waiting.contains(where: { $0.port === port }) { Button("Remove from Build Queue") { BuildQueue.shared.remove(port) } }
         Button("Send to iPhone or iPad…") { library.sheet = .init(kind: .send, port: port) }
         Divider()
         Button("Rename…") { library.renaming = port }
@@ -259,6 +270,8 @@ struct StatusLine: View {
                 Text("\(Int(Mover.shared.fraction * 100))%").monospacedDigit()
             }
             .font(.subheadline).foregroundStyle(.secondary).frame(height: 16).help("Moving the game's files")
+        } else if BuildQueue.shared.waiting.contains(where: { $0.port === port }) {
+            Label("In the build queue", systemImage: "clock").labelStyle(Tight(color: .secondary)).font(.subheadline).foregroundStyle(.secondary).frame(height: 16)
         } else {
             Label(port.status.rawValue, systemImage: port.status.symbol).labelStyle(Tight(color: port.status.color))
                 .font(.subheadline).foregroundStyle(.secondary).frame(height: 16)

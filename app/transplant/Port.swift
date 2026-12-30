@@ -424,6 +424,7 @@ struct Progress: Decodable {
     func finish(_ f: Finished) {
         phase = .done(f)
         made[f.target] = f
+        Task { await SpaceUse.shared.look(after: true) }
     }
 
     /// What the person calls the game. settings.title stays: builds are named after it, and a game keeps its saves under that name.
@@ -711,6 +712,7 @@ struct Progress: Decodable {
             if removed { return false }
             readHistory()
             problem = ""
+            Task { await foresee() }
             return true
         } catch {
             problem = error.localizedDescription
@@ -827,13 +829,27 @@ struct Progress: Decodable {
         if log.count > 1500 { log.removeFirst(log.count - 1000) }
     }
 
-    func build() async {
-        guard !building, !moving, await ThisMac.shared.ready(), !building, !moving else { return }
+    /// What a build for each system would find in the cache.
+    private(set) var forecasts: [String: Forecast] = [:]
+    var forecast: Forecast? { forecasts[target] }
+    func foresee() async {
+        guard !isMacGame, !building else { return }
+        if Demo.on { forecasts = Demo.forecasts(self); return }
+        if let d = try? await Tool.run(["forecast", place.path]), let f = try? JSONDecoder().decode([String: Forecast].self, from: d) { forecasts = f }
+    }
+
+    /// asked: the queue asked about the cache when the game was added (Queue.swift). False: it did not begin.
+    @discardableResult func build(asked: Bool = false) async -> Bool {
+        guard !building, !moving, await ThisMac.shared.ready(), !building, !moving else { return false }
+        if !asked, !isMacGame, !Demo.on {
+            await foresee()
+            guard await BuildCache.shared.roomFor(adds: forecast?.adds ?? 0), !building, !moving else { return false }
+        }
         saving?.cancel()
         phase = .building; fraction = 0; words = "Reading the game"; step = nil; log = []; stopped = false; ending = nil; closed = false
-        guard await save() else { phase = .failed(problem); return }
-        if stopped { phase = .idle; return }
-        if Demo.on { await Demo.build(self); if stopped { phase = .idle } else { finish(Demo.finished(target, settings.title)) }; return }
+        guard await save() else { phase = .failed(problem); return true }
+        if stopped { phase = .idle; return true }
+        if Demo.on { await Demo.build(self); if stopped { phase = .idle } else if title == Demo.failing { phase = .failed("Could not translate physics.dll") } else { finish(Demo.finished(target, settings.title)) }; return true }
         do {
             let p = try Tool.process(["build", place.path, "--for", target]), pipe = Pipe()
             p.standardOutput = pipe; p.standardError = pipe; p.standardInput = FileHandle.nullDevice
@@ -861,6 +877,7 @@ struct Progress: Decodable {
             follow(own: p.processIdentifier)
             if stopped { phase = .idle } else if p.terminationStatus == 0, let finished { finish(finished) } else { phase = .failed(last) }
         } catch { running = nil; phase = .failed(error.localizedDescription) }
+        return true
     }
 
     /// This app's own build is in progress.json too, and is not to be shown again as one from outside.
@@ -939,12 +956,21 @@ struct Progress: Decodable {
     struct Sheet: Identifiable { enum Kind { case log, send, mods }; var kind: Kind, port: Port; var id: String { "\(kind)" } }
 
     var ports = [Port]()
-    var selected: Port? { didSet { device = nil } }      // the game whose page is open, or nil for the library
+    var selected: Port? { didSet { device = nil; page = nil } }      // the game whose page is open, or nil for the library
     enum Place: Hashable { case new, one(String) }
     private(set) var device: Place?     // the page of a device is open instead
     var deviceTab = DevicePage.Tab.send
     var forgetting: Device?
     func show(_ d: Place) { selected = nil; device = d }
+    enum Page { case builds, storage }
+    private(set) var page: Page?        // one of these is open instead
+    var addingBuilds = false            // the sheet that takes many games
+    func showBuilds() { show(.builds) }
+    func showStorage() { show(.storage) }
+    private func show(_ p: Page) {
+        selected = nil; search = ""; page = p
+        NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }?.makeKeyAndOrderFront(nil)
+    }
     var shelf = Shelf.all
     var search = ""
     var removing: Port?      // the one being asked about
@@ -962,7 +988,7 @@ struct Progress: Decodable {
     init() {
         if Demo.on { ports = Demo.ports(); return }
         look()
-        SharedFolder.shared.busy = { [weak self] in Mover.shared.busy || PhoneApp.shared.making || self?.ports.contains(where: \.building) == true || self?.adding != nil }
+        SharedFolder.shared.busy = { [weak self] in Mover.shared.busy || PhoneApp.shared.making || BuildQueue.shared.busy || self?.ports.contains(where: \.building) == true || self?.adding != nil }
         SharedFolder.shared.changed = { [weak self] in self?.selected = nil; self?.ports = []; self?.look() }
         let near = Nearby.shared
         near.covers = { [weak self] in Dictionary((self?.ports ?? []).compactMap { p in p.appID.map { ($0, p.coverAt) } }) { a, _ in a } }
@@ -1036,6 +1062,7 @@ struct Progress: Decodable {
     func remove(_ port: Port, trash: Bool) async {
         guard !port.building, !port.moving, ports.contains(port) else { return }
         do {
+            BuildQueue.shared.remove(port)
             try await port.remove(trash: trash)
             ports.removeAll { $0 == port }
             if selected == port { selected = nil }

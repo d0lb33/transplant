@@ -29,6 +29,7 @@ struct GamePage: View {
                     }
                         .formStyle(.grouped).scrollDisabled(true).fixedSize(horizontal: false, vertical: true)
                         .disabled(port.configurationLocked || port.building || port.looking || port.moving || port.editingSet)
+                    if !advanced { Form { GameSpaceSection(port: port) }.formStyle(.grouped).scrollDisabled(true).fixedSize(horizontal: false, vertical: true) }
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -110,6 +111,7 @@ struct MacGameSettings: View {
 struct Hero: View {
     @Bindable var port: Port
     var library: Library, room: CGSize, top: CGFloat
+    var queue = BuildQueue.shared
 
     var body: some View {
         let field = port.field, small = room.width < 640 || room.height < 560
@@ -130,6 +132,7 @@ struct Hero: View {
             HeroArt(port: port, field: field)
         }
         .environment(\.colorScheme, field.scheme)
+        .task(id: "\(port.place.path) \(port.building) \(port.activeSet)") { await port.foresee(); await BuildCache.shared.look() }
     }
 
     private var cover: some View {
@@ -179,7 +182,7 @@ struct Hero: View {
     private func actions(_ field: Field) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             if port.isMacGame {
-                Label("iPhone and iPad", systemImage: "iphone.and.ipad")
+                Label("iPhone and iPad", systemImage: "ipad.and.iphone")
             } else {
                 let targets = Picker("Build for", selection: $port.target) { ForEach(port.targets, id: \.self) { Text(Port.name($0)).tag($0) } }.labelsHidden()
                 ViewThatFits(in: .horizontal) { targets.pickerStyle(.segmented).fixedSize(); targets.pickerStyle(.menu).fixedSize() }
@@ -187,7 +190,7 @@ struct Hero: View {
             }
             GlassRow {
                 if !port.hasResult {
-                    HeroButton(title: "Build", symbol: "hammer.fill", main: true, field: field) { Task { await port.build() } }.disabled(!port.canBuild)
+                    build("Build", main: true, field)
                 } else {
                     if port.target == "mac" {
                         HeroButton(title: port.playing ? "Playing" : "Play", symbol: "play.fill", main: true, field: field) { Task { await port.open() } }.disabled(port.playing)
@@ -196,11 +199,18 @@ struct Hero: View {
                     } else if let f = port.finished("iphone") {
                         HeroButton(title: "Show in Finder", symbol: "folder.fill", main: true, field: field) { NSWorkspace.shared.selectFile(f.ipa, inFileViewerRootedAtPath: "") }
                     }
-                    HeroButton(title: "Build Again", field: field) { Task { await port.build() } }.disabled(!port.canBuild)
+                    build("Build Again", main: false, field)
                 }
                 if port.looking { ProgressView().controlSize(.small).accessibilityLabel("Reading the game") }
             }
+            if let n = queue.place(port, port.target) {
+                Label(n == 0 ? "Next in the build queue" : "In the build queue, after \(n) other\(n == 1 ? "" : "s")", systemImage: "clock").font(.callout.weight(.medium))
+            } else { ForecastLine(port: port, field: field) }
         }
+    }
+    @ViewBuilder private func build(_ title: String, main: Bool, _ field: Field) -> some View {
+        if queue.place(port, port.target) != nil { HeroButton(title: "Remove from Queue", main: main, field: field) { queue.remove(port, port.target) } }
+        else { HeroButton(title: queue.waits ? "Add to Queue" : title, symbol: main ? queue.waits ? "text.badge.plus" : "hammer.fill" : nil, main: main, field: field) { port.queue() }.disabled(!port.canBuild || queue.adding) }
     }
 }
 
@@ -329,6 +339,7 @@ struct Notices: View {
             }
         }
         LibraryNotices(port: port)
+        CacheNotice(port: port)
         if let e = port.ending { EndingView(port: port, ending: e) }
         if port.closed, !port.building {
             Notice(symbol: "moon.zzz.fill", color: .secondary, title: "The game closed", text: "If that was not you, Transplant can look for the reason.") {
@@ -346,7 +357,7 @@ struct Notices: View {
 struct FirstBuild: View {
     var port: Port
     var body: some View {
-        if port.made.isEmpty, port.macApp == nil, !port.building, port.canBuild, case .idle = port.phase {
+        if port.made.isEmpty, port.macApp == nil, !port.building, port.canBuild, !BuildQueue.shared.waiting.contains(where: { $0.port === port }), case .idle = port.phase {
             Notice(symbol: "sparkles", color: .accentColor, title: "Ready to build",
                    text: "Transplant picked these settings for you, so you can press Build now. The first build is the longest: \(port.scan.bytes < 1_000_000_000 ? "for a game of this size, usually minutes" : port.scan.bytes < 15_000_000_000 ? "for a game of this size, expect up to an hour or more" : "a game this large can take several hours"). You can use your Mac meanwhile.")
         }

@@ -27,8 +27,8 @@ with cache.session():
         cache._copy = slow
     if action == "read":
         assert cache.get("obj", key, {"o": "output"})
-    elif action == "prune":
-        cache.prune(cache.root())
+    elif action == "delete":
+        cache.delete()
     else:
         cache.put("obj", key, {"o": key})
         if action == "hold": pause()
@@ -70,39 +70,39 @@ class Processes(unittest.TestCase):
         self.done(b)
         killed = self.child("kill")
         self.assertEqual(killed.stdout.readline().strip(), "ready")
-        buildcache.prune(str(self.r))
+        buildcache._tidy(str(self.r))
         self.assertTrue(list((self.r / "obj").glob(".put-*")))
         killed.kill()
         killed.wait(timeout=5)
-        buildcache.prune(str(self.r))
+        buildcache._tidy(str(self.r))
         self.assertFalse(list((self.r / "obj").glob(".put-*")))
         self.assertTrue(buildcache.get("obj", "a", {"o": self.d / "result"}))
         self.assertEqual((self.d / "result").read_text(), "a")
 
-    def test_reader_and_eviction(self):
+    def test_reader_and_deletion(self):
         self.done(self.child("put"))
         with mock.patch.dict(os.environ, DAISY_BUILD_CACHE_GB="0"):
             reader = self.child("read")
             self.assertEqual(reader.stdout.readline().strip(), "ready")
-            evict = self.child("prune")
+            delete = self.child("delete")
             with self.assertRaises(subprocess.TimeoutExpired):
-                evict.wait(timeout=0.2)
+                delete.wait(timeout=0.2)
             self.done(reader)
-            self.done(evict)
+            self.done(delete)
             self.assertEqual((self.d / "output").read_text(), "a")
-            buildcache.prune(str(self.r))
+            buildcache.delete()
             self.assertFalse((self.r / "obj/a").exists())
 
-    def test_workers_and_other_build_cannot_evict_pinned_entries(self):
-        with mock.patch.dict(os.environ, DAISY_BUILD_CACHE_GB="0"), buildcache.session():
+    def test_workers_and_other_build_cannot_delete_pinned_entries(self):
+        with buildcache.session():
             self.done(self.child("put", worker=True))
             other = self.child("hold", "b")
             self.assertEqual(other.stdout.readline().strip(), "ready")
-            self.done(self.child("prune"))
+            self.done(self.child("delete"))
             for k in ("a", "b"):
                 self.assertTrue((self.r / "obj" / k).is_dir())
             self.done(other)
-            buildcache.prune(str(self.r))
+            buildcache.delete()
             self.assertTrue((self.r / "obj/a").is_dir())
             self.assertFalse((self.r / "obj/b").exists())
         self.assertTrue((self.r / "obj/a").is_dir())

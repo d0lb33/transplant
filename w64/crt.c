@@ -123,6 +123,7 @@ C(sprintf, int, char *o, const char *s, ...) { mva a; __builtin_ms_va_start(a, s
 C(__stdio_common_vsprintf, int, uint64_t opt, char *o, uint64_t cap, const char *s, void *loc, mva ap) { int n = vfmt(o, o ? cap : 0, s, ap); return (opt & 2) || (uint64_t)n < cap ? n : -1; }
 C(__stdio_common_vsprintf_s, int, uint64_t opt, char *o, uint64_t cap, const char *s, void *loc, mva ap) { int n = vfmt(o, cap, s, ap); if ((uint64_t)n >= cap) { fprintf(stderr, "w64: vsprintf_s overflow\n"); abort(); } return n; }
 C(__stdio_common_vfprintf, int, uint64_t opt, void *f, const char *s, void *loc, mva ap) { return vfpr(f, s, ap); }
+C(__stdio_common_vfprintf_s, int, uint64_t opt, void *f, const char *s, void *loc, mva ap) { if (!f || !s) { errno = 22; return -1; } return vfpr(f, s, ap); }
 /* Unity sends its output, and ours with it, to a file of its own by reopening stdout and stderr. On iOS both stay in the
    app's log, which is the one a player can share (ios/Diagnostics.m). */
 static FILE *reopen(const char *p, const char *m, FILE *f) {

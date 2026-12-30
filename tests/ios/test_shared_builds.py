@@ -132,10 +132,12 @@ class Parts(unittest.TestCase):
             with self.subTest(what):
                 shutil.rmtree(cache, ignore_errors=True)
                 self.build("phone")
-                obj, = (cache / "guest-obj").glob("*/o")
+                obj, = (cache / "guest-obj").glob("*/o.gz")
                 name, = (cache / "guest-same").glob("*/of")
                 if what == "object":
-                    obj.write_bytes(obj.read_bytes()[:-1] + b"?")
+                    body = bytearray(obj.read_bytes())
+                    body[len(body) // 2] ^= 1
+                    obj.write_bytes(body)
                 elif what == "name":
                     name.write_text("../../elsewhere")
                 elif what == "no object":

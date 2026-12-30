@@ -10,6 +10,7 @@
 //   TRANSPLANT_HOME=<folder> TRANSPLANT_DEVICES=<file> TRANSPLANT_SYNC=<folder> TRANSPLANT_CONTAINERS=<folder> SNAPSHOT_SYNC=<file>
 //       with made-up games: does what each new line of the file says, and says what syncing shows for the first game
 //   TRANSPLANT_CONTAINERS=<folder> SNAPSHOT_MODS=<app with a made-up game> SNAPSHOT_DIR=<folder with a.zip, b.zip and other.zip>: its mods, as the sheet has them
+//   TRANSPLANT_DEMO=1 SNAPSHOT_QUEUE=1: made-up builds one after another, as the queue has them (tests/ios/queue.sh)
 //   SNAPSHOT_OPEN=<port folder of a built Mac game>: opens it as the Open button does, or says what is in the way (tests/ios/mac_files.sh)
 import AppKit
 import SwiftUI
@@ -19,6 +20,7 @@ import Network
     static func run(_ library: Library) async {
         let env = ProcessInfo.processInfo.environment
         if let dir = env["SNAPSHOT_DIR"], env["SNAPSHOT_TOUR"] != nil, Demo.on { await tour(library, dir) }
+        if env["SNAPSHOT_QUEUE"] != nil, Demo.on { await queue(library) }
         if let app = env["SNAPSHOT_MODS"], let dir = env["SNAPSHOT_DIR"] { await mods(URL(fileURLWithPath: app), dir) }
         if let at = env["SNAPSHOT_OPEN"] {
             guard let port = Port(saved: URL(fileURLWithPath: at)) else { print("FAILED: no game there"); exit(1) }
@@ -193,7 +195,7 @@ import Network
         if let target = env["SNAPSHOT_BUILD"] {
             if port.scan.bits == 64 || port.scan.steam.choices[port.settings.steam] != "" { port.settings.steam = "none" }
             port.target = target
-            let building = Task { await port.build() }
+            let building = Task { _ = await port.build() }
             try? await Task.sleep(for: .seconds(2))
             await shot("8-building")
             await building.value
@@ -275,6 +277,34 @@ import Network
         mover.add([port], to: URL(fileURLWithPath: to)); while mover.fraction < 0.05 && mover.busy { try? await Task.sleep(for: .milliseconds(2)) }; mover.stop(port); await done(); say("canceled")
         print("kept: \(Port(saved: port.place)?.settings.launch ?? "none")")
         exit(0)
+    }
+
+    private static func queue(_ library: Library) async -> Never {
+        let q = BuildQueue.shared; var bad = 0, most = 0, seen = [String]()
+        func game(_ t: String) -> Port { library.ports.first { $0.title == t }! }
+        func check(_ what: String, _ ok: Bool) { print("\(ok ? "ok  " : "FAIL") \(what)"); fflush(stdout); if !ok { bad += 1 } }
+        let moth = game("Moth & Lantern"), harbor = game("Harbor Lights"), copper = game("Copper Canyon"), rally = game("Rally Dust 98"), nine = game("Station Nine"), tide = game("Tidebreaker")
+        Demo.step = 4; Demo.failing = rally.title
+        await q.add([(harbor, "mac"), (rally, "mac"), (copper, "mac"), (copper, "library"), (nine, "library"), (harbor, "mac"), (tide, "mac")])
+        try? await Task.sleep(for: .milliseconds(200))
+        check("nothing starts while another game is built", q.now == nil && !harbor.building)
+        check("no build twice, and none whose drive is away", q.waiting.count == 5)
+        q.move(q.waiting[4], by: nil); q.move(q.waiting[1], by: 1); q.remove(copper, "library")
+        check("moved and removed", q.waiting.map { $0.port.title } == [nine.title, rally.title, harbor.title, copper.title])
+        moth.phase = .idle
+        while q.busy {
+            let now = library.ports.filter(\.building).map(\.title); most = max(most, now.count)
+            if let n = now.first, seen.last != n { seen.append(n) }
+            if harbor.building { harbor.stop() }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        check("one at a time", most == 1)
+        check("in their order", seen == [nine.title, rally.title, harbor.title, copper.title])
+        check("one that fails or is stopped does not hold up the next", q.ended.reversed().map(\.how) == [.finished, .failed, .stopped, .finished])
+        check("each for its own system", nine.target == "library" && nine.finished("library") != nil && copper.finished("mac") != nil)
+        await q.add([(harbor, "mac")]); while q.busy { try? await Task.sleep(for: .milliseconds(5)) }
+        check("it starts again later", q.ended.first?.how == .finished)
+        exit(bad == 0 ? 0 : 1)
     }
 
     static var port: NWEndpoint.Port?        // where a device on this Mac waits, for a test without a look at the network
@@ -387,10 +417,27 @@ import Network
                 for (name, title) in [("ready", "Harbor Lights"), ("building", "Moth & Lantern"), ("yellow", "The Long Orchard"), ("failed", "Rally Dust 98"), ("away", "Tidebreaker"), ("iphone", "Station Nine")] {
                     library.selected = game(title); await shot(name + end)
                 }
-                library.selected = game("The Long Orchard"); try? await Task.sleep(for: .milliseconds(500))
                 func scrolls(_ v: NSView) -> [NSScrollView] { ((v as? NSScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrolls) }
+                for (free, adds) in [(214, 5), (214, 40), (30, 27)] as [(Int64, Int64)] {       // it fits, it goes over the limit, the disk is full
+                    var u = Demo.cache; u.free = free * BuildCache.GB
+                    print("cache question: \(BuildCache.question(u, adds: adds * BuildCache.GB).map { "\($0.title). \($0.text) raise \($0.raise ?? 0)" } ?? "none")")
+                }
+                let q = BuildQueue.shared
+                library.showBuilds(); await shot("builds-one" + end)
+                q.show(waiting: [.init(port: game("The Long Orchard"), target: "mac"), .init(port: game("Copper Canyon"), target: "mac"), .init(port: game("Copper Canyon"), target: "library")],
+                       ended: [.init(port: game("Rally Dust 98"), target: "mac", how: .failed, words: "Could not translate physics.dll. Switch it off if the game can do without it, then build again", seconds: 240), .init(port: game("Harbor Lights"), target: "mac", how: .finished, words: "", seconds: 2520)])
+                await shot("builds" + end); library.selected = game("Copper Canyon"); await shot("queued" + end); library.selected = nil; await shot("library-queued" + end)
+                unfolded = true; library.addingBuilds = true; await shot("builds-add" + end); library.addingBuilds = false; unfolded = false; try? await Task.sleep(for: .milliseconds(500))
+                q.show(waiting: [], ended: [])
+                library.showStorage(); await shot("storage" + end)
+                unfolded = true; library.selected = nil; try? await Task.sleep(for: .milliseconds(400)); library.showStorage(); await shot("storage-open" + end);
+                if let s = scrolls(window.contentView!).last(where: { $0.frame.width > 400 }) { s.contentView.scroll(to: NSPoint(x: 0, y: 700)); s.reflectScrolledClipView(s.contentView) }
+                await shot("storage-rest" + end); unfolded = false
+                library.selected = game("The Long Orchard"); try? await Task.sleep(for: .milliseconds(500))
                 if let s = scrolls(window.contentView!).first(where: { $0.frame.width > 400 }) { s.contentView.scroll(to: NSPoint(x: 0, y: 420)); s.reflectScrolledClipView(s.contentView) }
                 await shot("scrolled" + end)
+                if let s = scrolls(window.contentView!).first(where: { $0.frame.width > 400 }) { s.contentView.scroll(to: NSPoint(x: 0, y: 1e6)); s.contentView.scroll(to: NSPoint(x: 0, y: max(0, (s.documentView?.frame.height ?? 0) - s.contentView.bounds.height))); s.reflectScrolledClipView(s.contentView) }
+                await shot("game-storage" + end)
                 advanced = true; library.selected = game("Copper Canyon"); await shot("advanced" + end); advanced = false
                 let trilogy = game("Lantern Trilogy")
                 library.selected = trilogy; await shot("collection" + end)

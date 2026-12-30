@@ -30,6 +30,7 @@ BODIES = {
     "loop": "A64_LOCALS while (rcx) {{ rax += rcx * {n}; rcx--; }} A64_GO(m_B{next});",
     "sign": "A64_LOCALS typedef double two __attribute__((vector_size(16))); typedef uint64_t bits __attribute__((vector_size(16)));"
             " two v = {{(double)rax, {n}}}; v = (two)((bits)v & (bits){{0x7fffffffffffffff, 0x7fffffffffffffff}}); rax = (uint64_t)v[0]; A64_GO(m_B{next});",
+    "picks": "A64_LOCALS rax = near_helper(pick_helper(rax, (volatile uint64_t *)(rcx + {n}))); A64_GO(m_B{next});",
     "helper": "A64_LOCALS rax = far_helper(rax, {n}) + far_helper(rcx, 3); A64_GO(m_B{next});",
 }
 
@@ -46,6 +47,10 @@ class Parts(unittest.TestCase):
         self.problems = []
         (self.dir / "m.h").write_text(HEAD + '#pragma once\n#define GUEST64 1\n#define A64_PINNED_REGS 1\n#define A64_ROWS "__TEXT,__m"\n#include "x86cpu.h"\n'
                                       + lift_a64.OWN + lift_a64.KEEP_HELPERS + "#define A64_GO(f) __attribute__((musttail)) return f(A64_ARGS)\n"
+                                      # one with a jump table, which leaves the assembler in another section, and one that comes after it
+                                      "static __attribute__((noinline)) uint64_t near_helper(uint64_t a) { while (a & 6) a = a * 77 + (a >> 5); return a; }\n"
+                                      "static __attribute__((noinline)) uint64_t pick_helper(uint64_t a, volatile uint64_t *b) { switch (a) { "
+                                      + "".join(f"case {i}: b[{i}] {'+^*-|&'[i % 6]}= {i * 7 + 3}; b[{i * 3 % 16}]++; break; " for i in range(16)) + "} return a; }\n"
                                       "static __attribute__((noinline)) uint64_t far_helper(uint64_t a, uint64_t b) { while (b--) a = a * 31 + b; return a; }\n")
 
     real = staticmethod(guest_parts._compile)
@@ -109,6 +114,22 @@ class Parts(unittest.TestCase):
         self.assertEqual(self.make(mixed), (first, 6))
         self.assertEqual(self.make([(self.GAME[0][0], "loop", 77), *mixed[1:]])[1], 5)
         self.assertIn(b"far_helper", self.make(mixed)[0])
+
+    def test_all_code_stays_in_the_section_for_code(self):
+        """In a large game a call does not reach the other sections."""
+        mixed = [*self.GAME[:6], ("2000", "picks", 5), ("2010", "on", 6), ("2020", "helper", 7), *[(f"{0x3000 + 16 * i:x}", "table", i) for i in range(4)]]
+        for _ in range(2):                          # compiled, and then from what was kept
+            self.make(mixed)
+            said = subprocess.run(["xcrun", "nm", "-m", self.dir / "m_000.o"], capture_output=True, text=True).stdout
+            code = [line for line in said.splitlines() if "_helper" in line or " _m_B" in line and "undefined" not in line]
+            self.assertGreater(len(code), len(mixed) + 2)
+            self.assertEqual([line for line in code if "(__TEXT,__text)" not in line], [])
+
+    def test_only_what_shapes_a_function_is_in_its_name(self):
+        said = Path(guest_parts.__file__).read_text()
+        self.assertEqual(said.count(guest_parts.JOINS), 2, "where it is defined, and where it is")
+        self.assertTrue(all(f"def {n}(" in guest_parts.shaped() for n in ("read", "some_of", "pieces", "alone", "compiled")))
+        self.assertNotIn("def _compile(", guest_parts.shaped())
 
     def test_an_iphone_and_a_mac_share_what_is_kept(self):
         self.make(self.GAME)

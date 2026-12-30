@@ -60,7 +60,7 @@ struct SendSheet: View {
                 }
             } else {
                 row("shippingbox", "Transplant game", "One .transplant file for the library on your iPhone or iPad") {
-                    Button(port.building ? "Building…" : "Build") { port.target = "library"; Task { await port.build() }; dismiss() }.disabled(!port.canBuild)
+                    Button(port.building ? "Building…" : "Build") { port.queue("library"); dismiss() }.disabled(!BuildQueue.shared.takes(port, "library"))
                 }
             }
         }
@@ -115,7 +115,7 @@ struct SendSheet: View {
             let f = port.finished("iphone")
             row("app.badge", f.map { ($0.ipa as NSString).lastPathComponent } ?? "Separate app", f == nil ? "An IPA with only this game. You sign and install it" : "Sign and install it with the tool you use") {
                 if let f { file(URL(fileURLWithPath: f.ipa)) }
-                else { Button("Build") { port.target = "iphone"; Task { await port.build() }; dismiss() }.disabled(port.building || port.looking || !port.scan.stop.isEmpty) }
+                else { Button("Build") { port.queue("iphone"); dismiss() }.disabled(!BuildQueue.shared.takes(port, "iphone")) }
             }
             if let f, !f.zip.isEmpty, f.zip != port.finished("library")?.zip || port.parcels.isEmpty {
                 row("doc.zipper", (f.zip as NSString).lastPathComponent, "Game files, \(size(f.zipBytes)). The app asks for them when it first opens") { file(URL(fileURLWithPath: f.zip)) }

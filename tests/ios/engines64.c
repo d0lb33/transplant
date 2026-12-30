@@ -179,4 +179,34 @@ static void small_texts(void) {
     uint16_t w[12]; int (*itow)(int, uint16_t *, uint64_t, int) = need("ucrtbase.dll", "_itow_s"); assert(!itow(-2147483647 - 1, w, 12, 10) && same(w, u"-2147483648") && !itow(-1, w, 12, 16) && same(w, u"ffffffff") && itow(100, w, 3, 10) == 34 && !w[0] && itow(1, 0, 3, 10) == 22);
     char *v = (char *)1; uint64_t n = 9; int (*dup)(char **, uint64_t *, const char *) = need("ucrtbase.dll", "_dupenv_s"); assert(!dup(&v, &n, "temp") && n == 5 && !strcmp(v, "C:\\t")); free(v); assert(!dup(&v, &n, "none") && !v && !n && dup(0, 0, "temp") == 22); assert(!F("ucrtbase.dll", "_set_FMA3_enable", int, int)(1));
 }
-int main(void) { pthread_key_create(&g_key, 0); pthread_setspecific(g_key, teb); names(); no_library(); modules(); heap(); text(); scans(); timers(); work(); answers(); compiler(); addresses(); converter(); small_texts(); puts("passed"); return 0; }
+static uint64_t event_made = 0x700; W64(KERNEL32, CreateEventW, uint64_t, void *s, int m, int i, const void *n) { return event_made; }
+static int copied; W64(KERNEL32, CopyFileW, int, const uint16_t *a, const uint16_t *b, int no) { copied = no + 1; if (*a == '?') { LAST = 2; return 0; } return 1; }
+static void jobs(void) {
+    const char *k = "KERNEL32.dll"; void *me = (void *)-1; int in = 9; uint8_t b[144] = {0}; uint32_t n = 0, f = 0x2000;
+    int (*is)(void *, void *, int *) = need(k, "IsProcessInJob"), (*set)(void *, int, const void *, uint32_t) = need(k, "SetInformationJobObject"), (*get)(void *, int, void *, uint32_t, uint32_t *) = need(k, "QueryInformationJobObject"), (*put)(void *, void *) = need(k, "AssignProcessToJobObject");
+    assert(is(me, 0, &in) && !in); LAST = 0; assert(!get(0, 9, b, 144, &n) && LAST == 5);   /* in none yet */
+    void *j = F(k, "CreateJobObjectW", void *, void *, const uint16_t *)(0, 0); assert(j == (void *)0x700 && is(me, j, &in) && !in);
+    memcpy(b + 16, &f, 4); assert(set(j, 9, b, 144)); memset(b, 0, 144); assert(get(j, 9, b, 144, &n) && n == 144 && !memcmp(b + 16, &f, 4));
+    f = 0x100; memcpy(b + 16, &f, 4); LAST = 0; assert(!set(j, 9, b, 144) && LAST == 50); LAST = 0; assert(!set(j, 9, b, 100) && LAST == 24);   /* a memory limit is not promised */
+    LAST = 0; assert(!put(j, (void *)0x1234) && LAST == 6 && !put((void *)0x999, me)); assert(put(j, me) && is(me, j, &in) && in && is(me, 0, &in) && in);
+    uint64_t list[2]; assert(get(j, 3, list, 16, 0) && ((uint32_t *)list)[1] == 1 && list[1] == (uint64_t)getpid()); LAST = 0; assert(!get(j, 3, list, 8, 0) && LAST == 234);
+    assert(F(k, "CreateJobObjectW", void *, void *, const uint16_t *)(0, 0) == j && is(me, j, &in) && !in);   /* the number of a closed one: a new job */
+}
+static void times(void) {
+    const char *k = "KERNEL32.dll"; uint64_t a, b, c, d; int (*clock)(uint64_t *) = need(k, "QueryUnbiasedInterruptTime"), (*mine)(void *, uint64_t *) = need(k, "QueryProcessCycleTime");
+    assert(clock(&a) && mine((void *)-1, &c)); for (volatile int i = 0; i < 20000000; i++) {} usleep(20000); assert(clock(&b) && b - a >= 200000 && b - a < 50000000 && mine((void *)-1, &d) && d > c);
+    int (*idle)(uint32_t *, uint64_t *) = need(k, "QueryIdleProcessorCycleTime"); uint32_t n = 0; assert(idle(&n, 0) && n >= 8 && n % 8 == 0 && n < 8 * 256); uint64_t all[256] = {0}, any = 0; uint32_t small = 1;
+    LAST = 0; assert(!idle(&small, all) && LAST == 122 && small == n && idle(&n, all)); for (uint32_t i = 0; i < n / 8; i++) any |= all[i]; assert(any);
+}
+static void files_and_text(void) {
+    uint32_t (*copy)(const uint16_t *, const uint16_t *, const void *) = need("KERNEL32.dll", "CopyFile2"); struct { uint32_t size, flags; int *cancel; void *f, *a; } how = {32, 1}; int stop = 1;
+    assert(!copy(u"a", u"b", 0) && copied == 1 && !copy(u"a", u"b", &how) && copied == 2 && copy(u"?", u"b", 0) == 0x80070002u); how.cancel = &stop; assert(copy(u"a", u"b", &how) == 0x800704d3u);
+    int (*ext)(uint16_t *, const uint16_t *) = need("SHLWAPI.dll", "PathRenameExtensionW"); uint16_t p[260] = u"C:\\a.b\\file", q[260] = u"x.tar.gz"; assert(ext(p, u".txt") && same(p, u"C:\\a.b\\file.txt") && ext(q, u"") && same(q, u"x.tar"));
+    for (int i = 0; i < 258; i++) q[i] = 'x'; q[258] = 0; assert(!ext(q, u".txt") && !q[258]);
+    const uint16_t *(*ip)(int, const void *, uint16_t *, uint64_t) = need("WS2_32.dll", "InetNtopW"); uint8_t v4[4] = {127, 0, 0, 1}, v6[16] = {[15] = 1}; uint16_t w[46]; assert(ip(2, v4, w, 46) == w && same(w, u"127.0.0.1") && ip(23, v6, w, 46) && same(w, u"::1"));
+    LAST = 0; assert(!ip(2, v4, w, 9) && LAST == 87 && !ip(10, v4, w, 46) && LAST == 10047);
+    int32_t (*num)(const char *, char **, int, void *) = need("ucrtbase.dll", "_strtol_l"); char *e; assert(num("-12x", &e, 10, 0) == -12 && *e == 'x' && num("99999999999", 0, 10, 0) == INT32_MAX);
+    assert(!F("DSOUND.dll", "#8", uint32_t, void *, void *)((void *)1, 0)); void *o = &o; assert(F("DSOUND.dll", "#12", uint32_t, void *, void **, void *)(0, &o, 0) == 0x88780078u && !o);
+    LAST = 0; assert(!F("ADVAPI32.dll", "CryptEncrypt", int, void *)(0) && LAST == 0x80090008u && F("Secur32.dll", "CompleteAuthToken", uint32_t, void *, void *)(0, 0) == 0x80090302u);
+}
+int main(void) { pthread_key_create(&g_key, 0); pthread_setspecific(g_key, teb); names(); no_library(); modules(); heap(); text(); scans(); timers(); work(); answers(); compiler(); addresses(); converter(); small_texts(); jobs(); times(); files_and_text(); puts("passed"); return 0; }

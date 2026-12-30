@@ -88,7 +88,7 @@ class CompilerInput(unittest.TestCase):
         import port_setup
         with mock.patch.dict(os.environ, DAISY_BUILD_CACHE=str(self.dir / "cache")):
             buildcache.put("guest-obj", "key", {"o": self.dir / "p.c"})
-            cached = self.dir / "cache/guest-obj/key/o"
+            cached = self.dir / "cache/guest-obj/key/o.gz"
             os.utime(cached, (1, 1))
             progress = port_setup.Progress(self.dir, 1, "")
             progress.total = 1

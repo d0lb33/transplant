@@ -104,6 +104,7 @@ def lift32(path, prefix, base, folder, obj, stamp, cc, env):
                     and saved["compiler"] == _object32(key, folder, prefix, cc, env)
                     and saved.get("object") == buildcache.content_hash(obj)
                     and isinstance(saved.get("parts"), int) and saved["parts"] > 0):
+                buildcache.still_used()
                 os.utime(obj)  # record32 checks that the verified object follows its headers
                 return None, f"{name}: up to date", saved["parts"]
         except (OSError, ValueError, KeyError):

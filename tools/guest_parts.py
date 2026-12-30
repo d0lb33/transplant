@@ -35,6 +35,9 @@ DEFINED = re.compile(r"^([A-Za-z_][\w.$]*):", re.M)
 GLOBAL = re.compile(r"^[ \t]*\.globl[ \t]+(\S+)", re.M)
 SYMBOL = re.compile(r"(?<![\w.$])(?:_|l_)[\w.$]+")
 MARK = "\x01"                   # where the number of the function goes in a label
+SECTION = re.compile(r"^[ \t]*\.(?:section[ \t]+(\S+)|(text)\b)", re.M)
+CODE = "__TEXT,__text,regular,pure_instructions"
+JOINS = "# ---- putting a file together"
 
 
 class Unknown(Exception):
@@ -66,12 +69,17 @@ def pieces(asm):
     if at < 0 or asm.count(FIRST) != 1:
         raise Unknown("no start")
     at += len(FIRST)
-    head, found = asm[:at], {}
+    head, found, section = asm[:at], {}, CODE
     for m in END.finditer(asm):
         part = asm[at:m.end()]
         names = BEGIN.findall(part)
         if len(names) != 1 or names[0] in found:
             raise Unknown("not one function")
+        named = SECTION.findall(part)
+        if section != CODE and not SECTION.match(part):
+            raise Unknown("a function in another section")
+        if named:
+            section = named[-1][0] or CODE
         found[names[0]] = part
         at = m.end()
     if "-- Begin function" in asm[at:]:
@@ -105,6 +113,15 @@ def compiled(cc, src, folder, env):
     return r, asm
 
 
+def shaped():
+    """The part of this file that decides what is kept of a function. A change after it, in how a file is put together from
+    them, leaves them good. The objects do depend on all of it (buildcache._after)."""
+    with open(__file__, encoding="utf-8") as f:
+        return f.read().split("\n" + JOINS)[0]
+
+
+# ---- putting a file together ------------------------------------------------------------------------------------------
+
 def identity(cc, header, folder, env):
     """A key for all that a function's code depends on but its own text, or None."""
     driver = buildcache._driver_of(cc, env)
@@ -120,7 +137,12 @@ def identity(cc, header, folder, env):
     found = buildcache._cc1(driver)
     # for iOS and for a Mac Catalyst app the functions are the same, and only what comes before them names the system
     return buildcache.key("parts 1", *(found[0] if found else (driver,)), buildcache._LINE.sub(b"", got[1]),
-                          ("file", __file__), ("file", sign_masks.__file__))
+                          shaped(), ("file", sign_masks.__file__))
+
+
+# Before each function. The one before it, now another than in the compiler's text, can end in the section of its jump table,
+# and in a large game a call does not reach from there to the code
+START = f"\t.section\t{CODE}\n"
 
 
 def load(k, folder):
@@ -191,9 +213,9 @@ def _compile(cc, src, obj, env, text, header, functions):
         with open(os.path.join(t, "all.s"), "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
             f.write(head)
             for i, n in enumerate(functions):
-                f.write((parts[n] if n in parts else had[of[n]]).replace(MARK, str(i)))
+                f.write(START + (parts[n] if n in parts else had[of[n]]).replace(MARK, str(i)))
             for i, p in enumerate(extra, len(functions)):
-                f.write(alone(p).replace(MARK, str(i)))
+                f.write(START + alone(p).replace(MARK, str(i)))
             f.write(tail)
         r = subprocess.run([*cc, "-c", os.path.join(t, "all.s"), "-o", obj], capture_output=True, text=True, encoding="utf-8",
                            errors="replace", env=env)
@@ -201,5 +223,5 @@ def _compile(cc, src, obj, env, text, header, functions):
             raise Unknown(r.stderr[:200])
         if left:
             save(k, {**{of[n]: had[of[n]] for n in functions if of[n] in had}, **keep}, t)
-        r.kept = len(functions) - len(left)
+        r.kept, r.parts = len(functions) - len(left), k
         return r

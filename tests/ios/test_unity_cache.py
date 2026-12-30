@@ -86,7 +86,7 @@ class AutomaticUnity(unittest.TestCase):
         self.assertEqual(Path(self.build()[1]).read_bytes(), b"image first")
         self.compiler.assert_called_once()
         entry = next((self.cache / unity_cache.KIND).iterdir())
-        (entry / "0").unlink()
+        (entry / "0.gz").unlink()
         self.build(self.root / "third")
         self.assertEqual(self.compiler.call_count, 2)
 

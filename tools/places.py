@@ -32,7 +32,7 @@ import tempfile
 ID = "io.github.d0lb33.transplant"
 SETTINGS, ORIGINAL, BUILDS, ZIPS = "Settings", "Original", "Builds", "Zips"
 MAC, IOS = "macOS", "iOS"
-GB = 1 << 30
+GB = 10 ** 9            # as Finder and the app count
 
 
 class Problem(SystemExit):
@@ -107,6 +107,11 @@ def logs():
 
 def phone_app():
     return home() / "iPhone and iPad App"
+
+
+def cache_limit_chosen():
+    """Whether a person set the limit, and not cache_limit."""
+    return bool(os.environ.get("DAISY_BUILD_CACHE_GB") or preference("cacheGB"))
 
 
 def cache_limit(folder=None):

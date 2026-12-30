@@ -16,13 +16,14 @@ import SwiftUI
                         package: target == "library" ? there + title + ".transplant" : nil, packageBytes: 48_300_000, packageID: "demo." + name, packageVersion: "")
     }
 
+    static var failing = "", step = 120        // a game whose build fails, and the milliseconds of each step
     static func build(_ port: Port) async {
         for i in 0...50 where port.building {
             port.fraction = Double(i) / 50
             port.step = i < 12 ? nil : i < 40 ? Step(done: Int64(i * 9), total: 360, left: i < 15 ? nil : (40 - i) * 10, unit: "count") : Step(done: Int64(i - 40) * 420_000_000, total: 4_200_000_000, left: i < 43 ? nil : (50 - i) * 20)
             port.words = i >= 40 && i < 50 ? "Compressing the game files" : i < 12 ? "Translated engine\(i).dll" : i < 40 ? "Compiling and reusing game code" : "Building the app"
             port.log.append("[\(i)] \(port.words)")
-            try? await Task.sleep(for: .milliseconds(120))
+            try? await Task.sleep(for: .milliseconds(step))
         }
     }
 
@@ -62,6 +63,27 @@ import SwiftUI
         ], parts: [.init(path: one, title: "Lantern", bytes: 124_000_000), .init(path: two, title: "Lantern II: The Long Night", bytes: 163_000_000)], absentParts: ["Lantern III"])
         p.settings.libraries = [:]
         return p
+    }
+
+    static let cache = BuildCache.Usage(bytes: 33_200_000_000, limit: 60_000_000_000, chosen: false, free: 214_000_000_000, games: [
+        .init(title: "Station Nine", folder: "a", bytes: 12_000_000_000), .init(title: "The Long Orchard", folder: "b", bytes: 7_000_000_000), .init(title: "Harbor Lights", folder: "c", bytes: 3_000_000_000)],
+        other: 9_600_000_000, unlisted: [])
+    static let space: Space = {
+        let there = home
+        func game(_ title: String, _ parts: [(String, Double, Int)]) -> Space.Game { .init(folder: there.appending(path: title).path, parts: parts.map { .init(kind: $0.0, path: "/tmp", bytes: Int64($0.1 * 1e9), count: $0.2) }) }
+        return Space(games: [
+            game("Station Nine", [("files", 11.6, 1), ("zips", 14.6, 2), ("mac", 5.2, 1), ("device", 3.1, 1), ("cache", 12.9, 1), ("shaders", 0.6, 1), ("settings", 0.02, 1)]),
+            game("The Long Orchard", [("files", 6.1, 1), ("zips", 3.9, 1), ("device", 2.2, 1), ("cache", 7.5, 1), ("shaders", 0.3, 1)]),
+            game("Harbor Lights", [("files", 2.4, 1), ("zips", 1.3, 1), ("mac", 1.9, 1), ("cache", 3.2, 1)]),
+            game("Paper Kingdoms", [("files", 1.8, 1), ("mac", 0.8, 1)]), game("Copper Canyon", [("files", 4.2, 1)])],
+            shared: [.init(kind: "old", path: "/tmp", bytes: 9_600_000_000, count: 1), .init(kind: "tools", path: "/tmp", bytes: 3_700_000_000, count: 1), .init(kind: "phone", path: "/tmp", bytes: 680_000_000, count: 1)],
+            cache: cache, free: 214_000_000_000, size: 994_000_000_000)
+    }()
+    /// One game for each thing it can say.
+    static func forecasts(_ p: Port) -> [String: Forecast] {
+        func f(_ state: String, _ kept: Int, _ why: String, _ seconds: Int) -> Forecast { .init(state: state, kept: kept, parts: 960, why: why, changed: false, seconds: seconds, adds: 0) }
+        let all: [String: Forecast] = ["Harbor Lights": f("ready", 960, "", 95), "The Long Orchard": f("functions", 960, "translator", 420), "Station Nine": f("all", 0, "translator", 3900), "Paper Kingdoms": f("some", 610, "stopped", 900)]
+        return all[p.settings.title].map { one in Dictionary(uniqueKeysWithValues: p.targets.map { ($0, one) }) } ?? [:]
     }
 
     static func nearby(sending: Bool = false, pairing: Bool = false) {

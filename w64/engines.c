@@ -6,6 +6,7 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
+#include <mach/mach.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -18,6 +19,7 @@
 typedef uint16_t u16;
 const char *w64_pgetenv(const char *); void *w64_native_fn(const char *, const char *); uint64_t w64_thread(void *, void *, uint32_t *, uint64_t);
 static void err(uint32_t e) { *(uint32_t *)(w64_teb() + 0x68) = e; }
+#define FAILS(d, n, e, v) W64(d, n, uint64_t, void) { err(e); return v; }
 static size_t wlen(const u16 *s) { size_t n = 0; while (s[n]) n++; return n; }
 
 /* ---- the C runtime's heap under its other names (msvcp140, vcruntime140). Zeroed, as malloc is (natives.c) */
@@ -307,3 +309,70 @@ W64(ws2_32, WSAAddressToStringW, int, const uint8_t *a, uint32_t len, void *prot
     if (p) snprintf(t, sizeof t, six ? "[%s%s]:%d" : "%s%s:%d", ip, sc, p); else snprintf(t, sizeof t, "%s%s", ip, sc);
     uint32_t k = (uint32_t)strlen(t) + 1; if (!o || *n < k) { *n = k; err(10014); return -1; }
     for (uint32_t i = 0; i < k; i++) o[i] = (u16)t[i]; *n = k; return 0; }
+W64(ws2_32, InetNtopW, const u16 *, int family, const void *a, u16 *o, uint64_t n) {
+    char t[64]; if (family != 2 && family != 23) { err(10047); return 0; } if (!a || !o) { err(10014); return 0; }
+    if (!inet_ntop(family == 23 ? AF_INET6 : AF_INET, a, t, sizeof t)) { err(10022); return 0; }
+    size_t k = strlen(t) + 1; if (n < k) { err(87); return 0; } for (size_t i = 0; i < k; i++) o[i] = (u16)t[i]; return o; }
+
+/* ---- job objects. A program is alone here: it starts no other Windows program, so it is the only one that a job can
+   hold, and a job has nothing left to end when it closes. Limits that Windows would enforce (memory, time, how many
+   processes) are refused, so that no program counts on them. The handle is an event: it can be waited for and closed */
+typedef struct job { void *h; uint32_t flags; int holds; struct job *next; } job;
+static pthread_mutex_t g_jobs_lock = PTHREAD_MUTEX_INITIALIZER; static job *g_jobs;
+static job *job_of(void *h) { job *j = g_jobs; while (j && (h ? j->h != h : !j->holds)) j = j->next; return j; }   /* no handle: the job that the program is in */
+static void *new_job(void) {
+    WINAPI64 void *(*make)(void *, int, int, const void *) = w64_native_fn("KERNEL32.dll", "CreateEventW"); void *h = make ? make(0, 1, 0, 0) : 0; if (!h) return 0;
+    pthread_mutex_lock(&g_jobs_lock); job *j = job_of(h);   /* a closed job's number can come again */
+    if (!j && (j = calloc(1, sizeof *j))) { j->next = g_jobs; g_jobs = j; } if (j) { j->h = h; j->flags = 0; j->holds = 0; }
+    pthread_mutex_unlock(&g_jobs_lock); if (!j) err(8); return j ? h : 0; }
+K(CreateJobObjectW, void *, void *sa, const u16 *name) { return new_job(); }
+K(CreateJobObjectA, void *, void *sa, const char *name) { return new_job(); }
+K(AssignProcessToJobObject, int, void *h, void *process) {
+    if (process != (void *)-1 || !h) { err(6); return 0; } pthread_mutex_lock(&g_jobs_lock); job *j = job_of(h); if (j) j->holds = 1; pthread_mutex_unlock(&g_jobs_lock); if (!j) err(6); return j != 0; }
+K(IsProcessInJob, int, void *process, void *h, int *in) {
+    if (!in) { err(87); return 0; } if (process != (void *)-1) { err(6); return 0; }
+    pthread_mutex_lock(&g_jobs_lock); job *j = job_of(h); int holds = j && j->holds; pthread_mutex_unlock(&g_jobs_lock); if (h && !j) { err(6); return 0; } *in = holds; return 1; }
+/* 2 and 9 are the basic and the extended limits, with their flags after two times */
+K(SetInformationJobObject, int, void *h, int what, const void *in, uint32_t n) {
+    if (what != 2 && what != 9) { err(50); return 0; } if (!in || n != (what == 2 ? 64u : 144u)) { err(24); return 0; }
+    uint32_t f; memcpy(&f, (const uint8_t *)in + 16, 4); if (f & ~0x3c00u) { err(50); return 0; }   /* what happens to the others when it closes or one fails, and who may leave */
+    pthread_mutex_lock(&g_jobs_lock); job *j = h ? job_of(h) : 0; if (j) j->flags = f; pthread_mutex_unlock(&g_jobs_lock); if (!j) err(6); return j != 0; }
+K(QueryInformationJobObject, int, void *h, int what, void *o, uint32_t n, uint32_t *used) {
+    uint32_t want = what == 1 ? 48 : what == 2 ? 64 : what == 3 ? 16 : what == 9 ? 144 : 0; uint8_t b[144] = {0}; if (!want) { err(50); return 0; }
+    if (used) *used = want; if (!o || n < want) { err(what == 3 ? 234 : 24); return 0; }
+    pthread_mutex_lock(&g_jobs_lock); job *j = job_of(h); job v = j ? *j : (job){0}; pthread_mutex_unlock(&g_jobs_lock); if (!j) { err(h ? 6 : 5); return 0; }
+    uint32_t one = (uint32_t)v.holds; uint64_t id = (uint64_t)getpid();
+    if (what == 1) { memcpy(b + 36, &one, 4); memcpy(b + 40, &one, 4); }   /* all processes so far, and now */
+    else if (what == 3) { memcpy(b, &one, 4); memcpy(b + 4, &one, 4); if (one) memcpy(b + 8, &id, 8); }
+    else memcpy(b + 16, &v.flags, 4);
+    memcpy(o, b, want); return 1; }
+
+/* ---- how long the program ran. The cycles are at 3 GHz, as the time stamp counter is (runtime/tsc.h) */
+K(QueryUnbiasedInterruptTime, int, uint64_t *o) { if (!o) { err(87); return 0; } *o = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 100; return 1; }   /* without the time asleep */
+K(QueryProcessCycleTime, int, void *process, uint64_t *o) { if (!o) { err(87); return 0; } if (process != (void *)-1) { err(6); return 0; } *o = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) * 3; return 1; }
+K(QueryIdleProcessorCycleTime, int, uint32_t *n, uint64_t *o) {
+    natural_t cores = 0; processor_info_array_t t = 0; mach_msg_type_number_t k = 0; if (!n) { err(87); return 0; }
+    mach_port_t host = mach_host_self(); kern_return_t r = host_processor_info(host, PROCESSOR_CPU_LOAD_INFO, &cores, &t, &k); mach_port_deallocate(mach_task_self(), host); if (r) { err(31); return 0; }
+    uint32_t want = cores * 8, room = *n; *n = want; int ok = !o || room >= want; if (o && ok) for (natural_t i = 0; i < cores; i++) o[i] = (uint64_t)(uint32_t)t[i * CPU_STATE_MAX + CPU_STATE_IDLE] * 30000000u;   /* ticks of 10 ms */
+    vm_deallocate(mach_task_self(), (vm_address_t)t, k * sizeof *t); if (!ok) err(122); return ok; }
+FAILS(KERNEL32, GetProcessIoCounters, 50, 0)   /* iOS counts no bytes for a program */
+
+/* ---- files and text */
+K(CopyFile2, uint32_t, const u16 *a, const u16 *b, const uint8_t *how) {
+    uint32_t size = 0, f = 0; int *cancel = 0; if (!a || !b) return 0x80070057u; if (how) { memcpy(&size, how, 4); if (size < 32) return 0x80070057u; memcpy(&f, how + 4, 4); memcpy(&cancel, how + 8, 8); }
+    if (cancel && *cancel) return 0x800704d3u;
+    WINAPI64 int (*copy)(const u16 *, const u16 *, int) = w64_native_fn("KERNEL32.dll", "CopyFileW"); if (copy && copy(a, b, f & 1)) return 0;
+    uint32_t e = *(uint32_t *)(w64_teb() + 0x68); return 0x80070000u | (e ? e & 0xffff : 31); }
+W64(SHLWAPI, PathRenameExtensionW, int, u16 *p, const u16 *ext) {
+    if (!p || !ext) return 0; size_t n = wlen(p), at = n; for (size_t i = 0; i < n; i++) if (p[i] == '\\' || p[i] == '/' || p[i] == ' ') at = n; else if (p[i] == '.') at = i;
+    size_t k = wlen(ext); if (at + k >= 260) return 0; memcpy(p + at, ext, (k + 1) * 2); return 1; }
+C(_strtol_l, int32_t, const char *s, char **e, int base, void *l) { long v = strtol(s, e, base); if (v > INT32_MAX) { errno = 34; v = INT32_MAX; } if (v < INT32_MIN) { errno = 34; v = INT32_MIN; } return (int32_t)v; }
+
+/* ---- what is not here, with the code that Windows has for it */
+W64(dsound, DirectSoundCaptureEnumerateW, uint32_t, void *each, void *user) { return each ? 0 : 0x80070057u; }   /* no device to record from: the routine is not called */
+W64(dsound, DirectSoundCaptureCreate8, uint32_t, void *id, void **o, void *outer) { if (!o) return 0x80070057u; *o = 0; return 0x88780078u; }   /* DSERR_NODRIVER */
+W64(secur32, CompleteAuthToken, uint32_t, void *context, void *token) { return 0x80090302u; }   /* Schannel does not have it either */
+FAILS(advapi32, CryptImportKey, 0x80090008u, 0) FAILS(advapi32, CryptEncrypt, 0x80090008u, 0)   /* as the rest of CryptoAPI (gap.c) */
+FAILS(crypt32, PFXImportCertStore, 50, 0)
+FAILS(dbghelp, SymGetSymFromName64, 487, 0) FAILS(dbghelp, SymFromInlineContext, 487, 0) FAILS(dbghelp, SymGetLineFromInlineContext, 487, 0) FAILS(dbghelp, SymQueryInlineTrace, 487, 0)   /* no symbols */
+FAILS(dbghelp, SymAddrIncludeInlineTrace, 0, 0) FAILS(dbghelp, SymSrvStoreFileW, 50, 0)

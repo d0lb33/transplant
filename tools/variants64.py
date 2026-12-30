@@ -323,6 +323,8 @@ def resolve(view, name, choice, *, imports_only=(), added=(), progress=None):
     exe = key(logical(choice["exe"]))
     records, errors = {}, {}
     first_pass = True
+    if automatic := {*choice.get("automatic", ()), *added}:
+        choice = {**choice, "automatic": sorted(automatic)}
 
     def inspect(path):
         if path in records:
@@ -357,6 +359,8 @@ def resolve(view, name, choice, *, imports_only=(), added=(), progress=None):
     # no hints, host providers, or changes to module addresses in the final plan.
     plan = _resolve(view, name, choice, inspect, optional, progress=progress)
     plan["choices"] = {p: m for p, m in plan["choices"].items() if p not in optional}
+    if "automatic" in plan:
+        plan["automatic"] = [p for p in plan["automatic"] if p not in optional]
     if layout := {p: v for p, v in plan.pop("unity_layout", {}).items() if p not in optional}:
         plan["unity_layout"] = layout
     plan["limits"] += limits
@@ -376,10 +380,9 @@ def _resolve(view, name, choice, inspect, imports_only, *, trials=(), progress=N
            or any(type(row.get(k)) is not bool for k in ("automatic", "late"))
            or (row["automatic"] and p in supplied) for p, row in layout.items()):
         raise Problem("Invalid Unity library selection")
-    auto = {p for p, row in layout.items() if row["automatic"]}
-    plugin_dir = str(Path(exe).with_suffix("")) + "_data/plugins/"
-    available = {Path(p).name for p in view} if auto else set()
-    unavailable = set()
+    # What the build found by itself, and not the person
+    auto = {p for p, row in layout.items() if row["automatic"]} | set(choice.get("automatic", ())) - supplied
+    loose, unavailable = set(auto), set()
     imports = {}
     blocked = set(STEAM)
     host = set()
@@ -448,11 +451,14 @@ def _resolve(view, name, choice, inspect, imports_only, *, trials=(), progress=N
         if windows(base):
             host.add(base)
             return None
-        # Like the original player, keep discovered Unity plug-ins that
-        # import an unavailable API for a different graphics backend. The
-        # loader reports each unresolved import and traps if it is called.
-        # Explicit providers, exclusions and missing exports remain strict.
-        if optional and dll == base and base not in available:
+        # As in a build without a file set, keep a library that was found
+        # by itself and asks for one that is not there: often it is for
+        # another graphics card, or loaded only when it is called. Without it
+        # all that need it would go too, which in an Unreal game is nearly
+        # everything. The loader reports each unresolved import and traps if
+        # it is called. Explicit providers, exclusions and missing exports
+        # remain strict.
+        if optional and dll == base:
             unavailable.add(base)
             return None
         raise Problem(f"Missing dependency {dll}")
@@ -476,11 +482,13 @@ def _resolve(view, name, choice, inspect, imports_only, *, trials=(), progress=N
         seen[p] = reason
         for dll_name, fn, kind in needs:
             try:
-                dep = provider(dll_name, reason == "plug-in" and p in auto and p.startswith(plugin_dir))
+                dep = provider(dll_name, p in loose)
             except Problem as e:
                 raise Problem(f"{rel} needs {dll_name}!{fn}. {e}") from e
             edges.append((p, dep, dll_name, fn))
             if dep:
+                if p in loose and dep not in supplied and dep not in modes:
+                    loose.add(dep)
                 if layout and kind == "import":
                     imports.setdefault(p, {})[dll_name] = dep
                 visit(dep, kind)
@@ -579,12 +587,13 @@ def _resolve(view, name, choice, inspect, imports_only, *, trials=(), progress=N
     suggestions = sorted(rel for p, (rel, _) in view.items() if p not in seen and Path(p).name in likely
                          and p not in modes and Path(p).name not in host | blocked)
     limits = ["Translated libraries stay loaded until this game exits."]
-    limits.extend(f"Unity plug-in imports from {dll} are unavailable. Calling one can stop the game."
+    limits.extend(f"{dll} is not available. A library that calls it can stop the game."
                   for dll in sorted(unavailable))
     if steam == "bridge":
         limits.append("The Mac Steam client bridge requires the desktop builder. It cannot run in Catalyst or on iOS.")
     return {"version": 1, "name": name, "steam": steam, "exe": view[exe][0], "absent": sorted(blocked),
             **({"unity_layout": layout} if layout else {}),
+            **({"automatic": choice["automatic"]} if choice.get("automatic") else {}),
             "host": sorted(host), "protected": protected,
             "modules": [module(p, i) for i, p in enumerate(order, 1)],
             "files": choice["files"], "choices": modes,
