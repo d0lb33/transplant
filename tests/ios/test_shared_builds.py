@@ -322,6 +322,18 @@ class Builds(unittest.TestCase):
                     self.assertEqual(self.build(bits, first)[:2], (0, 0))
                     self.assertEqual(self.build(bits, then)[:2], (0, 0))
 
+    def test_a_game_remembers_its_places(self):
+        for bits in (32, 64):
+            with self.subTest(bits=bits):
+                shutil.rmtree(self.dir / "cache", ignore_errors=True)
+                places = self.dir / f"Shared{bits}/modules.json"
+                compiled = self.build(bits, "iphoneos", "--places", str(places))[1]
+                self.assertGreater(compiled, 0)
+                said = json.loads(places.read_text())
+                self.assertEqual(len(said["at"]), 1)
+                self.assertEqual(self.build(bits, "maccatalyst", "--places", str(places)), (0, 0, compiled))
+                self.assertEqual(json.loads(places.read_text()), said)
+
     def test_a_build_with_the_macs_own_addresses_stays_until_the_iphone_has_all(self):
         old = "--base64", "0x10000000000"
         self.assertEqual(self.build(64, "maccatalyst", *old)[0], 1)

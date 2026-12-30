@@ -4,8 +4,9 @@ those that changed.
 One file has thousands of functions (pe2mac/lift_a64.py), and takes half a minute. After a change of the translator nearly
 every file differs, but in a few functions. Each function is compiled on its own: the others in its file are only names to
 it (A64_OWN in the file's header), so its code depends on its own text and on the headers and options. That makes the
-assembler text of a function good for any file that has the same function, and a file made from kept functions the same as
-one compiled whole, to the last byte.
+assembler text of a function good for any file that has the same function, and a file made from kept functions does the same
+as one compiled whole. Nearly always it is the same to the last byte: now and then the compiler gives two registers of a
+function the other way round, by what came before it in the file (one of 4,258 functions in a file of Satisfactory).
 
 A function is not kept if it uses something that the compiler made for that file alone, such as a copy of a helper or a
 table of constants. Anything unexpected in the compiler's text means that the file is compiled whole, as before."""

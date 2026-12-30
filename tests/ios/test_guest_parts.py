@@ -1,4 +1,5 @@
-"""Only the functions that changed are compiled, and the object is the one of a whole compile (tools/guest_parts.py)."""
+"""Only the functions that changed are compiled, and the object does the same as a whole compile. For these small files it is
+also the same to the last byte (tools/guest_parts.py)."""
 import sandbox  # noqa: F401  first: no test uses a person's folders
 import os
 from pathlib import Path
