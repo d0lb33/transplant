@@ -51,6 +51,20 @@ int main(void) { at(1024, 768, 512, 384); at(1376, 960, 688, 480); at(1376, 960,
             self.assertEqual(r.stdout, "0,0 1024x768 480.0,360.0; 48,0 1280x960 480.0,360.0; 48,0 1280x960 0.0,0.0; 48,0 1280x960 959.0,719.0; "
                                        "0,200 800x600 480.0,0.0; 0,0 1000x748 480.0,360.0; 1376x960")
 
+    def test_a_movement_goes_every_way(self):
+        """The trackpad, and a finger that turns the camera, in a picture that keeps its size: up and left were lost."""
+        user = (SOURCE / "w64/user32.m").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            r = build(tmp, f'#include <stdio.h>\n#include "{SOURCE}/w64/picture.h"\n' + """
+static void by(PictureRect r, double x, double y) { picture_move(r, 960, 720, &x, &y); printf("%.1f,%.1f; ", x, y); }
+int main(void) { PictureRect r = picture_fit(1376, 960, 960, 720); by(r, 8, 4); by(r, -8, -4); by(r, 8, -4); by((PictureRect){0, 0, 480, 720}, -8, -4); by((PictureRect){0}, -8, -4); }
+""")
+            self.assertEqual(r.stdout, "6.0,3.0; -6.0,-3.0; 6.0,-3.0; -16.0,-4.0; -8.0,-4.0; ")
+        turns = [line for line in user.splitlines() if re.search(r"pointer_turn\(p\.", line)]
+        self.assertEqual(len(turns), 2)
+        for line in turns:
+            self.assertIn("mapMove:", line)
+
     def test_typed_characters_come_once(self):
         """The keyboard posts a key's character itself, so TranslateMessage adds none; Return and Ctrl+C still get theirs."""
         user = (SOURCE / "w64/user32.m").read_text()

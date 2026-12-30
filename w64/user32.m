@@ -325,6 +325,12 @@ static void pointer_apply(void) {   /* main thread */
     else { if (b.width > 0 && w->rw > 0) x = x * w->rw / b.width; if (b.height > 0 && w->rh > 0) y = y * w->rh / b.height; }
     return CGPointMake(x, y);
 }
+- (CGPoint)mapMove:(CGPoint)p {
+    if (!w) return p;
+    CGSize b = self.bounds.size; double x = p.x, y = p.y; PictureRect whole = {0, 0, b.width, b.height};
+    picture_move(shaped() && !apart(w) ? ios_picture(b) : whole, w->rw, w->rh, &x, &y);
+    return CGPointMake(x, y);
+}
 - (void)layoutSubviews {
     [super layoutSubviews];
     for (CALayer *sub in self.layer.sublayers) {
@@ -381,7 +387,7 @@ static void pointer_apply(void) {   /* main thread */
         else if (a.what == FingerDrag) { int dx = (int)p.x - (int)lastPt.x, dy = (int)p.y - (int)lastPt.y; [self put:p];
             if (dx || dy) { rawpush(0, dx, dy, 0, 0, 0, 0, 0); if (w64_input_tap) w64_input_tap(2, dx, dy); }
             mouse(w, 0x200, 0, 0, 0, 0); }
-        else if (a.what == FingerTurn) pointer_turn(p.x, p.y);
+        else if (a.what == FingerTurn) { p = [self mapMove:CGPointMake(a.x, a.y)]; pointer_turn(p.x, p.y); }
         else pointer_button(w, a.button - 1, a.what == FingerDown, finger.twice && a.button == 1); }
     finger.n = 0;
     if (ticking || !finger_waits(&finger)) return;
@@ -487,7 +493,7 @@ void daisy_deck_key(int vk, int down, int twice) {
 void daisy_deck_move(double dx, double dy) {       /* points of the screen, as a finger that drags on the game */
     W64View *v = deck_view(); if (!v) return;
     deck_place(v->w);
-    CGPoint o = [v mapPoint:CGPointZero], p = [v mapPoint:CGPointMake(dx, dy)]; pointer_turn(p.x - o.x, p.y - o.y); v->hasLast = 0; }
+    CGPoint p = [v mapMove:CGPointMake(dx, dy)]; pointer_turn(p.x, p.y); v->hasLast = 0; }
 void daisy_deck_wheel(int notches) {
     w64win *w = input_window(); if (!w || !notches) return; int d = 120 * MAX(-20, MIN(20, notches));
     mouse(w, 0x20a, 0, 0, 0x400, (uint64_t)(uint16_t)d << 16); if (w64_input_tap) w64_input_tap(3, d, 0); }

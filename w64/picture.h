@@ -12,6 +12,9 @@ static void picture_point(PictureRect r, double gw, double gh, double *x, double
     if (r.w <= 0 || r.h <= 0) return; if (gw <= 0) gw = r.w; if (gh <= 0) gh = r.h;
     double a = (*x - r.x) * gw / r.w, b = (*y - r.y) * gh / r.h;
     *x = a < 0 ? 0 : a > gw - 1 ? gw - 1 : a; *y = b < 0 ? 0 : b > gh - 1 ? gh - 1 : b; }
+/* A movement in the view, in the program's pixels. It has no place, so nothing holds it: as a point beside the corner, every way up and left was 0. */
+static void picture_move(PictureRect r, double gw, double gh, double *dx, double *dy) {
+    if (r.w > 0 && gw > 0) *dx = *dx * gw / r.w; if (r.h > 0 && gh > 0) *dy = *dy * gh / r.h; }
 /* The sizes a screen of W by H says it can have, smallest first: the usual ones that fit, in its own shape and in 16:9, and its own. Windows always has that one, and
    a program that is told only of others cannot fill the screen. */
 static int screen_modes(int W, int H, uint32_t (*o)[2], int most) {
