@@ -2,6 +2,8 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+/* First address above the Windows application range reported by GetSystemInfo. */
+#define W64_USER_END 0x7fffffff0000ull
 #ifdef __OBJC__
 #include <TargetConditionals.h>
 #include <CoreGraphics/CoreGraphics.h>

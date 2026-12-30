@@ -180,18 +180,35 @@ W64(KERNEL32, GetCurrentProcess, void *, void) { return (void *)-1; }
 #include <mach/mach_vm.h>
 #endif
 W64(KERNEL32, VirtualQuery, uint64_t, const void *a, uint64_t *i, uint64_t n) {
-    if (n < 48) return 0;
+    if (n < 48) { *(uint32_t *)(w64_teb() + 0x68) = 24; return 0; } /* ERROR_BAD_LENGTH */
+    if ((uintptr_t)a >= W64_USER_END) { *(uint32_t *)(w64_teb() + 0x68) = 87; return 0; }
+    if (!i) { *(uint32_t *)(w64_teb() + 0x68) = 998; return 0; }
 #if W64_LIFTED
     if (w64_system_region && w64_system_region((uintptr_t)a, i)) return 48;
 #endif
+    const uint64_t ad = (uintptr_t)a & ~4095ull;
+    vm_region_basic_info_data_64_t b;
+    mach_msg_type_number_t c = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t o = MACH_PORT_NULL;
 #if TARGET_OS_IOS
-    vm_address_t ad = (vm_address_t)((uint64_t)a & ~0xfffull), q = ad; vm_size_t sz = 0;
-    vm_region_basic_info_data_64_t b; mach_msg_type_number_t c = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t o;
-    if (vm_region_64(mach_task_self(), &q, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&b, &c, &o) || q > ad) { i[0] = ad; i[1] = 0; ((uint32_t *)i)[4] = 0; i[3] = 0x10000; ((uint32_t *)i)[8] = 0x10000; ((uint32_t *)i)[9] = 1; ((uint32_t *)i)[10] = 0; return 48; }
+    vm_address_t q = ad; vm_size_t sz = 0;
+    kern_return_t kr = vm_region_64(mach_task_self(), &q, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&b, &c, &o);
 #else
-    mach_vm_address_t ad = (uint64_t)a & ~0xfffull; mach_vm_size_t sz = 0; vm_region_basic_info_data_64_t b; mach_msg_type_number_t c = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t o; mach_vm_address_t q = ad;
-    if (mach_vm_region(mach_task_self(), &q, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&b, &c, &o) || q > ad) { i[0] = ad; i[1] = 0; ((uint32_t *)i)[4] = 0; i[3] = 0x10000; ((uint32_t *)i)[8] = 0x10000; ((uint32_t *)i)[9] = 1; ((uint32_t *)i)[10] = 0; return 48; }
+    mach_vm_address_t q = ad; mach_vm_size_t sz = 0;
+    kern_return_t kr = mach_vm_region(mach_task_self(), &q, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&b, &c, &o);
 #endif
+    if (o != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), o);
+    /* In a gap Mach returns the next mapping, or KERN_INVALID_ADDRESS
+       after the last one. Windows counts from the queried 4 KiB page. */
+    if (kr == KERN_INVALID_ADDRESS) q = W64_USER_END;
+    else if (kr != KERN_SUCCESS) { *(uint32_t *)(w64_teb() + 0x68) = 31; return 0; }
+    if (q > ad) {
+        i[0] = ad; i[1] = i[2] = 0;
+        i[3] = (q < W64_USER_END ? q : W64_USER_END) - ad;
+        i[4] = 0x10000ull | (1ull << 32); /* MEM_FREE, PAGE_NOACCESS */
+        i[5] = 0;
+        return 48;
+    }
     uint32_t pr = b.protection & 4 ? (b.protection & 2 ? 0x40 : 0x20) : b.protection & 2 ? 4 : b.protection & 1 ? 2 : 1; const w64_mod *w64_mod_at(uint64_t); const w64_mod *m = w64_mod_at(ad);
     uint8_t *tb = w64_teb(); if (tb) { uint64_t hi = *(uint64_t *)(tb + 8), lo = *(uint64_t *)(tb + 16); if (ad >= lo && ad < hi) { if (q < lo) q = lo; sz = hi - q; } }
     int w64_va_at(uint64_t, uint64_t *, uint64_t *); uint64_t vb, ve; if (!m && w64_va_at(ad, &vb, &ve)) { if (q + sz > ve) sz = ve - q; q = vb > q ? (sz -= vb - q, vb) : q; } else vb = q;
