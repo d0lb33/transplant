@@ -58,6 +58,25 @@ int main(int c, char **v) {
 
 
 class FileCalls(unittest.TestCase):
+    def test_file_type(self):
+        source = (ROOT / "w64/k32.c").read_text()
+        start = source.index("K(GetFileType,")
+        body = source[start:source.index("static uint64_t wft(", start)]
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "type.c").write_text(HEAD + "#include <sys/stat.h>\n" + body + r'''
+int main(int argc, char **argv) {
+    int dir = open(argv[1], O_RDONLY), file = open(argv[2], O_RDONLY), ends[2];
+    assert(dir >= 0 && file >= 0 && pipe(ends) == 0);
+    assert(GetFileType(0x100 + dir) == 1 && GetFileType(0x100 + file) == 1);
+    assert(GetFileType(0x100 + ends[0]) == 3 && GetFileType(0x100 + ends[1]) == 3);
+    assert(GetFileType(0x100000100ull + file) == 0 && last == 6);
+    close(dir); last = 0;
+    assert(GetFileType(0x100 + dir) == 0 && last == 6);
+}
+''')
+            subprocess.run(["clang", f"{tmp}/type.c", "-o", f"{tmp}/type"], check=True)
+            subprocess.run([f"{tmp}/type", tmp, f"{tmp}/type.c"], check=True)
+
     def test_directory_query(self):
         source = (ROOT / "w64/k32.c").read_text()
         body = HEAD + r'''

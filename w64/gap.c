@@ -104,13 +104,22 @@ K(CreateWaitableTimerW, void *, void *s, int man, const void *n) { H void *(*f)(
 FAIL(KERNEL32, InitializeProcThreadAttributeList, 50) FAIL(KERNEL32, UpdateProcThreadAttribute, 50) RET(KERNEL32, DeleteProcThreadAttributeList, 0) FAIL(KERNEL32, ReadConsoleA, 6) FAIL(KERNEL32, SetConsoleScreenBufferSize, 6) FAIL(KERNEL32, SetConsoleWindowInfo, 6) FAIL(KERNEL32, GetDllDirectoryW, 0)
  RET(KERNEL32, RegisterApplicationRestart, 0) RET(KERNEL32, UnregisterApplicationRestart, 0) RET(KERNEL32, GetApplicationRestartSettings, 0x80070490) FAIL(KERNEL32, ReadDirectoryChangesW, 50)
 /* the program first, then its libraries. psapi.dll has these functions without the K32 (loader.c) */
+uint32_t w64_native_modules(uint64_t *, uint32_t);
+const char *w64_native_image(uint64_t);
 K(K32EnumProcessModules, int, void *p, uint64_t *o, uint32_t n, uint32_t *need) { extern const w64_mod *w64_main; const w64_mod *w64_mod_nth(int); uint32_t k = 0; if (!need || (n && !o)) { err(87); return 0; }
     if (n >= 8) o[0] = w64_main->base; k = 1; const w64_mod *m; for (int i = 0; (m = w64_mod_nth(i)); i++) if (m != w64_main) { if ((uint64_t)(k + 1) * 8 <= n) o[k] = m->base; k++; }
-    *need = k * 8; return 1; }
+    uint32_t room = n / 8 > k ? n / 8 - k : 0;
+    *need = (k + w64_native_modules(room ? o + k : NULL, room)) * 8; return 1; }
 K(K32EnumProcessModulesEx, int, void *p, uint64_t *o, uint32_t n, uint32_t *need, uint32_t f) { return w_KERNEL32_K32EnumProcessModules(p, o, n, need); }
 K(K32GetModuleFileNameExW, uint32_t, void *p, void *m, uint16_t *o, uint32_t n) { H uint32_t (*f)(void *, uint16_t *, uint32_t) = w64_native_fn("KERNEL32.dll", "GetModuleFileNameW"); return f(m, o, n); }
 K(K32GetModuleBaseNameW, uint32_t, void *p, void *m, uint16_t *o, uint32_t n) { uint16_t b[1024]; int k = w_KERNEL32_K32GetModuleFileNameExW(p, m, b, 1024), s = 0; for (int i = 0; i < k; i++) if (b[i] == '\\') s = i + 1; int i = 0; for (; s + i < k && i < (int)n - 1; i++) o[i] = b[s + i]; o[i] = 0; return i; }
-K(K32GetModuleInformation, int, void *p, uint64_t m, uint64_t *o, uint32_t n) { const w64_mod *w64_mod_at(uint64_t); const w64_mod *q = w64_mod_at(m); if (!q) { err(6); return 0; } o[0] = q->base; o[1] = q->size; o[2] = q->base + q->entry; return 1; }
+K(K32GetModuleInformation, int, void *p, uint64_t m, uint64_t *o, uint32_t n) {
+    if (!o || n < 24) { err(122); return 0; }
+    const w64_mod *w64_mod_at(uint64_t); const w64_mod *q = w64_mod_at(m);
+    if (q) { o[0] = q->base; o[1] = q->size; o[2] = q->base + q->entry; return 1; }
+    if (!w64_native_image(m)) { err(6); return 0; }
+    o[0] = m; o[1] = 4096; o[2] = 0; return 1;   /* nat_handle: one page without an entry point */
+}
 K(GetDateFormatEx, int, void *l, uint32_t f, void *t, void *m, void *o, int n, void *c) { H int (*g)(uint32_t, uint32_t, void *, void *, void *, int) = w64_native_fn("KERNEL32.dll", "GetDateFormatW"); return g(0x409, f, t, m, o, n); }
 K(GetTimeFormatEx, int, void *l, uint32_t f, void *t, void *m, void *o, int n) { H int (*g)(uint32_t, uint32_t, void *, void *, void *, int) = w64_native_fn("KERNEL32.dll", "GetTimeFormatW"); return g(0x409, f, t, m, o, n); }
 static int numfmt(const uint16_t *v, uint16_t *o, int n, const char *pre) { uint16_t b[128]; int k = 0, len = wl(v), dot = len; for (int i = 0; i < len; i++) if (v[i] == '.') { dot = i; break; } for (const char *p = pre; *p; p++) b[k++] = *p; int s = 0; if (len && v[0] == '-') { b[k++] = '-'; s = 1; } for (int i = s; i < dot && k < 100; i++) { if (i > s && (dot - i) % 3 == 0) b[k++] = ','; b[k++] = v[i]; } b[k++] = '.'; for (int i = 1; i <= 2; i++) b[k++] = dot + i < len ? v[dot + i] : '0'; b[k++] = 0; if (!n) return k; if (n < k) { err(122); return 0; } memcpy(o, b, k * 2); return k; }

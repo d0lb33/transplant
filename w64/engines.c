@@ -22,6 +22,30 @@ static void err(uint32_t e) { *(uint32_t *)(w64_teb() + 0x68) = e; }
 #define FAILS(d, n, e, v) W64(d, n, uint64_t, void) { err(e); return v; }
 static size_t wlen(const u16 *s) { size_t n = 0; while (s[n]) n++; return n; }
 
+/* The same English locale as GetUserDefaultLocaleName, and its neutral parent. */
+static const u16 english[][6] = {u"en", u"en-US"};
+K(IsValidLocaleName, int, const u16 *name) {
+    if (!name || !*name) return 1;  /* user default or invariant */
+    for (int i = 0; i < 2; i++) {
+        int j = 0;
+        while (english[i][j] && name[j] < 128 && tolower(name[j]) == tolower(english[i][j])) j++;
+        if (!english[i][j] && !name[j]) return 1;
+    }
+    return 0;
+}
+K(EnumSystemLocalesEx, int, WINAPI64 int (*visit)(u16 *, uint32_t, intptr_t), uint32_t flags, intptr_t param, void *reserved) {
+    if (!visit || reserved) { err(87); return 0; }
+    if (flags & ~0x3fu) { err(1004); return 0; }
+    if ((flags & 15) && !(flags & 1)) return 1;  /* no supplemental, alternate or replacement locales */
+    for (int i = 0; i < 2; i++) {
+        uint32_t kind = i ? 0x20 : 0x10;
+        if ((flags & 0x30) && !(flags & kind)) continue;
+        u16 name[6]; memcpy(name, english[i], sizeof name);
+        if (!GCALL(int, visit, 3, name, 1u | kind, param)) break;
+    }
+    return 1;
+}
+
 /* ---- the C runtime's heap under its other names (msvcp140, vcruntime140). Zeroed, as malloc is (natives.c) */
 C(_malloc_base, void *, uint64_t n) { return w64_alloc(n, 1); }
 C(_calloc_base, void *, uint64_t a, uint64_t b) { uint64_t n; return __builtin_mul_overflow(a, b, &n) ? 0 : w64_alloc(n, 1); }

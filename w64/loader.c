@@ -620,11 +620,13 @@ static void w64_thread_notify(uint32_t reason) {
    Godot parses the headers of a library it loaded (LoadLibraryA, then the import directory) and read wild memory when
    the handle was only the name. A built module's handle is its base. */
 #include <pthread.h>
+static struct { const char *name; uint8_t *img; } native_images[256];
+static int native_count;
+static pthread_mutex_t native_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *nat_handle(const char *name) {
-    static struct { const char *n; uint8_t *img; } t[256]; static int nt_; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-    pthread_mutex_lock(&mu); void *r = 0;
-    for (int i = 0; i < nt_; i++) if (t[i].n == name) { r = t[i].img; break; }
-    if (!r && nt_ < 256) {
+    pthread_mutex_lock(&native_lock); void *r = 0;
+    for (int i = 0; i < native_count; i++) if (!strcasecmp(native_images[i].name, name)) { r = native_images[i].img; break; }
+    if (!r && native_count < 256) {
         uint8_t *m = 0; if (posix_memalign((void **)&m, 4096, 4096) == 0) {
             memset(m, 0, 4096); snprintf((char *)m, 0x3c, "%s", name); *(uint32_t *)(m + 0x3c) = 0x40;
             uint8_t *nh = m + 0x40; memcpy(nh, "PE\0\0", 4); *(uint16_t *)(nh + 4) = 0x8664; *(uint16_t *)(nh + 20) = 0xf0; *(uint16_t *)(nh + 22) = 0x2022;
@@ -632,11 +634,26 @@ static void *nat_handle(const char *name) {
             *(uint32_t *)(oh + 56) = 0x1000; *(uint32_t *)(oh + 60) = 0x200; *(uint32_t *)(oh + 108) = 16;
             *(uint32_t *)(oh + 112) = 0x240; *(uint32_t *)(oh + 116) = 40;     /* exports: none (a zeroed directory) */
             *(uint32_t *)(oh + 120) = 0x200; *(uint32_t *)(oh + 124) = 20;     /* imports: the all-zero descriptor that ends the list */
-            t[nt_].n = name; t[nt_].img = m; nt_++; r = m;
+            native_images[native_count].name = name; native_images[native_count++].img = m; r = m;
             if (plan) fprintf(stderr, "w64: provider %s host handle\n", name);
         }
     }
-    pthread_mutex_unlock(&mu); return r ? r : (void *)name;
+    pthread_mutex_unlock(&native_lock); return r ? r : (void *)name;
+}
+/* Only handles the program has opened, never the whole table of available functions. */
+uint32_t w64_native_modules(uint64_t *out, uint32_t slots) {
+    pthread_mutex_lock(&native_lock);
+    uint32_t n = native_count;
+    for (uint32_t i = 0; i < n && i < slots; i++) out[i] = (uintptr_t)native_images[i].img;
+    pthread_mutex_unlock(&native_lock);
+    return n;
+}
+const char *w64_native_image(uint64_t base) {
+    const char *name = NULL;
+    pthread_mutex_lock(&native_lock);
+    for (int i = 0; i < native_count; i++) if ((uintptr_t)native_images[i].img == base) { name = native_images[i].name; break; }
+    pthread_mutex_unlock(&native_lock);
+    return name;
 }
 static void *w64_module_(const char *name);
 /* a library DAISY left out because it links Chromium (daisy64.py: CEF makes its code while it runs) opens as an empty
@@ -718,7 +735,9 @@ void *w64_proc(void *h, const char *fn) {
     if (!strncasecmp((const char *)h, "kernel32", 8) && (!strcmp(fn, "WaitOnAddress") || !strcmp(fn, "WakeByAddressAll") || !strcmp(fn, "WakeByAddressSingle"))) return 0;
     if (standin((const char *)h)) return (void *)standin_zero;
     { extern int w64_plugin_mode; if (!w64_plugin_mode && !strcmp(fn, "wine_get_version")) return 0; }   /* natives.c */
-    return find_native(h, fn);
+    void *f = find_native(h, fn);
+    if (!f && getenv("W64_SOFT")) fprintf(stderr, "w64: GetProcAddress failed for %s!%s\n", (const char *)h, fn);
+    return f;
 }
 const w64_mod *w64_mod_nth(int i) { return i >= 0 && i < g_nmods ? g_mods[i] : 0; }
 const w64_mod *w64_mod_at(uint64_t a) { for (int i = 0; i < g_nmods; i++) if (a - g_mods[i]->base < g_mods[i]->size) return g_mods[i]; return 0; }

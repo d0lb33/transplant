@@ -216,6 +216,10 @@ out: pthread_mutex_unlock(&lk); return r; }
 const char *w64_mod_realcase(const char *nm) { return mod_realcase(nm); }   /* loader.c: argv[0] */
 static int module_path(const w64_mod *m, const char *name, char s[512]) {
     extern const char *w64_planned_path(const w64_mod *);
+#ifndef DAISY_MANAGED
+    extern const char *w64_native_image(uint64_t);
+    if (!m && w64_native_image((uintptr_t)name)) return snprintf(s, 512, "C:\\Windows\\System32\\%s", name);
+#endif
     const char *p = m ? w64_planned_path(m) : NULL;
     if (!p) return snprintf(s, 512, W64_PATHFMT, w64_exedir(), mod_realcase(name));
     int n = snprintf(s, 512, W64_PATHFMT, w64_install_dir(), p);
@@ -257,7 +261,12 @@ K(GlobalMemoryStatusEx, int, uint32_t *s) {
     s[1] = (uint32_t)((m - a) * 100 / m); q[1] = m; q[2] = a; q[3] = m + sw; q[4] = a + sw - su; q[5] = 0x7ffffffe0000ull; q[6] = q[5] / 2; return 1; }
 K(GetCPInfo, int, uint32_t cp, uint32_t *i) { memset(i, 0, 20); i[0] = 1; ((uint8_t *)i)[4] = '?'; return 1; }
 K(GetConsoleMode, int, void *h, uint32_t *m) { err(6); return 0; }
-K(GetFileType, uint32_t, uint64_t h) { struct stat s; if (h < 0x100 || fstat((int)h - 0x100, &s)) return 0; return S_ISREG(s.st_mode) ? 1 : S_ISCHR(s.st_mode) ? 2 : 3; }
+K(GetFileType, uint32_t, uint64_t h) {
+    struct stat s;
+    if (h < 0x100 || h > 0xffff || fstat((int)h - 0x100, &s)) { err(6); return 0; }
+    if (S_ISREG(s.st_mode) || S_ISDIR(s.st_mode)) return 1;   /* FILE_TYPE_DISK */
+    return S_ISFIFO(s.st_mode) || S_ISSOCK(s.st_mode) ? 3 : 2;
+}
 static uint64_t wft(struct timespec t) { return ((uint64_t)t.tv_sec + 11644473600ull) * 10000000ull + t.tv_nsec / 100; }
 static uint32_t wattr(const struct stat *s) { return S_ISDIR(s->st_mode) ? 0x10 : s->st_mode & 0222 ? 0x80 : 1; }
 K(GetFileInformationByHandle, int, uint64_t h, uint8_t *o) { struct stat s; if (h < 0x100 || h > 0xffff || fstat((int)h - 0x100, &s)) { err(6); return 0; } memset(o, 0, 52); uint32_t v = wattr(&s); memcpy(o, &v, 4); uint64_t t[3] = {wft(s.st_birthtimespec), wft(s.st_atimespec), wft(s.st_mtimespec)}; memcpy(o + 4, t, 24); v = s.st_dev; memcpy(o + 28, &v, 4); v = (uint32_t)(s.st_size >> 32); memcpy(o + 32, &v, 4); v = (uint32_t)s.st_size; memcpy(o + 36, &v, 4); v = s.st_nlink; memcpy(o + 40, &v, 4); v = (uint32_t)(s.st_ino >> 32); memcpy(o + 44, &v, 4); v = (uint32_t)s.st_ino; memcpy(o + 48, &v, 4); return 1; }

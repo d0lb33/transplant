@@ -1,6 +1,6 @@
 /* Shell helpers (SHLWAPI paths and colours), the visual-style calls (no theme is active, so the themed drawing calls report
    failure and programs draw classic controls), printing (no printer), and small KERNEL32/ADVAPI32/SensApi/WININET calls.
-   Paths are UTF-16 and keep Windows rules: '\' or '/' separate, "C:" is a drive, "\\server" is a network path. */
+   Paths keep Windows rules: '\' or '/' separate, "C:" is a drive, "\\server" is a network path. */
 #include "w64.h"
 #include <stdlib.h>
 #include <string.h>
@@ -15,8 +15,11 @@ static int sep(uint16_t c) { return c == '\\' || c == '/'; }
 static uint16_t low(uint16_t c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
 /* ---- SHLWAPI paths */
+static int starts_name(uint16_t c, uint16_t next) { return (sep(c) || c == ':') && next && !sep(next); }
+W64(SHLWAPI, PathFindFileNameA, const char *, const char *p) { const char *r = p; if (!p) return 0;
+    for (const char *q = p; *q; q++) if (starts_name(*q, q[1])) r = q + 1; return r; }
 W64(SHLWAPI, PathFindFileNameW, const uint16_t *, const uint16_t *p) { const uint16_t *r = p; if (!p) return 0;
-    for (const uint16_t *q = p; *q; q++) if ((sep(*q) || *q == ':') && q[1] && !sep(q[1])) r = q + 1; return r; }
+    for (const uint16_t *q = p; *q; q++) if (starts_name(*q, q[1])) r = q + 1; return r; }
 W64(SHLWAPI, PathFindExtensionW, const uint16_t *, const uint16_t *p) { const uint16_t *d = 0; if (!p) return 0;
     for (; *p; p++) { if (sep(*p) || *p == ' ') d = 0; else if (*p == '.') d = p; } return d ? d : p; }
 W64(SHLWAPI, PathRemoveExtensionW, void, uint16_t *p) { if (!p) return; uint16_t *e = (uint16_t *)w_SHLWAPI_PathFindExtensionW(p); if (e) *e = 0; }

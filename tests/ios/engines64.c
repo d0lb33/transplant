@@ -44,6 +44,13 @@ static void names(void) {
     const char *k32[] = {"EnumProcesses", "EnumProcessModules", "GetModuleBaseNameW", "GetModuleInformation"};
     for (int i = 0; i < 4; i++) { char k[64]; snprintf(k, 64, "K32%s", k32[i]); assert(need("PSAPI.DLL", k32[i]) == need("KERNEL32.dll", k)); }
     assert(!find_native("PSAPI.DLL", "NoSuchFunction") && !find_native("KERNEL32.dll", "EnumProcessModules"));
+}
+static void lookup_trace(void *kernel) {
+    unsetenv("W64_SOFT");
+    assert(!w64_proc(kernel, "MissingWithoutTrace"));
+    setenv("W64_SOFT", "1", 1);
+    assert(!w64_proc(kernel, "MissingWithTrace"));
+    unsetenv("W64_SOFT");
     assert(F("DSOUND.dll", "#11", uint32_t, void *, void **, void *)(0, 0, 0) == 7 && !find_native("DSOUND.dll", "#4") && !find_native("DSOUND.dll", "#99"));
     const char *fail[] = {"bcrypt.dll!BCryptImportKeyPair", "ncrypt.dll!BCryptEncrypt", "MFPlat.DLL!MFStartup", "MF.dll!MFCreateMediaSession", "Secur32.dll!InitializeSecurityContextA"};
     for (int i = 0; i < 5; i++) assert(miss_answer(fail[i]) >> 31 == 1);
@@ -56,13 +63,34 @@ static void modules(void) {
     static struct { w64_mod m; char name[16]; } a = {{0x1000, 0x100}, "a.dll"}, b = {{0x2000, 0x100, 0x10}, "game.exe"}, c = {{0x3000, 0x100}, "c.dll"};
     const w64_mod *all[] = {&a.m, &b.m, &c.m}; for (int i = 0; i < 3; i++) g_mods[i] = all[i]; g_nmods = 3; w64_main = &b.m;
     int (*list)(void *, uint64_t *, uint32_t, uint32_t *) = need("PSAPI.DLL", "EnumProcessModules");
-    uint64_t o[4] = {9, 9, 9, 9}, info[3]; uint32_t n = 0;
+    uint64_t o[5] = {9, 9, 9, 9, 9}, info[3]; uint32_t n = 0;
     assert(list((void *)-1, 0, 0, &n) && n == 24);
     assert(list((void *)-1, o, 16, &n) && n == 24 && o[0] == 0x2000 && o[1] == 0x1000 && o[2] == 9);
     assert(list((void *)-1, o, sizeof o, &n) && n == 24 && o[2] == 0x3000 && o[3] == 9);
     LAST = 0; assert(!list((void *)-1, 0, 8, &n) && LAST == 87);
     assert(F("PSAPI.DLL", "GetModuleInformation", int, void *, uint64_t, uint64_t *, uint32_t)((void *)-1, 0x2000, info, 24) && info[0] == 0x2000 && info[1] == 0x100 && info[2] == 0x2010);
+    void *kernel = w64_module("KERNEL32.dll");
+    assert(kernel && w64_module("kernel32") == kernel);
+    assert(list((void *)-1, o, 31, &n) && n == 32 && o[3] == 9);
+    assert(list((void *)-1, o, sizeof o, &n) && n == 32 && o[3] == (uintptr_t)kernel && o[4] == 9);
+    assert(F("PSAPI.DLL", "GetModuleInformation", int, void *, uint64_t, uint64_t *, uint32_t)((void *)-1, o[3], info, 24));
+    assert(info[0] == o[3] && info[1] == 4096 && !info[2]);
+    lookup_trace(kernel);
     g_nmods = 0; w64_main = 0;
+}
+static int locale_seen;
+static int locale_name(uint16_t *name, uint32_t flags, intptr_t param) {
+    assert(same(name, u"en-US") && flags == 0x21 && param == 123);
+    locale_seen++;
+    return 1;
+}
+static void locales(void) {
+    int (*valid)(const uint16_t *) = need("kernel32.dll", "IsValidLocaleName");
+    assert(valid(u"EN-us") && valid(u"") && !valid(u"en-US-extra"));
+    int (*each)(int (*)(uint16_t *, uint32_t, intptr_t), uint32_t, intptr_t, void *) = need("kernel32.dll", "EnumSystemLocalesEx");
+    assert(each(locale_name, 0x20, 123, NULL) && locale_seen == 1);
+    assert(each(locale_name, 2, 123, NULL) && locale_seen == 1);
+    assert(!each(NULL, 0, 0, NULL) && LAST == 87);
 }
 static void heap(void) {
     const char *crt = "api-ms-win-crt-heap-l1-1-0.dll";
@@ -199,6 +227,15 @@ static void times(void) {
     LAST = 0; assert(!idle(&small, all) && LAST == 122 && small == n && idle(&n, all)); for (uint32_t i = 0; i < n / 8; i++) any |= all[i]; assert(any);
 }
 static void files_and_text(void) {
+    locales();
+    const char *(*filename)(const char *) = need("SHLWAPI.dll", "PathFindFileNameA");
+    const char path[] = "C:\\Game/bin\\game.exe", drive[] = "D:file", folder[] = "a\\\\b\\", empty[] = "";
+    assert(filename(path) == path + 12 && !strcmp(path + 12, "game.exe"));
+    assert(filename(drive) == drive + 2 && filename(drive + 2) == drive + 2);
+    assert(filename(folder) == folder + 3 && filename(empty) == empty && !filename(NULL));
+    const uint16_t *(*filenameW)(const uint16_t *) = need("SHLWAPI.dll", "PathFindFileNameW");
+    const uint16_t unc[] = u"\\\\server\\share\\file";
+    assert(filenameW(unc) == unc + 15 && !filenameW(NULL));
     uint32_t (*copy)(const uint16_t *, const uint16_t *, const void *) = need("KERNEL32.dll", "CopyFile2"); struct { uint32_t size, flags; int *cancel; void *f, *a; } how = {32, 1}; int stop = 1;
     assert(!copy(u"a", u"b", 0) && copied == 1 && !copy(u"a", u"b", &how) && copied == 2 && copy(u"?", u"b", 0) == 0x80070002u); how.cancel = &stop; assert(copy(u"a", u"b", &how) == 0x800704d3u);
     int (*ext)(uint16_t *, const uint16_t *) = need("SHLWAPI.dll", "PathRenameExtensionW"); uint16_t p[260] = u"C:\\a.b\\file", q[260] = u"x.tar.gz"; assert(ext(p, u".txt") && same(p, u"C:\\a.b\\file.txt") && ext(q, u"") && same(q, u"x.tar"));
