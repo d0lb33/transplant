@@ -17,6 +17,10 @@ DEVICE = re.compile(r'^perf: device: (\d+) MB used, (\d+) more allowed; thermal 
 RESTS = re.compile(rf'^perf: rests: waiting threads (\w+), {NUM} ms/frame in such loops, {NUM} rests/frame, late {NUM} ms on average; between frames (\w+)')
 HITCH = re.compile(rf'^perf: hitch \+{NUM}s {NUM} ms, usually {NUM}: (.+?); ran {NUM}; GPU {NUM}; (.*)')
 SAMPLES = re.compile(r'^perf: (\d+) samples \((slow|usual)\) of (.+?):(?= |$)(.*)')
+CALL = re.compile(rf'^perf:   call: (.+?) took {NUM} ms on (.+)')
+LOCK = re.compile(rf'^perf:   lock: (.+?) waited {NUM} ms for (.+?)(?: held by (.+?))?(?:; there:(.*))?$')
+SLOW = re.compile(r'^perf: slow (calls|locks): (.*)')
+SLOWS = re.compile(rf'(.+?) (\d+) times, {NUM} ms, longest {NUM}(?: (?:on|held by) (.*))?$')
 AT = re.compile(r'^perf:   (.+?) was at(.*)')
 THREADS = re.compile(r'(?:^perf: threads, ms/frame:|,) (.+?) ([\d.]+) \(priority -?\d+\)')
 SPOT = re.compile(r' ([0-9a-f]+)(?:<(.*?)>)?\*(\d+)')
@@ -43,7 +47,7 @@ class Symbols:
 
 
 def read(paths):
-    log = {'windows': [], 'hitches': [], 'samples': [], 'build': []}
+    log = {'windows': [], 'hitches': [], 'samples': [], 'build': [], 'slow': []}
     for path in paths:
         w = h = None
         with open(path, errors='replace') as f:
@@ -67,8 +71,15 @@ def read(paths):
                     w['threads'] = {n: float(v) for n, v in THREADS.findall(line)}
                 elif m := HITCH.match(line):
                     parts = {k: float(v) for k, v in (x.rsplit(' ', 1) for x in m[4].split(', '))}
-                    h = dict(at=float(m[1]), took=float(m[2]), usual=float(m[3]), parts=parts, ran=float(m[5]), gpu=float(m[6]), counts=m[7], where=[])
+                    h = dict(at=float(m[1]), took=float(m[2]), usual=float(m[3]), parts=parts, ran=float(m[5]), gpu=float(m[6]), counts=m[7], where=[], calls=[], locks=[])
                     log['hitches'].append(h)
+                elif (m := CALL.match(line)) and h is not None:
+                    h['calls'].append((m[1], float(m[2]), m[3]))
+                elif (m := LOCK.match(line)) and h is not None:
+                    h['locks'].append((m[1], float(m[2]), m[3], m[4] or '', m[5] or ''))
+                elif m := SLOW.match(line):
+                    for x in m[2].split('; '):
+                        if y := SLOWS.match(x): log['slow'].append((m[1], y[1], int(y[2]), float(y[3]), float(y[4]), y[5] or ''))
                 elif (m := AT.match(line)) and h is not None:
                     h['where'].append((m[1], m[2]))
                 elif m := SAMPLES.match(line):
@@ -103,6 +114,10 @@ def hitch_cause(h):
     name = {'shaders': 'making shaders', 'pipelines': 'making pipelines', 'uploads': 'uploading textures and buffers',
             'screen': 'waiting for the GPU or the screen', 'draws': 'encoding draws', 'files': 'reading files',
             'idle': 'waiting for another thread (idle)', 'clock': 'waiting on the clock'}
+    call = max(h.get('calls', ()), key=lambda c: c[1], default=None)
+    if call and call[1] > .4 * lost: return f'a slow Windows call: {call[0]}'
+    lock = max(h.get('locks', ()), key=lambda k: k[1], default=None)
+    if lock and lock[1] > .4 * lost: return 'waiting for a lock'
     if not any(parts.values()) and not h['ran']: return 'not measured by this renderer'
     k = max(parts, key=parts.get)
     if parts[k] > .4 * lost: return name[k]
@@ -141,8 +156,23 @@ def report(log, name=None, out=print):
     for c, t in time.most_common(): out(f'  {by[c]:4}  {t:6.0f} ms lost  {c}')
     for h in sorted(log['hitches'], key=lambda h: h['usual'] - h['took'])[:5]:
         out(f'  +{h["at"]:.0f} s: {h["took"]:.0f} ms, {hitch_cause(h)}; {h["counts"]}')
+        for call, ms, thread in h['calls'][:3]: out(f'      {call} took {ms:.0f} ms on {thread}')
+        for thread, ms, what, held, text in h['locks'][:3]:
+            there = ', '.join(f'{k} {n}' for k, n in spots(text, name).most_common(3))
+            out(f'      {thread} waited {ms:.0f} ms for {what}' + (f' held by {held}' if held else '') + (f'; there: {there}' if there else ''))
         for thread, text in h['where'][:3]:
             out(f'      {thread}: ' + ', '.join(f'{k} {n}' for k, n in spots(text, name).most_common(3)))
+
+    for kind, title in (('calls', 'Windows calls that took 5 ms or more'), ('locks', 'Threads that waited 5 ms or more for a lock')):
+        times, ms, most = Counter(), Counter(), {}
+        for k, what, n, total_ms, longest, who in log['slow']:
+            if k != kind: continue
+            times[what] += n; ms[what] += total_ms
+            if longest > most.get(what, (0, ''))[0]: most[what] = longest, who
+        if ms: out(f'\n{title}')
+        for what, t in ms.most_common(10):
+            who = most[what][1]
+            out(f'  {t:7.0f} ms  {times[what]:4} times  {what}, longest {most[what][0]:.0f} ms' + (f'{", held by" if kind == "locks" else " on"} {who}' if who else ''))
 
     total = defaultdict(Counter)
     for kind, thread, text in log['samples']: total[kind, thread].update(spots(text, name))

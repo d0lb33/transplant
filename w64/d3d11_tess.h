@@ -57,7 +57,7 @@ static int tess(int indexed, uint32_t n, uint32_t insts, uint32_t first, int32_t
     uint32_t fs = dom == 3 ? 12 : 8; uint64_t patches = t.patches, one = 16ull * t.verts * t.nv + patches * (fs + 16 * nc + (t.through ? 0 : 16 * t.m * t.nh)); uint32_t cap = (uint32_t)MAX(1, TESS_MOST / one); if (one > 1u << 30) { static int said; if (!said++) fprintf(stderr, "d3d11: a tessellated draw of %u patches is too large\n", t.patches); return 1; }
     cap = MIN(cap, args ? most : insts); if (args && cap < most) { static int said; if (!said++) fprintf(stderr, "d3d11: a tessellated draw has room for %u instances\n", cap); }
     id<MTLBuffer> cp = tess_room(T_CP, 16ull * t.verts * t.nv * cap), out = tess_room(T_OUT, t.through ? 16 : 16 * patches * t.m * t.nh * cap), pc = tess_room(T_PC, nc ? 16 * patches * nc * cap : 16), fac = tess_room(T_FAC, patches * fs * cap);
-    if (!cp || !out || !pc || !fac) return 1; if (timing) draws++; reach_(VS, vs); reach_(HS, hs); reach_(DS, ds); reach(PS);
+    if (!cp || !out || !pc || !fac) return 1; g_did.draws++; if (timing) draws++; reach_(VS, vs); reach_(HS, hs); reach_(DS, ds); reach(PS);
     for (uint32_t done = 0; done < (args ? 1 : insts); done += cap) {
         t.capi = cap; t.insts = args ? 0 : MIN(cap, insts - done); t.finst = finst + done; uint32_t np = t.patches * t.insts, nv = t.verts * t.insts;
         memcpy(t.vg, (uint32_t[]){(nv + 63) / 64, 1, 1, 0}, 16); memcpy(t.hg, (uint32_t[]){(np + 63) / 64, 1, 1, 0}, 16); memcpy(t.draw, (uint32_t[]){np, 1, 0, 0}, 16); id<MTLBuffer> tb = [[g_dev newBufferWithBytes:&t length:sizeof t options:MTLResourceStorageModeShared] autorelease];

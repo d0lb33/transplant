@@ -4,6 +4,7 @@
 #pragma once
 #import <UIKit/UIKit.h>
 #include "../runtime/game_library.h"
+#include "../runtime/slow.h"
 
 typedef struct {
     daisy_engine calls;                                     /* for the game's library */
@@ -29,6 +30,8 @@ typedef struct {
     int (*resting)(int which);
     void (*spin_times)(double t[3]);
     void (*files_text)(char *s, size_t cap);
+    int (*slow_events)(slow_event *out, int most);          /* runtime/slow.h */
+    int (*slow_waits)(slow_wait *out, int most);
     /* and those that ios/TouchDeck.m does */
     void (*deck_key)(int vk, int down, int twice);
     void (*deck_move)(double dx, double dy);

@@ -5,6 +5,7 @@
 #import <os/lock.h>
 #import "PerfMonitor.h"
 #include "../w64/vm_free.h"
+#include "../runtime/slow.h"
 #ifdef DAISY_IOS_DIAGNOSTICS
 #import "Diagnostics.h"
 #endif
@@ -21,11 +22,16 @@ extern int proc_pid_rusage(int pid, int flavor, rusage_info_t *out);
 __attribute__((weak)) void w64_files_text(char *s, size_t cap) { if (cap) *s = 0; }     // of 64-bit games only
 __attribute__((weak)) int pe2_resting(int which) { (void)which; return -1; }
 __attribute__((weak)) void pe2_spin_times(double t[3]) { t[0] = t[1] = t[2] = 0; }
+// Functions of Windows that took long, and waits for a lock (runtime/slow.h). A Mac game has neither
+__attribute__((weak)) int pe2_slow_events(slow_event *out, int most) { (void)out; (void)most; return 0; }
+__attribute__((weak)) int pe2_slow_waits(slow_wait *out, int most) { (void)out; (void)most; return 0; }
 #ifdef DAISY_LIBRARY_HOST       // the app has the runtimes of 32-bit and 64-bit games
 #import "Engine64.h"
 #import "MacControls.h"
 #define pe2_resting(which) (daisy_mac ? -1 : daisy_wide ? daisy_engine64.resting(which) : pe2_resting(which))
 #define pe2_spin_times(t) (daisy_wide ? daisy_engine64.spin_times(t) : pe2_spin_times(t))
+#define pe2_slow_events(e, n) (daisy_mac ? 0 : daisy_wide ? daisy_engine64.slow_events(e, n) : pe2_slow_events(e, n))
+#define pe2_slow_waits(w, n) (daisy_mac ? 0 : daisy_wide ? daisy_engine64.slow_waits(w, n) : pe2_slow_waits(w, n))
 #define w64_files_text(s, n) (daisy_wide ? daisy_engine64.files_text(s, n) : w64_files_text(s, n))
 #endif
 
@@ -294,11 +300,11 @@ static void chooseThreads(void) {                  // the one that shows the fra
 }
 
 static BOOL inside(uintptr_t pc) { return pc - imageStart < imageSize; }
-static void sample(watched *w, double now) {
+static BOOL look(thread_t port, double now, place *out) {
 #ifdef __arm64__
     arm_thread_state64_t state;
     mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
-    if (thread_get_state(w->port, ARM_THREAD_STATE64, (thread_state_t)&state, &n)) return;
+    if (thread_get_state(port, ARM_THREAD_STATE64, (thread_state_t)&state, &n)) return NO;
     uintptr_t pc = arm_thread_state64_get_pc(state);
     place p = {now, 0, 0};
     if (inside(pc)) p.offset = (uint32_t)(pc - imageStart);
@@ -317,9 +323,17 @@ static void sample(watched *w, double now) {
             caller = pair[1] & ((1ull << ADDRESS) - 1);
         }
     }
+    *out = p;
+    return YES;
+#else
+    return NO;
+#endif
+}
+static void sample(watched *w, double now) {
+    place p;
+    if (!look(w->port, now, &p)) return;
     w->recent[w->taken++ % RECENT] = p;
     if (w->count < WINDOW) w->window[w->count++] = p;
-#endif
 }
 
 static int byPlace(const void *a, const void *b) {
@@ -358,6 +372,113 @@ static void places(const char *title, place *all, uint32_t n, uint32_t most) {
     }
     if (rest) at += snprintf(line + at, sizeof line - at, " others*%u", rest);
     fprintf(stderr, "%s\n", line);
+}
+
+// ---------------------------------------------------------------- what took long in our own functions
+
+enum { EVENTS = 128, NOTES = 16, SPOTS = 32, KINDS = 24, TOLD = 6 };
+typedef struct { uint64_t thread, key, holder, last; const char *call; place at[SPOTS]; uint32_t n; } note;     // about a wait for a lock while it lasts
+typedef struct { slow_event e; char thread[48], held[160]; place at[SPOTS]; uint32_t n; } happened;
+static note notes[NOTES];
+static uint32_t noteCount;
+static happened events[EVENTS];
+static uint32_t eventCount;
+static struct { char what[64], who[160]; int lock; uint32_t times; double sum, most; } sums[KINDS];     // of these five seconds
+static int sumCount;
+
+static usage *threadOf(uint64_t id) { for (int i = 0; i < threadCount; i++) if (threads[i].id == id) return &threads[i]; return NULL; }
+static void nameThread(char *s, size_t cap, uint64_t id) {
+    usage *u = threadOf(id);
+    if (u) strlcpy(s, u->name, cap); else snprintf(s, cap, "thread %llu", id);      // it began less than a second ago
+}
+// w_KERNEL32_VirtualAlloc is VirtualAlloc, w_ID3D12Device_CreateHeap is ID3D12Device::CreateHeap
+static void nameCall(char *s, size_t cap, const char *name) {
+    const char *in = strncmp(name, "w_", 2) ? NULL : name + 2, *at = in ? strchr(in, '_') : NULL;
+    for (const char *more; at && at[1] >= '0' && at[1] <= '9' && (more = strchr(at + 1, '_')); at = more) {}     // xinput1_4, ws2_32
+    if (!at) strlcpy(s, name, cap);
+    else if (in[0] == 'I' && in[1] >= 'A' && in[1] <= 'Z') snprintf(s, cap, "%.*s::%s", (int)(at - in), in, at + 1);
+    else strlcpy(s, at + 1, cap);
+}
+static void forgetSlow(void) { static slow_event e[64]; while (pe2_slow_events(e, 64) == 64) {} sumCount = 0; }     // the time away
+static void watchSlow(double now) {
+    slow_wait w[8];
+    int n = pe2_slow_waits(w, 8);
+    for (int i = 0; i < n; i++) {
+        note *k = NULL;
+        for (int j = 0; j < NOTES && !k; j++) if (notes[j].thread == w[i].thread && notes[j].key == w[i].key) k = &notes[j];
+        if (!k) *(k = &notes[noteCount++ % NOTES]) = (note){.thread = w[i].thread, .key = w[i].key};
+        if (w[i].holder) { k->holder = w[i].holder; k->last = w[i].last; }
+        if (w[i].call) k->call = w[i].call;
+        usage *u = w[i].last ? threadOf(w[i].last) : NULL;
+        if (u && u->port && k->n < SPOTS && look(u->port, now, &k->at[k->n])) k->n++;
+    }
+    static slow_event e[64];
+    n = pe2_slow_events(e, 64);
+    for (int i = 0; i < n; i++) {
+        happened *h = &events[eventCount++ % EVENTS];
+        *h = (happened){.e = e[i]};
+        nameThread(h->thread, sizeof h->thread, e[i].thread);
+        for (int j = 0; e[i].lock && j < NOTES; j++) if (notes[j].thread == e[i].thread && notes[j].key == e[i].key && notes[j].holder) {
+            char first[48], last[48], call[64] = "";
+            nameThread(first, sizeof first, notes[j].holder);
+            nameThread(last, sizeof last, notes[j].last);
+            if (notes[j].call) nameCall(call, sizeof call, notes[j].call);
+            BOOL more = notes[j].last != notes[j].holder;
+            snprintf(h->held, sizeof h->held, "%s%s%s%s%s", first, more ? ", which waited for one of " : "", more ? last : "", *call ? ", in " : "", call);
+            memcpy(h->at, notes[j].at, sizeof h->at);
+            h->n = notes[j].n;
+        }
+        char what[64];
+        if (e[i].lock) strlcpy(what, h->thread, sizeof what); else nameCall(what, sizeof what, e[i].what);
+        int s = 0;
+        while (s < sumCount && (sums[s].lock != e[i].lock || strcmp(sums[s].what, what))) s++;
+        if (s == KINDS) continue;
+        if (s == sumCount) { memset(&sums[s], 0, sizeof *sums); strlcpy(sums[s].what, what, sizeof sums[s].what); sums[s].lock = e[i].lock; sumCount++; }
+        sums[s].times++;
+        sums[s].sum += e[i].took;
+        if (e[i].took > sums[s].most) { sums[s].most = e[i].took; strlcpy(sums[s].who, e[i].lock ? h->held : h->thread, sizeof sums[s].who); }
+    }
+}
+// beside a hitch: the longest of them that lasted into the frame
+static void printSlow(double from, double to) {
+    BOOL told[EVENTS] = {NO};
+    for (int k = 0; k < TOLD; k++) {
+        int best = -1;
+        double most = .004;
+        for (int i = 0; i < (int)MIN(eventCount, EVENTS); i++) {
+            double within = MIN(to, events[i].e.at) - MAX(from, events[i].e.at - events[i].e.took);
+            if (!told[i] && within > most) { most = within; best = i; }
+        }
+        if (best < 0) return;
+        told[best] = YES;
+        happened *h = &events[best];
+        char what[64], line[400];
+        if (!h->e.lock) {
+            nameCall(what, sizeof what, h->e.what);
+            fprintf(stderr, "perf:   call: %s took %.0f ms on %s\n", what, 1e3 * h->e.took, h->thread);
+            continue;
+        }
+        size_t at = snprintf(line, sizeof line, "perf:   lock: %s waited %.0f ms for %s", h->thread, 1e3 * h->e.took, h->e.what);
+        if (*h->held) snprintf(line + at, sizeof line - at, " held by %s%s", h->held, h->n ? "; there:" : "");
+        if (h->n) places(line, h->at, h->n, 6); else fprintf(stderr, "%s\n", line);
+    }
+}
+static void reportSlow(void) {
+    for (int lock = 0; lock < 2; lock++) {
+        char line[1400];
+        size_t at = 0;
+        for (int k = 0; k < TOLD; k++) {
+            int best = -1;
+            for (int i = 0; i < sumCount; i++) if (sums[i].lock == lock && sums[i].times && (best < 0 || sums[i].sum > sums[best].sum)) best = i;
+            if (best < 0) break;
+            at += snprintf(line + at, sizeof line - at, "%s %s %u times, %.0f ms, longest %.0f%s%s", k ? ";" : "", sums[best].what, sums[best].times, 1e3 * sums[best].sum, 1e3 * sums[best].most,
+                           !*sums[best].who ? "" : lock ? " held by " : " on ", sums[best].who);
+            sums[best].times = 0;
+            if (at > sizeof line - 260) break;
+        }
+        if (at) fprintf(stderr, "perf: slow %s:%s\n", lock ? "locks" : "calls", line);
+    }
+    sumCount = 0;
 }
 
 // ---------------------------------------------------------------- the monitor
@@ -585,6 +706,7 @@ static void printHitches(void) {
                 "ran %.0f; GPU %.0f; %u draws, %u passes, %u uploads of %u KB, %u textures, %u pipelines\n",
                 logTime(h[i].at), 1e3 * h[i].took, 1e3 * h[i].usual, 1e3 * p->shaders, 1e3 * p->pipelines, 1e3 * p->uploads, 1e3 * p->screen, 1e3 * p->draws,
                 1e3 * p->files, 1e3 * p->idle, 1e3 * p->clock, 1e3 * p->running, 1e3 * h[i].gpu, p->calls, p->passes, p->upload_count, p->upload_kb, p->textures, p->new_pipelines);
+        printSlow(h[i].at - h[i].took, h[i].at);
         for (int w = 0; w < WATCHED; w++) {
             static place during[RECENT];
             uint32_t k = 0;
@@ -635,6 +757,7 @@ static void report(mark *m, double now, uint32_t hitchesNow) {
     fprintf(stderr, "perf: device: %u MB used, %u more allowed; thermal %d%s; battery %.0f%%%s\n", used, available, thermal,
             NSProcessInfo.processInfo.lowPowerModeEnabled ? ", low power mode" : "", 100 * device.batteryLevel,
             device.batteryState == UIDeviceBatteryStateCharging || device.batteryState == UIDeviceBatteryStateFull ? ", charging" : "");
+    reportSlow();
     memoryKinds();
     static daisy_steps steps;
     static daisy_pace paces;
@@ -692,11 +815,13 @@ static void *monitor(void *unused) {
                 since(&second, now, times); since(&window, now, times);
                 measureThreads(0);
                 for (int i = 0; i < threadCount; i++) threads[i].window = 0;
+                forgetSlow();
                 ticks = 0; fresh = NO;
             }
             usleep(10000);
             now = CACurrentMediaTime();
             for (int w = 0; w < WATCHED; w++) if (watch[w].port) sample(&watch[w], now);
+            watchSlow(now);
             printHitches();
             if (now - second.at < 1) continue;
             measureThreads(now - second.at);

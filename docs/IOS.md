@@ -694,13 +694,27 @@ Every generated app has these, whatever the game draws with. The settings sheet 
 
 `limited by` means the following. `30 fps cap`, `40 fps cap`, `60 fps cap` and `120 fps cap`: the rate holds steady there. `the screen`: an iPhone or iPad draws as fast as its screen shows. `graphics`: the GPU is busy nearly all the time. `processor`: one thread fills a core. A thread that waits in a loop looks the same, and the samples tell them apart. `waiting`: neither, so threads wait for each other, files or the screen.
 
+A stutter can come from this runtime itself. So every function of Windows that a program calls is timed, in 32-bit and 64-bit games (`runtime/slow.h`), and one that took 5 ms or more is in the log. Below a hitch:
+
+```
+perf:   call: VirtualAlloc took 90 ms on game FAsyncLoadingThread
+perf:   lock: game main waited 88 ms for a critical section held by game FAsyncLoadingThread, in VirtualAlloc; there: 1a2b3c*8
+```
+
+- `call` has the function, how long it took and on which thread. Time in the program's own code, such as a window procedure, does not count. Functions that are meant to wait, such as `Sleep`, `WaitForSingleObject` and `Present`, are left out. A function that does next to nothing is there when its thread was kept off its core.
+- `lock` has who waited, who had the lock, what function that thread was in and where. This covers critical sections and slim locks. If the holder waited for another lock itself, the line says who had that one. Without `held by`, the wait was over before the monitor looked, which it does 100 times a second.
+- Every five seconds `perf: slow calls:` and `perf: slow locks:` add up all of them, also those that cost no frame.
+- A thread has the name that a 64-bit program gave it (`SetThreadDescription`), with `game` in front.
+
+In the hitch line itself, 64-bit games fill in the following. `draws`, `passes`, `uploads`, `textures` and `pipelines` at the end count the work of all threads for that frame. The times before them are those of the thread that shows the frames: `uploads` making buffers and textures, `screen` waiting for a drawable, `draws` handing over command lists, `files` in file calls, `idle` waiting for other threads and locks, `clock` sleeping, and `ran` on a core. Only `pipelines` is of all threads. Direct3D 11 has no times for `uploads`, `draws` and `pipelines`.
+
 The report tool turns a shared log into a timeline, the causes of slow stretches and hitches in order of lost time, and the functions the threads were in. Give it the symbols that `--ipa` wrote for the same build:
 
 ```sh
 tools/perf_report.py Current.log --symbols MyGame-Unsigned.ipa.symbols
 ```
 
-A new renderer joins by taking its drawables from `daisy_next_drawable`, showing them with `daisy_show` and calling `daisy_gpu_ran` and `daisy_frame_shown` (`ios/PerfMonitor.h`). `tests/ios/test_perf.py` runs the monitor and the report on a program whose slow frames have known causes.
+A new renderer joins by taking its drawables from `daisy_next_drawable`, showing them with `daisy_show` and calling `daisy_gpu_ran` and `daisy_frame_shown` (`ios/PerfMonitor.h`). `tests/ios/test_perf.py` runs the monitor and the report on a program whose slow frames have known causes, and `tests/ios/test_slow_log.py` on one with slow calls and locks.
 
 ### Launch options
 

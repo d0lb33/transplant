@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include "slow.h"
 #include <sys/resource.h>
 #include <sys/sysctl.h>
 #include <time.h>
@@ -296,7 +297,7 @@ NATIVE(kernel32, DeleteCriticalSection, 1) {
 }
 NATIVE(kernel32, EnterCriticalSection, 1) {
     uint32_t *cs = P(a[0]); pthread_mutex_t *m = cs_mutex(cs);
-    if (pthread_mutex_trylock(m)) { double t0 = secs(); pthread_mutex_lock(m); t_idle += secs() - t0; }
+    if (pthread_mutex_trylock(m)) { double t0 = secs(); SLOW_LOCK(m, "a critical section", pthread_mutex_lock(m)); t_idle += secs() - t0; }
     cs[3] = *teb32(TEB_TID); cs[2]++; cs[1]++; return 0;
 }
 NATIVE(kernel32, TryEnterCriticalSection, 1) {

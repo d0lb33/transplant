@@ -296,6 +296,13 @@ static int dll_cmp(const char *a, const char *b) {
 /* the natives that only pass numbers on, and are called the most: the arm64 dispatcher runs them in the program's own
    floating point mode, which takes a while to change (runtime/arm64/pinned.h) */
 uint8_t pe2_nomaths[16384];
+#include "slow.h"
+#if SLOW_LOG
+const char *pe2_labels[16384]; uint8_t pe2_kinds[16384];     /* for the log */
+static void label(uint32_t i) { const pe2_native *n = &g_nat[i]; char s[160]; pe2_labels[i] = n->name ? n->name : "a function by number"; snprintf(s, sizeof s, "w_%s_%s", n->dll, pe2_labels[i]); pe2_kinds[i] = slow_kind(s); }
+#else
+#define label(i) ((void)0)
+#endif
 static int nomaths(const pe2_native *n) {
     static const char *const crt[] = {"mem", "malloc", "calloc", "realloc", "free", "_aligned_", "??2@", "??3@", "??_U@", "??_V@", "qsort", "bsearch",
                                       "strlen", "strcmp", "strcpy", "strchr", "strn", "_strn", "_stri", "wcslen", "wcscmp", "wcscpy"};
@@ -975,7 +982,7 @@ void pe2_init(int argc, char **argv) {
     native_hmod("kernel32.dll");
     native_hmod("kernelbase.dll");
     for (uint32_t i = 0; i < g_nnat; i++) { pe2_argbytes[i] = g_nat[i].argbytes | (g_nat[i].flags & PE2_ST0 ? 1u << 31 : 0)
-                                                        | (g_nat[i].flags & PE2_ST1 ? 1u << 30 : 0) | (g_nat[i].flags & PE2_SSE ? 1u << 29 : 0); pe2_nomaths[i] = nomaths(&g_nat[i]); }
+                                                        | (g_nat[i].flags & PE2_ST1 ? 1u << 30 : 0) | (g_nat[i].flags & PE2_SSE ? 1u << 29 : 0); pe2_nomaths[i] = nomaths(&g_nat[i]); label(i); }
 #ifndef __aarch64__
     if ((uint64_t)(uintptr_t)pe2_call_game >= 0x100000000ull) fatal("%s", "host code is above 4 GB (link with -image_base)");
 #else

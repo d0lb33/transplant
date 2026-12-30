@@ -131,6 +131,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Windows Media videos | `ios/WmvReader.m`, `tools/movies.py`, `docs/IOS.md` |
 | Leaving the app, coming back, and interrupted sound | `ios/Background.m`, `runtime/Background.h`, `tests/ios/test_background.py` |
 | Performance HUD, frame logs and their report | `ios/PerfMonitor.m`, `tools/perf_report.py` |
+| Functions of Windows that took long, and who had a lock, in the log | `docs/IOS.md` (Performance), `runtime/slow.h`, `ios/PerfMonitor.m` (`watchSlow`, `printSlow`), `w64/a64glue.c` (`a64_next`), `runtime/arm64/glue.c` (`call_native`), `tests/ios/test_slow_log.py`, `tests/ios/test_dispatch64.py` |
 | Frame Rate (Auto, 30, 60, 120, Uncapped), and the refresh rate a game is told | `ios/PerfMonitor.m` (`daisy_show`, `pace`, `noRoom`, `daisy_refresh`), `runtime/refresh.h`, `docs/IOS.md`, `tests/ios/lines.m` |
 | Room and menus in the settings on a Mac | `ios/PadMenu.m` (`daisy_roomy`, `daisy_menu_of`), `ios/TouchController.m` (`settings`) |
 | Control profiles, the games they are for, and their pages | `docs/IOS.md` (Control profiles), `ios/ControlProfiles.m`, `ios/ControlsUI.m`, `tests/ios/test_control_profiles.py` |

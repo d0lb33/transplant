@@ -33,6 +33,8 @@
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include "../runtime/tsc.h"
+#define SLOW_HERE
+#include "../runtime/slow.h"
 #if TARGET_OS_IOS
 #include <mach/vm_map.h>
 #endif
@@ -422,9 +424,11 @@ void a64_go(cpu_t *c);
 static uint64_t run(uint64_t fn, int n, const uint64_t *args, const uint8_t *marker) {
     cpu_t *c = a64_cpu(); cpu_t save = *c; uint64_t fp = a64_fpcr();
     uint64_t sp = a64_frame(c, fn, n, args, (uint64_t)(uintptr_t)marker); c->depth++;
-    level lv; lv.up = t_lv; lv.entry_rsp = sp; t_lv = &lv;
+    level lv; lv.up = t_lv; lv.entry_rsp = sp; t_lv = &lv; SLOW_ENTER();
     _setjmp(lv.jb);                              /* (no signal mask: a system call per callback) a resume (exception, longjmp) into this level comes back here */
+    SLOW_IN();
     a64_go(t_cpu);
+    SLOW_LEAVE();
     t_lv = lv.up;
     uint64_t rax = t_cpu->r[0]; t_x0 = t_cpu->x[0];
     *t_cpu = save; a64_fpmode(fp);
@@ -503,7 +507,7 @@ static a64_blk a64_next(cpu_t *c) {
     {
         uint64_t a = c->eip;
         /* functions of ours by address, per thread, in front of the searches */
-        static __thread struct { uint64_t a; const a64_thunk *t; int maths; } seen[1024]; typeof(&seen[0]) e = &seen[((a >> 2) ^ (a >> 12)) & 1023];
+        static __thread struct { uint64_t a; const a64_thunk *t; int maths, kind; } seen[1024]; typeof(&seen[0]) e = &seen[((a >> 2) ^ (a >> 12)) & 1023];
         const a64_thunk *t = e->a == a ? e->t : 0;
         if (!t) {                                   /* (the quick TlsGetValue comes here for the real one) */
             a64_blk f = a == g_tlsget ? 0 : a64_known(a); if (f) return a64_fpmode(a64_fpcr() | A64_AH), f;
@@ -511,7 +515,7 @@ static a64_blk a64_next(cpu_t *c) {
             if (f && a - (uint64_t)(uintptr_t)a64_cbslots >= 8 * A64_CBN) a64_way_write(a64_way_of(a), a, f);
             if (f) return a64_fpmode(a64_fpcr() | A64_AH), f;
             if (ended(a)) return 0;
-            if ((t = thunk_at(a))) { const char *nm = t->name ? t->name : ""; e->a = a; e->t = t; e->maths = maths(nm); quick(a, nm); }
+            if ((t = thunk_at(a))) { const char *nm = t->name ? t->name : ""; e->a = a; e->t = t; e->maths = maths(nm); e->kind = slow_kind(nm); quick(a, nm); }
         }
         if (t) {
             static __thread int tr = -1;
@@ -524,7 +528,7 @@ static a64_blk a64_next(cpu_t *c) {
                 if (tr & 1) fprintf(stderr, "w64: call %s(%#llx, %#llx) = %#llx from %#llx\n", t->name ? t->name : "?",
                     (unsigned long long)a1, (unsigned long long)a2, (unsigned long long)c->r[0], (unsigned long long)LD64(0, c->r[4]));
             }
-            else t->thunk(c);
+            else SLOW_CALL(t->name, e->kind, t->thunk(c));
         } else if (a - (uintptr_t)w64_missing_tab < sizeof w64_missing_tab) c->r[0] = w64_missing((uint32_t)((a - (uintptr_t)w64_missing_tab) / 16));
         else if (a == (uintptr_t)a64_fiber_end) { w64_tend(0); pthread_exit(0); }
         else no_code(c, a);

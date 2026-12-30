@@ -272,7 +272,7 @@ if UNITY:   # the bridge to the Mac runtime and the scripts' thunks, made from t
     if _r.returncode: sys.exit('daisy64: unity_gen: ' + (_r.stderr or _r.stdout).strip()[-800:])
     print('unity:', (_r.stdout.strip().splitlines() or ['?'])[-1], flush=True)
 os.makedirs(B + '/src/runtime', exist_ok=True)
-for f in ('Background.h', 'ModFS.h', 'ZipFS.h', 'threads.h', 'parking.h', 'com_self.h', 'tsc.h'): shutil.copy(H + '/runtime/' + f, B + '/src/runtime/' + f)
+for f in ('Background.h', 'ModFS.h', 'ZipFS.h', 'threads.h', 'parking.h', 'com_self.h', 'tsc.h', 'slow.h'): shutil.copy(H + '/runtime/' + f, B + '/src/runtime/' + f)
 if ARCH == 'arm64':
     for f in ('x86cpu.h', 'pinned.h'): shutil.copy(H + '/runtime/arm64/' + f, B + '/src/w64/' + f)
     # a64glue.c includes the optional wait-loop helper relative to w64/.

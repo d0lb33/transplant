@@ -46,7 +46,9 @@ static uint32_t frame(t12 *p) { @autoreleasepool {
     w_ID3D12GraphicsCommandList_ClearRenderTargetView(list, &rtv, black, 0, 0); w_ID3D12GraphicsCommandList_ClearDepthStencilView(list, &dsv, 1, 1, 0, 0, 0); w_ID3D12GraphicsCommandList_OMSetRenderTargets(list, 1, &rt, 0, &ds);
     if (stride) { struct { uint64_t va; uint32_t n, st; } v = {vb->va, 4096, stride}; w_ID3D12GraphicsCommandList_IASetVertexBuffers(list, 0, 1, (void *)&v); }
     if (counting) { list->L->vis = seen; list->L->vismode = MTLVisibilityResultModeCounting; }
+    uint32_t draws = g_did.draws, passes = g_did.passes;
     w_ID3D12GraphicsCommandList_DrawInstanced(list, 3, 1, 0, 0); w_ID3D12GraphicsCommandList_Close(list); w_ID3D12CommandQueue_ExecuteCommandLists(queue, 1, &list); g12frame++;
+    assert(g_did.draws <= draws + 1 && g_did.passes <= passes + 1);      /* (a draw whose pipeline is not ready is left out) */
     id<MTLBuffer> b = [[g_dev newBufferWithLength:N * N * 4 options:0] autorelease]; id<MTLCommandBuffer> c = [g12q[0] commandBuffer]; id<MTLBlitCommandEncoder> e = [c blitCommandEncoder]; [e waitForFence:g12f[0]];
     [e copyFromTexture:color->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(N, N, 1) toBuffer:b destinationOffset:0 destinationBytesPerRow:N * 4 destinationBytesPerImage:N * N * 4]; [e endEncoding]; [c commit]; [c waitUntilCompleted]; return ((uint32_t *)b.contents)[N * N / 2 + N / 2]; } }
 static int descriptors(void) {
@@ -87,7 +89,7 @@ int main(int c, char **v) { @autoreleasepool {
         often(red, RED); t12 *p = pipeline("ps_v", INPUT); for (int i = 0; i < 20000 && p->P->st != P12_DONE; i++) usleep(1000); stride = 32; int n = made; g12left = 0; gate("ps_v", 0); assert(frame(p) == GREEN && !g12left && made == n && p->P->stride0[0] == 32); puts("again ok"); return 0; }
 
     /* nothing is known about targets drawn for the first time: wait */
-    waits("ps_a", 0, RED); often(red, RED); puts("first ok");
+    waits("ps_a", 0, RED); often(red, RED); assert(g_did.draws && g_did.passes); puts("first ok");
 
     /* drawn every frame: left out at once, with the clear still done, and there once it is made */
     gate("ps_g", 0); t12 *green = pipeline("ps_g", 0); g12left = 0; often(green, BLACK); assert(g12left == 5); gate("ps_g", 1); soon(green, GREEN); often(green, GREEN); puts("later ok");

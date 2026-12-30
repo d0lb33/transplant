@@ -289,7 +289,7 @@ static void run(NSURL *root, void (^ended)(NSString *)) {
 __attribute__((visibility("default"))) const DaisyEngine64 daisy_engine64 = {
     {(void *)a64_leave, NULL /* only 32-bit code stops there */, (void *)a64_spin, (void *)a64_unimpl, (void *)a64_trap, (void *)a64_cpuid, (void *)a64_rdtsc}, use, w64_let_go, w64_library_room, w64_images_from, w64_log_free, w64_app_started, host, run,
     w64_ios_host_sized, w64_ios_handle_presses, w64_ios_wants_lock, daisy_key, daisy_tap, daisy_second, daisy_scroll,
-    pe2_spin_rest, pe2_resting, pe2_spin_times, w64_files_text, daisy_deck_key, daisy_deck_move, daisy_deck_wheel, daisy_deck_pointer};
+    pe2_spin_rest, pe2_resting, pe2_spin_times, w64_files_text, pe2_slow_events, pe2_slow_waits, daisy_deck_key, daisy_deck_move, daisy_deck_wheel, daisy_deck_pointer};
 #else
 static void *guest64ThreadMain(void *arg) {
     pthread_setname_np("game main");

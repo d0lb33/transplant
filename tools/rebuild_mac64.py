@@ -123,7 +123,7 @@ def stage(root, images):
     for f in ABI:
         shutil.copyfile(REPO / 'runtime/arm64' / f, src / 'w64' / f)
     (src / 'runtime/arm64').mkdir(parents=True)
-    for f in ('Background.h', 'ModFS.h', 'ZipFS.h', 'threads.h', 'parking.h', 'com_self.h', 'tsc.h', 'arm64/spin.h'):
+    for f in ('Background.h', 'ModFS.h', 'ZipFS.h', 'threads.h', 'parking.h', 'com_self.h', 'tsc.h', 'slow.h', 'arm64/spin.h'):
         shutil.copyfile(REPO / 'runtime' / f, src / 'runtime' / f)
     shutil.copytree(REPO / 'm32/shim', src / 'm32/shim')
     shutil.copyfile(cached / 'mods.c', src / 'mods.c')

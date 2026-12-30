@@ -4,6 +4,7 @@
    factory spent more than half of each frame that way. A sleeper that came too late a few times is given the lock. */
 #pragma once
 #include "../runtime/parking.h"
+#include "../runtime/slow.h"
 
 enum { SLIM_W = 1, SLIM_Q = 2, SLIM_K = 4, SLIM_R = 8 };    /* a writer has it; threads sleep for it; one of those is on its way; each reader counts SLIM_R */
 #define SLIM_HELD(v) ((v) & ~(uint64_t)(SLIM_Q | SLIM_K))
@@ -43,7 +44,8 @@ static __attribute__((noinline)) void slim_wait_for(uint64_t *l, int ex) {
         woken = 1; me.late++; }
 have:
     if (me.who) park_give(me.who); }
-static void slim_lock(uint64_t *l, int ex) { if (!slim_try(l, ex, 0)) slim_wait_for(l, ex); }
+static void slim_lock(uint64_t *l, int ex) { if (!slim_try(l, ex, 0)) SLOW_LOCK(l, "a slim lock", slim_wait_for(l, ex)); slow_took(l); }
+static int slim_take(uint64_t *l, int ex) { if (!slim_try(l, ex, 0)) return 0; slow_took(l); return 1; }
 
 /* Lets go of a lock that threads sleep for: wakes the first, or all readers that stand together at the front */
 static __attribute__((noinline)) void slim_wake(uint64_t *l, uint64_t mine) {
@@ -60,6 +62,7 @@ static __attribute__((noinline)) void slim_wake(uint64_t *l, uint64_t mine) {
         *p = w->next; w->given = give; park_pick(w->who, &hit); if (writer) break; }
     os_unfair_lock_unlock(&g_slim[i].l); park_post(hit); }
 static void slim_unlock(uint64_t *l, int ex) {
+    slow_gave(l);
     uint64_t mine = ex ? SLIM_W : SLIM_R, v = __atomic_load_n(l, __ATOMIC_RELAXED);
     do if (!SLIM_HELD(v - mine) && (v & (SLIM_Q | SLIM_K)) == SLIM_Q) { slim_wake(l, mine); return; }
     while (!__atomic_compare_exchange_n(l, &v, v - mine, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)); }

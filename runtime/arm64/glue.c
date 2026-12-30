@@ -36,6 +36,8 @@
 #include <mach/mach_error.h>
 
 #include "spin.h"
+#define SLOW_HERE
+#include "../slow.h"
 
 uint8_t *pe2_mem;
 uint64_t pe2_img_lo, pe2_img_hi;
@@ -330,6 +332,9 @@ static uint32_t guest_of_pc(uint64_t pc) {
 }
 
 /* ---------------------------------------------------------------- natives */
+#if SLOW_LOG
+extern const char *pe2_labels[]; extern uint8_t pe2_kinds[];      /* loader.c */
+#endif
 extern uint8_t pe2_nomaths[] __attribute__((weak));     /* loader.c (the 32-bit Mac route has none, and no such mode) */
 #ifdef A64_PINNED_REGS
 #define OUR_FPMODE() a64_fpmode(a64_fpcr() & ~A64_AH)
@@ -390,7 +395,8 @@ static uint32_t call_native(cpu_t *c, uint32_t t) {
     }
     t_cpu = c;
     if (!pe2_nomaths || !pe2_nomaths[idx]) OUR_FPMODE();
-    uint64_t r = pe2_dispatch(idx, (uint32_t *)P(esp + 4));
+    uint64_t r;
+    SLOW_CALL(pe2_labels[idx], pe2_kinds[idx], r = pe2_dispatch(idx, (uint32_t *)P(esp + 4)));
     if (t_jump) { uint32_t to = t_jump; t_jump = 0; c->r[EAX] = (uint32_t)r; return to; }   /* longjmp: registers already set */
     c->r[EAX] = (uint32_t)r; c->r[EDX] = (uint32_t)(r >> 32);
     uint32_t fl; memcpy(&fl, pe2_teb + TEB_FRETFLAG, 4);
@@ -566,9 +572,12 @@ static void run(cpu_t *c, uint32_t target, const uint32_t *args, uint32_t n, uin
 #ifdef A64_PINNED_REGS
     uint64_t fp = a64_fpcr();
 #endif
+    SLOW_ENTER();
     if (_setjmp(lv.jb)) c->depth = lv.depth;             /* runs above this one were dropped: go on at c->eip */
     t_lvl = &lv;
+    SLOW_IN();
     a64_go(c);
+    SLOW_LEAVE();
 #ifdef A64_PINNED_REGS
     a64_fpmode(fp);                                      /* (whatever the runs that were dropped left) */
 #endif

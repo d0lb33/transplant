@@ -48,6 +48,7 @@ static void *jobs[12]; static uint32_t work[12]; static void *rare[24];
 static void *job(void *p) { long i = (long)p; for (long k = 1; k <= turns; k++) { if (i & 1) { uint32_t v = (uint32_t)k - 1; while (GET(work[i]) == v) w_KERNEL32_WaitOnAddress(&work[i], &v, 4, ~0u); } else assert(!WAIT(jobs[i], ~0u)); ADD(sum, 1); } return 0; }
 static void *idle(void *p) { long i = (long)p; void *h[2] = {rare[i], gate}; if (i & 1) { uint32_t v = 0; while (!GET(cell[0])) w_KERNEL32_WaitOnAddress(&cell[0], &v, 4, ~0u); } else ANY(2, h, 0, ~0u); return 0; }
 
+static char title[64]; static WINAPI64 uint32_t says_name(void *p) { pthread_getname_np(pthread_self(), title, 64); return 0; }
 int main(int argc, char **argv) {
     if (argc > 1) { gate = ev(1, 0); for (long i = 0; i < 24; i++) { rare[i] = ev(0, 0); go(idle, i); } for (long i = 0; i < 12; i++) { jobs[i] = ev(0, 0); go(job, i); } uint64_t t = ns();
         for (long k = 0; k < turns; k++) { for (int i = 0; i < 12; i++) if (i & 1) { ADD(work[i], 1); w_KERNEL32_WakeByAddressSingle(&work[i]); } else w_KERNEL32_SetEvent(jobs[i]); while (GET(sum) < (k + 1) * 12) __asm__ volatile("yield"); }
@@ -64,4 +65,7 @@ int main(int argc, char **argv) {
     awake = 0; gate = ev(1, 0); for (long i = 0; i < 40; i++) go(through, i); usleep(50000); assert(!awake); w_KERNEL32_SetEvent(gate); end("all at once"); assert(awake == 40);
     /* the end of a thread, alone and with an event */
     void *t = (void *)w64_thread(quits, 0, 0, 0); void *two[2] = {ev(0, 0), t}; assert(ANY(2, two, 0, ~0u) == 1 && !WAIT(t, ~0u)); t = (void *)w64_thread(quits, 0, 0, 0); assert(!WAIT(t, ~0u)); puts("thread ok");
-    uint64_t s = ns(); assert(WAIT(two[0], 40) == 258); uint64_t d = ns() - s; assert(d >= 40000000 && d < 400000000); uint32_t v = 5, w = 5; s = ns(); assert(!w_KERNEL32_WaitOnAddress(&v, &w, 4, 40)); d = ns() - s; assert(d >= 40000000 && d < 400000000 && *(uint32_t *)(w64_teb() + 0x68) == 1460); w = 4; assert(w_KERNEL32_WaitOnAddress(&v, &w, 4, 40)); puts("time ok"); return 0; }
+    uint64_t s = ns(); assert(WAIT(two[0], 40) == 258); uint64_t d = ns() - s; assert(d >= 40000000 && d < 400000000); uint32_t v = 5, w = 5; s = ns(); assert(!w_KERNEL32_WaitOnAddress(&v, &w, 4, 40)); d = ns() - s; assert(d >= 40000000 && d < 400000000 && *(uint32_t *)(w64_teb() + 0x68) == 1460); w = 4; assert(w_KERNEL32_WaitOnAddress(&v, &w, 4, 40)); puts("time ok");
+    /* the name a program gives a thread, by itself and by another one before it runs */
+    static const uint16_t mine[] = {'R', 0xe9, 'n', 0}, theirs[] = {'P', 'o', 'o', 'l', ' ', '1', 0}; char nm[64]; w_KERNEL32_SetThreadDescription(w_KERNEL32_GetCurrentThread(), mine); pthread_getname_np(pthread_self(), nm, 64); assert(!strcmp(nm, "game R\xc3\xa9n"));
+    t = (void *)w64_thread_fl(says_name, 0, 0, 0, 4); w_KERNEL32_SetThreadDescription(t, mine); w_KERNEL32_SetThreadDescription(t, theirs); w_KERNEL32_ResumeThread(t); assert(!WAIT(t, ~0u) && !strcmp(title, "game Pool 1")); puts("names ok"); return 0; }

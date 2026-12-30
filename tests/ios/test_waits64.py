@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-PARTS = ("events", "any and all", "mutex", "late", "addresses", "one address", "lock", "all at once", "thread", "time")
+PARTS = ("events", "any and all", "mutex", "late", "addresses", "one address", "lock", "all at once", "thread", "time", "names")
 
 
 class Waits(unittest.TestCase):

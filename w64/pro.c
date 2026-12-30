@@ -84,7 +84,6 @@ K(GetSystemDefaultLocaleName, int, uint16_t *o, int n) { n2w("en-US", o, n); ret
 K(GetUserPreferredUILanguages, int, uint32_t f, uint32_t *c, uint16_t *o, uint32_t *n) { *c = 1; if (o && *n >= 7) { memset(o, 0, 14); n2w("en-US", o, 7); } *n = 7; return 1; }
 K(CreatePipe, int, uint64_t *r, uint64_t *w, void *sa, uint32_t n) { int p[2]; if (pipe(p)) { err(8); return 0; } *r = p[0] + 0x100; *w = p[1] + 0x100; return 1; }
 K(GetActiveProcessorCount, uint32_t, uint16_t g) { if (g && g != 0xffff) { err(87); return 0; } return ncpu(); }
-K(SetThreadDescription, uint32_t, void *t, void *n) { return 0; }
 K(AddDllDirectory, void *, void *p) { return (void *)1; }
 K(RemoveDllDirectory, int, void *p) { return 1; }
 K(SetDllDirectoryA, int, void *p) { return 1; }

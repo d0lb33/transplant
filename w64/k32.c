@@ -37,6 +37,7 @@ typedef struct { int kind; pthread_t t; int done; uint32_t code; int susp, nsusp
     cpu_t *guest_cpu;                /* gone when the thread is done */
 #endif
     int prio, exact; uint64_t stack;  /* what CreateThread was given */
+    char *title;                     /* SetThreadDescription by another thread: it takes the name when it starts or next waits */
 } obj;
 void w64_wake(void);
 static __thread obj *g_self;
@@ -44,7 +45,8 @@ static __thread obj *g_self;
 #include "../runtime/parking.h"
 #include "slim_lock.h"
 /* another thread's priority takes effect when it starts or next waits; the first thread keeps its class at normal */
-static __thread int t_prio; static void prio_self(void) { if (g_self && g_self->prio != t_prio) thread_qos(t_prio = g_self->prio); }
+static __thread int t_prio; static void title_self(void) { if (g_self && __atomic_load_n(&g_self->title, __ATOMIC_RELAXED)) { char *s = __atomic_exchange_n(&g_self->title, 0, __ATOMIC_ACQUIRE); if (s) { pthread_setname_np(s); free(s); } } }
+static void prio_self(void) { if (g_self && g_self->prio != t_prio) thread_qos(t_prio = g_self->prio); title_self(); }
 static obj *tobj(obj *o);
 #if W64_LIFTED
 #define FIRST(o) a64_stack_size((o)->stack, (o)->exact)
@@ -62,7 +64,7 @@ static void reg(obj *o) {
     o->guest_cpu = a64_cpu();
 #endif
     uint64_t t; pthread_threadid_np(0, &t); o->tid = (uint32_t)t; pthread_mutex_lock(&g_thm); for (int i = 0; i < 1024; i++) if (!g_th[i] || g_th[i]->done) { g_th[i] = o; break; } pthread_mutex_unlock(&g_thm); }
-static void *trun(void *p) { obj *o = p; g_self = o; { char nm[40]; snprintf(nm, sizeof nm, "game %p", o->f); pthread_setname_np(nm); } FIRST(o); w64_thread_attach(); reg(o); pthread_mutex_lock(&o->m); while (o->susp) pthread_cond_wait(&o->c, &o->m); pthread_mutex_unlock(&o->m); t_prio = o->prio; thread_qos(t_prio); uint32_t r = ((WINAPI64 uint32_t (*)(void *))A64_FN(o->f))(o->arg); pthread_mutex_lock(&o->m); LAST(o); o->code = r; __atomic_store_n(&o->done, 1, __ATOMIC_RELEASE); pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); w64_wake(); return 0; }
+static void *trun(void *p) { obj *o = p; g_self = o; { char nm[40]; snprintf(nm, sizeof nm, "game %p", o->f); pthread_setname_np(nm); } FIRST(o); w64_thread_attach(); reg(o); pthread_mutex_lock(&o->m); while (o->susp) pthread_cond_wait(&o->c, &o->m); pthread_mutex_unlock(&o->m); title_self(); t_prio = o->prio; thread_qos(t_prio); uint32_t r = ((WINAPI64 uint32_t (*)(void *))A64_FN(o->f))(o->arg); pthread_mutex_lock(&o->m); LAST(o); o->code = r; __atomic_store_n(&o->done, 1, __ATOMIC_RELEASE); pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); w64_wake(); return 0; }
 static uint64_t thr(void *f, void *arg, uint32_t *id, uint64_t stk, int susp, int exact) {
     obj *o = calloc(1, sizeof *o); o->stack = stk; o->exact = exact; o->susp = susp; o->kind = 1; o->f = f; o->arg = arg; pthread_mutex_init(&o->m, 0); pthread_cond_init(&o->c, 0);
     pthread_attr_t a; pthread_attr_init(&a); thread_stack(&a, stk); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
@@ -1055,6 +1057,12 @@ K(ReleaseSRWLockShared, void, uint64_t *l) { slim_unlock(l, 0); }
 K(SwitchToThread, int, void) { sched_yield(); return 1; }
 K(SetThreadPriority, int, void *t, int p) { obj *o = tobj(t); if (p == 0x10000 || p == 0x20000) return 1; if (!o) { err(6); return 0; } o->prio = p; if (o == g_self) prio_self(); return 1; }   /* (background mode is no priority) */
 K(GetCurrentThread, void *, void) { return (void *)-2; }
+/* the log and a profiler tell threads by their names. "game " in front: it is the program's own */
+K(SetThreadDescription, uint32_t, void *t, const uint16_t *n) {
+    obj *o = tobj(t); char s[64] = "game "; int at = 5; if (!n || !*n) return 0;
+    for (; *n && at < 60; n++) { uint32_t c = *n; if (c < 0x20 || (c >= 0xd800 && c < 0xe000)) continue; if (c < 0x80) s[at++] = c; else if (c < 0x800) { s[at++] = 0xc0 | c >> 6; s[at++] = 0x80 | (c & 63); } else { s[at++] = 0xe0 | c >> 12; s[at++] = 0x80 | (c >> 6 & 63); s[at++] = 0x80 | (c & 63); } }
+    if ((uint64_t)t == (uint64_t)-2 || (o && o == g_self)) pthread_setname_np(s); else if (o) free(__atomic_exchange_n(&o->title, strdup(s), __ATOMIC_RELEASE));
+    return 0; }
 K(GetModuleHandleExW, int, uint32_t f, const void *n, void **o) {
     if (f & 4) {   /* GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS */
         const w64_mod *w64_mod_at(uint64_t);
@@ -1538,8 +1546,8 @@ K(GetUserDefaultLangID, uint16_t, void) { return 0x409; }
 K(GetUserDefaultLocaleName, int, uint16_t *o, int n) { const char *s = "en-US"; for (int i = 0; i < 6 && i < n; i++) o[i] = s[i]; return 6; }
 
 
-K(TryAcquireSRWLockExclusive, int, uint64_t *l) { return slim_try(l, 1, 0); }
-K(TryAcquireSRWLockShared, int, uint64_t *l) { return slim_try(l, 0, 0); }
+K(TryAcquireSRWLockExclusive, int, uint64_t *l) { return slim_take(l, 1); }
+K(TryAcquireSRWLockShared, int, uint64_t *l) { return slim_take(l, 0); }
 /* a condition variable with a slim lock: bounded re-checks keep it simple; wake-ups may be spurious, as Windows allows */
 K(SleepConditionVariableSRW, int, void **v, uint64_t *l, uint32_t ms, uint32_t f) { cvobj *c = (cvobj *)cvp(v); int to = 0; pthread_mutex_lock(&g_cvm); uint64_t g = c->gen; slim_unlock(l, !(f & 1));
     if (ms == ~0u) { while (c->gen == g) pthread_cond_wait(&c->c, &g_cvm); }

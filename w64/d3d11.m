@@ -225,18 +225,32 @@ static void time_present(void) {
     wait_ns = limit_ns = passes = maps = draws = frames = 0;
     then = now; worst = 0;
 }
+/* what the program's threads did for one frame, and seconds of the thread that shows it. A hitch in the log says them (ios/PerfMonitor.h) */
+static struct { _Atomic uint32_t draws, passes, uploads, textures; _Atomic uint64_t bytes; } g_did;
+static __thread double t_screen, t_encoding, t_making;
+static inline double secs_now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9; }
+#include "../runtime/slow.h"
+#include <stdatomic.h>
 #ifdef DAISY_TOUCH_CONTROLLER
-#define NEXT_DRAWABLE(l) daisy_next_drawable(l)
+#define NEXT_DRAWABLE(l) ({ double at_ = secs_now(); id<CAMetalDrawable> got_ = daisy_next_drawable(l); t_screen += secs_now() - at_; got_; })
 #define WAIT_FRONT() daisy_wait_front()
 #define FRAME_SHOWN() daisy_frame_shown()
-#define FRAME_PIPELINES(s, n) daisy_frame_detail(&(daisy_frame_parts){.pipelines = s, .new_pipelines = n})   /* what a hitch in the log is put down to */
+static void frame_parts(double pipelines, uint32_t made) {
+    double s[4] = {0};
+#if SLOW_LOG
+    slow_frame(s);
+#endif
+    daisy_frame_detail(&(daisy_frame_parts){.pipelines = pipelines, .uploads = t_making, .screen = t_screen, .draws = t_encoding, .idle = s[0], .clock = s[1], .files = s[2], .running = s[3],
+        .calls = atomic_exchange(&g_did.draws, 0), .passes = atomic_exchange(&g_did.passes, 0), .upload_count = atomic_exchange(&g_did.uploads, 0), .upload_kb = (uint32_t)(atomic_exchange(&g_did.bytes, 0) >> 10),
+        .textures = atomic_exchange(&g_did.textures, 0), .new_pipelines = made});
+    t_screen = t_encoding = t_making = 0; }
 #define SHOW(c, d) daisy_show(c, d)
 #define GPU_TIME(c) [c addCompletedHandler:^(id<MTLCommandBuffer> done) { daisy_gpu_ran(done.GPUStartTime, done.GPUEndTime); }]
 #else
 #define NEXT_DRAWABLE(l) [l nextDrawable]
 #define WAIT_FRONT() (void)0
 #define FRAME_SHOWN() (void)0
-#define FRAME_PIPELINES(s, n) (void)(made + slept)
+static void frame_parts(double pipelines, uint32_t made) {}
 #define SHOW(c, d) [c presentDrawable:d]
 #define GPU_TIME(c) (void)0
 #endif
@@ -308,7 +322,7 @@ static int halved(const obj *o, uint32_t blk) {
 static __thread int t_creating; static __thread id<MTLCommandBuffer> t_last;   /* this thread's last committed upload */
 static void upload(obj *o, uint32_t sub, const uint8_t *p, uint32_t rowp, uint32_t slp, const uint32_t *box) {
     uint32_t m = sub % o->mips, a = sub / o->mips; if (m < o->skip || (!t_creating && update_file(o, sub, p, rowp, slp, box))) return; fmtinfo f = fi(o->fmt, o->bind & 0x40); uint32_t x = box ? box[0] : 0, y = box ? box[1] : 0, z = box ? box[2] : 0, w = box ? box[3] - x : mipd(o->w, m), h = box ? box[4] - y : mipd(o->h, m), d = box ? box[5] - z : o->dim == 3 ? mipd(o->d, m) : 1;
-    uint32_t row = (w + f.blk - 1) / f.blk * f.bpp, rows = (h + f.blk - 1) / f.blk; id<MTLBuffer> b = [g_dev newBufferWithLength:(NSUInteger)row * rows * d options:MTLResourceStorageModeShared];
+    uint32_t row = (w + f.blk - 1) / f.blk * f.bpp, rows = (h + f.blk - 1) / f.blk; g_did.uploads++; g_did.bytes += (uint64_t)row * rows * d; id<MTLBuffer> b = [g_dev newBufferWithLength:(NSUInteger)row * rows * d options:MTLResourceStorageModeShared];
     /* a loader thread can have many uploads in flight, each holding its staging buffer until the GPU runs it, and then a
        large staging buffer is refused (FFXIV: three 4 MB BC7 textures lost). Wait for this thread's last upload, try
        again, and if that still fails send the rows in two halves. */
@@ -344,7 +358,7 @@ static void upload(obj *o, uint32_t sub, const uint8_t *p, uint32_t rowp, uint32
 static int recast(uint32_t fmt, uint32_t bind) { switch (fmt) { case 90: case 92: return bind & 0x80; case 1: case 9: case 15: case 19: case 23: case 27: case 33: case 39: case 44: case 48: case 53: case 60: case 79: case 82: case 94: return 1; } return bind & 0x80 && fmt >= 41 && fmt <= 43; }
 static MTLTextureType textype(const obj *o) { return o->dim == 3 ? MTLTextureType3D : o->misc & 4 ? o->arr > 6 ? MTLTextureTypeCubeArray : MTLTextureTypeCube : o->samples > 1 ? o->arr > 1 ? MTLTextureType2DMultisampleArray : MTLTextureType2DMultisample : o->arr > 1 ? MTLTextureType2DArray : MTLTextureType2D; }
 /* the Metal texture that o's description asks for, with nothing in it. parts: only one that gets its memory in parts (d3d11_tiles.h), or nil */
-static id<MTLTexture> newtex(obj *o, int parts) { fmtinfo f = fi(o->fmt, o->bind & 0x40); uint32_t w = o->w, h = o->h, dep = o->d, mips = o->mips, arr = o->arr, fmt = o->fmt, samp = o->samples, bind = o->bind, misc = o->misc; int dim = o->dim;
+static id<MTLTexture> newtex(obj *o, int parts) { g_did.textures++; fmtinfo f = fi(o->fmt, o->bind & 0x40); uint32_t w = o->w, h = o->h, dep = o->d, mips = o->mips, arr = o->arr, fmt = o->fmt, samp = o->samples, bind = o->bind, misc = o->misc; int dim = o->dim;
     MTLTextureDescriptor *t = [MTLTextureDescriptor new]; t.pixelFormat = f.pf; t.width = mipd(w, o->skip); t.height = mipd(h, o->skip); t.mipmapLevelCount = mips - o->skip; t.storageMode = MTLStorageModePrivate; t.usage = MTLTextureUsageShaderRead | (recast(fmt, bind) ? MTLTextureUsagePixelFormatView : 0) | (bind & 0x60 ? MTLTextureUsageRenderTarget : 0) | (bind & 0x80 ? MTLTextureUsageShaderWrite : 0); if ((bind & 0x80) && (f.pf == MTLPixelFormatR32Uint || f.pf == MTLPixelFormatR32Sint)) { if (@available(macOS 14.0, *)) t.usage |= MTLTextureUsageShaderAtomic; }
     if (misc & 1 && f.blk == 1) t.usage |= MTLTextureUsageRenderTarget;
     t.textureType = textype(o); if (dim == 3) t.depth = dep; else if (misc & 4) t.arrayLength = arr > 6 ? arr / 6 : 1; else { t.arrayLength = arr; if (samp > 1) t.sampleCount = samp; }
@@ -761,7 +775,7 @@ static id<MTLRenderCommandEncoder> renc(void) {
     if (g_re) return g_re; if (g_ce) end_enc(); memset(&E, 0, sizeof E); MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor]; int any = 0;
     for (int i = 0; i < 8; i++) if (C.rtv[i]) { attach(p.colorAttachments[i], C.rtv[i]); any = 1; if (C.rtv[i]->vcount > 1) p.renderTargetArrayLength = C.rtv[i]->vcount; }
     if (C.dsv) { attach(p.depthAttachment, C.dsv); if (has_stencil(C.dsv)) attach(p.stencilAttachment, C.dsv); any = 1; if (C.dsv->vcount > 1) p.renderTargetArrayLength = C.dsv->vcount; }
-    if (!any) return nil; if (nclr) clears_into(p); p.visibilityResultBuffer = g_vis; if (timing) passes++; g_re = [[cb() renderCommandEncoderWithDescriptor:p] retain]; g_re.label = pass_open();
+    if (!any) return nil; if (nclr) clears_into(p); p.visibilityResultBuffer = g_vis; g_did.passes++; if (timing) passes++; g_re = [[cb() renderCommandEncoderWithDescriptor:p] retain]; g_re.label = pass_open();
     struct pass *q = &g_passes[g_passn & 511]; for (int i = 0; i < 9; i++) { obj *v = i < 8 ? C.rtv[i] : C.dsv; if (v) { q->fmt[i] = (uint32_t)v->tex.pixelFormat; q->w = mipd(v->res->w, v->vmip); q->h = mipd(v->res->h, v->vmip); } } if (g_rec) rec_open(); qmark(); return g_re; }
 static MTLBlendFactor bfac(uint32_t b, int al) { switch (b) { case 1: return 0; case 2: return MTLBlendFactorOne; case 3: return MTLBlendFactorSourceColor; case 4: return MTLBlendFactorOneMinusSourceColor; case 5: return MTLBlendFactorSourceAlpha; case 6: return MTLBlendFactorOneMinusSourceAlpha; case 7: return MTLBlendFactorDestinationAlpha; case 8: return MTLBlendFactorOneMinusDestinationAlpha; case 9: return MTLBlendFactorDestinationColor; case 10: return MTLBlendFactorOneMinusDestinationColor; case 11: return MTLBlendFactorSourceAlphaSaturated; case 14: return al ? MTLBlendFactorBlendAlpha : MTLBlendFactorBlendColor; case 15: return al ? MTLBlendFactorOneMinusBlendAlpha : MTLBlendFactorOneMinusBlendColor; case 16: return MTLBlendFactorSource1Color; case 17: return MTLBlendFactorOneMinusSource1Color; case 18: return MTLBlendFactorSource1Alpha; case 19: return MTLBlendFactorOneMinusSource1Alpha; } return MTLBlendFactorOne; }
 /* May this draw be left out while its shaders or its pipeline are made? Then an object appears a moment late and the
@@ -854,7 +868,7 @@ static void d11x(int indexed, uint32_t n, uint32_t ni, uint32_t first, int32_t b
 static void forget(void) { E.pso = nil; memset(E.buf, 0, sizeof E.buf); memset(E.lensat, 0, sizeof E.lensat); }   /* d11x sets its own pipeline and buffers */
 /* A geometry shader that is more than a pass-through runs through the Direct3D 12 path (d3d12.h d11x), and tessellation that d3d11_tess.h cannot draw. */
 static int x11(void) { return g_hs || g_ds || (g_gs && !g_gs->bi); }
-static int predraw(void) { if (timing) draws++; if (!g_gs || !g_gs->bi || g_hs || !C.s[VS].sh) return predraw_(); obj *vs = C.s[VS].sh, *gs = g_gs, *v = slice_vs(vs, gs); if (!v) return 0; C.s[VS].sh = v; g_gs = 0; int r = predraw_(); g_gs = gs; C.s[VS].sh = vs; return r; }
+static int predraw(void) { g_did.draws++; if (timing) draws++; if (!g_gs || !g_gs->bi || g_hs || !C.s[VS].sh) return predraw_(); obj *vs = C.s[VS].sh, *gs = g_gs, *v = slice_vs(vs, gs); if (!v) return 0; C.s[VS].sh = v; g_gs = 0; int r = predraw_(); g_gs = gs; C.s[VS].sh = vs; return r; }
 static int predraw_(void) {
     if (g_gs || g_hs || g_ds) { static int n; if (n++ < 5) fprintf(stderr, "d3d11: draw with a geometry or tessellation shader skipped\n"); return 0; }
     if (!C.s[VS].sh || C.topo < 1 || C.topo > 5) return 0;
@@ -1103,7 +1117,7 @@ M(IDXGISwapChain, Present, uint32_t, obj *s, uint32_t sync, uint32_t fl) { WAIT_
         } else present_draw(src, dr.texture);   /* another format or size (Retina, a resized window): drawn, not copied; nothing was shown before */
         SHOW(cb(), dr); }
     const char *sd = getenv("W64_SHOT"); static uint64_t at; if (!at) at = getenv("W64_SHOT_AT") ? strtoull(getenv("W64_SHOT_AT"), 0, 0) : 30; if (sd && n % at == 0) { id<MTLBuffer> b = [g_dev newBufferWithLength:s->st[0] * s->st[1] * 4 options:MTLResourceStorageModeShared]; id<MTLBlitCommandEncoder> e = [cb() blitCommandEncoder]; [e copyFromTexture:s->back->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(s->st[0], s->st[1], 1) toBuffer:b destinationOffset:0 destinationBytesPerRow:s->st[0] * 4 destinationBytesPerImage:s->st[0] * s->st[1] * 4]; [e endEncoding]; flush(1); FILE *f = fopen(sd, "wb"); if (f) { fwrite(b.contents, 1, b.length, f); fclose(f); } }
-    rec_present(s->back->tex); flush(0); park(); tiles_say(); FRAME_SHOWN(); return 0; } }
+    rec_present(s->back->tex); flush(0); park(); tiles_say(); frame_parts(0, 0); FRAME_SHOWN(); return 0; } }
 
 /* 11.1 and DXGI 1.2 */
 M(IDXGIFactory2, CreateSwapChainForHwnd, uint32_t, obj *t, void *dev, void *hwnd, const uint32_t *d, void *fs, void *out, obj **o) { @autoreleasepool { init(); uint32_t k[18] = {d[0], d[1], 0, 1, d[2], 0, 0, d[4] ? d[4] : 1, d[5], d[6], d[7]}; memcpy(k + 12, &hwnd, 8); k[14] = 1; k[15] = d[9]; k[16] = d[11]; *o = mkswap(k); if (is12(dev)) sw12_make(*o, dev, d[7]); return 0; } }
