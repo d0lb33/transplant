@@ -860,6 +860,26 @@ class ProgressTest(Case):
         self.assertEqual(json.loads(status.path.read_text())["step"], step)
         self.assertEqual(json.loads(out.getvalue()[3:]), {"fraction": 0.02, "words": "Copying the game files", **step})
 
+    def test_checking_a_file_set_reports_counts_to_the_app(self):
+        for target in ("mac", "library", "iphone"):
+            status = port_setup.Status(self.tmp / "progress.json", target)
+            check = port_setup.checking("Test")
+            with mock.patch.object(port_setup.Status, "now", status), mock.patch("sys.stdout", io.StringIO()) as out, \
+                    mock.patch.object(port_setup.time, "monotonic", return_value=1):
+                check("Finding libraries", 1, None)
+                check("Finding libraries", 2, None)
+                check("Checking optional libraries", 0, 3)
+                check("Checking optional libraries", 1, 3)
+                check("Checking optional libraries", 3, 3)
+            lines = out.getvalue().splitlines()
+            self.assertEqual(len(lines), 3)
+            self.assertIn("Finding libraries for Test", lines[0])
+            self.assertEqual(json.loads(lines[1][3:])["done"], 0)
+            last = json.loads(status.path.read_text())
+            self.assertEqual(last["words"], "Checking optional libraries for Test")
+            self.assertEqual(last["step"]["done"], 3)
+            self.assertEqual(last["step"]["total"], 3)
+
     def test_a_long_step_has_its_own_progress(self):
         said = []
         with mock.patch.object(port_setup, "tell_step", lambda *a: said.append(a)):

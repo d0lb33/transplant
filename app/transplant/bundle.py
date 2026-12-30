@@ -28,7 +28,7 @@ FOLDERS = ("runtime", "w64", "ios", "macios/kit", "pe2mac", "app/transplant/Tran
 FILES = ("m32/shim/plugipc.h", "LICENSE", "tools/apiargs.json.gz", "tools/pack_blocks.c", "tools/d3d9_recipes.c", "tools/shtool.c",
          "tools/unity_aot.sh")
 TOOLS = """port_setup port_config places build build_ios build_jobs build_library buildcache lift_cache sign_masks rebuild_ios guest_archive
-fault_rows a64thunks package_ios intake anticheat libraries64 clrmeta variants64 ms_runtime steam_appid steamstub unreal_starter unity_regions unity unity_gen unity_cache
+fault_rows a64thunks package_ios prepare_pe intake anticheat libraries64 clrmeta variants64 ms_runtime steam_appid steamstub unreal_starter unity_regions unity unity_gen unity_cache
 game_data game_kept game_place movies find_d3d9_shaders ios_shaderlib find_d3d11_shaders unity_shaders build_dx11lib dx12_shaders dx12_merged
 dx12_library dx12_own convert_learned_stages gsmerge stagemerge unreal_archives dxil_kit steam_ios_helper steam_ios_wifi steam_sdk gen_steam
 bring mac_port mac_image build_m64 m64sigs cxx_kit perf_report""".split()
@@ -106,6 +106,12 @@ def main():
     (terms / "Parts.txt").write_text(PARTS)
     shutil.copy2(ROOT / "LICENSE", terms / "Transplant.txt")
     shutil.copy2(DAISY / "bin/7zz-License.txt", terms / "7-Zip.txt")
+    if (DAISY / "bin/upx").is_file():
+        shutil.copy2(DAISY / "bin/upx", engine / "bin/upx")
+        for notice in ("upx-COPYING", "upx-LICENSE"):
+            shutil.copy2(DAISY / "bin" / notice, terms / notice)
+        with (terms / "Parts.txt").open("a") as parts:
+            parts.write("\nUPX  https://upx.github.io/  GPL (upx-COPYING, upx-LICENSE). A separate program.\n")
     package = Path(os.environ.get("TRANSPLANT_CONVERTER") or ROOT / "build/parts/Metal_Shader_Converter_3.0.pkg")
     if package.is_file():
         converter(package, engine, terms)

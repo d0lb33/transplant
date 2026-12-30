@@ -29,6 +29,7 @@ struct FileSet: Decodable {
     let plan: Plan?
     let sets: [String: Selection]?
     let builtin: [String]?
+    var preparation: [String]? = nil
     var programs: [String] { candidates.filter { $0.lowercased().hasSuffix(".exe") } }
     var modules: [String] { candidates.filter { Self.library($0) } }
     static func library(_ path: String) -> Bool { ["dll", "asi"].contains((path as NSString).pathExtension.lowercased()) }
@@ -478,6 +479,11 @@ struct FileSetEditor: View {
 
     private func report(_ set: FileSet) -> some View {
         Form {
+            if let messages = set.preparation, !messages.isEmpty {
+                Section("Unpacked working copies") {
+                    ForEach(messages, id: \.self) { Text($0) }
+                }
+            }
             if let plan = set.plan {
                 ForEach(["program", "library", "import", "delay", "forward", "plug-in"], id: \.self) { reason in
                     let modules = plan.modules.filter { $0.reason == reason }

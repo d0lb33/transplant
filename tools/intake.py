@@ -864,6 +864,10 @@ if sys.argv[1:2] == ['--packer-stop']:   # <folder> <exe>: why the program (or a
         hits = packers.identify(x)
         if not hits: continue
         label = os.path.basename(x)
+        # Transplant can keep compressed neighbours as data under a checked provider plan.
+        # Always enforce protection signatures and the program's own checks.
+        if x != ex and label in sys.argv[4:] and all(k in ('unpack', 'unknown') for k, _, _ in hits):
+            continue
         if not experimental and any(k == 'unpack' for k, _, _ in hits):
             print(f'{label} is still packed with UPX: upx -d could not unpack it (see upx.log)'); sys.exit(0)
         if experimental:

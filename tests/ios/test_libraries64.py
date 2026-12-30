@@ -21,6 +21,7 @@ import libraries64  # noqa: E402
 import ms_runtime  # noqa: E402
 import port_config  # noqa: E402
 import port_setup  # noqa: E402
+import variants64  # noqa: E402
 from test_port_setup import cabinet  # noqa: E402
 
 try:
@@ -460,6 +461,37 @@ class Libraries(unittest.TestCase):
         self.assertTrue(any("y/broken.dll is left out" in t for t in plan["limits"]))
         self.assertEqual(answer["files"], {})                                 # the set itself has only the Steam choice
         self.assertFalse((self.game / "Bin/msvcp140.dll").exists())
+
+    def test_optional_checks_share_metadata_and_discard_failed_branches(self):
+        self.program()
+        files = {"bad.dll": "shared.dll:missing", "lost.dll": "nowhere.dll",
+                 "good.dll": "shared.dll", "shared.dll": "", "last.dll": "good.dll"}
+        for path, need in files.items():
+            library(self.game / path, need)
+        choice = dict(exe="Bin/play.exe", steam="none", files={}, choices=dict.fromkeys(files, "guest"))
+        view = variants64.inputs(self.dest, self.game, choice)[0]
+        reports = []
+        with mock.patch.object(variants64, "inspect_pe", wraps=variants64.inspect_pe) as read, \
+                mock.patch.object(variants64.game_data, "sha256", wraps=variants64.game_data.sha256) as digest:
+            plan = variants64.resolve(view, "Test", choice, added=list(files), progress=lambda *a: reports.append(a))
+        self.assertCountEqual([call.args[1] for call in read.call_args_list], [*files, "Bin/play.exe"])
+        paths = [m["path"] for m in plan["modules"]]
+        self.assertEqual(paths, ["shared.dll", "good.dll", "last.dll", "Bin/play.exe"])
+        self.assertEqual([call.args[0] for call in digest.call_args_list], [self.game / p for p in paths])
+        self.assertEqual(set(plan["choices"]), set(paths[:-1]))
+        self.assertIn("missing export shared.dll!missing", plan["limits"][1])
+        self.assertIn("Missing dependency nowhere.dll", plan["limits"][2])
+        self.assertEqual([n for label, n, _ in reports if label == "Checking optional libraries"], list(range(6)))
+        self.assertEqual(reports[-1], ("Hashing modules", 4, 4))
+        expected = variants64.resolve(view, "Test", choice, imports_only={"bad.dll", "lost.dll"})
+        self.assertEqual(plan, dict(expected, choices=plan["choices"], limits=plan["limits"]))
+
+        # A later request sees the changed file even when path and file set have not changed.
+        library(self.game / "bad.dll", "shared.dll")
+        again = variants64.resolve(view, "Test", choice, added=list(files))
+        self.assertIn("bad.dll", again["choices"])
+        with self.assertRaisesRegex(port_setup.Problem, "Missing dependency nowhere.dll"):
+            variants64.resolve(view, "Test", choice, added=["good.dll"])
 
     def test_builder_takes_64_bit_libraries_only(self):
         self.program()

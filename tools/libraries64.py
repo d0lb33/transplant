@@ -152,7 +152,7 @@ def some(names):
     return names[0] if len(names) == 1 else f"{names[0]} and {names[1]}" if len(names) == 2 else f"{names[0]} and {len(names) - 1} others"
 
 
-def find(folder, exe, given=None, keep=None, choice=None):
+def find(folder, exe, given=None, keep=None, choice=None, *, progress=None, prepared=None):
     """What a 64-bit program needs. given: a folder of libraries the person added. keep: a folder for those that are taken out
     of the game's own installers. choice: the setting, for libraries that the person added which nothing asks for.
 
@@ -162,6 +162,7 @@ def find(folder, exe, given=None, keep=None, choice=None):
     parts: {path, title, bytes} of each game of a collection. absent_parts: titles of those that are not in the folder.
     needs, missing, absent: as ms_runtime.survey."""
     folder, exe = Path(folder), Path(exe).as_posix()
+    prepared = prepared or {}
     beside, program = Path(exe).parent.as_posix(), Path(exe).name
     primary = Path(exe.lower()).with_suffix(".modules")
     manifest, companions = None, []
@@ -176,7 +177,7 @@ def find(folder, exe, given=None, keep=None, choice=None):
                     manifest = Path(rel)
                 elif unreal_companion(primary, Path(rel.lower())):
                     companions.append(Path(rel))
-            if n.lower().endswith(".dll") and not rel.startswith(("-", "@")) and is_native64(path):
+            if n.lower().endswith(".dll") and not rel.startswith(("-", "@")) and is_native64(prepared.get(variants64.key(rel), path)):
                 at.setdefault(n.lower(), {})[rel.lower()] = rel
     browsers = {os.path.dirname(p) for p in at.get("libcef.dll", {})}
     near = {n: next(p for low, p in paths.items() if os.path.dirname(low) == (beside.lower() if beside != "." else ""))
@@ -204,11 +205,16 @@ def find(folder, exe, given=None, keep=None, choice=None):
         if path in edges:
             return
         edges[path] = {}
+        if prepared and variants64.key(path) in prepared:
+            real[path] = prepared[variants64.key(path)]
         try:
             needs, _, _ = variants64.inspect_pe(real[path], path, path == exe, True)
         except Problem:
             broken.add(path)
             return
+        finally:
+            if progress:
+                progress("Finding libraries", len(edges), None)
         asked = {}
         for dll, _, kind in needs:
             if asked.get(dll) != "import":
@@ -413,7 +419,7 @@ def find(folder, exe, given=None, keep=None, choice=None):
             needs.append({"name": dll, "product": ms_runtime.product(dll, True), "asked_by": who, "path": "", "source": ""})
         else:
             (absent if dll.rsplit(".", 1)[0] in windows or ms_runtime.DIRECTX.match(dll) or CARDS.match(dll) else missing).append({"name": dll, "asked_by": who})
-    return {"program_bytes": built_size(folder / exe), "files": files, "absent_parts": absent_parts,
+    return {"program_bytes": built_size(real[exe]), "files": files, "absent_parts": absent_parts,
             "parts": [{"path": p, "title": t, "bytes": sum(f["bytes"] for f in files if f["parts"] == [p])} for p, t in parts],
             "needs": needs, "missing": missing, "absent": absent,
             "from": {f["name"]: str(real[f["path"]]) for f in files if f["product"]}}

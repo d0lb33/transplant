@@ -60,6 +60,7 @@ import movies  # noqa: E402
 import ms_runtime  # noqa: E402
 import places  # noqa: E402
 import port_config as config  # noqa: E402
+import prepare_pe  # noqa: E402
 import steamstub  # noqa: E402
 import variants64  # noqa: E402
 
@@ -290,6 +291,17 @@ def scan(folder, exe=None, launcher="", dest=None):
     if mac := mac_port.scan(folder, games_folder(), exe):
         return mac
     folder = game_folder(folder)
+    notes = []
+    with prepare_pe.directory(folder, notes.append, programs=(exe, launcher) if exe else ()) as (real, changed):
+        result = scan_windows(Path(real), exe, launcher, dest)
+        if changed:
+            result = as_kept(result, str(real), str(folder))
+            result["notes"] += notes
+            result["bytes"] = fingerprint(folder)[1]
+        return result
+
+
+def scan_windows(folder, exe, launcher, dest):
     rows = programs(folder)
     if exe is None:
         exe = rows[0]["exe"]
@@ -752,11 +764,12 @@ def lacking(folder, exe, files, launcher, launcher_files, dest, keep):
     return ms_runtime.look(Path(folder), paths, own, dest / GIVEN if dest else keep, keep)
 
 
-def libraries_of(dest, port, folder=None, exe=None):
+def libraries_of(dest, port, folder=None, exe=None, progress=None, prepared=None):
     """What libraries64.find says for a build and the rows that go in, or None for a port that never had the choice."""
     if port["bits"] != 64 or port.get("libraries") is None:
         return None
-    found = libraries64.find(folder or port["folder"], exe or port["exe"], dest / GIVEN, dest / "runtime", port["libraries"])
+    found = libraries64.find(folder or port["folder"], exe or port["exe"], dest / GIVEN, dest / "runtime", port["libraries"],
+                             progress=progress, prepared=prepared)
     return found, libraries64.included(found, port["libraries"])
 
 
@@ -772,11 +785,11 @@ def told_libraries(found, rows):
     return {"included": [f["path"] for f in rows], "left_out": left}
 
 
-def with_libraries(dest, folder, choice, port):
+def with_libraries(dest, folder, choice, port, progress=None, prepared=None):
     """A file set together with the libraries the game needs beyond it: (the set, the paths that were added). What the set
     itself says about a library wins."""
     exe = next((p for p in game_data.scan(folder)[0] if variants64.key(p) == variants64.key(choice["exe"])), None)
-    if choice["steam"] == "bridge" or not exe or not (found := libraries_of(dest, port, folder, exe)):
+    if choice["steam"] == "bridge" or not exe or not (found := libraries_of(dest, port, folder, exe, progress, prepared)):
         return choice, []
     choice = {**choice, "files": dict(choice["files"]), "choices": dict(choice["choices"])}
     own = {os.path.basename(variants64.key(p)) for p in (*choice["files"], *choice["choices"])}
@@ -933,7 +946,7 @@ def game_zip(dest, port, folder, variant=""):
     moved = game_place.note_of(dest).get("place")          # with the rest of the game's files, if they were moved
     home = Path(moved) / places.ZIPS if moved else places.zips(dest)
     last = zips_made(dest).get(zip_key(port["game_files"], variant), {})
-    same = last.get("files") == port.get("overlay", {}) if variant else True
+    same = last.get("files", {}) == port.get("overlay", {})
     if same and last.get("game") == fingerprint(folder) and Path(last["zip"]).is_file():
         return Path(last["zip"]), False
     name, n = name_of(port) + ("-plain" if port["game_files"] == "plain" else ""), 1
@@ -1119,15 +1132,18 @@ def variant(dest, request):
                 with game_kept.at_hand(dest, folder) as real:
                     # Browsing Original never activates a plan or applies stricter import checks.
                     if choice:
-                        view, _ = variants64.inputs(dest, real, choice)
+                        view, empty = variants64.inputs(dest, real, choice)
                         originals = (p for p, src in view.values() if src.is_relative_to(Path(real)))
                     else:
                         originals = game_data.scan(real)[0]
                     paths = [p for p in originals if p.lower().endswith((".exe", ".dll", ".asi"))]
                     game_place.write(candidates, paths)
                     if choice:
-                        full, added = with_libraries(dest, real, choice, port)
-                        answer["plan"] = planned(dest, real, name, full, added, port, view if full is choice else None)
+                        notes = []
+                        with file_set(dest, real, name, choice, port, notes.append, snapshot=(view, empty)) as result:
+                            answer["plan"] = result[0]
+                        if notes:
+                            answer["preparation"] = notes
         except (SystemExit, OSError) as e:
             answer["problem"] = str(e)
         if choice:
@@ -1142,38 +1158,99 @@ def variant(dest, request):
 variant_id = variants64.variant_id
 
 
-def resolved(view, name, choice, port):
-    return variants64.resolve(view, name, choice) if port["bits"] == 64 else \
-        variants64.resolve32(view, name, choice, port, bool(launcher_of(port)))
+@contextlib.contextmanager
+def file_set(dest, folder, name, choice, port, notify, *, snapshot=None, progress=None, desktop=False):
+    """Prepare the effective input, after the person's overrides. Preview and build see identical bytes."""
+    view, empty = snapshot or variants64.inputs(dest, folder, choice)
+
+    def selected():
+        for path, (rel, src) in view.items():
+            if not path.endswith(prepare_pe.SUFFIXES):
+                continue
+            mode = choice["choices"].get(path)
+            if mode in ("data", "absent", "host"):
+                continue
+            if path.endswith(".exe") and path not in (variants64.key(choice["exe"]), variants64.key(launcher_of(port) or "")):
+                continue
+            dll = Path(path).name
+            if choice["steam"] == "bridge" and dll == "steamclient64.dll":
+                continue
+            if dll in variants64.STEAM | {variants64.STEAM32} and mode != "guest" and choice["steam"] not in ("game", "bridge"):
+                continue
+            yield rel, src
+
+    with prepare_pe.copies(selected(), notify) as changed:
+        # Discovery must read an explicit replacement even if it was already uncompressed.
+        effective = {variants64.key(r): view[variants64.key(r)][1] for r in choice["files"]}
+        effective.update((variants64.key(r), src) for r, src in changed.items())
+        full, added = with_libraries(dest, folder, choice, port, progress, effective) if not desktop else (choice, [])
+        if full is not choice:
+            view, empty = variants64.inputs(dest, folder, full)
+        hashes = {}
+        if changed:
+            full = {**full, "files": dict(full["files"])}
+            supplied = {variants64.key(r): r for r in full["files"]}
+            for rel, src in changed.items():
+                path = variants64.key(rel)
+                view[path] = (rel, src)
+                hashes[rel] = game_data.sha256(src)
+                if path in supplied:
+                    full["files"][supplied[path]] = hashes[rel]
+        plan = planned(dest, folder, name, full, added, port, view, progress)
+        yield plan, (view, empty), hashes
 
 
-def planned(dest, folder, name, choice, added, port, view=None):
-    """The plan of a file set. A set needs every library that its own ask for, also those they only ask for later. One that was
-    added for the game and lacks something stays out, and the plan says so."""
+def planned(dest, folder, name, choice, added, port, view=None, progress=None):
+    """Preview and build with the same choices. Only builds write progress."""
     view = view or variants64.inputs(dest, folder, choice)[0]
-    try:
-        return resolved(view, name, choice, port)
-    except Problem:
-        if not added:
-            raise
-    # An import may live outside the program's folder. Dropping all the suggestions here
-    # would hide the actual failure behind a missing dependency that was present on the first try.
-    optional, limits = set(added), []
-    plan = variants64.resolve(view, name, choice, imports_only=optional)
-    for path in added:
-        optional.remove(path)
-        if any(variants64.key(m["path"]) == path for m in plan["modules"]):
+    if port["bits"] == 64:
+        return variants64.resolve(view, name, choice, added=added, progress=progress)
+    return variants64.resolve32(view, name, choice, port, bool(launcher_of(port)))
+
+
+def checking(name):
+    """Throttle updates for small DLLs. Discovery has no total until the last import is followed."""
+    last, shown = None, 0
+
+    def update(stage, done, total):
+        nonlocal last, shown
+        now = time.monotonic()
+        if last == stage and done != total and now - shown < 0.2:
+            return
+        last, shown = stage, now
+        if total:
+            bar(0.0, f"{stage} for {name}", done, total, stage)
+        else:
+            say("start", 0.0, f"{stage} for {name} ({done} read)")
+
+    return update
+
+
+def packed_data(folder, exe, plan):
+    """A known compressed neighbour kept as data is never translated. Still check it for protection."""
+    if not plan:
+        return []
+    parent = Path(exe).parent
+    selected = {variants64.key(m["path"]) for m in plan["modules"]}
+    excluded = set(plan["host"]) | set(plan["absent"])
+    if plan["steam"] != "game" and "names" in plan:
+        excluded.add(variants64.STEAM32)
+    data = []
+    for path in (Path(folder) / parent).iterdir():
+        if path.suffix.lower() != ".dll" or not path.is_file():
             continue
-        try:
-            plan = variants64.resolve(view, name, choice, imports_only=optional)
-        except Problem as e:
-            optional.add(path)
-            limits.append(f"{view[path][0]} is left out of this file set: {e}")
-    plan["choices"] = {p: m for p, m in choice["choices"].items() if p not in optional}
-    if layout := {p: v for p, v in plan.pop("unity_layout", {}).items() if p not in optional}:
-        plan["unity_layout"] = layout
-    plan["limits"] += limits
-    return plan
+        rel = variants64.key((parent / path.name).as_posix())
+        if rel in selected:
+            continue
+        if path.name.lower() in excluded or plan["choices"].get(rel) in ("data", "absent", "host"):
+            if prepare_pe.format_of(path):
+                data.append(path.name)
+    return data
+
+
+def report_preparation(message):
+    say("start", 0.0, message)
+    print(message, flush=True)
 
 
 def build(dest, target, no_zip=False):
@@ -1213,7 +1290,7 @@ def build(dest, target, no_zip=False):
             with contextlib.ExitStack() as after:
                 if choice or game_place.state(dest, folder)[0] == "zip":
                     Status.now = Status(dest / "progress.json", "mac" if target == "desktop" else target)
-                    after.enter_context(stoppable())
+                after.enter_context(stoppable())
                 real = after.enter_context(game_kept.at_hand(dest, folder, lambda v, words: bar(0.0, words, v, 1, "unzip", "percent")))
                 if choice:
                     if target != "desktop" and choice["steam"] == "bridge":
@@ -1224,20 +1301,30 @@ def build(dest, target, no_zip=False):
                         raise Problem("Choose a zip or Inside the app so the supplied files travel with this build")
                     here(dest, settings)
                     say("start", 0.0, "Checking " + name)
-                    full, added = with_libraries(dest, real, choice, settings) if target != "desktop" else (choice, [])
-                    plan = planned(dest, real, name, full, added, settings)
+                    progress = checking(name)
+                    plan, snapshot, prepared = after.enter_context(file_set(
+                        dest, real, name, choice, settings, report_preparation, progress=progress, desktop=target == "desktop"))
                     for line in plan["limits"][1:] if wide else []:
                         print(line, flush=True)
                     if choice["steam"] == "account" and not choice.get("appID", settings["steam_app_id"]):
                         raise Problem("Enter the Steam App ID before building")
                     say("start", 0.0, "Preparing a separate copy of the game")
-                    real = after.enter_context(variants64.materialize(dest, real, full))
-                    build_port(dest, target, real, plan, no_zip=no_zip)
+                    real = after.enter_context(variants64.materialize(dest, real, choice, snapshot=snapshot))
                 else:
-                    build_port(dest, target, real, no_zip=no_zip)
+                    def report_original(message):
+                        if not Status.now:
+                            Status.now = Status(dest / "progress.json", "mac" if target == "desktop" else target)
+                        report_preparation(message)
+                    real, prepared = after.enter_context(prepare_pe.directory(
+                        real, report_original, programs=(settings["exe"], launcher_of(settings))))
+                options = {"unpacked": prepared} if prepared else {}
+                if choice:
+                    options["plan"] = plan
+                build_port(dest, target, real, no_zip=no_zip, **options)
     except BaseException as e:
         if isinstance(e, game_place.Stopped):
-            Status.now.set(stopped=True)
+            if Status.now:
+                Status.now.set(stopped=True)
             print("Stopped", flush=True)
             sys.exit(130)
         if Status.now:
@@ -1397,7 +1484,7 @@ def other_airs(other, out):
             buildcache._copy(f, kept)
 
 
-def build_port_mac64(dest, port, settings, started, plan=None):
+def build_port_mac64(dest, port, settings, started, plan=None, unpacked=None):
     """Build a 64-bit game as a desktop Mac app with tools/daisy64.py, with the game's own windows and Steam library. It
     makes its shaders as it runs. `build --for mac` makes the Mac Catalyst app, which has them. The same progress.json and log that the
     Transplant app follows are written here, so a build started from a terminal appears in its window."""
@@ -1427,6 +1514,8 @@ def build_port_mac64(dest, port, settings, started, plan=None):
     record = {"for": "mac", "started": now(), "transplant": transplant_version(), "settings": settings,
               "modules": [port["exe"], "--auto"], "options": [], "added": [], "missing": [], "videos": 0,
               "videos_without_copy": 0, "jobs": None, "result": "stopped before the end"}
+    if unpacked:
+        record["unpacked"] = unpacked
     if plan:
         record.update(providers=plan, modules=[m["path"] for m in plan["modules"]])
     note.write_text(json.dumps(record, indent=1, ensure_ascii=False))
@@ -1495,7 +1584,7 @@ def renamed(out, name):
             old.unlink()
 
 
-def build_port(dest, target, folder=None, plan=None, no_zip=False):
+def build_port(dest, target, folder=None, plan=None, no_zip=False, *, unpacked=None):
     """folder: a copy out of the game's zip for this build, if only that is kept."""
     try:
         settings = saved(dest)
@@ -1516,6 +1605,8 @@ def build_port(dest, target, folder=None, plan=None, no_zip=False):
             port["steam"] = "none"          # the plan says who answers Steam, not this option
         if port["steam"] == "account":
             port["steam_app_id"] = variants64.active(dest)[1].get("appID", port["steam_app_id"])
+    if unpacked:
+        port["overlay"] = {**port.get("overlay", {}), **unpacked}
     for exe in filter(None, (port["exe"], launcher_of(port))):
         exe_path = Path(port["folder"]) / exe
         stubs, stub_supported, stub_app_id, stub_problem = (
@@ -1530,7 +1621,10 @@ def build_port(dest, target, folder=None, plan=None, no_zip=False):
             if port["steam_app_id"] != stub_app_id:
                 raise Problem(f"This game's Steam App ID is {port['steam_app_id']}, but its SteamStub header says "
                               f"{stub_app_id}. Rescan the game and build again")
-        rc, stop, _ = intake("--packer-stop", port["folder"], exe)
+        data = packed_data(port["folder"], exe, plan)
+        for dll in data:
+            print(f"{dll} stays compressed as data under the selected provider plan", flush=True)
+        rc, stop, _ = intake("--packer-stop", port["folder"], exe, *data)
         if rc or stop:
             if handled_stub and "SteamStub" in stop and any(path.name.lower() in stop.lower() for path, _ in stubs):
                 continue
@@ -1546,7 +1640,7 @@ def build_port(dest, target, folder=None, plan=None, no_zip=False):
                 os.killpg(child.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-        if plan:
+        if plan or unpacked:
             # Unwind both contexts, including the potentially large derived game folder.
             raise game_place.Stopped
         Status.now.set(stopped=True)
@@ -1569,7 +1663,7 @@ def build_port(dest, target, folder=None, plan=None, no_zip=False):
         def build_started(p):
             nonlocal child
             child = p
-        return build_port_mac64(dest, port, settings, build_started, plan)
+        return build_port_mac64(dest, port, settings, build_started, plan, unpacked)
     runtime, without = runtime_files(dest, port)
     libraries, extra, late = None, [], []
     if not plan and (found := libraries_of(dest, port)):
@@ -1698,6 +1792,8 @@ def build_port(dest, target, folder=None, plan=None, no_zip=False):
     progress = Progress(out, len(plan["modules"]) if plan and port["bits"] == 64 else count, kind if make else "")
     record = {"for": target, "started": now(), "transplant": transplant_version(), "settings": settings, "modules": modules,
               "options": (dest / "options.args").read_text().splitlines(), "added": added, "missing": without, "videos": len(videos), "videos_without_copy": silent, "jobs": None, "result": "stopped before the end"}
+    if unpacked:
+        record["unpacked"] = unpacked
     if libraries:
         record["libraries"] = libraries
         if late:
@@ -1743,7 +1839,7 @@ def build_port(dest, target, folder=None, plan=None, no_zip=False):
     if failed:
         raise Problem(explain(tail))
     if make:
-        made = {"zip": str(zipped), "game": mark, **({"files": plan["files"]} if plan else {})}
+        made = {"zip": str(zipped), "game": mark, **({"files": port["overlay"]} if "overlay" in port else {})}
         game_place.write(dest / "zip.json", {**zips_made(dest), zip_key(kind, variant_id(plan["name"]) if plan else ""): made})
     app = out / "Derived" / "Build" / "Products" / "Release-maccatalyst" / f"{name}.app"
     done = {"for": target, "app": str(app) if target == "mac" else "", "ipa": str(ipa or ""), "package": str(package or ""),
@@ -1758,6 +1854,12 @@ def build_port(dest, target, folder=None, plan=None, no_zip=False):
     if plan:
         done["variant"] = plan["name"]
         game_place.write(out / "variant-build.json", {"name": plan["name"], "target": target, "sdk": sdk})
+    else:
+        marker = out / "prepared-build.json"
+        if unpacked:
+            game_place.write(marker, {"target": target, "sdk": sdk, "no_zip": no_zip})
+        else:
+            marker.unlink(missing_ok=True)
     if package:
         done |= package_info(package)
     finished(dest, target, done)

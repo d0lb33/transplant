@@ -131,6 +131,16 @@ Record the route, installer hash and version in the [port record](PORT-RECORD.md
 
 ## 2. Identify the program and verify the Mac baseline
 
+### Compressed Windows programs and libraries
+
+Transplant's desktop app and `tools/port_setup.py` recognize UPX on x86 and x86-64 and the supported AMD64 WUS0/WUS1 layout by file contents. Scanning, checking a file set and building use temporary copies. A supplied file takes precedence over the game's copy. To use a game's own compressed files, select the game's files and remove any previous manual override for the same path. A scan or build leaves both Original and imported files unchanged.
+
+The build log identifies each unpacked or reused module. The cache key includes the packed bytes, decoder and preparation version. Transplant checks the result's architecture, file type, executable entry point and packing signatures before using it. The normal translation and compilation cache rules still apply. A changed module can also change the addresses of other modules.
+
+UPX requires the separate UPX program bundled with Transplant or available in the DAISY app. WUS uses a static decoder. Neither path executes a Windows program. Protection and ownership checks still apply. Unsupported layouts and invalid output require a compatible file. For a project built with prepared files, use **Build Again** or `tools/rebuild_ios.py <project> build` to recreate the working copy. Direct invocations of `tools/build_ios.py` expect prepared inputs.
+
+### Inspect a working copy
+
 Run intake on the working copy. Folder mode can populate missing DirectX helper DLLs from bundled cabinets. Inspect the candidates, selected EXE, bitness, engine and arguments. A launcher and its game can have different bitness. A 32-bit launcher can run before a 32-bit game: see [Games that start through a launcher](IOS.md#games-that-start-through-a-launcher). Keep the full relative path for a nested EXE. The examples below assume the game root is the EXE directory.
 
 ```bash

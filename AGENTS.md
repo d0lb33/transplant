@@ -26,6 +26,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | How translated code is linked, so that its returns stay near | `docs/IOS.md` (Returns stay near), `tools/buildcache.py` (`LINK_GUEST`), `runtime/arm64/pinned.h` (`a64_ret`), `tests/ios/test_near_returns.py` |
 | How many files a build translates or compiles at once | `tools/build_jobs.py`, `tools/build.py` (`all_a64`), `docs/WINDOWS-GAME-PORTING.md`, `tests/ios/test_build_jobs.py` |
 | The bar and time left of each step of a build | `tools/port_setup.py` (`bar`, `Pace`, `Progress`), `tools/build_ios.py` (`tell_step`, `tell_modules`), `app/transplant/Port.swift` (`Step`), `tests/ios/test_port_setup.py` |
+| Compressed Windows modules and cached working copies | `tools/prepare_pe.py`, `pe2mac/wus.py`, `tools/port_setup.py`, `tests/ios/test_prepare_pe.py`, `tests/ios/test_wus.py` |
 | Intake, dependency discovery and Mac baseline | `tools/intake.py`, `tools/build.py`, `tools/daisy64.py` |
 | Guest translation, imports and memory layout | `pe2mac/`, `tools/sign_masks.py`, `runtime/arm64/glue.c`, `runtime/k32_core.c`, `w64/` |
 | Where everything is: the Transplant folder, its cache and its limit | `tools/places.py`, `app/transplant/Places.swift`, `tests/ios/test_places.py` |

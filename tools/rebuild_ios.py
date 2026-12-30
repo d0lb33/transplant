@@ -611,6 +611,22 @@ def main():
         raise SystemExit(f"{out} is not a build of tools/build_ios.py" + (f"; there is one in: {', '.join(built)}" if built else ""))
     if a.what == "record":
         return (record if wide else record32)(out)
+    if (out / "prepared-build.json").is_file():
+        # A prepared folder exists only for the duration of the build.
+        import port_setup
+        note = json.loads((out / "prepared-build.json").read_text())
+        target, sdk = note["target"], note["sdk"]
+        home = out.parents[2]
+        dest = home / build_ios.places.SETTINGS
+        if not (dest / "port.json").is_file():
+            dest = home
+        if (a.what != "build" or a.ipa or a.build_number or a.launcher_art or target not in ("mac", "iphone", "library")
+                or out != port_setup.app_folder(dest, target, sdk) or not (dest / "port.json").is_file()
+                or build_ios.variants64.active(dest)[0]):
+            raise SystemExit("Build the original file set in Transplant to prepare its current modules")
+        if target == "library" and sdk:
+            os.environ["TRANSPLANT_LIBRARY_SDK"] = sdk
+        return port_setup.build(dest, target, no_zip=note["no_zip"])
     if (out / "variant-build.json").exists() or wide and (out / build_ios.variants64.MANIFEST).exists():
         if a.what != "build":
             raise SystemExit("Change the file set in Transplant first. Replacing just one object would leave its provider plan stale")

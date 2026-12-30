@@ -224,8 +224,8 @@ def inputs(dest, folder, choice):
 
 
 @contextmanager
-def materialize(dest, folder, choice):
-    view, empty = inputs(dest, folder, choice)
+def materialize(dest, folder, choice, *, snapshot=None):
+    view, empty = snapshot or inputs(dest, folder, choice)
     home = places.game(dest) / places.BUILDS
     home.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="view64-", dir=home) as temp:
@@ -318,9 +318,53 @@ def inspect_pe(path, name, exe, preparing=False):
         raise Problem(f"Cannot inspect {name} as a Windows image: {e}") from e
 
 
-def resolve(view, name, choice, *, imports_only=()):
-    """The order in modules is also the index of each module in app_mods. No local source paths leave here.
-    During a retry, libraries in imports_only can satisfy an import without being loaded as plug-ins."""
+def resolve(view, name, choice, *, imports_only=(), added=(), progress=None):
+    """Reuse the PE metadata only within this plan. Never cache a provider decision across file sets."""
+    exe = key(logical(choice["exe"]))
+    records, errors = {}, {}
+    first_pass = True
+
+    def inspect(path):
+        if path in records:
+            return records[path]
+        if path in errors:
+            raise Problem(errors[path])
+        rel, src = view[path]
+        try:
+            info = steamstub.inspect(src)
+            protected = bool(info and info.get("protected"))
+            if protected and (choice["steam"] != "account" or not info.get("supported")):
+                raise Problem(f"{rel} needs supported SteamStub preparation and verified Steam ownership")
+            records[path] = protected, inspect_pe(src, rel, path == exe, protected)
+        except Problem as e:
+            errors[path] = str(e)
+            raise
+        if progress and first_pass:
+            progress("Checking dependencies", len(records), None)
+        return records[path]
+
+    try:
+        return _resolve(view, name, choice, inspect, imports_only, progress=progress)
+    except Problem:
+        if not added:
+            raise
+
+    # An automatic plug-in may depend on another one. Keep all providers visible to
+    # imports, even when testing whether to load each library as a root.
+    first_pass = False
+    optional, limits = _resolve(view, name, choice, inspect, set(added), trials=added, progress=progress)
+    # Revisit the accepted roots in the original order. Failed trials must leave
+    # no hints, host providers, or changes to module addresses in the final plan.
+    plan = _resolve(view, name, choice, inspect, optional, progress=progress)
+    plan["choices"] = {p: m for p, m in plan["choices"].items() if p not in optional}
+    if layout := {p: v for p, v in plan.pop("unity_layout", {}).items() if p not in optional}:
+        plan["unity_layout"] = layout
+    plan["limits"] += limits
+    return plan
+
+
+def _resolve(view, name, choice, inspect, imports_only, *, trials=(), progress=None):
+    """The order in modules is also the index of each module in app_mods. No local source paths leave here."""
     from anticheat import AC
     exe = key(logical(choice["exe"]))
     modes, steam = choice["choices"], choice["steam"]
@@ -418,19 +462,16 @@ def resolve(view, name, choice, *, imports_only=()):
             return
         if p not in view:
             raise Problem(f"Missing {p}")
-        rel, src = view[p]
+        rel = view[p][0]
         logical(rel)
         dll = Path(p).name
         if dll in ("libcef.dll", "chrome_elf.dll") or AC.search(dll):
             raise Problem(f"{rel} is unsupported by the translator")
         if windows(dll) and dll not in ROUTABLE:
             raise Problem(f"Cannot route all Windows calls through {rel}")
-        info = steamstub.inspect(src)
-        if info and info.get("protected"):
-            if steam != "account" or not info.get("supported"):
-                raise Problem(f"{rel} needs supported SteamStub preparation and verified Steam ownership")
+        guarded, (needs, exports[p], hints) = inspect(p)
+        if guarded:
             protected.append(rel)
-        needs, exports[p], hints = inspect_pe(src, rel, p == exe, rel in protected)
         likely.update(hints)
         seen[p] = reason
         for dll_name, fn, kind in needs:
@@ -460,11 +501,50 @@ def resolve(view, name, choice, *, imports_only=()):
                 visit(dep, "forward")
         order.append(p)
 
+    def validate(start=0):
+        if len(seen) > 1024:
+            raise Problem("More than 1024 translated modules")
+        for i in range(start, len(edges)):
+            p, dep, dll, fn = edges[i]
+            if dep and fn not in exports[dep]:
+                raise Problem(f"{p} needs missing export {dll}!{fn}")
+        for edge in forwarding:
+            chain = set()
+            while edge in forwarding:
+                if edge in chain or len(chain) >= 32:
+                    raise Problem(f"Forwarding loop or too many forwards at {edge[0]}!{edge[1]}")
+                chain.add(edge)
+                edge = forwarding[edge]
+
+    roots = [p for paths in selected.values() for p in paths if p not in imports_only]
     visit(exe, "program")
-    for paths in selected.values():
-        for p in paths:
-            if p not in imports_only:
-                visit(p, "plug-in")
+    for p in roots:
+        visit(p, "plug-in")
+    validate()
+    if trials:
+        omitted, limits = set(), []
+        if progress:
+            progress("Checking optional libraries", 0, len(trials))
+        for i, path in enumerate(trials, 1):
+            if path not in seen:
+                # Only new modules can add edges. A failed visit can have
+                # reached part of a cycle, so discard every new node and forward.
+                before, start, forwards = len(seen), len(edges), len(forwarding)
+                try:
+                    visit(path, "plug-in")
+                    validate(start)
+                except Problem as e:
+                    while len(seen) > before:
+                        seen.popitem()
+                    while len(forwarding) > forwards:
+                        forwarding.popitem()
+                    del edges[start:]
+                    omitted.add(path)
+                    limits.append(f"{view[path][0]} is left out of this file set: {e}")
+            if progress:
+                progress("Checking optional libraries", i, len(trials))
+        return omitted, limits
+
     order.remove(exe)
     if layout:
         # Match build_ios_64's normal traversal. New providers go after
@@ -487,18 +567,15 @@ def resolve(view, name, choice, *, imports_only=()):
             place(p)
         order = original + [p for p in order if p not in placed]
     order.append(exe)
-    if len(order) > 1024:
-        raise Problem("More than 1024 translated modules")
-    for p, dep, dll, fn in edges:
-        if dep and fn not in exports[dep]:
-            raise Problem(f"{p} needs missing export {dll}!{fn}")
-    for edge in forwarding:
-        chain = set()
-        while edge in forwarding:
-            if edge in chain or len(chain) >= 32:
-                raise Problem(f"Forwarding loop or too many forwards at {edge[0]}!{edge[1]}")
-            chain.add(edge)
-            edge = forwarding[edge]
+
+    def module(p, index):
+        rel, src = view[p]
+        digest = game_data.sha256(src)
+        if progress:
+            progress("Hashing modules", index, len(order))
+        return {"path": rel, "sha256": digest, "reason": seen[p], "supplied": p in supplied,
+                "forwards": {f: d for f, d in exports[p].items() if d}}
+
     suggestions = sorted(rel for p, (rel, _) in view.items() if p not in seen and Path(p).name in likely
                          and p not in modes and Path(p).name not in host | blocked)
     limits = ["Translated libraries stay loaded until this game exits."]
@@ -509,9 +586,7 @@ def resolve(view, name, choice, *, imports_only=()):
     return {"version": 1, "name": name, "steam": steam, "exe": view[exe][0], "absent": sorted(blocked),
             **({"unity_layout": layout} if layout else {}),
             "host": sorted(host), "protected": protected,
-            "modules": [{"path": view[p][0], "sha256": game_data.sha256(view[p][1]), "reason": seen[p],
-                         "supplied": p in supplied, "forwards": {f: d for f, d in exports[p].items() if d}}
-                        for p in order],
+            "modules": [module(p, i) for i, p in enumerate(order, 1)],
             "files": choice["files"], "choices": modes,
             "limits": limits, "suggestions": suggestions}
 
