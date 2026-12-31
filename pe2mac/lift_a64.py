@@ -837,6 +837,7 @@ class Lifter:
     def i_nop(self, i, o): return []
     i_pause = i_fwait = i_wait = i_lfence = i_prefetchnta = i_prefetcht0 = i_prefetcht1 = i_prefetcht2 = i_prefetchw = i_nop
     i_prefetch = i_endbr32 = i_endbr64 = i_fnop = i_nop
+    i_rdsspd = i_rdsspq = i_nop           # no shadow stack: the register keeps what it had (longjmp of Microsoft's C library puts 0 there first)
     def i_mfence(self, i, o): return ['__atomic_thread_fence(__ATOMIC_SEQ_CST);']
     i_sfence = i_mfence
 
