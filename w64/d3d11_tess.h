@@ -18,7 +18,7 @@ static id<MTLRenderPipelineState> tess_pso(void) {
     static NSMutableDictionary *all; if (!all) all = [NSMutableDictionary new]; obj *hs = g_hs, *ds = g_ds, *ps = C.s[PS].sh;
     struct { uint64_t ds, ps; uint32_t part, prim; pipe11 w; } k; memset(&k, 0, sizeof k); k.ds = ID(ds); k.ps = ID(ps); k.part = tess_int(hs, @"hull", 1); k.prim = tess_int(hs, @"hull", 2);
     pipe11 *w = &k.w; w->smp = 1; w->tc = 3; w->blend = C.blend != 0; if (C.blend) memcpy(w->bl, C.blend->st, sizeof w->bl);
-    for (int i = 0; i < 9; i++) { obj *v = i < 8 ? C.rtv[i] : C.dsv; if (v) w->f[i] = (uint32_t)v->tex.pixelFormat, w->smp = (uint32_t)v->tex.sampleCount; }
+    for (int i = 0; i < 9; i++) { obj *v = i < 8 ? C.rtv[i] : C.dsv; if (v) w->f[i] = (uint32_t)viewtex(v).pixelFormat, w->smp = (uint32_t)v->tex.sampleCount; }
     NSData *key = [NSData dataWithBytes:&k length:sizeof k]; id p = all[key]; if (p) return p == NSNull.null ? nil : p;
     MTLRenderPipelineDescriptor *d = pipe_descriptor(w, ds->fn, ps ? ps->fn : nil, nil);
     d.tessellationPartitionMode = k.part == 2 ? MTLTessellationPartitionModePow2 : k.part == 3 ? MTLTessellationPartitionModeFractionalOdd : k.part == 4 ? MTLTessellationPartitionModeFractionalEven : MTLTessellationPartitionModeInteger;

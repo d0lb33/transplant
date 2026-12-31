@@ -1,7 +1,8 @@
 /* Textures that nothing has used for some seconds leave the graphics memory, and come back when something uses them. A game that was made
    for a computer keeps far more loaded than it shows: Halo: Reach has 1180 MB of textures, and one view of it uses 115. The contents go to
-   temporary files (disk_memory.c), which iOS does not count against an app's limit. Only textures that shaders can read and nothing else
-   can write, so what uses one is a view of it (viewtex), a copy, an update or a new view, and each of those asks for it back (wake).
+   temporary files (disk_memory.c), which iOS does not count against an app's limit. What uses one is a view of it (viewtex), a copy, an
+   update or a new view, and each of those asks for it back (wake). Those that a game draws into leave too: Lawn Mowing Simulator 2 has 185,
+   and 49 of them, 258 MB, are from another screen of the game. Depth and more than one sample stay, as their contents fit no buffer.
    It is done when the app has a memory limit and is past half of it. W64_PARK_TEXTURES=1 does it always, 0 never; W64_PARK_AFTER is the
    number of seconds. Included by d3d11.m. */
 #include "disk_memory.h"
@@ -59,10 +60,10 @@ static void write_file(obj *o, uint32_t sub, const uint8_t *p, uint32_t rowp, ui
     pitch(o, m, &row, &rows); uint32_t x = 0, y = 0, z = 0, n = row, h = rows, d = o->dim == 3 ? mipd(o->d, m) : 1;
     if (box) { x = box[0] / f.blk * f.bpp; y = box[1] / f.blk; z = box[2]; n = MIN((box[3] + f.blk - 1) / f.blk * f.bpp, row) - x; h = MIN((box[4] + f.blk - 1) / f.blk, rows) - y; d = box[5] - z; }
     for (uint32_t k = 0; k < d; k++) for (uint32_t r = 0; r < h; r++) memcpy(to + ((uint64_t)(z + k) * rows + y + r) * row + x, p + (size_t)k * slp + (size_t)r * rowp, n); }
-static int can_move(obj *o) { return o->usage < 2 && o->bind == 8 && !(o->misc & ~4u) && o->samples == 1 && each_level(o, nil, 0) >= PARK_MIN; }
+static int can_move(obj *o) { return o->usage < 2 && o->bind & 8 && !(o->bind & ~0xa8u) && !(o->misc & ~5u) && o->samples == 1 && each_level(o, nil, 0) >= PARK_MIN; }
 /* While memory is short a new texture starts in a file, without a copy in the graphics memory and another to fill that one from: a level that
    loads makes hundreds of them at once (Halo: Reach went from 1.2 to 3.2 GB for ten seconds). The first use brings it in. */
-static int start_in_file(obj *o, const uint64_t *init) { if (!g_parkon || g_nofile || !can_move(o)) return 0; uint64_t n = each_level(o, nil, 0);
+static int start_in_file(obj *o, const uint64_t *init) { if (!g_parkon || g_nofile || o->bind != 8 || !can_move(o)) return 0; uint64_t n = each_level(o, nil, 0);
     for (int again = 0;; again++) { pthread_mutex_lock(&g_parkm); int ok = find_place(n, 1, &o->shelf, &o->place); pthread_mutex_unlock(&g_parkm); if (ok) break; if (again > 1 || g_nofile) return 0; add_shelf(n); }
     if (!init) memset((uint8_t *)o->shelf->b.contents + (uint64_t)o->place * PLACE, 0, n);
     else for (uint32_t s = 0; s < o->arr * o->mips; s++) if (init[2 * s]) write_file(o, s, (void *)init[2 * s], (uint32_t)init[2 * s + 1], init[2 * s + 1] >> 32, 0);

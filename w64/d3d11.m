@@ -83,10 +83,11 @@ static void **vtfor(const char *iface) {
 /* id: what is remembered of an object goes by this and never by its address, which the next object can get when this one is released. A
    game that changes scenes was drawn with the vertex layout of one that was gone (Halo: shapes pulled across the screen). */
 #define ID(o) ((o) ? (o)->id : 0)
+static void list_add(obj *o);
 static obj *mk(int kind, const char *iface, const char *also) { static uint64_t made; size_t more = 0; switch (kind) { case K_SH: more = 64 + 8 * (sizeof(obj *) + 8); break; case K_IL: more = 32 * sizeof(struct element); break; case K_BLEND: case K_DS: case K_RS: case K_SAMP: case K_SWAP: more = 72 * 4; break; case K_QUERY: more = 16 * 4; }
     size_t own = (sizeof(obj) + 15) & ~(size_t)15; obj *o = calloc(1, own + more); void *behind = (char *)o + own;
     if (kind == K_SH) o->var = behind, o->vgs = (uint64_t *)(o->var + 8), o->name = (char *)(o->vgs + 8); else if (kind == K_IL) o->el = behind; else if (kind == K_QUERY) o->qoff = behind; else if (more) o->st = behind;
-    o->id = __sync_add_and_fetch(&made, 1); o->ref = 1; o->kind = kind; o->iface = iface; o->also = also; o->vt = vtfor(iface); return o; }
+    o->id = __sync_add_and_fetch(&made, 1); o->ref = 1; o->kind = kind; o->iface = iface; o->also = also; o->vt = vtfor(iface); if (kind == K_BUF || kind == K_TEX) list_add(o); return o; }
 static WINAPI64 uint32_t c_addref(obj *o) { return __sync_add_and_fetch(&o->ref, 1); }
 /* Metal hands out command buffers, encoders and descriptors that live until the thread's autorelease pool ends, and a
    program's own threads have none: every pass and every command buffer stayed for good, with the memory the driver had
@@ -108,7 +109,7 @@ static int still_set(const obj *o) {
     for (int i = 0; i < 16; i++) if (C.vb[i] == o) return 1; for (int i = 0; i < 8; i++) if (C.rtv[i] == o || C.uav[i] == o || C.ouav[i] == o) return 1;
     return C.il == o || C.ib == o || C.dsv == o || C.blend == o || C.ds == o || C.rs == o || C.q == o; }
 static WINAPI64 uint32_t c_release(obj *o);
-static void tiles_drop(obj *o); static void tiles_queue(id<MTLCommandQueue> q); static void tiles_free(id<MTLCommandBuffer> c); static void park_forget(obj *o); static void wake(obj *r, int why); static int copy_to_file(obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj *s, uint32_t ss, const uint32_t *b); static int update_file(obj *o, uint32_t sub, const uint8_t *p, uint32_t rowp, uint32_t slp, const uint32_t *box); static int start_in_file(obj *o, const uint64_t *init);
+static void list_drop(obj *o); static void tiles_drop(obj *o); static void tiles_queue(id<MTLCommandQueue> q); static void tiles_free(id<MTLCommandBuffer> c); static void park_forget(obj *o); static void wake(obj *r, int why); static int copy_to_file(obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj *s, uint32_t ss, const uint32_t *b); static int update_file(obj *o, uint32_t sub, const uint8_t *p, uint32_t rowp, uint32_t slp, const uint32_t *box); static int start_in_file(obj *o, const uint64_t *init);
 #if TARGET_OS_IOS
 #include "fullscreen.h"
 #endif
@@ -116,7 +117,7 @@ static void destroy(obj *o) {
 #if TARGET_OS_IOS
     if (o->kind == K_SWAP) full_gone(o);
 #endif
-    park_forget(o); tiles_drop(o);
+    list_drop(o); park_forget(o); tiles_drop(o);
     [o->buf release]; [o->tex release]; [o->stg release]; [o->dss release]; for (int i = 0; i < 4; i++) [o->kept[i] release]; [o->ss release]; [o->fn release]; [o->cps release]; [o->wcb release]; [o->ucb release]; free(o->shadow); free(o->stgpitch); if (o->tab) { for (int i = 0; i < 4; i++) free(o->tab->of[i]); free(o->tab); }
     if (o->res) c_release(o->res); free(o); }
 static void reap(void) { for (int more = 2; more-- > 0;) { pthread_mutex_lock(&g_gonem); obj **l = g_gone; uint32_t n = g_ngone, kept = 0; g_gone = 0; g_ngone = g_maxgone = 0;
@@ -394,6 +395,7 @@ static id<MTLTexture> tview(obj *r, uint32_t fmt, MTLTextureType ty, uint32_t m,
     if (pf == MTLPixelFormatX32_Stencil8) return [r->tex newTextureViewWithPixelFormat:pf textureType:ty levels:NSMakeRange(m, nm) slices:NSMakeRange(s, ns) swizzle:MTLTextureSwizzleChannelsMake(MTLTextureSwizzleZero, MTLTextureSwizzleRed, MTLTextureSwizzleZero, MTLTextureSwizzleOne)];
     return [r->tex newTextureViewWithPixelFormat:pf textureType:ty levels:NSMakeRange(m, nm) slices:NSMakeRange(s, ns)]; }
 #include "d3d11_park.h"
+#include "d3d11_list.h"
 /* what a view made without a description describes: the whole resource */
 static void defdesc(obj *o, obj *r, uint32_t f, int srv) { o->desc[0] = f; if (r->kind == K_BUF) { o->desc[1] = 1; o->desc[3] = r->size / (r->stride ? r->stride : 4); return; } int ms = r->samples > 1, ar = r->arr > 1; uint32_t ds = r->dim; if (srv) { o->desc[1] = r->dim == 3 ? 8 : r->misc & 4 ? (r->arr > 6 ? 10 : 9) : r->dim == 1 ? 2 + ar : ms ? 6 + ar : 4 + ar; o->desc[2] = 0; o->desc[3] = r->mips; o->desc[5] = r->misc & 4 ? r->arr / 6 : r->arr; } else { o->desc[1] = r->dim == 3 ? 8 : r->dim == 1 ? 2 + ar : ms ? 6 + ar : 4 + ar; o->desc[4] = r->dim == 3 ? r->d : r->arr; } }
 /* A typed view of a buffer is a texture over the memory the buffer had when it was made. Map with DISCARD and a whole
@@ -404,7 +406,7 @@ static id<MTLTexture> buftex(obj *o) {
     return [o->res->buf newTextureWithDescriptor:td offset:(NSUInteger)o->first * q.bpp bytesPerRow:((NSUInteger)o->num * q.bpp + 255) & ~255ul]; }
 static id<MTLTexture> viewtex(obj *o) {
     if (o->res->kind == K_BUF && o->tex && o->tex.buffer != o->res->buf) { [o->tex release]; o->tex = buftex(o); }
-    if (o->res->moves) { if (o->tex) o->res->seen = g_sec; else wake(o->res, 0); }
+    if (o->tex) o->res->seen = g_sec; else if (o->res->moves) wake(o->res, 0);
     return o->tex; }
 M(ID3D11Device, CreateShaderResourceView, uint32_t, obj *t, obj *r, const uint32_t *d, obj **out) { POOL;
     if (!out) return 1; obj *o = view(K_SRV, "ID3D11ShaderResourceView", r); uint32_t dim = d ? d[1] : 0, f = d && d[0] ? d[0] : r->fmt; o->vfmt = f; if (d) memcpy(o->desc, d, 24); else defdesc(o, r, f, 1);
@@ -416,14 +418,18 @@ M(ID3D11Device, CreateShaderResourceView, uint32_t, obj *t, obj *r, const uint32
     if (d) { m = d[2]; nm = d[3]; switch (dim) { case 2: case 4: ty = MTLTextureType2D; ns = 1; break; case 3: case 5: ty = MTLTextureType2DArray; s = d[4]; ns = d[5]; break; case 6: m = 0; nm = 1; break; case 7: m = 0; nm = 1; s = d[2]; ns = d[3]; break; case 8: ty = MTLTextureType3D; ns = 1; break; case 9: ty = MTLTextureTypeCube; ns = 6; break; case 10: ty = MTLTextureTypeCubeArray; s = d[4]; ns = d[5] == ~0u ? ~0u : d[5] * 6; break; } }
     if (nm == ~0u) nm = r->mips - m; if (ns == ~0u) ns = r->arr - s; o->vmip = m; o->vdim = dim; int fits = m < r->mips && s < r->arr && nm && nm <= r->mips - m && ns && ns <= r->arr - s; o->tex = filed ? nil : tview(r, f, ty, m, nm, s, ns);
     if (parks) { if (o->tex || (filed && fits)) { uint32_t k[5] = {(uint32_t)ty, m, nm, s, ns}; memcpy(o->look, k, sizeof k); if ((o->views = r->views)) o->views->from = &o->views; o->from = &r->views; r->views = o; } pthread_mutex_unlock(&g_parkm); } if (!o->tex && !(filed && fits)) return E_FAIL; *out = o; return 0; }
+/* the part of a texture that a view to draw or write through shows. One that is in a file stays there, as for a view to read */
+static int part_shown(obj *o, obj *r, uint32_t f, MTLTextureType ty, uint32_t m, uint32_t nm, uint32_t s, uint32_t ns) {
+    int parks = r->moves; if (parks) pthread_mutex_lock(&g_parkm); int ok = m < r->mips && s < r->arr; if (!parks || !r->shelf) { o->tex = tview(r, f, ty, m, nm, s, ns); ok = o->tex != nil; }
+    if (parks) { if (ok) { uint32_t k[5] = {(uint32_t)ty, m, nm, s, ns}; memcpy(o->look, k, sizeof k); if ((o->views = r->views)) o->views->from = &o->views; o->from = &r->views; r->views = o; } pthread_mutex_unlock(&g_parkm); } return ok; }
 M(ID3D11Device, CreateUnorderedAccessView, uint32_t, obj *t, obj *r, const uint32_t *d, obj **out) { POOL;
     if (!out) return 1; obj *o = view(K_UAV, "ID3D11UnorderedAccessView", r); uint32_t f = d && d[0] ? d[0] : r->fmt; o->vfmt = f; if (d) memcpy(o->desc, d, 20); else defdesc(o, r, f, 0);
     if (r->kind == K_BUF) { o->first = d ? d[2] : 0; o->num = d ? d[3] : r->size / (r->stride ? r->stride : 4); if (f && !(r->misc & 0x60)) o->tex = buftex(o); *out = o; return 0; }
-    uint32_t m = d ? d[2] : 0, s = 0, ns = r->arr; MTLTextureType ty = r->tex.textureType; if (d && d[1] == 4) { ty = MTLTextureType2D; ns = 1; } if (d && d[1] == 5) { ty = MTLTextureType2DArray; s = d[3]; ns = d[4]; } o->vmip = m; o->tex = tview(r, f, ty, m, 1, s, ns); *out = o; return o->tex ? 0 : E_FAIL; }
+    uint32_t m = d ? d[2] : 0, s = 0, ns = r->arr; MTLTextureType ty = textype(r); if (d && d[1] == 4) { ty = MTLTextureType2D; ns = 1; } if (d && d[1] == 5) { ty = MTLTextureType2DArray; s = d[3]; ns = d[4]; } o->vmip = m; if (!part_shown(o, r, f, ty, m, 1, s, ns)) return E_FAIL; *out = o; return 0; }
 M(ID3D11Device, CreateRenderTargetView, uint32_t, obj *t, obj *r, const uint32_t *d, obj **out) { POOL;
     if (!out) return 1; obj *o = view(K_RTV, "ID3D11RenderTargetView", r); o->vfmt = d && d[0] ? d[0] : r->fmt; o->vcount = r->arr; if (d) memcpy(o->desc, d, 20); else defdesc(o, r, o->vfmt, 0);
     if (d) { uint32_t dim = d[1]; if (dim == 4 || dim == 2) { o->vmip = d[2]; o->vcount = 1; } if (dim == 5 || dim == 3) { o->vmip = d[2]; o->vslice = d[3]; o->vcount = d[4]; } if (dim == 7) { o->vslice = d[2]; o->vcount = d[3]; } if (dim == 8) { o->vmip = d[2]; o->vslice = d[3]; o->vcount = d[4]; } }
-    if (r->dim == 3 && (!d || o->vcount == ~0u)) o->vcount = mipd(r->d, o->vmip) - o->vslice; if (o->vcount == ~0u) o->vcount = r->arr - o->vslice; o->tex = tview(r, o->vfmt, r->tex.textureType, 0, r->mips, 0, r->arr); *out = o; return o->tex ? 0 : E_FAIL; }
+    if (r->dim == 3 && (!d || o->vcount == ~0u)) o->vcount = mipd(r->d, o->vmip) - o->vslice; if (o->vcount == ~0u) o->vcount = r->arr - o->vslice; if (!part_shown(o, r, o->vfmt, textype(r), 0, r->mips, 0, r->arr)) return E_FAIL; *out = o; return 0; }
 M(ID3D11Device, CreateDepthStencilView, uint32_t, obj *t, obj *r, const uint32_t *d, obj **out) { POOL;
     if (!out) return 1; obj *o = view(K_DSV, "ID3D11DepthStencilView", r); o->vfmt = d && d[0] ? d[0] : r->fmt; o->vcount = 1; if (d) { o->keeps = d[2] & 3; if (d[1] == 3) o->vmip = d[3]; if (d[1] == 4) { o->vmip = d[3]; o->vslice = d[4]; o->vcount = d[5]; } if (d[1] == 6) { o->vslice = d[3]; o->vcount = d[4]; } } o->tex = [r->tex retain]; *out = o; return 0; }
 /* ---- shaders: found by the hash of their bytecode */
@@ -748,7 +754,7 @@ X(Flush, void, int x) { POOL; flush(0); }
 M(ID3D11DeviceContext, ClearState, void, obj *t) { IMMEDIATE(t) end_enc(); obj *q = ST(t).q; memset(&ST(t), 0, sizeof C); ST(t).smask = ~0u; ST(t).q = q; }
 M(ID3D11DeviceContext, GetType, uint32_t, obj *t) { return t && t->kind == K_DEFER; }
 M(ID3D11DeviceContext, GetContextFlags, uint32_t, obj *t) { return 0; }
-static void attach(MTLRenderPassAttachmentDescriptor *a, obj *v) { a.texture = v->tex; a.level = v->vmip; if (v->res->dim == 3) a.depthPlane = v->vslice; else a.slice = v->vslice; a.loadAction = MTLLoadActionLoad; a.storeAction = MTLStoreActionStore; }
+static void attach(MTLRenderPassAttachmentDescriptor *a, obj *v) { a.texture = viewtex(v); a.level = v->vmip; if (v->res->dim == 3) a.depthPlane = v->vslice; else a.slice = v->vslice; a.loadAction = MTLLoadActionLoad; a.storeAction = MTLStoreActionStore; }
 static int has_stencil(obj *v) { return v->res->tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8; }
 /* A clear waits for the pass that draws next and becomes its load action. A pass of its own would store the whole target only for the
    next to load it again, which is what a tile-based GPU is slowest at. Whatever else comes first (cb) gets the clears as they were. So does a pass whose
@@ -799,7 +805,7 @@ static int may_skip(void) {
 #include "d3d11_pipes.h"
 static id<MTLRenderPipelineState> pso(int later) {
     static struct { uint64_t vs, ps, il; uint32_t st[16], f[9], smp, tc; uint32_t bl[66]; } k; obj *vs = C.s[VS].sh, *ps = C.s[PS].sh, *il = C.il; k.vs = ID(vs); k.ps = ID(ps); k.il = ID(il); for (int i = 0; i < 16; i++) k.st[i] = C.vb[i] ? C.vbs[i] : 0;
-    if (!g_keyed) { g_keyed = 1; memset(k.f, 0, sizeof k.f); k.smp = 1; for (int i = 0; i < 8; i++) if (C.rtv[i]) { k.f[i] = (uint32_t)C.rtv[i]->tex.pixelFormat; k.smp = (uint32_t)C.rtv[i]->tex.sampleCount; } if (C.dsv) { k.f[8] = (uint32_t)C.dsv->tex.pixelFormat; k.smp = (uint32_t)C.dsv->tex.sampleCount; } }
+    if (!g_keyed) { g_keyed = 1; memset(k.f, 0, sizeof k.f); k.smp = 1; for (int i = 0; i < 8; i++) if (C.rtv[i]) { k.f[i] = (uint32_t)viewtex(C.rtv[i]).pixelFormat; k.smp = (uint32_t)C.rtv[i]->tex.sampleCount; } if (C.dsv) { k.f[8] = (uint32_t)C.dsv->tex.pixelFormat; k.smp = (uint32_t)C.dsv->tex.sampleCount; } }
     if (C.blend) memcpy(k.bl, C.blend->st, 264); else memset(k.bl, 0, 264); k.tc = C.topo == 1 ? 1 : C.topo <= 3 ? 2 : 3;
     static typeof(k) was; static id wasp; if (wasp && !memcmp(&was, &k, sizeof k)) return wasp == [NSNull null] ? nil : wasp;   /* most draws use the pipeline of the one before (g_pso keeps it) */
     NSData *kd = [NSData dataWithBytes:&k length:sizeof k]; id p = g_pso[kd]; if (p) { was = k; wasp = p; return p == [NSNull null] ? nil : p; }
@@ -946,10 +952,10 @@ X(UpdateSubresource1, void, obj *r, uint32_t sub, const uint32_t *box, const voi
 X(CopySubresourceRegion, void, obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj *s, uint32_t ss, const uint32_t *box) { POOL; copysub(d, ds, x, y, z, s, ss, box); copied(d, s); }
 X(CopySubresourceRegion1, void, obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj *s, uint32_t ss, const uint32_t *box, uint32_t fl) { POOL; copysub(d, ds, x, y, z, s, ss, box); copied(d, s); }   /* the copy flags only allow a driver to skip work */
 X(CopyResource, void, obj *d, obj *s) { POOL; uint32_t n = d->kind == K_BUF ? 1 : d->mips * d->arr; for (uint32_t i = 0; i < n; i++) copysub(d, i, 0, 0, 0, s, i, 0); copied(d, s); }
-X(GenerateMips, void, obj *v) { POOL; if (v->tex && v->tex.mipmapLevelCount > 1) { id<MTLBlitCommandEncoder> e = blit(); [e generateMipmapsForTexture:v->tex]; [e endEncoding]; } }
+X(GenerateMips, void, obj *v) { POOL; if (viewtex(v) && v->tex.mipmapLevelCount > 1) { id<MTLBlitCommandEncoder> e = blit(); [e generateMipmapsForTexture:v->tex]; [e endEncoding]; } }
 X(ResolveSubresource, void, obj *d, uint32_t ds, obj *s, uint32_t ss, uint32_t f) { POOL; wake(s, 2); wake(d, 2); if (d->tiles) written(d, ds, 0, 0, mipd(d->w, ds % d->mips), mipd(d->h, ds % d->mips)); end_enc(); MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor]; p.colorAttachments[0].texture = s->tex; p.colorAttachments[0].slice = ss; p.colorAttachments[0].loadAction = MTLLoadActionLoad; p.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve; p.colorAttachments[0].resolveTexture = d->tex; p.colorAttachments[0].resolveLevel = ds % d->mips; p.colorAttachments[0].resolveSlice = ds / d->mips; [[cb() renderCommandEncoderWithDescriptor:p] endEncoding]; }
 /* an image is cleared by a render pass that only clears; its texture must have been made drawable */
-static void clear_image(obj *v, const double *c) { end_enc(); if (!(v->res->tex.usage & MTLTextureUsageRenderTarget)) { static int n; if (n++ < 3) fprintf(stderr, "d3d11: clear of a not drawable image, format %u\n", v->vfmt); return; } uint32_t nk = v->res->dim == 3 ? (uint32_t)(v->res->d >> v->vmip ? v->res->d >> v->vmip : 1) : v->vcount ? v->vcount : 1; for (uint32_t k = 0; k < nk; k++) { MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor]; attach(p.colorAttachments[0], v); if (v->res->dim == 3) p.colorAttachments[0].depthPlane = k; else if (k) p.colorAttachments[0].slice = v->vslice + k; p.colorAttachments[0].loadAction = MTLLoadActionClear; p.colorAttachments[0].clearColor = MTLClearColorMake(c[0], c[1], c[2], c[3]); [[cb() renderCommandEncoderWithDescriptor:p] endEncoding]; } }
+static void clear_image(obj *v, const double *c) { end_enc(); viewtex(v); if (!(v->res->tex.usage & MTLTextureUsageRenderTarget)) { static int n; if (n++ < 3) fprintf(stderr, "d3d11: clear of a not drawable image, format %u\n", v->vfmt); return; } uint32_t nk = v->res->dim == 3 ? (uint32_t)(v->res->d >> v->vmip ? v->res->d >> v->vmip : 1) : v->vcount ? v->vcount : 1; for (uint32_t k = 0; k < nk; k++) { MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor]; attach(p.colorAttachments[0], v); if (v->res->dim == 3) p.colorAttachments[0].depthPlane = k; else if (k) p.colorAttachments[0].slice = v->vslice + k; p.colorAttachments[0].loadAction = MTLLoadActionClear; p.colorAttachments[0].clearColor = MTLClearColorMake(c[0], c[1], c[2], c[3]); [[cb() renderCommandEncoderWithDescriptor:p] endEncoding]; } }
 X(ClearUnorderedAccessViewUint, void, obj *v, const uint32_t *c) { POOL; if (v->res->kind == K_BUF) { id<MTLBuffer> s = [g_dev newBufferWithLength:v->res->size options:MTLResourceStorageModeShared]; for (uint32_t i = 0; i < v->res->size / 4; i++) ((uint32_t *)s.contents)[i] = c[0]; id<MTLBlitCommandEncoder> e = blit(); [e copyFromBuffer:s sourceOffset:0 toBuffer:v->res->buf destinationOffset:0 size:v->res->size & ~3u]; [e endEncoding]; [s release]; } else { double k[4]; for (int i = 0; i < 4; i++) k[i] = c[i]; clear_image(v, k); } }
 X(ClearUnorderedAccessViewFloat, void, obj *v, const float *c) { POOL; if (v->res->kind == K_BUF) w_ID3D11DeviceContext_ClearUnorderedAccessViewUint(self, v, (const uint32_t *)c); else { double k[4]; for (int i = 0; i < 4; i++) k[i] = c[i]; clear_image(v, k); } }
 X(Begin, void, obj *q) { POOL; q->nq = 0; if (q->qtype == 1 || q->qtype == 5) { C.q = q; qmark(); } }
@@ -1110,6 +1116,7 @@ M(IDXGISwapChain, Present, uint32_t, obj *s, uint32_t sync, uint32_t fl) { WAIT_
         if (timing && due > now) limit_ns += last - now;
     }
 #endif
+    wake(s->back, Drawn);   /* a program may show a picture that it has not drawn into for long */
     static uint64_t n, t0; id<CAMetalDrawable> dr = pe2_present_surface(s->layer, s->back->tex, cb(), present_draw) ? nil : NEXT_DRAWABLE(s->layer);   /* frames reach the window as IOSurfaces (d9glue.m) */ n++; if (n == 60) fprintf(stderr, "d3d11: 60 frames presented\n"); if (n % 600 == 1) { uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (n > 1) fprintf(stderr, "d3d11: %.1f fps (600 frames)\n", 600e9 / (t - t0)); t0 = t; }
     if (dr) { MTLPixelFormat p = s->back->tex.pixelFormat; id<MTLTexture> src = s->back->tex;
         /* a window layer takes BGRA, not RGBA (Apple's drivers refuse RGBA8 and keep the old format) */
@@ -1120,7 +1127,7 @@ M(IDXGISwapChain, Present, uint32_t, obj *s, uint32_t sync, uint32_t fl) { WAIT_
         } else present_draw(src, dr.texture);   /* another format or size (Retina, a resized window): drawn, not copied; nothing was shown before */
         SHOW(cb(), dr); }
     const char *sd = getenv("W64_SHOT"); static uint64_t at; if (!at) at = getenv("W64_SHOT_AT") ? strtoull(getenv("W64_SHOT_AT"), 0, 0) : 30; if (sd && n % at == 0) { id<MTLBuffer> b = [g_dev newBufferWithLength:s->st[0] * s->st[1] * 4 options:MTLResourceStorageModeShared]; id<MTLBlitCommandEncoder> e = [cb() blitCommandEncoder]; [e copyFromTexture:s->back->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(s->st[0], s->st[1], 1) toBuffer:b destinationOffset:0 destinationBytesPerRow:s->st[0] * 4 destinationBytesPerImage:s->st[0] * s->st[1] * 4]; [e endEncoding]; flush(1); FILE *f = fopen(sd, "wb"); if (f) { fwrite(b.contents, 1, b.length, f); fclose(f); } }
-    rec_present(s->back->tex); flush(0); park(); tiles_say(); frame_parts(0, 0); FRAME_SHOWN(); return 0; } }
+    rec_present(s->back->tex); flush(0); park(); tiles_say(); list_say(); frame_parts(0, 0); FRAME_SHOWN(); return 0; } }
 
 /* 11.1 and DXGI 1.2 */
 M(IDXGIFactory2, CreateSwapChainForHwnd, uint32_t, obj *t, void *dev, void *hwnd, const uint32_t *d, void *fs, void *out, obj **o) { @autoreleasepool { init(); uint32_t k[18] = {d[0], d[1], 0, 1, d[2], 0, 0, d[4] ? d[4] : 1, d[5], d[6], d[7]}; memcpy(k + 12, &hwnd, 8); k[14] = 1; k[15] = d[9]; k[16] = d[11]; *o = mkswap(k); if (is12(dev)) sw12_make(*o, dev, d[7]); return 0; } }
