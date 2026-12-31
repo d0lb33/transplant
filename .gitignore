@@ -12,3 +12,16 @@ tests/m32smoke/work/
 
 # Game files, zips, IPAs, logs and port work folders. See AGENTS.md, "Private files".
 /private/
+
+# This Mac's own: Finder's files, and Claude Code's settings, which hold local paths.
+.DS_Store
+/.claude/
+
+# Apps, symbols, packages and signing files, wherever they are made.
+*.ipa
+*.xcarchive/
+*.dSYM/
+*.transplant
+*.mobileprovision
+*.p12
+.env
