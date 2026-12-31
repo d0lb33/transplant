@@ -121,6 +121,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Something that Direct3D 12 draws wrong on one device: the results of every step of two frames, and the first with broken numbers | `w64/d3d12_record.h`, `tools/read_steps.py`, `ios/TouchController.m` (`record`), `tests/ios/test_record12.py` |
 | A program's splash window: its picture, and which windows keep their own size in the app | `w64/draw.h` (`DrawStateW`), `w64/user32.m` (`apart`), `tests/ios/test_splash64.py` |
 | What a game on a Mac is told is attached: the mouse and keyboard of raw input, and whether player one has a gamepad | `docs/IOS.md` (On a Mac, Touch controller), `w64/raw_devices.h`, `ios/TouchController.m` (`offered`), `tests/ios/test_attached.py` |
+| The mouse as pointer messages, for a program that asks for them (`EnableMouseInPointer`), as Unity 6 does | `w64/mouse_pointer.h`, `w64/win.h` (`fix`, `take`), `tests/ios/test_mouse_pointer64.py` |
 | The window that raw input goes to | `w64/user32.m` (`RAW_TO`), `tests/ios/test_raw_input64.py` |
 | How threads of a program wait for each other and are woken (events, semaphores, mutexes, `WaitOnAddress`) | `docs/IOS.md` (Threads that wait), `runtime/parking.h`, `w64/k32.c` (`wait_locked`, `signal_object`), `runtime/sys_more.c`, `tests/ios/test_waits64.py` |
 | Slim reader/writer locks (`SRWLOCK`) of 64-bit games | `docs/IOS.md` (Slim locks), `w64/slim_lock.h`, `w64/k32.c` (`SleepConditionVariableSRW`), `tests/ios/test_slim_locks64.py` |

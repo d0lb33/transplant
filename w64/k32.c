@@ -1986,7 +1986,6 @@ W64(user32, GetPointerDevices, int, uint32_t *count, void *devices) {
     *count = 0;
     return 1;
 }
-W64(user32, GetPointerInfo, int, uint32_t id, void *o) { err(87); return 0; }   /* no touch or pen: the program reads the mouse messages */
 W64(user32, GetPointerFrameTouchInfo, int, uint32_t id, uint32_t *n, void *o) { if (n) *n = 0; err(87); return 0; }
 W64(user32, GetPointerPenInfo, int, uint32_t id, void *o) { err(87); return 0; }
 W64(user32, SkipPointerFrameMessages, int, uint32_t id) { return 1; }
