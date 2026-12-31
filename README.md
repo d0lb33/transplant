@@ -1,12 +1,17 @@
 <div align="center">
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/icon-dark.png">
+  <img src="docs/images/icon.png" width="160" alt="Transplant's icon: a D-pad that grows two leaves, in front of a rising sun">
+</picture>
+
 # Transplant
 
 **Windows games as native apps on iPhone, iPad and Mac.**
 
 No emulator. No virtual machine. No Wine. No JIT.
 
-![Platforms: iOS, iPadOS and macOS](https://img.shields.io/badge/platforms-iOS%20%7C%20iPadOS%20%7C%20macOS-0a84ff) ![DirectX 8, 9, 11 and 12](https://img.shields.io/badge/DirectX-8%20%7C%209%20%7C%2011%20%7C%2012-107c10) ![Windows programs: 32-bit and 64-bit](https://img.shields.io/badge/Windows-32--bit%20%7C%2064--bit-5e5ce6) [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial-8e8e93)](LICENSE)
+![Platforms: iOS, iPadOS and macOS](https://img.shields.io/badge/platforms-iOS%20%7C%20iPadOS%20%7C%20macOS-f0366f) ![DirectX 8, 9, 11 and 12](https://img.shields.io/badge/DirectX-8%20%7C%209%20%7C%2011%20%7C%2012-ff8a4c) ![Windows programs: 32-bit and 64-bit](https://img.shields.io/badge/Windows-32--bit%20%7C%2064--bit-2fae62) [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial-3b3558)](LICENSE)
 
 [Games](#games) · [The Mac app](#transplant-for-mac) · [The iPhone and iPad app](#transplant-for-iphone-and-ipad) · [Get started](#get-started) · [How it works](#how-it-works) · [Documentation](#documentation)
 
