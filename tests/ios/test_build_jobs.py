@@ -34,7 +34,7 @@ class Jobs(unittest.TestCase):
         clean = mock.patch.dict(os.environ)
         clean.start()
         self.addCleanup(clean.stop)
-        for name in NAMES:
+        for name in (*NAMES, "DAISY_COMPILE_SLICES"):
             os.environ.pop(name, None)
 
     def start(self, phase, tasks, free, cores=18, **more):
@@ -108,7 +108,11 @@ class Jobs(unittest.TestCase):
     def test_memory_is_read_for_each_pool(self):
         free = [68 * GB, 10 * GB]
         self.assertEqual(self.start("translate", 100, [free[0]])[0], 6)
-        self.assertEqual(self.start("compile", 100, [free[1]])[0], 3)
+        n, line, _ = self.start("compile", 100, [free[1]])
+        self.assertEqual((n, line["sliced"]), (7, True))
+        os.environ["DAISY_COMPILE_SLICES"] = "0"                                # whole files take more
+        n, line, _ = self.start("compile", 100, [free[1]])
+        self.assertEqual((n, "sliced" in line), (3, False))
 
     def test_a_limit_of_the_caller(self):
         n, line, _ = self.start("translate", 100, 68 * GB, most=2)

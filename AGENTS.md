@@ -31,6 +31,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | The build queue of the Mac app: one build after another, also overnight | `docs/WINDOWS-GAME-PORTING.md` (Use the Transplant app instead), `app/transplant/Queue.swift`, `app/transplant/Port.swift` (`build`), `tests/ios/queue.sh` |
 | What everything takes on the Mac, and where it is: the Storage page and its ring | `tools/storage.py`, `app/transplant/Storage.swift`, `tests/ios/test_storage.py` |
 | How translated code is linked, so that its returns stay near | `docs/IOS.md` (Returns stay near), `tools/buildcache.py` (`LINK_GUEST`), `runtime/arm64/pinned.h` (`a64_ret`), `tests/ios/test_near_returns.py` |
+| Compiling a file a slice at a time, so that more fit in the memory | `docs/WINDOWS-GAME-PORTING.md`, `tools/guest_slices.py`, `tests/ios/test_guest_slices.py` |
 | How many files a build translates or compiles at once | `tools/build_jobs.py`, `tools/build.py` (`all_a64`), `docs/WINDOWS-GAME-PORTING.md`, `tests/ios/test_build_jobs.py` |
 | The bar and time left of each step of a build | `tools/port_setup.py` (`bar`, `Pace`, `Progress`), `tools/build_ios.py` (`tell_step`, `tell_modules`), `app/transplant/Port.swift` (`Step`), `tests/ios/test_port_setup.py` |
 | Compressed Windows modules and cached working copies | `tools/prepare_pe.py`, `pe2mac/wus.py`, `tools/port_setup.py`, `tests/ios/test_prepare_pe.py`, `tests/ios/test_wus.py` |

@@ -238,7 +238,7 @@ def compile_guest(cc, src, obj, env=None, wider=None):
     """compiles one C file of a translated program (tools/sign_masks.py), or takes the object of an earlier build that was
     made from exactly the same. For the Mac and for iOS alike: a change of what may be reused belongs here, not in a builder.
     wider: a key for a file whose text does not show all it uses. Returns the CompletedProcess"""
-    import guest_parts
+    import guest_slices
     k, same = _guest_input(cc, src, _after(), env) if root() else (None, None)
     k = k or (wider if root() else None)
     reused = bool(k) and get('guest-obj', k, {'o': obj})
@@ -250,7 +250,7 @@ def compile_guest(cc, src, obj, env=None, wider=None):
         result = subprocess.CompletedProcess(cc, 0, '', '')
         result.reused = reused
         return result
-    r = guest_parts.compile(cc, src, obj, env=env)
+    r = guest_slices.compile(cc, src, obj, env=env)
     if k and r.returncode == 0:
         with tempfile.TemporaryDirectory() as t:
             own = {}

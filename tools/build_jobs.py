@@ -1,6 +1,6 @@
 """How many files a build translates or compiles at once.
 
-Translating a large module takes many gigabytes, and compiling one translated file about two, so each has its own limit.
+Translating a large module takes many gigabytes, and compiling a translated file one or two, so each has its own limit.
 start() is called right before a pool begins and measures the free memory then. It never changes what a build makes: keep
 these counts out of cache keys and compiler options."""
 from dataclasses import dataclass
@@ -10,10 +10,13 @@ import re
 import subprocess
 import sys
 
+import guest_slices
+
 GB = 1 << 30
 # memory one worker takes, and the cores left for the rest of the Mac. A compiler of translated C peaked at 2.05 GB with
 # 0.2 GB for the Python that starts it. One large module can take 8 GB to translate.
 PHASES = {"translate": (8 * GB, 0), "compile": (5 * GB // 2, 2)}
+SLICED = GB                 # for one that compiles files a slice at a time (guest_slices.py): it peaked at 0.93 GB with its Python
 UNKNOWN = {"translate": 1, "compile": 2}        # when the free memory cannot be read
 
 
@@ -59,9 +62,12 @@ def check(env=None):
         setting(phase, env)
 
 
-def choose(phase, tasks, cores, free, manual=None):
-    """The number of workers for tasks. free: bytes, or None if unknown. manual: what setting() gave."""
+def choose(phase, tasks, cores, free, manual=None, sliced=False):
+    """The number of workers for tasks. free: bytes, or None if unknown. manual: what setting() gave. sliced: files are
+    compiled a slice at a time."""
     each, spare = PHASES[phase]
+    if sliced and phase == "compile":
+        each = SLICED
     fits = max(1, free * 3 // 4 // each) if free is not None else 0
     if tasks < 1:
         return Choice(0, "auto", "tasks", fits)
@@ -84,7 +90,8 @@ def start(phase, tasks, sdk, most=None):
     except ValueError as e:
         free = None
         print(f"warning: cannot read the free memory ({e})", file=sys.stderr, flush=True)
-    c = choose(phase, tasks, os.cpu_count() or 4, free, manual)
+    sliced = phase == "compile" and guest_slices.on()
+    c = choose(phase, tasks, os.cpu_count() or 4, free, manual, sliced)
     if most and not manual and most < c.workers:
         c = Choice(most, c.source, "module size", c.fits)
     if not c.workers:
@@ -92,7 +99,7 @@ def start(phase, tasks, sdk, most=None):
     if manual and c.fits and c.workers > c.fits:
         print(f"warning: {manual[0]} starts {c.workers} at once, but the free memory has room for about {c.fits}", file=sys.stderr, flush=True)
     print("@JOBS " + json.dumps({"phase": phase, "sdk": sdk, "workers": c.workers, "tasks": tasks,
-                                 "source": c.source, "reason": c.reason}), flush=True)
+                                 "source": c.source, "reason": c.reason, **({"sliced": True} if sliced else {})}), flush=True)
     return c.workers
 
 
