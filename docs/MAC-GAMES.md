@@ -39,7 +39,7 @@ A game that can be built can still fail to run. The log of the Transplant app na
 ## How it works
 
 1. **Convert** (`tools/mac_image.py`). Only the header of each program and library changes: the program becomes a library for iOS, and links to macOS frameworks go to the package's `game.dylib`. The game's code stays byte for byte.
-2. **Stand in** (`macios/kit`). `game.dylib` has AppKit's windows, events, screens, cursors and dialogs over UIKit, and the parts of Carbon, CoreGraphics, CoreVideo, CoreAudio and IOKit that games use. It passes on everything that iOS has itself. What a game imports beyond that gets a stand-in at build time, which answers zero and logs its name once.
+2. **Stand in** (`macios/kit`). `game.dylib` has AppKit's windows, events, screens, cursors and dialogs (files too, through the picker of iOS) over UIKit, and the parts of Carbon, CoreGraphics, CoreVideo, CoreAudio and IOKit that games use. It passes on everything that iOS has itself. What a game imports beyond that gets a stand-in at build time, which answers zero and logs its name once.
 3. **Adapt Metal** (`macios/kit/Metal.m`). Shaders that were compiled for the Mac are marked for iOS as they load (`Shaders.c`). On a GPU without BC textures they are decoded (`Blocks.c`), which takes up to eight times the memory. iPhones before the 15 Pro and iPads before M1 need that.
 4. **Package** (`tools/mac_port.py`). One `.transplant` file with the game and its data. Its ABI ends in `-mac2`, which `ios/Library.m` checks.
 5. **Play.** The Transplant app signs each file of code with your certificate. The game sees a home folder of its own, so its saves are kept, backed up and synced like those of a Windows game.

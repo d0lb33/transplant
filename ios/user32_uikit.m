@@ -10,6 +10,8 @@
 #include "MacWindow.h"
 #include "../w64/pointer_state.h"
 #include "../runtime/key_repeat.h"
+#define FILE_PANEL DaisyFilePanel
+#import "../runtime/file_panel.h"
 #import "PerfMonitor.h"
 #include <math.h>
 #include <pthread.h>
@@ -1486,6 +1488,41 @@ static uint32_t showMessageBox(NSString *title, NSString *message, uint32_t flag
     dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
     return choice;
 }
+/* ---- the windows that open and save a file: the picker of iOS (runtime/file_panel.h) ---- */
+static uint32_t chooseFile(uint32_t *o, BOOL wide, BOOL save) {       // OPENFILENAME
+    static const NSUInteger most = 32768;
+    NSString *(^text)(uint32_t) = ^NSString *(uint32_t p) { return p ? wide ? wideText(p, -1) : ansiText(p, -1) : nil; };
+    NSMutableArray *filter = [NSMutableArray array];
+    for (uint32_t p = o[3]; p && (wide ? *(uint16_t *)P(p) : *(uint8_t *)P(p)); ) { [filter addObject:text(p) ?: @""]; p += wide ? 2 * (uint32_t)wlen(P(p)) + 2 : (uint32_t)strlen(P(p)) + 1; }
+    NSArray *endings = panel_filter(filter); NSString *ending = text(o[15]);
+    NSArray<NSString *> *paths = panel_paths(panel_ask(^{ return g_root_view.window.rootViewController; }, save, (o[13] & 0x200) != 0, NO, endings, panel_name(text(o[7]), ending.length ? ending : endings.firstObject)));
+    fprintf(stderr, "pe2: a file window: %s\n", paths.count ? "chosen" : "cancelled");
+    if (!paths.count || !o[7]) return 0;
+    // Z: is the device's own root (win2host). Several files: their folder, then their names
+    NSString *(^its)(NSString *) = ^(NSString *p) { return [@"Z:" stringByAppendingString:[p stringByReplacingOccurrencesOfString:@"/" withString:@"\\"]]; };
+    NSMutableArray *parts = [NSMutableArray array];
+    if (paths.count == 1) [parts addObject:its(paths[0])];
+    else { [parts addObject:its(paths[0].stringByDeletingLastPathComponent)]; for (NSString *p in paths) [parts addObject:p.lastPathComponent]; }
+    NSMutableData *all = [NSMutableData data];
+    NSUInteger unit = wide ? 2 : 1; const uint16_t none = 0;
+    for (NSString *p in parts) { [all appendData:[p dataUsingEncoding:wide ? NSUTF16LittleEndianStringEncoding : NSUTF8StringEncoding]]; [all appendBytes:&none length:unit]; }
+    if (paths.count > 1) [all appendBytes:&none length:unit];
+    if (all.length / unit > MIN((NSUInteger)o[8], most)) return 0;
+    memcpy(P(o[7]), all.bytes, all.length);
+    NSUInteger (^size)(NSString *) = ^NSUInteger(NSString *s) { return wide ? s.length : [s lengthOfBytesUsingEncoding:NSUTF8StringEncoding]; };
+    NSString *first = parts[0], *name = paths[0].lastPathComponent;
+    NSUInteger at = paths.count > 1 ? size(first) + 1 : size(first) - size(name);
+    ((uint16_t *)o)[28] = (uint16_t)at;                                 // where the name is, and its ending
+    ((uint16_t *)o)[29] = name.pathExtension.length ? (uint16_t)(at + size(name) - size(name.pathExtension)) : 0;
+    if (o[9] && size(name) < o[10]) { NSData *d = [name dataUsingEncoding:wide ? NSUTF16LittleEndianStringEncoding : NSUTF8StringEncoding]; memcpy(P(o[9]), d.bytes, d.length); memcpy((char *)P(o[9]) + d.length, &none, unit); }
+    return 1;
+}
+NATIVE(comdlg32, GetOpenFileNameA, 1) { return chooseFile(P(a[0]), NO, NO); }
+NATIVE(comdlg32, GetOpenFileNameW, 1) { return chooseFile(P(a[0]), YES, NO); }
+NATIVE(comdlg32, GetSaveFileNameA, 1) { return chooseFile(P(a[0]), NO, YES); }
+NATIVE(comdlg32, GetSaveFileNameW, 1) { return chooseFile(P(a[0]), YES, YES); }
+NATIVE(comdlg32, CommDlgExtendedError, 0) { return 0; }
+
 NATIVE(user32, MessageBoxA, 4) { return showMessageBox(ansiText(a[2], -1), ansiText(a[1], -1), a[3]); }
 NATIVE(user32, MessageBoxW, 4) { return showMessageBox(wideText(a[2], -1), wideText(a[1], -1), a[3]); }
 

@@ -63,6 +63,10 @@ uint32_t u2w(const char *s, uint16_t *out, uint32_t cap) {
 static char *win2host_raw(const char *w) {
     char *o = malloc(strlen(w) + strlen(pe2_root) + 16), *p = o;
     if (!strncmp(w, "\\\\?\\", 4)) w += 4;
+#if TARGET_OS_IPHONE
+    if ((w[0] | 32) == 'z' && w[1] == ':' && (w[2] == '\\' || w[2] == '/')) w += 2;      /* a file that the person chose (ios/user32_uikit.m) */
+    else
+#endif
     if (isalpha((unsigned char)w[0]) && w[1] == ':') {
         if (tolower((unsigned char)w[0]) == 'c') p += sprintf(p, "%s", pe2_root);
         else p += sprintf(p, "%s/drive_%c", pe2_root, tolower((unsigned char)w[0]));

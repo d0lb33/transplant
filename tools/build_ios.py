@@ -97,7 +97,7 @@ RUNTIME_SKIP = {
 IOS32_SKIP = {"AppHost64.m", "GuestLauncher.m", "Library.m", "LibraryUI.m", "GameMove.m", "GameSign.m", "Nearby.m", "NearbyOut.m", "SaveSync.m", "Saves.m", "MacFiles.m", "SyncLink.m", "Engine.m", "Starter.m"}     # from Library.m on: tools/build_library.py
 # ios/ files that a launcher has a copy of its own of (ios/GuestHost.h), and names for their classes that differ from the app's
 LAUNCHER_IOS = ("GuestLauncher.m", "GuestRun.m", "gdi_uikit.m", "movies_uikit.m", "user32_uikit.m")
-LAUNCHER_CLASSES = ("DaisyGuestCanvas", "DaisyGuestPanel", "DaisyGdiPresenter")
+LAUNCHER_CLASSES = ("DaisyFilePanel", "DaisyGuestCanvas", "DaisyGuestPanel", "DaisyGdiPresenter")
 LAUNCHER_LIB = "GuestLauncher.dylib"
 RUNTIME = "Runtime"     # the folder of the app with DLLs that are not the game's
 VIDEOS = "Videos"       # and the one with copies of its videos

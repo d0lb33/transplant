@@ -134,6 +134,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | How large a game's code is on an iPhone: unwind tables and names left out, module images in a file beside it | `docs/IOS.md` (Many games in one app), `tools/guest_archive.py`, `tools/build_library.py` (`images_apart`, `names`), `w64/a64glue.c` (`w64_images_from`), `ios/GameSign.m` (`copyHashed`), `tests/ios/test_modules64.py` |
 | D3D9, Metal and audio | `runtime/d3d9_device.m`, `runtime/d3d9_draw.m`, `runtime/d3d9_shader.c`, `runtime/d3d9_ff.c`, `runtime/dsound.c` |
 | Windows Media videos | `ios/WmvReader.m`, `tools/movies.py`, `docs/IOS.md` |
+| Opening and saving files with the picker of iOS, in Mac, 32-bit and 64-bit games | `docs/IOS.md` (Opening and saving files), `runtime/file_panel.h`, `macios/kit/Things.m` (`NSSavePanel`), `w64/menu.h` (`filepanel`, `ofn`), `ios/user32_uikit.m` (`chooseFile`), `runtime/support.c` (`win2host_raw`), `tests/ios/test_file_panel.py`, `tests/ios/files_game.sh` |
 | Leaving the app, coming back, and interrupted sound | `ios/Background.m`, `runtime/Background.h`, `tests/ios/test_background.py` |
 | Performance HUD, frame logs and their report | `ios/PerfMonitor.m`, `tools/perf_report.py` |
 | Functions of Windows that took long, and who had a lock, in the log | `docs/IOS.md` (Performance), `runtime/slow.h`, `ios/PerfMonitor.m` (`watchSlow`, `printSlow`), `w64/a64glue.c` (`a64_next`), `runtime/arm64/glue.c` (`call_native`), `tests/ios/test_slow_log.py`, `tests/ios/test_dispatch64.py` |

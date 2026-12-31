@@ -1,6 +1,8 @@
 /* The small parts of AppKit that games touch: cursors, menus, pictures, the clipboard, alerts. */
 #import "Kit.h"
 #import <objc/message.h>
+#define FILE_PANEL KitFilePanel
+#import "../../runtime/file_panel.h"
 
 // ---- names and numbers ---------------------------------------------------------------------------------------------
 
@@ -331,6 +333,14 @@ static BOOL isText(id t) { return [t isEqual:NSPasteboardTypeString] || [t isEqu
 
 // ---- questions -----------------------------------------------------------------------------------------------------
 
+static UIViewController *kit_top(void) {
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) if ([s isKindOfClass:UIWindowScene.class]) for (UIWindow *w in ((UIWindowScene *)s).windows) if (w.isKeyWindow) {
+        UIViewController *c = w.rootViewController;
+        while (c.presentedViewController) c = c.presentedViewController;
+        return c;
+    }
+    return nil;
+}
 @interface NSAlert : KitObject
 @property(nonatomic, copy) NSString *messageText, *informativeText;
 @property(nonatomic) NSUInteger alertStyle;
@@ -363,14 +373,6 @@ static BOOL isText(id t) { return [t isEqual:NSPasteboardTypeString] || [t isEqu
     return chosen;
 }
 - (void)beginSheetModalForWindow:(id)w completionHandler:(void (^)(NSInteger))done { NSInteger r = [self runModal]; if (done) done(r); }
-static UIViewController *kit_top(void) {
-    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) if ([s isKindOfClass:UIWindowScene.class]) for (UIWindow *w in ((UIWindowScene *)s).windows) if (w.isKeyWindow) {
-        UIViewController *c = w.rootViewController;
-        while (c.presentedViewController) c = c.presentedViewController;
-        return c;
-    }
-    return nil;
-}
 @end
 @interface NSControl : NSView
 @property(nonatomic, copy) NSString *stringValue;
@@ -395,21 +397,65 @@ static UIViewController *kit_top(void) {
 @implementation NSTextField
 @end
 
-/* Files of the game's own are all there is to choose from, so choosing one is always cancelled. */
+/* The file picker of iOS (runtime/file_panel.h) */
 @interface NSSavePanel : NSPanel
+@property(nonatomic, copy) NSString *message, *prompt, *nameFieldStringValue, *nameFieldLabel, *requiredFileType;
+@property(nonatomic, copy) NSURL *directoryURL;
+@property(nonatomic, copy) NSArray *allowedFileTypes, *allowedContentTypes;
+@property(nonatomic) BOOL allowsOtherFileTypes, canCreateDirectories, extensionHidden, showsHiddenFiles, canSelectHiddenExtension, treatsFilePackagesAsDirectories, showsTagField;
+@property(nonatomic, strong) id accessoryView;
 @end
-@implementation NSSavePanel
+@implementation NSSavePanel { @protected NSArray<NSURL *> *_chosen; }
 + (NSSavePanel *)savePanel { return [self new]; }
-- (NSInteger)runModal { kit_once(@"a file dialog was cancelled"); return 0; }
-- (void)beginWithCompletionHandler:(void (^)(NSInteger))done { if (done) dispatch_async(dispatch_get_main_queue(), ^{ done(0); }); }
+- (BOOL)saves { return YES; }
+- (BOOL)several { return NO; }
+- (BOOL)folders { return NO; }
+- (NSArray<NSString *> *)endings {
+    NSMutableArray *found = [NSMutableArray new];
+    for (id t in _allowedContentTypes) {
+        NSArray *its = [t isKindOfClass:UTType.class] ? ((UTType *)t).tags[UTTagClassFilenameExtension] : nil;
+        if (!its.count) return @[];                     // a kind such as "any data" has no ending
+        [found addObjectsFromArray:its];
+    }
+    if (!_allowedContentTypes.count) for (NSString *t in _allowedFileTypes ?: (_requiredFileType.length ? @[_requiredFileType] : @[])) {
+        UTType *kind = [t containsString:@"."] && ![t hasPrefix:@"."] ? [UTType typeWithIdentifier:t] : nil;        // an ending, or a kind's name
+        NSArray *its = kind ? kind.tags[UTTagClassFilenameExtension] : @[[t hasPrefix:@"."] ? [t substringFromIndex:1] : t];
+        if (!its.count || [its containsObject:@"*"] || [its containsObject:@""]) return @[];
+        [found addObjectsFromArray:its];
+    }
+    return [found valueForKey:@"lowercaseString"];
+}
+- (NSInteger)took:(NSArray<NSURL *> *)urls { _chosen = urls; SAY(@"a file window: %@", urls ? @"chosen" : @"cancelled"); return urls ? 1 : 0; }
+- (NSInteger)runModal {
+    if (!NSThread.isMainThread) { __block NSInteger r; dispatch_sync(dispatch_get_main_queue(), ^{ r = [self runModal]; }); return r; }
+    NSArray *e = self.endings;
+    return [self took:panel_ask(^{ return kit_top(); }, self.saves, self.several, self.folders, e, panel_name(_nameFieldStringValue, e.firstObject))];
+}
+- (void)beginWithCompletionHandler:(void (^)(NSInteger))done {
+    NSArray *e = self.endings;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        panel_show(kit_top(), self.saves, self.several, self.folders, e, panel_name(self.nameFieldStringValue, e.firstObject), ^(NSArray<NSURL *> *urls) {
+            kit_tell(^{ NSInteger r = [self took:urls]; if (done) done(r); }); });
+    });
+}
 - (void)beginSheetModalForWindow:(id)w completionHandler:(void (^)(NSInteger))done { [self beginWithCompletionHandler:done]; }
-- (NSURL *)URL { return nil; }
+- (NSInteger)runModalForDirectory:(NSString *)d file:(NSString *)name { if (name) self.nameFieldStringValue = name; return [self runModal]; }
+- (NSURL *)URL { return _chosen.firstObject; }
+- (NSString *)filename { return self.URL.path; }
 @end
 @interface NSOpenPanel : NSSavePanel
+@property(nonatomic) BOOL canChooseFiles, canChooseDirectories, allowsMultipleSelection, resolvesAliases;
 @end
 @implementation NSOpenPanel
+- (instancetype)init { if ((self = [super init])) _canChooseFiles = _resolvesAliases = YES; return self; }
 + (NSOpenPanel *)openPanel { return [self new]; }
-- (NSArray *)URLs { return @[]; }
+- (BOOL)saves { return NO; }
+- (BOOL)several { return _allowsMultipleSelection; }
+- (BOOL)folders { return _canChooseDirectories && !_canChooseFiles; }        // the picker shows files or folders, not both
+- (NSInteger)runModalForTypes:(NSArray *)types { if (types) self.allowedFileTypes = types; return [self runModal]; }
+- (NSInteger)runModalForDirectory:(NSString *)d file:(NSString *)name types:(NSArray *)types { return [self runModalForTypes:types]; }
+- (NSArray *)URLs { return _chosen ?: @[]; }
+- (NSArray *)filenames { return [self.URLs valueForKey:@"path"]; }
 @end
 
 // ---- the rest of the desktop ---------------------------------------------------------------------------------------

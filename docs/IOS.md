@@ -897,6 +897,18 @@ Input goes through `daisy_deck_key`, `daisy_deck_move`, `daisy_deck_wheel` and `
 `tests/ios/deck_ui.sh mac` or `deck_ui.sh <UDID>` checks the controls. `tests/ios/deck_game.sh` makes a
 32-bit and a 64-bit game that log all input.
 
+### Opening and saving files
+
+When a game asks its system for a file, it gets the file picker of iOS: `NSOpenPanel` and `NSSavePanel` of a Mac game, `GetOpenFileName`, `GetSaveFileName` and the newer file dialogs of a 64-bit Windows game, and `GetOpenFileName` and `GetSaveFileName` of a 32-bit one (`runtime/file_panel.h`). A game that draws its own list of files does not ask, and sees only its own files.
+
+- **Open** gives the game the file itself and not a copy, so saving over it works. Only the kinds that the game names can be chosen, and everything when it names "all files".
+- **Save** puts an empty file where the person chooses, and the game writes into it. iOS lets the app into that file and not into its folder. A game that writes a second file beside it, or refuses a file that already exists, cannot save there.
+- **Paths**: a 32-bit game gets a path on drive `Z:`, which is the device's own root, and a 64-bit one a path on `C:`. A file stays open to the app until it is closed, so a list of recent files may not work the next time.
+- **In LiveContainer** the picker gives nothing back. A list shows the files in the app's own Documents folder instead, and a save goes there under a name that is free.
+- **From a block on the main queue** a Mac game that waits for the answer is told at once that it was cancelled, and the log says so. The picker needs that queue and would never answer. `beginWithCompletionHandler:` works from there.
+
+`tests/ios/files_game.sh` builds a small game of each kind to try it.
+
 ### Leaving the app and coming back
 
 `ios/Background.m` handles this for every program. When the app leaves the
