@@ -79,6 +79,8 @@ A successful port should be reproducible from a clean checkout, a private game d
 | The processor's time stamp counter in 64-bit programs, and threads that the C runtime starts | `runtime/tsc.h`, `w64/crt.c`, `tests/ios/test_crt_threads64.py` |
 | Stacks of a 64-bit program's threads, and the log of what uses the addresses | `w64/a64glue.c` (`a64_cpu`, `a64_thread_done`), `w64/vm_free.h` (`w64_refused`), `ios/PerfMonitor.m` (`memoryKinds`), `tests/ios/test_thread_stacks64.py` |
 | Direct3D 12 pipelines made on other threads, draws left out until theirs is ready, and vertex strides kept for the next launch | `w64/d3d12_pipes.h`, `w64/d3d12.h` (`gfx12`, `draw12`), `tests/ios/test_later12.py` |
+| Copies between Direct3D 12 textures of two formats | `w64/d3d12.h` (`apart12`, `thru12`), `tests/ios/test_formats12.py` |
+| Which Direct3D 12 passes may overlap on the GPU and what each waits for, and which textures Metal may compress | `docs/IOS.md` (Direct3D 12 passes that overlap), `w64/d3d12_order.h`, `w64/d3d12.h` (`tdesc`), `tests/ios/test_order12.py`, `tests/ios/test_d3d12_device.py` |
 | Depth that a shader reads while it is attached | `w64/d3d11.m` (`depth_state`), `tests/ios/test_read_only_depth64.py` |
 | The stencil of a depth buffer as a shader reads it: in green, as in Direct3D | `w64/d3d11.m` (`tview`), `w64/d3d12.h` (`stencil_sw`), `tests/ios/test_stencil_views64.py` |
 | Sound of a 64-bit game through WASAPI: even steps of 10 ms, and what is ready for the device | `w64/game.m` (`pace`, `wcb`), `tests/ios/test_sound_steps64.py` |

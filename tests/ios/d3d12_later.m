@@ -79,7 +79,7 @@ int main(int c, char **v) { @autoreleasepool {
     assert(!writes12(g_vs, sizeof g_vs) && !writes12(g_ps, sizeof g_ps) && writes12(g_ps, 200) && writes12((uint8_t *)"none", 4));
     g_dev = MTLCreateSystemDefaultDevice(); if (!g_dev) { puts("no GPU"); return 0; } lib = v[1]; g12sc = [@(v[2]) retain]; shut = [NSMutableSet new]; int again = c > 3;
     swap(@selector(newRenderPipelineStateWithDescriptor:error:), slow_r, &real_r); swap(@selector(newComputePipelineStateWithFunction:error:), slow_c, &real_c);
-    for (int i = 0; i < 3; i++) { g12q[i] = [g_dev newCommandQueue]; g12f[i] = [g_dev newFence]; } rs = mk12(T_RS, "ID3D12RootSignature", ""); rs->hash = 1;
+    for (int i = 0; i < 3; i++) { g12q[i] = [g_dev newCommandQueue]; g12f[i] = [g_dev newFence]; g12v[i] = [g_dev newFence]; g12w[i] = [g_dev newFence]; } rs = mk12(T_RS, "ID3D12RootSignature", ""); rs->hash = 1;
     uint32_t qd[4] = {0}; w_ID3D12Device_CreateCommandQueue(0, qd, 0, &queue); w_ID3D12Device_CreateCommandList(0, 0, 0, 0, 0, 0, &list); targets();
     uint8_t bd[56] = {0}; uint32_t up[5] = {2}; uint64_t bn = 4096; bd[0] = 1; memcpy(bd + 16, &bn, 8); bd[24] = bd[28] = bd[30] = bd[36] = 1; bd[44] = 1; assert(!w_ID3D12Device_CreateCommittedResource(0, up, 0, bd, 0, 0, 0, &vb) && vb->buf);
     seen = [g_dev newBufferWithLength:4096 options:0];

@@ -63,6 +63,12 @@ static void check_texture(uint32_t depth) {
     [r.tex release];
 }
 // Both a single-channel row and a row of compression blocks can be smaller than the guest pitch.
+/* only a texture without a format of its own may be viewed in another one: Metal does not compress it. With and without sRGB count as one */
+static void check_views(void) {
+    static const struct { uint32_t format, flags; int any; MTLPixelFormat as; } k[] = {{27, 1, 1, MTLPixelFormatRGBA8Uint}, {39, 1, 1, MTLPixelFormatR32Uint}, {44, 2, 1, MTLPixelFormatX32_Stencil8}, {42, 4, 1, MTLPixelFormatR32Float}, {28, 1, 0, 0}, {90, 1, 0, MTLPixelFormatBGRA8Unorm_sRGB}, {10, 5, 0, 0}, {40, 2, 0, 0}, {26, 1, 0, 0}};
+    for (int i = 0; i < 9; i++) { uint8_t d[56] = {0}; uint64_t w = 8; uint32_t h = 8, f[] = {k[i].format, 1}; d[0] = 3; memcpy(d + 16, &w, 8); memcpy(d + 24, &h, 4); d[28] = d[30] = 1; memcpy(d + 32, f, 8); memcpy(d + 48, &k[i].flags, 4);
+        MTLTextureDescriptor *t = tdesc(d); assert(t && !(t.usage & MTLTextureUsagePixelFormatView) == !k[i].any); if (!k[i].any && !k[i].as) continue;
+        id<MTLTexture> made = [g_dev newTextureWithDescriptor:t], v = [made newTextureViewWithPixelFormat:k[i].as]; assert(v); [v release]; [made release]; } }
 static void check_format(MTLPixelFormat metal, uint32_t dxgi, unsigned width, unsigned height, unsigned bytes) {
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:metal
                                                                                width:width height:height mipmapped:NO];
@@ -238,6 +244,7 @@ int main(void) { @autoreleasepool {
     check_texture(2);
     check_format(MTLPixelFormatR8Unorm, 61, 7, 2, 7);
     if (g_dev.supportsBCTextureCompression) check_format(MTLPixelFormatBC1_RGBA, 71, 8, 8, 16);
+    check_views();
     puts("device checks ok");
     return 0;
 } }
