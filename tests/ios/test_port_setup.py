@@ -527,6 +527,11 @@ class BuildTest(Case):
         self.assertEqual(port_setup.ran_as(self.tmp, port), "New")
         (self.tmp / "done-mac.json").write_text(json.dumps({"app": "/x/Old.app"}))
         self.assertEqual(port_setup.ran_as(self.tmp, port), "Old")                 # until it is built again
+        (self.tmp / "done-mac.json").write_text(json.dumps({"app": "/x/The Game.app", "name": "TheGame123"}))
+        self.assertEqual(port_setup.ran_as(self.tmp, port), "TheGame123")          # the file has the game's title
+        self.assertEqual(port_setup.title_of(self.tmp, port), "New")
+        (self.tmp / "name.json").write_text(json.dumps({"name": "What I Call It", "at": 1}))
+        self.assertEqual(port_setup.title_of(self.tmp, port), "What I Call It")
 
     def test_zip_is_kept_until_the_game_changes(self):
         dest = port_setup.save(self.tmp / "title" / "Settings", settings(self.game))

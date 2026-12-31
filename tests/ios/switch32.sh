@@ -39,7 +39,7 @@ run() {
     app="$("$py" -c 'import json,sys; print(json.load(open(sys.argv[1]))["app"])' "$port/done-mac.json")"
     log="$HOME/Library/Containers/$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")/Data/Documents/DAISY Logs/Current.log"
     rm -f "$log"
-    PE2_PLAY=1 "$app/Contents/MacOS/$(basename "$app" .app)" > /dev/null 2>&1 & pid=$!
+    PE2_PLAY=1 "$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")" > /dev/null 2>&1 & pid=$!
     for _ in $(seq 150); do sleep .2; grep -q "^paint: " "$log" 2>/dev/null && break; done
     kill $pid 2>/dev/null || true; wait $pid 2>/dev/null || true
     grep -E "^d3d: |^paint: " "$log" || true

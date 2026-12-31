@@ -10,6 +10,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import struct
+import types
+import zlib
 import unittest
 
 HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -136,6 +139,45 @@ class ResourceTest(unittest.TestCase):
             wrong = lib.rename(lib.with_name("other.metallib"))
             with self.assertRaises(SystemExit):
                 build_ios.extra_resources(wrong, None)
+
+
+class MacLooksTest(unittest.TestCase):
+    """The name and the icon of a game's Mac app. The app's own name stays, because the saves go by it."""
+
+    def look(self, title, sdk="maccatalyst", art=True):
+        with tempfile.TemporaryDirectory() as t:
+            out, art_file = Path(t), Path(t) / "cover.png"
+            (out / "none.exe").write_bytes(b"MZ" + bytes(200))
+            size = 64
+            line = b"\0" + b"\x20\x80\xe0" * size
+            part = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+            art_file.write_bytes(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", size, 2 * size, 8, 2, 0, 0, 0))
+                                 + part(b"IDAT", zlib.compress(line * 2 * size)) + part(b"IEND", b""))
+            args = types.SimpleNamespace(sdk=sdk, display_name=title, asset_catalog=None, launcher=None, launcher_art=str(art_file) if art else None)
+            build_ios.write_info_plist(t, "MadeUp1234", "local.daisy.MadeUp1234", 0, title)
+            resources, settings = build_ios.mac_looks(args, t, "MadeUp1234", str(out / "none.exe"))
+            build_ios.write_xcodeproj(t, "MadeUp1234", "local.daisy.MadeUp1234", "18.0", "ipad", "", [], resources, None, os.path.join(HERE, "runtime"),
+                                      os.path.join(HERE, "ios"), supported_platforms=sdk, sdkroot=sdk, build_settings=settings)
+            words = out / "en.lproj/InfoPlist.strings"
+            return (build_ios.mac_app(t), plistlib.loads((out / "Info.plist").read_bytes()), plistlib.loads(words.read_bytes()) if words.is_file() else None,
+                    (out / "AppIcon.icns").read_bytes()[:4] if (out / "AppIcon.icns").is_file() else None)
+
+    def test_name_and_icon(self):
+        app, info, words, icon = self.look("Made Up: The \"Game\"")
+        self.assertEqual(app, "Made Up- The Game.app")
+        self.assertEqual(words["CFBundleName"], "Made Up: The \"Game\"")
+        self.assertEqual((info["CFBundleName"], info["CFBundleIconFile"], icon), ("$(PRODUCT_NAME)", "AppIcon.icns", b"icns"))
+
+    def test_nothing_to_take_an_icon_from(self):
+        app, info, words, icon = self.look("Plain", art=False)
+        self.assertEqual((app, icon), ("Plain.app", None))
+        self.assertNotIn("CFBundleIconFile", info)
+
+    def test_only_on_a_mac(self):
+        self.assertEqual(self.look("Plain", sdk="iphoneos")[0::2], (None, None))
+
+    def test_names_a_file_cannot_have(self):
+        self.assertEqual([build_ios.shown_name(n) for n in ("A/B", "..", "a  b.", "$(X)", "\u6e38\u620f")], ["A-B", "Game", "a b", "(X)", "\u6e38\u620f"])
 
 
 class ManifestTest(unittest.TestCase):

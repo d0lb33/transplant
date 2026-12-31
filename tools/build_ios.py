@@ -1488,6 +1488,8 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
     code_paths = own_modules((original_files[f] for f in order), gamedir)
     resources = game_resources(args, gamedir, outdir, app_name, code_paths)
     resources += extra_resources(None, args.asset_catalog) + launcher_art(args.launcher_art, outdir)
+    looks, named = mac_looks(args, outdir, app_name, exe_path)
+    resources += looks
     resources += d3d11
     manifest = Path(outdir) / variants64.MANIFEST
     if plan:
@@ -1529,7 +1531,7 @@ def build_ios_64(args, gamedir, outdir, app_name, bundle_id, env, dev_dir, exe_p
         sdkroot=sdkroot, build_number=args.build_number, app_version=args.app_version,
         helpers=shader_converter(outdir, [files[f] for f in order], args.sdk),
         embedded=embedded,
-        listens=args.sdk == "maccatalyst" and names_dll([files[f] for f in order], WINSOCK),
+        listens=args.sdk == "maccatalyst" and names_dll([files[f] for f in order], WINSOCK), build_settings=named,
     )
     print(f"Generated 64-bit Xcode project: {proj_dir}")
     if not args.build and not args.ipa:
@@ -1741,6 +1743,50 @@ def extra_resources(shader_library, asset_catalog):
             raise SystemExit("--asset-catalog requires an .xcassets directory with Contents.json")
         resources.append((str(catalog), False))
     return resources
+
+
+def shown_name(text):
+    """The name of a Mac app's file, which the Dock and Finder show: the game's title without what a file name or an Xcode setting
+    cannot have."""
+    return re.sub(r"\s+", " ", re.sub(r'[/:]', "-", re.sub(r'["\\$\x00-\x1f\x7f]', "", text))).strip(" .") or "Game"
+
+
+def mac_app(outdir):
+    """The file name of the app that this project makes for a Mac, or None if it is the project's own."""
+    for project in Path(outdir).glob("*.xcodeproj/project.pbxproj"):
+        if m := re.search(r'^\s*WRAPPER_NAME = "?([^"\n]+?)"?;$', project.read_text(encoding="utf-8"), re.M):
+            return m[1]
+    return None
+
+
+def mac_looks(args, outdir, app_name, exe_path):
+    """What a Mac app shows as its name, and its icon -> (resources, build settings). Its own name stays: the folder of the
+    saves, the program and the bundle ID go by it. So the name that is shown is in the words of a language, and in that of the file."""
+    if args.sdk != "maccatalyst":
+        return [], {}
+    out, title = Path(outdir), args.display_name or app_name
+    words = out / "en.lproj"
+    words.mkdir(exist_ok=True)
+    with open(words / "InfoPlist.strings", "wb") as f:
+        plistlib.dump({"CFBundleName": title, "CFBundleDisplayName": title}, f)
+    resources, icon = [(str(words), True)], out / "AppIcon.icns"
+    icon.unlink(missing_ok=True)
+    if not args.asset_catalog:
+        import exeicon
+        tries = [(exeicon.main, p) for p in (exe_path, args.launcher) if p] + [(exeicon.from_picture, args.launcher_art)] * bool(args.launcher_art)
+        for make, source in tries:
+            try:
+                make(str(source), str(icon))
+            except (SystemExit, OSError, ValueError, IndexError, StopIteration, struct.error):
+                continue            # no icon in this one, or none that can be read
+            if icon.is_file():
+                print(f"Icon of the Mac app: from {os.path.basename(source)}", flush=True)
+                break
+    if icon.is_file():
+        resources.append((str(icon), False))
+        info = plistlib.loads((out / "Info.plist").read_bytes()) | {"CFBundleIconFile": icon.name}
+        (out / "Info.plist").write_bytes(plistlib.dumps(info))
+    return resources, {"WRAPPER_NAME": shown_name(title) + ".app"}
 
 
 def launcher_art(image, outdir):
@@ -2066,7 +2112,7 @@ def run_xcode(outdir, name, gamedir, target, env, external_data, package=None, q
     # A Mac runs nothing unsigned, and the sandbox comes from the signature. "-" signs for this Mac only.
     sign = ["CODE_SIGN_STYLE=Manual", "CODE_SIGN_IDENTITY=-"] if target == "maccatalyst" else ["CODE_SIGNING_ALLOWED=NO"]
     sdk = [] if target == "maccatalyst" else ["-sdk", target]
-    app = derived / "Build" / "Products" / ("Release-" + target) / (name + ".app")
+    app = derived / "Build" / "Products" / ("Release-" + target) / (target == "maccatalyst" and mac_app(outdir) or name + ".app")
     if app.exists() and (app / "data").exists() == external_data:
         shutil.rmtree(app)   # an incremental build would keep the other mode's resources
     started = time.monotonic()
@@ -2230,6 +2276,8 @@ def build_ios_32(args, gamedir, outdir, app_name, bundle_id, env, sdk, exe_path)
                         "--min-ios", args.min_ios],
                        check=True, env=env)
     resources += extra_resources(library, args.asset_catalog) + launcher_art(args.launcher_art, outdir)
+    looks, named = mac_looks(args, outdir, app_name, exe_path)
+    resources += looks
     if args.movies_dir and os.path.isdir(args.movies_dir):
         movies_link = os.path.join(outdir, movies_dir_name)
         if os.path.islink(movies_link):
@@ -2249,7 +2297,7 @@ def build_ios_32(args, gamedir, outdir, app_name, bundle_id, env, sdk, exe_path)
         outdir, app_name, bundle_id, args.min_ios, args.device_family, args.team_id,
         sources, resources, guest_lib, rt_dir, ios_dir,
         supported_platforms=target, sdkroot=target, build_number=args.build_number, app_version=args.app_version,
-        embedded=embedded, listens=target == "maccatalyst" and names_dll([job[0] for job in jobs + ljobs], WINSOCK),
+        embedded=embedded, listens=target == "maccatalyst" and names_dll([job[0] for job in jobs + ljobs], WINSOCK), build_settings=named,
     )
     print(f"Generated Xcode project: {proj_dir}")
     if not args.build and not args.ipa:

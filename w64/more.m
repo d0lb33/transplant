@@ -58,7 +58,7 @@ NO(advapi32, LookupPrivilegeValueW, 1313, 0) NO(advapi32, AdjustTokenPrivileges,
 NO(winmm, midiOutOpen, 0, 2) NO(winmm, midiStreamOpen, 0, 2) NO(winmm, midiOutGetDevCapsA, 0, 2) NO(winmm, midiOutGetDevCapsW, 0, 2) NO(winmm, timeSetEvent, 0, 0) NO(winmm, timeKillEvent, 0, 97)
 NO(winmm, midiOutClose, 0, 5) NO(winmm, midiOutReset, 0, 5) NO(winmm, midiOutShortMsg, 0, 5) NO(winmm, midiOutLongMsg, 0, 5) NO(winmm, midiOutPrepareHeader, 0, 5) NO(winmm, midiOutUnprepareHeader, 0, 5) NO(winmm, midiStreamClose, 0, 5) NO(winmm, midiStreamStop, 0, 5)
 NO(imm32, ImmNotifyIME, 0, 0) NO(imm32, ImmSetCompositionWindow, 0, 0) NO(imm32, ImmSetCandidateWindow, 0, 0) NO(imm32, ImmGetCompositionStringW, 0, 0) NO(imm32, ImmSetCompositionStringW, 0, 0) NO(imm32, ImmGetCandidateListW, 0, 0) NO(imm32, ImmGetProperty, 0, 0)
-NO(setupapi, SetupDiGetDeviceRegistryPropertyA, 13, 0) NO(setupapi, SetupDiGetDeviceInterfaceDetailA, 13, 0) NO(user32, GetRawInputDeviceInfoA, 0, 0xffffffff)
+NO(setupapi, SetupDiGetDeviceRegistryPropertyA, 13, 0) NO(setupapi, SetupDiGetDeviceInterfaceDetailA, 13, 0)
 NO(dbghelp, StackWalk64, 0, 0) NO(dbghelp, SymFromAddr, 487, 0) NO(dbghelp, SymFunctionTableAccess64, 0, 0) NO(dbghelp, SymGetLineFromAddr64, 487, 0) NO(dbghelp, SymGetModuleBase64, 0, 0) NO(avrt, AvSetMmThreadCharacteristicsW, 1552, 0) NO(avrt, AvRevertMmThreadCharacteristics, 6, 0)
 NO(shell32, DragFinish, 0, 0) NO(shell32, DragQueryFileW, 0, 0) NO(shell32, SHAddToRecentDocs, 0, 0)
 /* palettes: a 32-bit screen has none */

@@ -435,8 +435,15 @@ def name_of(port):
 
 def ran_as(dest, port):
     """The name of the Mac app that was built last. The title or the program can have changed since."""
-    app = (game_place.read(Path(dest) / "done-mac.json", {}) or {}).get("app")
-    return Path(app).stem if app else name_of(port)
+    done = game_place.read(Path(dest) / "done-mac.json", {}) or {}
+    return done.get("name") or (Path(done["app"]).stem if done.get("app") else name_of(port))
+
+
+def title_of(dest, port):
+    """What the person calls the game: the name they gave it in the Transplant app, or its title."""
+    named = game_place.read(Path(dest) / "name.json", {})
+    name = named.get("name") if isinstance(named, dict) else None
+    return name.strip() if isinstance(name, str) and name.strip() and name.isprintable() and not name.strip().startswith("-") else port["title"]
 
 
 def launch_args(text):
@@ -1768,6 +1775,8 @@ def build_port(dest, target, folder=None, plan=None, no_zip=False, *, unpacked=N
         modules = [plan["exe"]]
         flags = [*options(port), "--providers64", str(out / "selection.json")]
     command = [sys.executable, "-I", "-B", "-u", str(HERE / "tools" / "build_ios.py"), folder, str(out), *modules, *flags]
+    if target == "mac":     # a device's library gets the person's name for a game on its own (ios/Nearby.m)
+        command += ["--display-name", title_of(dest, settings)]       # the last one counts: options.args has another
     command += ["--places", str(places.shared(dest) / "modules.json")]       # one for all its file sets, and for the Mac and iOS
     command += [x for a in late for x in ("--late-dll", a)]
     command += [x for a in runtime for x in ("--runtime-dll", a)]
@@ -1914,11 +1923,13 @@ def build_port(dest, target, folder=None, plan=None, no_zip=False, *, unpacked=N
     if make:
         made = {"zip": str(zipped), "game": mark, **({"files": port["overlay"]} if "overlay" in port else {})}
         game_place.write(dest / "zip.json", {**zips_made(dest), zip_key(kind, variant_id(plan["name"]) if plan else ""): made})
-    app = out / "Derived" / "Build" / "Products" / "Release-maccatalyst" / f"{name}.app"
+    app = out / "Derived" / "Build" / "Products" / "Release-maccatalyst" / (build_ios.mac_app(out) or f"{name}.app")
     done = {"for": target, "app": str(app) if target == "mac" else "", "ipa": str(ipa or ""), "package": str(package or ""),
             "package_bytes": package.stat().st_size if package else 0, "zip": str(zipped or ""),
             "zip_bytes": zipped.stat().st_size if zipped else 0, "game_files": kind,
             "steam": next((t[7:] for t in tail_of(dest / f"{target}.log") if t.startswith("Steam: ")), ""), "added": added}
+    if target == "mac":
+        done["name"] = name                 # its program, its saves and its bundle ID. The file has the game's title
     if not Path(done["app"] or done["ipa"] or done["package"]).exists():
         raise Problem("The build finished without making the app")
     if target == "mac":                     # the Transplant app opens the one that is there

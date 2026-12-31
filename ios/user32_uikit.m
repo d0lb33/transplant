@@ -9,6 +9,7 @@
 #include "desktop.h"
 #include "MacWindow.h"
 #include "../w64/pointer_state.h"
+#include "../runtime/key_repeat.h"
 #import "PerfMonitor.h"
 #include <math.h>
 #include <pthread.h>
@@ -478,6 +479,13 @@ CAMetalLayer *pe2_window_layer(gp h) {
 }
 
 void pe2_ios_attach_windows(UIView *root) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{              // a gamepad came or went: WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, to every main window
+        [NSNotificationCenter.defaultCenter addObserverForName:@"DaisyPlayerOne" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+            for (unsigned i = 0; i < sizeof g_windows / sizeof *g_windows; ++i)
+                if (g_windows[i].handle && !(g_windows[i].style & childStyle)) postMessage((GuestMessage){.window = g_windows[i].handle, .message = 0x219, .wparam = 7});
+        }];
+    });
     g_root_view = root;
     g_views = [NSMutableDictionary new];
     g_paint_labels = [NSMutableDictionary new];
@@ -520,7 +528,8 @@ static bool hidToWin(UIKeyboardHIDUsage code, uint8_t *vk, uint8_t *scan) {
         {0x39,0x14,58}, {0x46,0x2c,0xb7}, {0x47,0x91,70}, {0x48,0x13,0xc5}, {0x49,0x2d,0xd2}, {0x4a,0x24,0xc7}, {0x4b,0x21,0xc9},     // Caps Lock, Print Screen, Scroll Lock, Pause, Insert, Home, Page Up
         {0x4c,0x2e,0xd3}, {0x4d,0x23,0xcf}, {0x4e,0x22,0xd1}, {0x65,0x5d,0xdd},                                                     // Delete, End, Page Down, Menu
         {0x53,0x90,69}, {0x54,0x6f,0xb5}, {0x55,0x6a,55}, {0x56,0x6d,74}, {0x57,0x6b,78}, {0x58,0x0d,0x9c},                          // the keypad: Num Lock / * - + Enter, 1 to 9, 0 and the point
-        {0x59,0x61,79}, {0x5a,0x62,80}, {0x5b,0x63,81}, {0x5c,0x64,75}, {0x5d,0x65,76}, {0x5e,0x66,77}, {0x5f,0x67,71}, {0x60,0x68,72}, {0x61,0x69,73}, {0x62,0x60,82}, {0x63,0x6e,83}};
+        {0x59,0x61,79}, {0x5a,0x62,80}, {0x5b,0x63,81}, {0x5c,0x64,75}, {0x5d,0x65,76}, {0x5e,0x66,77}, {0x5f,0x67,71}, {0x60,0x68,72}, {0x61,0x69,73}, {0x62,0x60,82}, {0x63,0x6e,83},
+        {0x32,0xdc,43}, {0x64,0xe2,86}};                                                                                             // the two keys that a US keyboard does not have
     if (code >= UIKeyboardHIDUsageKeyboardA && code <= UIKeyboardHIDUsageKeyboardZ) {
         static const uint8_t kScan[26] = {30,48,46,32,18,33,34,35,23,36,37,38,50,49,24,25,16,19,31,20,22,47,17,45,21,44};
         NSInteger idx = code - UIKeyboardHIDUsageKeyboardA;
@@ -552,9 +561,12 @@ static bool hidToWin(UIKeyboardHIDUsage code, uint8_t *vk, uint8_t *scan) {
         case UIKeyboardHIDUsageKeyboardComma: *vk = 0xBC; *scan = 51; return true;
         case UIKeyboardHIDUsageKeyboardPeriod: *vk = 0xBE; *scan = 52; return true;
         case UIKeyboardHIDUsageKeyboardSlash: *vk = 0xBF; *scan = 53; return true;
-        case UIKeyboardHIDUsageKeyboardLeftShift: case UIKeyboardHIDUsageKeyboardRightShift: *vk = 0x10; *scan = 42; return true;
-        case UIKeyboardHIDUsageKeyboardLeftControl: case UIKeyboardHIDUsageKeyboardRightControl: *vk = 0x11; *scan = 29; return true;
-        case UIKeyboardHIDUsageKeyboardLeftAlt: case UIKeyboardHIDUsageKeyboardRightAlt: *vk = 0x12; *scan = 56; return true;
+        case UIKeyboardHIDUsageKeyboardLeftShift: *vk = 0x10; *scan = 42; return true;
+        case UIKeyboardHIDUsageKeyboardRightShift: *vk = 0x10; *scan = 54; return true;
+        case UIKeyboardHIDUsageKeyboardLeftControl: *vk = 0x11; *scan = 29; return true;
+        case UIKeyboardHIDUsageKeyboardRightControl: *vk = 0x11; *scan = 0x9d; return true;
+        case UIKeyboardHIDUsageKeyboardLeftAlt: *vk = 0x12; *scan = 56; return true;
+        case UIKeyboardHIDUsageKeyboardRightAlt: *vk = 0x12; *scan = 0xb8; return true;
         default:
             if (code >= UIKeyboardHIDUsageKeyboardF1 && code <= UIKeyboardHIDUsageKeyboardF12) {
                 NSInteger idx = code - UIKeyboardHIDUsageKeyboardF1;
@@ -580,6 +592,23 @@ static uint32_t sendKey(uint8_t vk, uint8_t scan, BOOL down, int by) {      // r
     uint32_t lp = 1u | ((uint32_t)(scan & 0x7f) << 16) | ((scan & 0x80) ? (1u << 24) : 0) | (down ? 0 : (3u << 30));
     if (g_active_hwnd) postMessage((GuestMessage){.window = g_active_hwnd, .message = down ? WM_KEYDOWN : WM_KEYUP, .wparam = vk, .lparam = lp});
     return lp;
+}
+
+/* The character of a real key, or 0. TranslateMessage makes none here. UIKit has words for those of arrows and their like. */
+static uint32_t typedWith(uint8_t vk, NSString *text, BOOL ctrl) {
+    if (ctrl) return vk >= 'A' && vk <= 'Z' ? vk - 64 : vk == 13 ? 10 : vk == 8 ? 127 : vk == 27 ? 27 : 0;
+    if (vk == 8 || vk == 9 || vk == 13 || vk == 27) return vk;
+    unichar ch = text.length == 1 ? [text characterAtIndex:0] : 0;
+    return ch >= 0x20 && ch != 0x7f && ch < 0xf700 ? ch : 0;
+}
+/* A key that stays down, real or of the deck: its message and character again. DirectInput tells of it once. */
+static void heldKey(uint8_t vk, uint8_t scan, BOOL down, uint32_t lp, uint32_t ch) {
+    key_repeats(scan, down, vk >= 0x10 && vk <= 0x14, ^{
+        if (!g_key_by[scan] || !g_active_hwnd) return 0;
+        postMessage((GuestMessage){.window = g_active_hwnd, .message = WM_KEYDOWN, .wparam = vk, .lparam = lp | 1u << 30});
+        if (ch) postMessage((GuestMessage){.window = g_active_hwnd, .message = WM_CHAR, .wparam = ch, .lparam = lp | 1u << 30});
+        return 1;
+    });
 }
 
 /* A key of the on-screen keyboard or its toolbar (ios/TouchController.m). ch is the character typed with it, or 0; vk is 0
@@ -645,11 +674,13 @@ void daisy_deck_key(int vk, int down, int twice) {
         if (hidToWin(code, &key, &scan) && key == vk) break; else key = 0;
     if (!key) return;
     uint32_t lp = sendKey(key, scan, down, ByDeck);
+    if (!down) heldKey(key, scan, NO, lp, 0);
     if (!down || !g_active_hwnd) return;
     BOOL shift = pe2_vk[0x10] != 0, letter = key >= 'A' && key <= 'Z';
     uint32_t ch = key >= 0x60 && key <= 0x69 ? '0' + key - 0x60 : key >= 0x6a && key <= 0x6f ? (uint32_t)"*+\0-./"[key - 0x6a] : mapKey(key, shift && !letter ? 5 : 2);
     if (letter && pe2_vk[0x11]) ch -= 64;
     else if (letter && !shift) ch += 32;
+    heldKey(key, scan, YES, lp, ch);
     if (ch) postMessage((GuestMessage){.window = g_active_hwnd, .message = WM_CHAR, .wparam = ch, .lparam = lp});
 }
 void daisy_deck_move(double dx, double dy) {       // points of the screen, as a finger that drags on the game
@@ -694,14 +725,9 @@ NSSet<UIPress *> *pe2_ios_handle_presses(NSSet<UIPress *> *presses, BOOL down) {
         if (down && (k.modifierFlags & UIKeyModifierCommand)) continue;     // a shortcut of the system
         [others removeObject:p];
         uint32_t lp = sendKey(vk, scan, down, ByHand);
-        if (target) {
-            if (down && k.characters.length == 1) {
-                unichar ch = [k.characters characterAtIndex:0];
-                if (ch >= 0x20 && ch < 0x7f) {
-                    postMessage((GuestMessage){.window = target, .message = WM_CHAR, .wparam = ch, .lparam = lp});
-                }
-            }
-        }
+        uint32_t ch = down ? typedWith(vk, k.characters, pe2_vk[0x11] && !pe2_vk[0x12]) : 0;
+        if (target && ch) postMessage((GuestMessage){.window = target, .message = WM_CHAR, .wparam = ch, .lparam = lp});
+        heldKey(vk, scan, down, lp, ch);
     }
     return others;
 }
@@ -1281,6 +1307,7 @@ static uint32_t mapKey(uint32_t code, uint32_t type) {
         for (size_t i = 0; i < sizeof marks / sizeof *marks; ++i) if (marks[i].vk == code) return type == 5 ? marks[i].shift : marks[i].base;
         return (code >= 'A' && code <= 'Z') || code == 8 || code == 9 || code == 13 || code == 27 || code == 32 ? code : 0;
     }
+    if ((type == 0 || type == 4) && code == 0xa1) return 54;
     for (int hid = UIKeyboardHIDUsageKeyboardA; hid <= UIKeyboardHIDUsageKeyboardRightAlt; ++hid) {
         uint8_t vk = 0, scan = 0;
         if (!hidToWin(hid, &vk, &scan)) continue;

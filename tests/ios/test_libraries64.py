@@ -142,6 +142,8 @@ class Libraries(unittest.TestCase):
         self.said = said.getvalue()
         command = seen[-1]
         at = next(i for i, x in enumerate(command) if str(x).endswith("build_ios.py"))
+        names = [command[i + 1] for i, x in enumerate(command) if x == "--display-name"]
+        self.assertEqual(names[-1:], [self.settings(**{"title": more["title"]} if "title" in more else {})["title"]])       # the name of its app on a Mac
         return [str(x) for x in command[at + 3:]], json.loads((dest / "built-mac.json").read_text())
 
     def collection(self):

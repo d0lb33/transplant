@@ -1,6 +1,7 @@
 """exeicon.py <program.exe> <out.icns>: the program's own icon, as a Mac icon.
 Reads the largest image of the first icon group in the program's resources (PE32 or PE32+), writes it as a one-image
-.ico, and lets the system's image tools (sips, iconutil) make the .icns. Exits 1 with a reason when there is none."""
+.ico, and lets the system's image tools (sips, iconutil) make the .icns. Exits 1 with a reason when there is none.
+tools/build_ios.py uses it too, and from_picture for a program without an icon."""
 import sys; sys.dont_write_bytecode = True
 import os, struct, subprocess, tempfile, shutil
 
@@ -51,12 +52,28 @@ def main(exe, out):
         open(ico, 'wb').write(struct.pack('<HHH', 0, 1, 1) + struct.pack('<BBBBHHII', *best[:6], len(data), 22) + data)
         png = os.path.join(t, 'i.png')
         if subprocess.run(['/usr/bin/sips', '-s', 'format', 'png', ico, '--out', png], capture_output=True).returncode: sys.exit('icon not readable')
-        st = os.path.join(t, 'i.iconset'); os.mkdir(st)
-        for s in (16, 32, 128, 256, 512):
-            for k, z in ((1, s), (2, s * 2)):
-                nm = 'icon_%dx%d%s.png' % (s, s, '@2x' if k == 2 else '')
-                subprocess.run(['/usr/bin/sips', '-z', str(z), str(z), png, '--out', os.path.join(st, nm)], capture_output=True)
-        if subprocess.run(['/usr/bin/iconutil', '-c', 'icns', st, '-o', out], capture_output=True).returncode: sys.exit('icon set not made')
+        icon_set(png, t, out)
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+
+def icon_set(png, t, out):
+    st = os.path.join(t, 'i.iconset'); os.mkdir(st)
+    for s in (16, 32, 128, 256, 512):
+        for k, z in ((1, s), (2, s * 2)):
+            nm = 'icon_%dx%d%s.png' % (s, s, '@2x' if k == 2 else '')
+            subprocess.run(['/usr/bin/sips', '-z', str(z), str(z), png, '--out', os.path.join(st, nm)], capture_output=True)
+    if subprocess.run(['/usr/bin/iconutil', '-c', 'icns', st, '-o', out], capture_output=True).returncode: sys.exit('icon set not made')
+
+def from_picture(picture, out):
+    """The middle of a picture, such as a cover, as a Mac icon"""
+    r = subprocess.run(['/usr/bin/sips', '-g', 'pixelWidth', '-g', 'pixelHeight', picture], capture_output=True, text=True)
+    sizes = [int(w) for w in r.stdout.split() if w.isdigit()]
+    if r.returncode or len(sizes) < 2: sys.exit('picture not readable')
+    side = str(min(sizes[-2:])); t = tempfile.mkdtemp()
+    try:
+        png = os.path.join(t, 'i.png')
+        if subprocess.run(['/usr/bin/sips', '-c', side, side, '-s', 'format', 'png', picture, '--out', png], capture_output=True).returncode: sys.exit('picture not readable')
+        icon_set(png, t, out)
     finally:
         shutil.rmtree(t, ignore_errors=True)
 

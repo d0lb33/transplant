@@ -58,7 +58,7 @@ nm "$port"/Builds/macOS/App/obj64_maccatalyst/*.s.o > /dev/null
 grep -q "Addresses of the modules: the same for a Mac and an iPhone" "$port/mac.log"
 for _ in $(seq "${RUNS:-5}"); do
     rm -f "$log"
-    PE2_PLAY=1 "$name/Contents/MacOS/$(basename "$name" .app)" > /dev/null 2>&1 & pid=$!
+    PE2_PLAY=1 "$name/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$name/Contents/Info.plist")" > /dev/null 2>&1 & pid=$!
     for _ in $(seq 100); do sleep .2; grep -q "shaders64: " "$log" 2>/dev/null && break; done
     kill $pid 2>/dev/null || true; wait $pid 2>/dev/null || true
     grep -E "^d3d11|shaders64: |unavailable" "$log" || true

@@ -69,6 +69,12 @@ static xpad readPad(void) {
     return pad;
 }
 
+// The controls changed from the gamepad to keys: nothing stays pressed, and on a Mac player one is gone with them.
+static BOOL letGo(void) {
+    if (TARGET_OS_MACCATALYST) return daisy_touch_poll((xpad){0}, NULL, NULL) == 1167 && !touch_bits(state.touch);
+    return !readPad().b;
+}
+
 static void begin(DaisyTouchPad *hud, DaisyKey *key, SamplePoint *touch, double time, CGPoint at) {
     touch.point = at; touch.timestamp = time;
     assert([(UIControl *)key beginTrackingWithTouch:(id)touch withEvent:nil]);
@@ -313,8 +319,10 @@ static void checkPad(DaisyTouchPad *hud) {
     [hud sleepPad]; assert(a.alpha > 0 && [hud hitTest:a.center withEvent:nil] == a);
     [hud preview:.2]; assert(rt.alpha > 0); settle(.5); assert(rt.alpha == 0 && b.alpha > 0);
     mode.selectedSegmentIndex = Hidden; [hud changed];
+    assert(daisy_touch_poll((xpad){0}, NULL, NULL) == (TARGET_OS_MACCATALYST ? 1167 : 0));      // off during a game: gone on a Mac
     assert(![hud hitTest:a.center withEvent:nil] && ![hud hitTest:land withEvent:nil]);
     mode.selectedSegmentIndex = Fades; [hud changed]; [hud wake];
+    assert(!daisy_touch_poll((xpad){0}, NULL, NULL));
     // The editor: the game is covered, a piece moves as one, stays on the screen, and Cancel forgets
     CGPoint was[Count];
     for (int i=0; i<Count; i++) was[i] = keys[i].center;
@@ -392,7 +400,7 @@ static void checkProfiles(void) {
     assert(!group.hidden && deck.empty && [pad hitTest:keys[AKey].center withEvent:nil] == keys[AKey]);
     begin(pad,keys[AKey],touch,900,keys[AKey].center); assert(readPad().b == 4096);
     [all choose:own.ident for:game title:@"Probe"]; [pad layoutIfNeeded];
-    assert(!readPad().b && !keys[AKey].down && group.hidden && !deck.empty);
+    assert(letGo() && !keys[AKey].down && group.hidden && !deck.empty);
     // Cancel brings a changed deck back, Done keeps it, and Reset has the one the profile began with
     NSDictionary *was = deck.layout;
     [pad startEditing]; assert(deck.editing); deck.layout = nil; press(pad,@"Cancel");
@@ -471,7 +479,7 @@ static void checkMixed(void) {
     CGPoint at = quick.center;
     begin(pad,keys[AKey],touch,1900,keys[AKey].center); assert(readPad().b == 4096);
     [pad swap];
-    assert(!readPad().b && group.hidden && !deck.empty && CGPointEqualToPoint(quick.center,at) && [pad hitTest:at withEvent:nil] == quick);
+    assert(letGo() && group.hidden && !deck.empty && CGPointEqualToPoint(quick.center,at) && [pad hitTest:at withEvent:nil] == quick);
     assert([daisy_controls_playing().used.ident isEqual:@"preset.wasd"]);
     checkApart(pad,YES);
     [pad swap];
@@ -573,6 +581,20 @@ int main(void) {
 #if TARGET_OS_MACCATALYST
         DaisyTouchPad *first = [[DaisyTouchPad alloc] initWithFrame:CGRectMake(0,0,951,669)];
         assert([[first valueForKey:@"_mode"] selectedSegmentIndex] == Hidden);                // hidden on a Mac until the player wants them
+        __block int asks = 0;
+        id heard = [NSNotificationCenter.defaultCenter addObserverForName:@"DaisyTouchReady" object:nil queue:nil usingBlock:^(NSNotification *n) { asks++; }];
+        xpad none = {.lx = 7}; uint32_t count = 7;
+        for (int i = 0; i < 3; i++) assert(daisy_touch_poll((xpad){0}, &count, &none) == 1167 && none.lx == 7 && count == 7);     // no gamepad then
+        assert(daisy_touch_poll((xpad){0}, NULL, NULL) == 1167);
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.05]];
+        assert(asks == 1);                                                                   // but the settings offer one
+        [NSNotificationCenter.defaultCenter removeObserver:heard];
+        __block int told = 0;            // a game that found no gamepad looks again when Windows says that one came
+        heard = [NSNotificationCenter.defaultCenter addObserverForName:@"DaisyPlayerOne" object:nil queue:nil usingBlock:^(NSNotification *n) { told++; }];
+        UISegmentedControl *when = [first valueForKey:@"_mode"];
+        when.selectedSegmentIndex = Fades; [first changed]; [first changed]; assert(told == 1 && !daisy_touch_poll((xpad){0}, NULL, NULL));
+        when.selectedSegmentIndex = Hidden; [first changed]; assert(told == 2 && daisy_touch_poll((xpad){0}, NULL, NULL) == 1167);
+        [NSNotificationCenter.defaultCenter removeObserver:heard];
         [NSUserDefaults.standardUserDefaults setObject:@{@"global": @{@"mode": @(Fades), @"base": @"preset.gamepad"}} forKey:@"DaisyControlProfiles"];     // the player wants them
         daisy_controls_kept = nil;
 #endif

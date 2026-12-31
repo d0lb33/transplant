@@ -87,6 +87,7 @@ open work/mac/Derived/Build/Products/Release-maccatalyst/SimpsonsHitAndRun.app
 - The game's own setting and the Mac's full screen go together (`ios/MacWindow.m`). A game that asks for full screen gets the Mac's, with a space of its own, and one that goes back to a window gets a window. An exclusive swap chain or Direct3D 9 device counts as asking, and so does a window without a frame that is as large as the screen, which most newer games use. A size smaller than the screen without a frame stays in a window. The green button and Control+Command+F always work. They leave the game's setting as it is, and what you chose with them stands until that setting changes, also when you play again. The app never comes to the front for it: while you use another app, the change waits. The window's place and size are kept by macOS, and the app remembers whether it was in full screen.
 - A game whose window cannot be resized is given the shape of the whole display, not of the Mac's window, so its picture has no bars in full screen. In a window of another shape it has bars. The first window has the display's shape. A game whose window can be resized follows the Mac's window. `tests/ios/window.sh` tries all of this with a small program for Direct3D 9, 11 and 12. It takes the screen while it runs. Direct3D 10 and OpenGL are not in the app, so there is no program for them.
 - A game that takes the mouse holds the pointer in its window. It stands still where it is, and when the game lets go it is where the game has its own (`w64/mac_place.h`), also after `SetCursorPos`. When the pointer leaves the window of a game that does not hold it, the game is told where it is outside, as on Windows. Without that, a game that scrolls at the edges would never stop. **Control+Command** frees it, and a click on the game gives it back. **Command+comma** opens the settings sheet, which also frees the pointer while it is open. Both work with an iPad's keyboard too, in 32-bit games. `ios/CatalystMouse.inc` does this for 32-bit programs and `w64/mac_pointer.h` for 64-bit ones. macOS keeps some releases of a mouse button to itself, such as that of a click on the title bar. So while a 64-bit game has a button down, the app compares it with what the Mac says is pressed, and lets go of one that is not.
+- A 64-bit game that asks raw input for its devices finds a mouse and a keyboard (`w64/raw_devices.h`). An iPhone or iPad lists none.
 - UIKit on a Mac cancels a key press that no view takes. `pe2_ios_handle_presses` and `w64_ios_handle_presses` therefore keep the presses the game uses to themselves.
 - A 64-bit game that starts itself again after a change of its display settings gets a new copy of the app, which plays at once. An iPhone or iPad cannot do that, so the app closes there.
 - A 64-bit game that does not take a new window size keeps its picture and its shape, with bars beside it, until it starts again.
@@ -804,8 +805,10 @@ the last input may need a first D-pad or stick movement.
 - In gamepad modes, **Input Log** shows the player-one read count, packet number, recent
   buttons and stick axes. Changes read by the game also go to stderr in the
   session log when diagnostics are enabled. Input logging is off by default.
-- In gamepad modes, player one remains connected when the overlay fades or is hidden. A physical
-  controller shares that slot. Its buttons work alongside touch, and a moved
+- In gamepad modes, player one remains connected when the overlay fades. On an iPhone or iPad it also does when the overlay
+  is hidden. On a Mac player one is there only while the overlay is on or a controller is connected, because a game that
+  finds a gamepad may hide its pointer. When that changes during a game, its windows get `WM_DEVICECHANGE`, as on Windows, so a
+  game that looks for controllers only then finds it. A physical controller shares that slot. Its buttons work alongside touch, and a moved
   virtual stick takes over its corresponding axis pair until centered.
 
 Run `python3 -m unittest discover -s tests/ios` to check sampling and packet
@@ -886,6 +889,8 @@ Trackpad and WASD, and Gamepad and Keys, which has Esc, Tab, T and G around a wh
 - iOS draws no pointer for a finger, so the deck draws an arrow. Turn **Show Pointer** off for a
   game that draws its own.
 - A key that a real keyboard and the deck hold at the same time goes up when both let go.
+- A key that is held, real or of the deck, comes again after 0.45 s and then about 30 times a second, as on Windows and macOS
+  (`runtime/key_repeat.h`). Only the last key pressed does, and Shift, Ctrl and Alt never do. DirectInput tells of it once.
 
 Input goes through `daisy_deck_key`, `daisy_deck_move`, `daisy_deck_wheel` and `daisy_deck_pointer` in
 `ios/user32_uikit.m` and `w64/user32.m`, and reaches window messages, GetAsyncKeyState and raw input.

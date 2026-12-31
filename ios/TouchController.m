@@ -21,11 +21,32 @@
 static os_unfair_lock padLock = OS_UNFAIR_LOCK_INIT;
 static TouchState state;
 static NSString *const ready = @"DaisyTouchReady";
+typedef NS_ENUM(NSInteger, PadMode) { Always, Fades, Touched, Hidden };
 static BOOL logging;
 static xpad recent;
 static double recentTime;
 
+// Player one is always there on an iPhone or iPad, for the controls on the screen. On a Mac it is there while those are in use or
+// a controller is connected: a game that finds one may hide its pointer.
+static _Atomic BOOL offered = !TARGET_OS_MACCATALYST;
+static BOOL offers(DaisyProfile *p) { return !TARGET_OS_MACCATALYST || (p.pad && p.mode != Hidden); }
+// Player one came or went. The runtimes tell the game as Windows does, with WM_DEVICECHANGE: many games look for a controller
+// that was not there only after it.
+static void counted(void) {              // main thread
+    static int before = -1;
+    int now = offered || daisy_pad_here();
+    if (before >= 0 && now != before) [NSNotificationCenter.defaultCenter postNotificationName:@"DaisyPlayerOne" object:nil];
+    before = now;
+}
+static void asked(void) {                // the game reads a controller, so the settings offer one
+    static atomic_flag once = ATOMIC_FLAG_INIT;
+    if (!atomic_flag_test_and_set(&once)) dispatch_async(dispatch_get_main_queue(), ^{
+        [NSNotificationCenter.defaultCenter postNotificationName:ready object:nil];
+    });
+}
+
 uint32_t daisy_touch_poll(xpad physical, uint32_t *packet, xpad *out) {
+    if (!offered && !daisy_pad_here()) { asked(); return 1167; }      // ERROR_DEVICE_NOT_CONNECTED
     if (!out) return 0; // capability and vibration queries must not consume taps
     os_unfair_lock_lock(&padLock);
     // A menu has the controller. What was pressed to leave it stays unseen until every button is up. View and Menu together
@@ -46,9 +67,7 @@ uint32_t daisy_touch_poll(xpad physical, uint32_t *packet, xpad *out) {
     os_unfair_lock_unlock(&padLock);
     *out = p;
     if (packet) *packet = number;
-    if (!before) dispatch_async(dispatch_get_main_queue(), ^{
-        [NSNotificationCenter.defaultCenter postNotificationName:ready object:nil];
-    });
+    asked();
     if (trace) fprintf(stderr, "DAISY controller P1 #%u buttons=%04x LT=%u RT=%u L=%d,%d R=%d,%d\n",
                        number, p.b, p.lt, p.rt, p.lx, p.ly, p.rx, p.ry);
     return 0;
@@ -407,7 +426,6 @@ static double played;                      // when a control last did something 
 static NSString *const traceKey = @"DaisyPadTrace", *const fpsKey = @"DaisyPadFPS",
     *const restKey = @"DaisyRestBetweenFrames", *const spinKey = @"DaisyRestWaitingThreads",
     *const statsKey = @"DaisyPerfDetails", *const quickKey = @"DaisyQuickSwitch";
-typedef NS_ENUM(NSInteger, PadMode) { Always, Fades, Touched, Hidden };
 static NSString *const linesKey = @"DaisyResolution";
 int daisy_screen_lines(void) {
     CGSize s = UIScreen.mainScreen.bounds.size;
@@ -1296,6 +1314,9 @@ static const CGFloat smallest = .6, largest = 1.6;
     _pad = _touchKeys;
     _chosen = -1;
     _profile = daisy_controls_playing().used;
+    offered = offers(_profile);
+    counted();
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(padsCounted) name:@"DaisyPadsChanged" object:nil];
     [self readLayout];
     _controls = [UIView new];
     [self addSubview:_controls];
@@ -1688,8 +1709,11 @@ static const CGFloat smallest = .6, largest = 1.6;
     [self changed];
     if (_mode.selectedSegmentIndex == Touched) [self preview:4];         // behind the sheet too, to see what it does
 }
+- (void)padsCounted { counted(); }
 - (void)present {
     PadMode mode = _mode.selectedSegmentIndex;
+    offered = offers(_profile);
+    counted();
     _controls.hidden = !self.drawn;
     _controls.alpha = !_editing && (mode == Hidden || _asleep) ? 0 : 1;
     _deck.hidden = mode == Hidden && !_editing;

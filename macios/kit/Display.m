@@ -228,9 +228,9 @@ const void *TISGetInputSourceProperty(CFTypeRef s, CFStringRef k) {
 uint8_t LMGetKbdType(void) { return 40; }
 int KBGetLayoutType(short t) { return 'ANSI'; }
 int UCKeyTranslate(const void *l, uint16_t key, uint16_t action, uint32_t mods, uint32_t type, uint32_t opts, uint32_t *dead, unsigned long max, unsigned long *n, unichar *out) {
-    unichar c = [kit_text(key, @"") length] ? [kit_text(key, @"") characterAtIndex:0] : kit_letter(key, (mods & 0x22) != 0);
+    unichar c = kit_layout(key, (mods & 0x22) != 0);
     if (dead) *dead = 0;
-    if (c && c < 0xF700 && max) { out[0] = c; *n = 1; } else if (n) *n = 0;
+    if (c && max) { out[0] = c; *n = 1; } else if (n) *n = 0;
     return 0;
 }
 

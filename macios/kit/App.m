@@ -3,6 +3,7 @@
 #import "Kit.h"
 #import <GameController/GameController.h>
 #import "Keys.h"
+#import "../../runtime/key_repeat.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 
@@ -136,9 +137,21 @@ static void key(unsigned short code, BOOL down, NSString *text, NSString *plain,
         // a side of a key has its own low bit, and both sides share the high one
         flags = (flags & ~(NSUInteger)0x1E0000) | (flags & 0x6 ? 1 << 17 : 0) | (flags & 0x2001 ? 1 << 18 : 0) | (flags & 0x60 ? 1 << 19 : 0) | (flags & 0x18 ? 1 << 20 : 0);
     }
+    if (!bit && flags & 1 << 17 && code == 48) text = plain = @"\x19";                       // Tab with Shift
+    unichar letter = !bit && flags & 1 << 18 ? kit_letter(code, NO) : 0;
+    if (letter >= 'a' && letter <= 'z') text = [NSString stringWithFormat:@"%c", letter & 31];   // with Control: no letter to type
     NSEvent *e = event(bit ? NSEventTypeFlagsChanged : down ? NSEventTypeKeyDown : NSEventTypeKeyUp);
     e.keyCode = code; e.characters = text ?: @""; e.charactersIgnoringModifiers = plain ?: @""; e.aRepeat = again;
     enqueue(e);
+}
+/* A key that can be held: a real one, or one of the deck. */
+static void press(unsigned short code, BOOL down, NSString *text, NSString *plain) {
+    key(code, down, text, plain, NO);
+    key_repeats(code, down, kit_modifier(code) != 0, ^{
+        @synchronized (held) { if (![held containsObject:@(code)]) return 0; }
+        key(code, YES, text, plain, YES);
+        return 1;
+    });
 }
 static void pointer(NSPoint to, BOOL drag, CGFloat dx, CGFloat dy) {
     if (!kit_captured) kit_pointer = NSMakePoint(MIN(MAX(to.x, 0), kit_desktop.width - 1), MIN(MAX(to.y, 0), kit_desktop.height - 1));
@@ -185,7 +198,7 @@ PASS(touchesBeganWithEvent) PASS(touchesMovedWithEvent) PASS(touchesEndedWithEve
 - (void)interpretKeyEvents:(NSArray<NSEvent *> *)events {
     for (NSEvent *e in events) {
         if (e.type != NSEventTypeKeyDown) continue;
-        SEL command = kit_command(e.keyCode);
+        SEL command = e.keyCode == 48 && e.modifierFlags & 1 << 17 ? NSSelectorFromString(@"insertBacktab:") : kit_command(e.keyCode);
         if (command) { [self doCommandBySelector:command]; continue; }
         if (!e.characters.length || flags & (1 << 20) || [e.characters characterAtIndex:0] < 32) continue;
         if ([self respondsToSelector:@selector(insertText:replacementRange:)]) ((void (*)(id, SEL, id, NSRange))objc_msgSend)(self, @selector(insertText:replacementRange:), e.characters, NSMakeRange(NSNotFound, 0));
@@ -938,8 +951,10 @@ void kit_set_desktop(NSSize size) {
         int code = p.key ? kit_key(p.key.keyCode) : -1;
         if (code < 0) continue;
         mine = YES;
-        NSString *plain = kit_text((unsigned short)code, p.key.charactersIgnoringModifiers);
-        key((unsigned short)code, down, kit_text((unsigned short)code, p.key.characters), plain, NO);
+        // UIKit has words such as UIKeyInputLeftArrow for the characters of keys that type none
+        NSString *text = p.key.characters, *plain = p.key.charactersIgnoringModifiers;
+        press((unsigned short)code, down, kit_text((unsigned short)code, [text hasPrefix:@"UIKeyInput"] ? @"" : text),
+              kit_text((unsigned short)code, [plain hasPrefix:@"UIKeyInput"] ? @"" : plain));
     }
     if (!mine) { if (down) [super pressesBegan:presses withEvent:e]; else [super pressesEnded:presses withEvent:e]; }
 }
@@ -1001,7 +1016,7 @@ void kit_show_pointer(BOOL on) { hidden = !on; }
 void kit_active(BOOL on) {
     kit_tell(^{ if (on && kit_waits()) return; [NSApp turn:on]; if (on) [host becomeFirstResponder]; });
 }
-void kit_press(unsigned short code, BOOL down, NSString *text, NSString *plain) { key(code, down, text, plain, NO); }
+void kit_press(unsigned short code, BOOL down, NSString *text, NSString *plain) { press(code, down, text, plain); }
 void kit_button(int which, BOOL down) { button(which, down); }
 BOOL kit_shift(void) { return (flags & 1 << 17) != 0; }
 static CGPoint within(UIWindow *from, CGPoint p) { return [host convertPoint:[host.window convertPoint:p fromWindow:from] fromView:nil]; }

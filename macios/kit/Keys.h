@@ -7,4 +7,5 @@ NSUInteger kit_modifier(unsigned short key);                    /* the low bit o
 NSString *kit_text(unsigned short key, NSString *said);         /* what a Mac says for arrows, function keys and the like */
 SEL kit_command(unsigned short key);
 unsigned short kit_key_of(NSString *text, BOOL *shift);
-unichar kit_letter(unsigned short key, BOOL shift);             /* on a US keyboard, or 0 */
+unichar kit_letter(unsigned short key, BOOL shift);             /* on a US keyboard with its keypad, or 0 */
+unichar kit_layout(unsigned short key, BOOL shift);             /* what UCKeyTranslate gives for it, as on a Mac: 8 for Backspace */

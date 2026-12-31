@@ -41,6 +41,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | First run on an iPhone or iPad | `ios/LibraryUI.m` (`DaisyGuide`), `docs/IOS.md` (Many games in one app) |
 | What the Mac app holds, its icon, signing and the installer | `docs/RELEASE.md`, `app/transplant/bundle.py`, `icon.py`, `sign.sh`, `make_dmg.sh`, `installer/` |
 | The sample game | `games/sample/` |
+| The name and icon of a game's app on a Mac | `tools/build_ios.py` (`mac_looks`, `shown_name`), `tools/exeicon.py` (`icon_set`), `tests/ios/test_build_ios.py` |
 | The Mac app that sets up and builds a game | `app/transplant/` (`LibraryView.swift`, `GamePage.swift`, `PhoneApp.swift`, `Cover.swift`), `tools/port_setup.py`, `tests/ios/test_port_setup.py` |
 | What a Mac needs before the app can build, and its checklist | `app/transplant/ThisMac.swift`, `app/transplant/Setup.swift`, `tests/ios/test_this_mac.py` |
 | Intel Mac games: translating them for iOS | `docs/MAC-GAMES.md` (Intel games), `docs/MAC64.md`, `tools/build_m64.py`, `tools/mac_port.py` (`intel`), `tools/cxx_kit.py`, `runtime/m64/` (`M64_GAME`), `macios/kit/System.m` (`take`), `tests/mac64/`, `tests/ios/mac_game.sh` (`ARCH=x86_64`) |
@@ -112,6 +113,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | How shaders round what they write: a number that is too large becomes the format's largest, on iOS too | `tools/msc12/target_os.c` (`compat`), `tools/build_dx11lib.py` (`maths`), `tools/ios_shaderlib.py` (`rounds`), `runtime/small_formats.h` (shaders made on the device), `tests/ios/test_rounding12.py`, `tests/ios/test_small_formats.py` |
 | Something that Direct3D 12 draws wrong on one device: the results of every step of two frames, and the first with broken numbers | `w64/d3d12_record.h`, `tools/read_steps.py`, `ios/TouchController.m` (`record`), `tests/ios/test_record12.py` |
 | A program's splash window: its picture, and which windows keep their own size in the app | `w64/draw.h` (`DrawStateW`), `w64/user32.m` (`apart`), `tests/ios/test_splash64.py` |
+| What a game on a Mac is told is attached: the mouse and keyboard of raw input, and whether player one has a gamepad | `docs/IOS.md` (On a Mac, Touch controller), `w64/raw_devices.h`, `ios/TouchController.m` (`offered`), `tests/ios/test_attached.py` |
 | The window that raw input goes to | `w64/user32.m` (`RAW_TO`), `tests/ios/test_raw_input64.py` |
 | How threads of a program wait for each other and are woken (events, semaphores, mutexes, `WaitOnAddress`) | `docs/IOS.md` (Threads that wait), `runtime/parking.h`, `w64/k32.c` (`wait_locked`, `signal_object`), `runtime/sys_more.c`, `tests/ios/test_waits64.py` |
 | Slim reader/writer locks (`SRWLOCK`) of 64-bit games | `docs/IOS.md` (Slim locks), `w64/slim_lock.h`, `w64/k32.c` (`SleepConditionVariableSRW`), `tests/ios/test_slim_locks64.py` |
@@ -139,6 +141,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Room and menus in the settings on a Mac | `ios/PadMenu.m` (`daisy_roomy`, `daisy_menu_of`), `ios/TouchController.m` (`settings`) |
 | Control profiles, the games they are for, and their pages | `docs/IOS.md` (Control profiles), `ios/ControlProfiles.m`, `ios/ControlsUI.m`, `tests/ios/test_control_profiles.py` |
 | Changing between two profiles in a game, and gamepad buttons beside keys | `docs/IOS.md` (Control profiles, Quick Switch), `ios/TouchController.m` (`swap`, `makeRoom`), `ios/TouchDeck.m` (`giveWay`), `tests/ios/touch_ui.m` (`checkMixed`) |
+| Which key is which, the characters keys type, and held keys, the same in Mac, 32-bit and 64-bit games | `macios/kit/Keys.m`, `ios/user32_uikit.m` (`hidToWin`, `typedWith`), `w64/user32.m` (`km`, `hid_to_mac`), `runtime/key_repeat.h`, `tests/ios/test_keyboard.py` |
 | Trackpad and keyboard keys on the screen | `docs/IOS.md` (Trackpad and keys), `ios/TouchDeck.m`, `ios/user32_uikit.m`, `w64/user32.m`, `tests/ios/deck_ui.sh`, `tests/ios/deck_game.sh` |
 | Virtual pad, physical controllers and pointer input | `ios/TouchController.m`, `ios/TouchState.h`, `ios/user32_uikit.m`, `w64/xpad_state.h` |
 
