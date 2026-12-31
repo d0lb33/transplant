@@ -556,6 +556,7 @@ static void made_shader(const char *name, const void *code, uint64_t n, const vo
    first used: at the draw for a vertex or pixel shader, when it is bound for the others. */
 static void need(obj *o) {
     if (!o || !o->lazy) return; o->lazy = 0;
+    if (!strncmp(o->name, "gs_", 3)) return;     /* one is never made alone: d11pso in d3d12.h draws it with its vertex shader, and says so if not */
     made_shader(o->name, o->code, o->ncode, 0, 0, 0, &o->fn, &o->bi);
     if (!o->fn && !o->bi) { fprintf(stderr, "d3d11: MISSING SHADER %s\n", o->name); return; }
     if (o->fn && !strncmp(o->name, "cs_", 3)) { NSError *e = nil; o->cps = [g_dev newComputePipelineStateWithFunction:o->fn error:&e]; if (!o->cps) fprintf(stderr, "d3d11: %s: %s\n", o->name, e.localizedDescription.UTF8String); }

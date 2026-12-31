@@ -3,6 +3,7 @@
 These requests depend on the running game's pipeline layouts. They are
 independent of the scan for self-contained shaders in the game files.
 """
+import hashlib
 from pathlib import Path
 import re
 import shutil
@@ -89,9 +90,25 @@ def keep(learned, kept):
             Path(part.name).replace(dst)
 
 
+def mark(stages):
+    """(the note of the merge tools that made what is there, what it says for those of now)"""
+    tools = [Path(__file__).with_name(f) for f in ("gsmerge.py", "stagemerge.py")]
+    return stages / "merged.txt", hashlib.sha256(b"".join(f.read_bytes() for f in tools)).hexdigest()
+
+
+def drop_merged(stages):
+    """Remove the shaders that other versions of the merge tools made of several stages, so that the build makes them again."""
+    note, now = mark(stages)
+    if stages.is_dir() and (not note.is_file() or note.read_text() != now):
+        for path in stages.glob("vx_*"):
+            path.unlink()
+        note.write_text(now)
+
+
 def prepare(kept, library, sdk, report=print):
     stages = library / "sc"
     drop_old(stages)
+    drop_merged(stages)
 
     def ready(name):
         suffixes = (".metallib", ".json", ".pull") if name.startswith("vx_") else (".metallib", ".json")
@@ -115,5 +132,7 @@ def prepare(kept, library, sdk, report=print):
                 report(f"Could not convert {req.name}: {e}")
                 continue
             keep_new(output, stages)
+            note, now = mark(stages)
+            note.write_text(now)
         if not any(ready(name) for name in alternatives):
             report(f"Incomplete Direct3D 12 merged stages for {req.name}")

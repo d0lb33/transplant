@@ -115,8 +115,8 @@ class ShaderPairs(unittest.TestCase):
             def run(tool, *args):
                 if tool.name == "build_dx11lib.py":
                     return False
-                _, dxbc, option, dxil = args
-                self.assertEqual(option, "--dxil")
+                _, dxbc, option, dxil, more, _ = args
+                self.assertEqual((option, more), ("--dxil", "--geometry"))
                 dxbc.mkdir(parents=True)
                 (dxbc / "broken.dxbc").touch()
                 dxil.mkdir()

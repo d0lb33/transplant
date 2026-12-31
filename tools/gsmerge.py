@@ -93,6 +93,11 @@ def respace(s, fn):
     def node(z):   # (the inner substitution outside the f-string: Python before 3.12 refuses a backslash inside one)
         inner = re.sub(r'(!"[^"]*", i32 )\d+', lambda w: w[1] + str(new[int(z[1])]), z[2], count=1)
         return f'!{z[1]} = !{{{inner}}}'
+    # from shader model 6.6 the code names the registers too, and one that is all zeroes has a short form
+    def bind(z):
+        lo, hi, sp, c = (int(z[k] or 0) for k in range(1, 5))
+        return f'%dx.types.ResBind {{ i32 {lo}, i32 {hi}, i32 {fn(c, sp, lo, -1 if hi == -1 else hi - lo + 1)}, i8 {c} }}'
+    s = re.sub(r'%dx\.types\.ResBind (?:zeroinitializer|\{ i32 (\d+), i32 (-?\d+), i32 (\d+), i8 (\d) \})', bind, s)
     return re.sub(r'^!(\d+) = !\{(.*)\}\s*$', lambda z: node(z) if int(z[1]) in new else z[0], s, flags=re.M)
 def visfix(s, v, R):
     """stages merged into one vertex shader: a resource this stage reaches only through a root parameter visible to this stage alone
@@ -140,6 +145,12 @@ def dxbc11(d):
             if q.returncode: print(f'{os.path.basename(f)}: assemble: {q.stdout[:160]}'); bad += 1; continue
             os.replace(t + '/b.dxc', f); n += 1
     if n or bad: print(f'{n} Direct3D 11 shaders converted to DXIL, {bad} not')
+def pull(n):
+    """what w64/d3d12.h merged12 and mesh11 read about merged stages: counts and slots, a mesh shader's threads and instances, and the
+    vertex inputs of a shader that was made for any vertex layout"""
+    s = ' '.join(map(str, [2 + len(n['slots']), n['nv'], n['vpp'], n['out'], *n['slots']])) + '\n'
+    if 'threads' in n: s += f"{n['threads']} {n['inst']}\n"
+    return s + ''.join(f'* {a} {i}\n' for a, i in n['inputs'])
 def main(d):
     dxbc11(d); ok = bad = meshes = 0
     for p in sorted(glob.glob(d + '/*.reqm')):
@@ -157,15 +168,15 @@ def main(d):
         mh, rs = os.path.basename(p)[:-5].split('_'); req = f'{d}/vx_{mh}_{rs}.req'
         L = open(p).read().split('\n'); vh, gh, hh, dh, cps = L[0].split()
         if os.path.exists(req) or (gh != '-' and gh[0] != 'p' and os.path.exists(f'{d}/vs_{int(vh, 16) * 31 % 2**64 ^ int(gh, 16):016x}_{rs}.req')): continue
-        lay = [(a[0], *map(int, a[1:])) for a in (x.split() for x in L[1:]) if len(a) == 7]; R = rts(f'{d}/{rs}.rts') if os.path.exists(f'{d}/{rs}.rts') else []; T = lambda h, v=0: None if h == '-' else visfix(text(f'{d}/{h}.dxc'), v, R)
+        lay = None if L[1] == '*' else [(a[0], *map(int, a[1:])) for a in (x.split() for x in L[1:]) if len(a) == 7]; R = rts(f'{d}/{rs}.rts') if os.path.exists(f'{d}/{rs}.rts') else []; T = lambda h, v=0: None if h == '-' else visfix(text(f'{d}/{h}.dxc'), v, R)
         try: r = stagemerge.merge(T(vh), lay, gs=passgs(T(vh), int(gh[1:]), d, vh) if gh[0] == 'p' else T(gh, 4), hs=T(hh, 2), ds=T(dh, 3), cps=int(cps))
         except Exception as e: r = f'{type(e).__name__} {e}'
         if isinstance(r, str): print(f'merged stages {mh}: {r}'); bad += 1; continue
         with tempfile.TemporaryDirectory() as t:
             open(t + '/a.ll', 'w').write(r[0]); q = subprocess.run([ASM, t + '/a.ll', f'{d}/{mh}.dxc', LIB, 'inline'], capture_output=True, text=True)
         if q.returncode: print(f'merged stages {mh}: assemble: {q.stdout[:200]}'); bad += 1; continue
-        n = r[1]; s = ' '.join(map(str, [2 + len(n['slots']), n['nv'], n['vpp'], n['out'], *n['slots']])); os.makedirs(d + '/out', exist_ok=True)
-        for f in (f'{d}/{mh}.pull', f'{d}/out/vx_{mh}_{rs}.pull'): open(f, 'w').write(s + '\n')
+        os.makedirs(d + '/out', exist_ok=True)
+        for f in (f'{d}/{mh}.pull', f'{d}/out/vx_{mh}_{rs}.pull'): open(f, 'w').write(pull(r[1]))
         open(req, 'w').close(); ok += 1
         # where the device has mesh shaders, a geometry shader runs once per primitive as one (w64/d3d12.h mesh11); the vertex shader stays for the rest
         if gh == '-' or not MESH: continue
@@ -176,8 +187,7 @@ def main(d):
         with tempfile.TemporaryDirectory() as t:
             open(t + '/a.ll', 'w').write(r[0]); q = subprocess.run([ASM, t + '/a.ll', f'{d}/{xh}.dxc', LIB, 'inline'], capture_output=True, text=True)
         if q.returncode: print(f'merged stages {mh}: mesh shader, assemble: {q.stdout[:200]}'); continue
-        n = r[1]; s = ' '.join(map(str, [2 + len(n['slots']), n['nv'], n['vpp'], n['out'], *n['slots']])) + f"\n{n['threads']} {n['inst']}"
-        for f in (f'{d}/{xh}.pull', f'{d}/out/vx_{xh}_{rs}.pull'): open(f, 'w').write(s + '\n')
+        for f in (f'{d}/{xh}.pull', f'{d}/out/vx_{xh}_{rs}.pull'): open(f, 'w').write(pull(r[1]))
         open(f'{d}/vx_{xh}_{rs}.req', 'w').close(); meshes += 1
     if meshes: print(f'{meshes} geometry shaders also as mesh shaders')
     print(f'{ok} geometry/tessellation stages merged, {bad} not')

@@ -14,7 +14,7 @@ import places
 
 def embedded(data, others=False):
     """A DXIL program can carry its own root signature. Only then is its pairing known.
-    others: also those that have none, as kind "own" (tools/dx12_library.py)."""
+    others: also those that have none, as kind "own" (tools/dx12_library.py), or "gs" (tools/geometry.py)."""
     pos = -1
     while (pos := data.find(b"DXBC", pos + 1)) >= 0:
         if pos + 36 > len(data):
@@ -36,6 +36,8 @@ def embedded(data, others=False):
             if parts.get(b"RTS0", (0, 0))[1] < 24:
                 if others and own.places(code := data[pos:pos+size]):
                     yield "own", code
+                elif others and data[parts[b"DXIL"][0]+2:][:2] == b"\2\0":
+                    yield "gs", data[pos:pos+size]
                 continue
             index = parts[b"DXIL"][0]
             kind = {0: "ps", 1: "vs", 5: "cs"}.get(struct.unpack_from("<H", data, index + 2)[0])

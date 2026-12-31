@@ -25,6 +25,8 @@ Transplant takes a Windows game you own, translates its machine code to ARM64 on
 
 It also takes Mac games to iPhone and iPad. The code of a game for Apple silicon stays as it is, and a game for Intel Macs only is translated. [Drop one in](docs/MAC-GAMES.md) and build it like any other.
 
+**The goal: everything in a game works on the first build.** You should not have to play a game, and then build it again, before all of it shows. What Transplant can prepare from the game's files, it prepares. What only the running game can tell, the app works out while you play. A later build may make that faster, but it should not be needed to make something appear.
+
 Two apps do the work. The **Mac app** sets up, builds and sends your games. The **iPhone and iPad app** keeps them all in one library and plays them.
 
 ## Games

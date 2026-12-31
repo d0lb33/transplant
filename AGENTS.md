@@ -6,6 +6,8 @@ Transplant is a fork of DAISY that brings Windows games to iOS, iPadOS and macOS
 
 Make it practical to take a legally owned Windows game from a working Mac baseline to a playable, diagnosable native ARM64 iPhone or iPad app. DAISY translates PE32 and PE32+ guest code ahead of time. Keep the device path independent of Wine, a VM, CPU JIT and a tethered debugger.
 
+Everything in a game has to work on its first build. Do not settle for a fix that needs a person to play first and build again: prepare it from the game's files, or have the app work it out while the game runs. A later build may only make it faster.
+
 A successful port should be reproducible from a clean checkout, a private game directory and a short options file. L.A. Noire was the first end-to-end test for this integration. Recommended settings and test results of games that have run on a device are public, in [games](games/README.md). Account configuration, local paths and everything else about a port belong in the private port record. Prefer fixes based on Windows API behavior, shader state or host capabilities. Verify them with small independent fixtures.
 
 ## Start here
@@ -74,6 +76,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Launch options that an Unreal Engine game's starter gives it | `tools/unreal_starter.py`, `tools/build_ios.py` (`starter`), `ios/LaunchOptions.h` (`daisy_with_starter`), `tests/ios/test_unreal_starter.py` |
 | Direct3D 11 pipelines kept for the next launch, and draws left out until theirs is ready | `w64/d3d11_pipes.h`, `w64/d3d11.m` (`may_skip`, `wait_a_little`), `tests/ios/test_pipes64.py`, `tests/ios/test_later64.py` |
 | Direct3D 12 shaders that an iPhone or iPad makes itself (off by default) | `docs/IOS.md` (Direct3D 12 shaders made on the device), `w64/dxil_metal.cpp`, `w64/d3d12_made.h`, `tools/dxil_kit.py`, `tools/build_ios.py` (`shader_maker`), `tests/ios/test_made12.py`, `tests/ios/shaders12.sh` |
+| Geometry shaders that work on the first build: which vertex shaders they go with, for any vertex layout and root signature | `docs/IOS.md` (Geometry shaders), `tools/geometry.py`, `tools/stagemerge.py` (`anyload`), `tools/gsmerge.py`, `w64/d3d12.h` (`merged12`, `inputs12`, `vxroot`, `d11x`), `w64/d3d12_own.h` (`own_pair`), `tests/ios/test_geometry.py`, `tests/ios/test_meshed.py` |
 | Every Direct3D 12 shader in a game's files, ready for any root signature, and reading Unreal Engine's archives | `docs/IOS.md` (Direct3D 12 shaders), `tools/dx12_library.py`, `tools/dx12_own.py`, `tools/unreal_archives.py`, `tools/oodle/`, `tools/port_setup.py` (`library_12`), `w64/d3d12_own.h`, `tests/ios/test_own12.py` |
 | Settings of Apple's shader converter, and making shaders again after they change | `docs/IOS.md` (Direct3D 12 shaders made on the device), `tools/msc12/target_os.c`, `tools/convert_learned_stages.py` (`converter`, `drop_old`), `tests/ios/test_typed_views12.py` |
 | Direct3D 12 shaders that a Mac app converts while the game runs | `docs/IOS.md` (Direct3D 12 shaders), `w64/d3d12_convert.h`, `tools/build_ios.py` (`shader_converter`), `tests/ios/test_live_shaders12.py` |

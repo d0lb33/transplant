@@ -50,9 +50,10 @@ static int own_find(const rs_part *r, const t12 *rs, uint32_t stage, char c, uin
     if (c == 's') { uint32_t w = r->version == 3 ? 56 : 52; const uint8_t *s = b + rs_word(b + 16); for (uint32_t i = 0; i < r->samplers; i++) { uint32_t have = 0; while (have < span && i + have < r->samplers) { const uint8_t *e = s + w * (i + have); uint32_t vis = rs_word(e + 48); if (rs_word(e + 40) != low + have || rs_word(e + 44) != space || (vis && stage && vis != stage)) break; have++; }
         if (have == span) { o->at[to].from = OWN_SAME; o->at[to].param = 255; o->at[to].off = rs->sampoff; o->at[to].add = 24 * i; o->n++; return 1; } } }
     return 0; }
+/* list: [class, register, space, how many], and the stage where two became one shader (tools/geometry.py) */
 static struct own12 *own_map(NSArray *list, const char *k, const t12 *rs) {
     rs_part r; if (![list isKindOfClass:NSArray.class] || list.count > 96 || !rs_parse(rs->blob, rs->blobn, &r)) return 0; struct own12 *o = calloc(1, sizeof *o);
-    for (NSArray *x in list) if (![x isKindOfClass:NSArray.class] || x.count != 4 || !own_find(&r, rs, own_stage(k), [x[0] characterAtIndex:0], [x[1] unsignedIntValue], [x[2] unsignedIntValue], [x[3] unsignedIntValue], o)) { once12("a shader of the game's files asks for more than the root signature has"); free(o); return 0; }
+    for (NSArray *x in list) if (![x isKindOfClass:NSArray.class] || x.count < 4 || !own_find(&r, rs, x.count > 4 ? [x[4] unsignedIntValue] : own_stage(k), [x[0] characterAtIndex:0], [x[1] unsignedIntValue], [x[2] unsignedIntValue], [x[3] unsignedIntValue], o)) { once12("a shader of the game's files asks for more than the root signature has"); free(o); return 0; }
     return o; }
 static NSDictionary *own_load(const char *k, uint64_t key, const t12 *rs, id<MTLFunction> *fn, struct own12 **map) { @autoreleasepool {
     const own_head *h = own_file(); if (!h) return nil; const own_entry *e = own_index(); uint32_t lo = 0, hi = h->n; while (lo < hi) { uint32_t m = lo + (hi - lo) / 2; if (e[m].key < key) lo = m + 1; else hi = m; } while (lo < h->n && e[lo].key == key && strncmp(e[lo].kind, k, 4)) lo++;
@@ -61,6 +62,8 @@ static NSDictionary *own_load(const char *k, uint64_t key, const t12 *rs, id<MTL
     dispatch_data_t code = dispatch_data_create((const char *)d.bytes + e->off, e->lib, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT); id<MTLLibrary> lib = [g_dev newLibraryWithData:code error:&error]; dispatch_release(code); NSString *entry = info[@"EntryPoint"];
     id<MTLFunction> f = [entry isKindOfClass:NSString.class] ? [lib newFunctionWithName:entry] : nil; [lib release]; if (!f) { static _Atomic int said; if (said++ < 20) fprintf(stderr, "d3d12: cannot load %s_%016llx of the game's files: %s\n", k, key, error.localizedDescription.UTF8String ?: "no entry point"); free(o); return nil; }
     g12owned++; *fn = f; *map = o; return [info retain]; } }
+/* a vertex and a geometry shader of the game's files as one, for any vertex layout */
+static NSDictionary *own_pair(uint64_t h, const t12 *rs, id<MTLFunction> *fn, struct own12 **map) { NSDictionary *info = load12([g12sc stringByAppendingFormat:@"/own_%016llx", h], fn); if (!info) return nil; if ((*map = own_map(info[@"own"], "v", rs))) return info; [*fn release]; *fn = nil; return nil; }
 /* memory of the list for what a root argument has to point at. It goes when the list is reset, some frames later */
 static uint8_t *own_room(lst *L, uint32_t n, uint64_t *va) { n = (n + 255) & ~255u; if (!L->room || L->roomat + n > L->room.length) { bury(L->room, 1); L->room = [g_dev newBufferWithLength:64 << 10 options:MTLResourceStorageModeShared]; L->roomat = 0; if (!L->room) return 0; resident(L->room, 1); } uint32_t at = L->roomat; L->roomat += n; *va = L->room.gpuAddress + at; return (uint8_t *)L->room.contents + at; }
 /* the program's root arguments in the order of a shader's own list */

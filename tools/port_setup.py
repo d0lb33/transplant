@@ -57,6 +57,7 @@ import unreal_starter  # noqa: E402
 import game_kept  # noqa: E402
 import game_place  # noqa: E402
 import libraries64  # noqa: E402
+import geometry  # noqa: E402
 import mac_port  # noqa: E402
 import movies  # noqa: E402
 import ms_runtime  # noqa: E402
@@ -1357,7 +1358,7 @@ def game_shaders(dest, port, started=lambda p: None, own=False):
     if port["bits"] == 64:
         if own:
             return
-        used += [tools / "find_d3d11_shaders.py", tools / "unity_shaders.py", tools / "dx12_shaders.py",
+        used += [tools / "find_d3d11_shaders.py", tools / "unity_shaders.py", tools / "dx12_shaders.py", tools / "geometry.py",
                  tools / "build_dx11lib.py", HERE / "pe2mac" / "dxbc.py"]
     mark = [fingerprint(port["folder"]), hashlib.sha256(b"".join(f.read_bytes() for f in used)).hexdigest()]
     if "overlay" in port:
@@ -1474,7 +1475,7 @@ def library_11(dest, port, tools, run):
     out, part = library_place(dest), dest / "shaders11.part"
     shutil.rmtree(part, ignore_errors=True)
     try:
-        if not run(tools / "find_d3d11_shaders.py", port["folder"], part / "dxbc", "--dxil", part / "dxil"):
+        if not run(tools / "find_d3d11_shaders.py", port["folder"], part / "dxbc", "--dxil", part / "dxil", "--geometry", part / "geometry"):
             return False
         count = len(list((part / "dxbc").glob("*.dxbc")))
         if count:
@@ -1484,14 +1485,15 @@ def library_11(dest, port, tools, run):
                        "--cache", str(out) + "-compiled"):
                 # An unrelated D3D11 compiler failure must not discard the DXIL
                 # scan. Keep the previous library and retry on the next build.
-                if (part / "dxil").is_dir():
-                    out.mkdir(exist_ok=True)
-                    shutil.rmtree(out / "dxil", ignore_errors=True)
-                    os.replace(part / "dxil", out / "dxil")
+                for inputs in ("dxil", "geometry"):
+                    if (part / inputs).is_dir():
+                        out.mkdir(exist_ok=True)
+                        shutil.rmtree(out / inputs, ignore_errors=True)
+                        os.replace(part / inputs, out / inputs)
                 return False
         shutil.rmtree(part / "dxbc", ignore_errors=True)
         shutil.rmtree(out, ignore_errors=True)
-        if count or (part / "dxil").is_dir():
+        if part.is_dir() and any(part.iterdir()):
             os.replace(part, out)
         return True
     finally:
@@ -1837,6 +1839,11 @@ def build_port(dest, target, folder=None, plan=None, no_zip=False, *, unpacked=N
             library_12(dest, port, library.parent, shader_sdk, started)
         except OSError as e:
             print(f"Could not prepare the Direct3D 12 shaders of the game's files: {e}", flush=True)
+        try:
+            geometry.find12(Path(port["folder"]), library.parent)
+            geometry.prepare(library.parent, shader_sdk, lambda line: say("start", 0.018, line))
+        except OSError as e:
+            print(f"Could not prepare the geometry shaders of the game's files: {e}", flush=True)
         if library.is_file() or (library.parent / "sc").is_dir():
             command += ["--d3d11-shaders", str(library.parent)]
             stages = len(list((library.parent / "sc").glob("*.metallib")))

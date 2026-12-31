@@ -29,7 +29,7 @@ FILES = ("m32/shim/plugipc.h", "LICENSE", "tools/apiargs.json.gz", "tools/pack_b
          "tools/unity_aot.sh")
 TOOLS = """port_setup port_config places build build_ios build_jobs build_library buildcache lift_cache guest_parts module_places pieces storage sign_masks rebuild_ios guest_archive
 fault_rows a64thunks package_ios prepare_pe intake anticheat libraries64 clrmeta variants64 ms_runtime steam_appid steamstub unreal_starter unity_regions unity unity_gen unity_cache
-game_data game_kept game_place movies find_d3d9_shaders ios_shaderlib find_d3d11_shaders unity_shaders build_dx11lib dx12_shaders dx12_merged
+game_data game_kept game_place movies find_d3d9_shaders ios_shaderlib find_d3d11_shaders unity_shaders build_dx11lib dx12_shaders dx12_merged geometry
 dx12_library dx12_own convert_learned_stages gsmerge stagemerge unreal_archives dxil_kit steam_ios_helper steam_ios_wifi steam_sdk gen_steam
 bring mac_port mac_image build_m64 m64sigs cxx_kit perf_report exeicon""".split()
 SKIP = shutil.ignore_patterns("__pycache__", "*.pyc", "*.o", ".DS_Store", "steam_gen.h", "steam_widths.h", "steam_answers.h", "steam_structs.h", "steam_tables.commit")

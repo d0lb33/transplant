@@ -4,9 +4,13 @@ merge(vs, gs=.. | hs=..,ds=.., layout=[(name, index, format, slot, offset, class
 With mesh=True, vertex + geometry become a MESH shader instead: a vertex shader has to run both stages again for every corner it
 draws, also for primitives that emit nothing; a mesh shader runs them once per input primitive and hands on only what was emitted.
 Hidden buffers, space 2000: t0 draw numbers {index bytes, first, base vertex, start instance, strip, index residue, primitives (mesh), 0, stride[16], residue[16]},
-t1 indices, t2.. one per vertex buffer slot used. Tessellation draws a fixed grid (GRID per edge); edges are snapped to their own factor."""
+t1 indices, t2.. one per vertex buffer slot used.
+With layout None the vertex layout is not in the shader, so one shader does for every layout and can be made before anyone has played: t2.. is
+then one buffer per vertex input (notes "inputs": [(NAME, index)]), and t0 has a row for each at byte ROWS: {stride, address residue,
+instances per step (0 per vertex, ~0 never), form = bits | kind << 8 | components << 16 | BGRA << 24}, kinds KIND. Tessellation draws a fixed grid (GRID per edge); edges are snapped to their own factor."""
 import re
 GRID = 16
+ROWS = 256; INPUTS = 32; KIND = 'usfnm'   # w64/d3d12.h form12
 COM = re.compile(r'\s+; .*$')
 def clean(t): return '\n'.join(COM.sub('', l) for l in t.split('\n') if not l.startswith(';'))
 class Bad(Exception): pass
@@ -107,8 +111,8 @@ def passcp(sig):
     return '\n'.join(L) + '\n  ret void\n'
 # vertex formats: DXGI -> (bits per component, kind, components); kind f half/float, u unsigned, s signed, n unorm, m snorm
 FM = {2: (32, 'f', 4), 3: (32, 'u', 4), 4: (32, 'u', 4), 6: (32, 'f', 3), 7: (32, 'u', 3), 8: (32, 'u', 3), 16: (32, 'f', 2), 17: (32, 'u', 2), 18: (32, 'u', 2), 41: (32, 'f', 1), 42: (32, 'u', 1), 43: (32, 'u', 1),
-      10: (16, 'f', 4), 11: (16, 'n', 4), 12: (16, 'u', 4), 13: (16, 'm', 4), 14: (16, 's', 4), 34: (16, 'f', 2), 35: (16, 'n', 2), 36: (16, 'u', 2), 37: (16, 'm', 2), 38: (16, 's', 2), 54: (16, 'f', 1), 56: (16, 'n', 1), 57: (16, 'u', 1),
-      28: (8, 'n', 4), 30: (8, 'u', 4), 31: (8, 'm', 4), 32: (8, 's', 4), 87: (8, 'n', 4), 49: (8, 'n', 2), 50: (8, 'u', 2), 51: (8, 'm', 2), 61: (8, 'n', 1), 62: (8, 'u', 1), 24: (10, 'n', 4), 25: (10, 'u', 4)}
+      10: (16, 'f', 4), 11: (16, 'n', 4), 12: (16, 'u', 4), 13: (16, 'm', 4), 14: (16, 's', 4), 34: (16, 'f', 2), 35: (16, 'n', 2), 36: (16, 'u', 2), 37: (16, 'm', 2), 38: (16, 's', 2), 54: (16, 'f', 1), 56: (16, 'n', 1), 57: (16, 'u', 1), 58: (16, 'm', 1), 59: (16, 's', 1),
+      28: (8, 'n', 4), 30: (8, 'u', 4), 31: (8, 'm', 4), 32: (8, 's', 4), 87: (8, 'n', 4), 49: (8, 'n', 2), 50: (8, 'u', 2), 51: (8, 'm', 2), 52: (8, 's', 2), 61: (8, 'n', 1), 62: (8, 'u', 1), 63: (8, 'm', 1), 64: (8, 's', 1), 24: (10, 'n', 4), 25: (10, 'u', 4)}
 def ldraw(o, h, addr): return o.op(f'extractvalue %dx.types.ResRet.i32 {o.op(f"call %dx.types.ResRet.i32 @dx.op.bufferLoad.i32(i32 68, %dx.types.Handle {h}, i32 {addr}, i32 undef)")}, 0')
 SUF = {'float': 'f32', 'half': 'f16'}
 def outtype(ty):
@@ -138,8 +142,10 @@ def _merge(vs, lay, gs, hs, ds, cps, mesh=False):
             for n in ids:
                 i = int(re.match(r'i32 (\d+)', m.md[n])[1]); m.md[n] = re.sub(r'^i32 \d+', f'i32 {base + i}', m.md[n]); cls[c].append(n)
             for f in m.fn: m.fn[f] = re.sub(r'(@dx\.op\.createHandle\(i32 57, i8 %d, i32 )(\d+)' % c, lambda x: f'{x[1]}{int(x[2]) + base}' if base else x[0], m.fn[f]) if base else m.fn[f]
-    slots = []; fn = []; extra = {}
-    el = {(n.upper(), i): (f, s, of, c, st) for n, i, f, s, of, c, st in lay}; vin = V.sig(0)
+    slots = []; fn = []; extra = {}; vin = V.sig(0); anyl = lay is None
+    inputs = [(nm, x) for _, nm, kd, ix, *_ in vin if kd not in (1, 2) for x in ix] if anyl else []
+    if len(inputs) > INPUTS: raise Bad(f'{len(inputs)} vertex inputs')
+    el = {(n.upper(), i): (f, s, of, c, st) for n, i, f, s, of, c, st in lay or ()}
     for _, nm, kd, ix, c, ty, _n in vin:
         for x in ix:
             if kd in (1, 2): continue
@@ -147,6 +153,7 @@ def _merge(vs, lay, gs, hs, ds, cps, mesh=False):
             f = el[(nm, x)]
             if f[0] not in FM: raise Bad(f'vertex format {f[0]}')
             if f[1] not in slots: slots.append(f[1])
+    if anyl: slots = list(range(len(inputs)))
     slots.sort(); npull = 2 + len(slots); sb = len(cls[0])
     for i in range(npull): extra[90000 + i] = f'i32 {sb + i}, %pull.B* undef, !"", i32 2000, i32 {i}, i32 1, i32 11, i32 0, null'; cls[0].append(90000 + i)
     def handle(o, i):
@@ -155,10 +162,30 @@ def _merge(vs, lay, gs, hs, ds, cps, mesh=False):
         return o.op(f'call %dx.types.Handle @dx.op.annotateHandle(i32 216, %dx.types.Handle {h}, %dx.types.ResourceProperties {{ i32 11, i32 0 }})')
     # vertex shader
     velem = {i: (nm, kd, ix) for i, nm, kd, ix, c, ty, _ in vin}
+    def anyload(o, d, t, k, c):
+        """component c of vertex input k, whose format, stride and step are only known when it is drawn"""
+        P = handle(o, 0); at = ROWS + 16 * k; stride, res, step, form = (ldraw(o, P, at + 4 * i) for i in range(4)); inst = o.op(f'icmp ne i32 {step}, 0')
+        n = o.op(f'udiv i32 %iid, {o.op(f"select i1 {inst}, i32 {step}, i32 1")}'); ix = o.op(f'select i1 {inst}, i32 {add(o, n, ldraw(o, P, 12))}, i32 {add(o, "%vid", ldraw(o, P, 8))}')
+        bits = o.op(f'and i32 {form}, 255'); kind = o.op(f'and i32 {o.op(f"lshr i32 {form}, 8")}, 255'); nc = o.op(f'and i32 {o.op(f"lshr i32 {form}, 16")}, 255'); ten = o.op(f'icmp eq i32 {bits}, 10'); wide = o.op(f'icmp eq i32 {bits}, 32')
+        cc = o.op(f'select i1 {o.op(f"icmp ugt i32 {form}, 16777215")}, i32 {2 - c}, i32 {c}') if c in (0, 2) else str(c); bit = o.op(f'mul i32 {bits}, {cc}')
+        ad = add(o, add(o, o.op(f'mul i32 {ix}, {stride}'), res), o.op(f'select i1 {ten}, i32 0, i32 {o.op(f"lshr i32 {bit}, 3")}')); v = ldraw(o, handle(o, 2 + k), o.op(f'and i32 {ad}, -4'))
+        sub = o.op(f'and i32 {ad}, 3'); sub = o.op(f'shl i32 {sub}, 3'); sh = o.op(f'select i1 {ten}, i32 {bit}, i32 {sub}'); sh = o.op(f'select i1 {wide}, i32 0, i32 {sh}')
+        up = o.op(f'sub i32 32, {o.op(f"select i1 {ten}, i32 2, i32 {bits}") if c == 3 else bits}'); x = o.op(f'shl i32 {o.op(f"lshr i32 {v}, {sh}")}, {up}'); u = o.op(f'lshr i32 {x}, {up}'); s = o.op(f'ashr i32 {x}, {up}'); top = o.op(f'lshr i32 -1, {up}')
+        def fl(x): return o.op(f'bitcast float {x} to i32')
+        half = fl(o.op(f'call float @dx.op.legacyF16ToF32(i32 131, i32 {o.op(f"and i32 {u}, 65535")})')); un = fl(o.op(f'fdiv float {o.op(f"uitofp i32 {u} to float")}, {o.op(f"uitofp i32 {top} to float")}'))
+        most = o.op(f'lshr i32 {top}, 1'); q = o.op(f'fdiv float {o.op(f"sitofp i32 {s} to float")}, {o.op(f"uitofp i32 {most} to float")}'); sn = fl(o.op(f'call float @dx.op.binary.f32(i32 35, float {q}, float -1.000000e+00)'))
+        r = u
+        for i, y in ((KIND.index('s'), s), (KIND.index('f'), o.op(f'select i1 {wide}, i32 {u}, i32 {half}')), (KIND.index('n'), un), (KIND.index('m'), sn)): r = o.op(f'select i1 {o.op(f"icmp eq i32 {kind}, {i}")}, i32 {y}, i32 {r}')
+        r = o.op(f'select i1 {o.op(f"icmp ugt i32 {nc}, {c}")}, i32 {r}, i32 {0 if c < 3 else 1 if t[0] == "i" else 0x3f800000}')
+        if t == 'float': o.e(f'{d} = bitcast i32 {r} to float')
+        elif t == 'i32': o.e(f'{d} = add i32 {r}, 0')
+        elif t == 'half': x = o.op(f'bitcast i32 {r} to float'); o.e(f'{d} = fptrunc float {x} to half')
+        else: o.e(f'{d} = trunc i32 {r} to i16')
     def vload(o, d, ty, a):
         nm, kd, ix = velem[int(a[1])]; t = ITY[ty]
         if kd in (1, 2): o.e(f'{d} = add i32 {"%vid" if kd == 1 else "%iid"}, 0'); return
         if not a[2].isdigit(): raise Bad('a vertex input is indexed')
+        if anyl: return anyload(o, d, t, inputs.index((nm, ix[int(a[2])])), int(a[3]))
         f = el.get((nm, ix[int(a[2])])); c = int(a[3])
         if not f or c >= FM[f[0]][2]: z = ('1' if c == 3 else '0'); o.e(f'{d} = bitcast {t} {z if t[0] == "i" else z + ".0"} to {t}'); return
         bits, kind, nc = FM[f[0]]; j = slots.index(f[1]); P = handle(o, 0)
@@ -192,7 +219,7 @@ def _merge(vs, lay, gs, hs, ds, cps, mesh=False):
     main = Out(); m = main; m.n = 5000
     if mesh: vid = None; iid = m.op('call i32 @dx.op.groupId.i32(i32 94, i32 1)')
     else: vid = m.op('call i32 @dx.op.loadInput.i32(i32 4, i32 0, i32 0, i8 0, i32 undef)'); iid = m.op('call i32 @dx.op.loadInput.i32(i32 4, i32 1, i32 0, i8 0, i32 undef)')
-    notes = {'slots': slots}
+    notes = {'slots': slots, 'inputs': inputs}
     def fetch(nv, prim, ptr, step3):
         P = handle(m, 0); ibb = ldraw(m, P, 0); strip = ldraw(m, P, 16); isz = m.op(f'icmp ne i32 {strip}, 0'); odd = m.op(f'trunc i32 {prim} to i1'); sw = m.op(f'and i1 {isz}, {odd}')
         b = m.op(f'select i1 {isz}, i32 {prim}, i32 {mul(m, prim, nv)}'); ind = m.op(f'icmp ne i32 {ibb}, 0'); first = ldraw(m, P, 4); res = ldraw(m, P, 20); w32 = m.op(f'icmp eq i32 {ibb}, 4'); H = handle(m, 1)
@@ -215,7 +242,10 @@ def _merge(vs, lay, gs, hs, ds, cps, mesh=False):
         oute = G.sig(1); Mo = layout(oute)[2]
     if gs and mesh:
         n = meshgroup(oute, Mo, K, maxv, prims); notes.update(threads=n, inst=inst); I = alloca(N * nv, 'I'); C = alloca(Mo, 'C'); W = alloca(Mo * maxv, 'W'); X = alloca(K * prims, 'X'); S = alloca(3, 'S'); A = alloca(2, 'A')
-        for i in range(3): wr(m, S, str(i), 'i32', '0')
+        # the counters start at the 0 of the draw numbers. As constants, a geometry shader without loops got corner numbers that are all known
+        # beforehand, and Metal's compiler made wrong triangles of them, or none
+        zero = ldraw(m, handle(m, 0), 28)
+        for i in range(3): wr(m, S, str(i), 'i32', zero)
         for i in range(Mo): wr(m, C, str(i), 'i32', '0')
         t = m.op('call i32 @dx.op.flattenedThreadIdInGroup.i32(i32 96)'); k = add(m, mul(m, m.op('call i32 @dx.op.groupId.i32(i32 94, i32 0)'), n), t); prim = m.op(f'udiv i32 {k}, {inst}'); gi = m.op(f'urem i32 {k}, {inst}')
         m.e(f'%run = icmp ult i32 {prim}, {ldraw(m, handle(m, 0), 24)}'); m.e('br i1 %run, label %shade, label %count\nshade:')

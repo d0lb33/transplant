@@ -57,14 +57,14 @@ def group(*shaders):
     return b"".join(struct.pack("<3I", 1, 2, 3) + s + b"\x02UE" for s in shaders)
 
 
-def archive(path, groups, encrypted=False, block=65536):
-    """an Unreal container with one shader library, in zlib"""
+def archive(path, groups, encrypted=False, block=65536, kinds=None):
+    """an Unreal container with one shader library, in zlib. kinds: the stage of the shader in each group, as Unreal numbers them"""
     ids = [struct.pack("<QHBB", 77 + i, 0, 0, unreal.CODE) for i in range(len(groups))]
     packed = [zlib.compress(g) for g in groups]
     array = lambda items: struct.pack("<I", len(items)) + b"".join(items)
     # the groups are packed by the container alone here, so their packed size is their size
     lib = struct.pack("<I", 1) + array([bytes(20)]) + array([bytes([i]) * 20 for i in range(len(groups))]) + array(ids) + array([struct.pack("<II", 0, len(groups))]) \
-        + array([struct.pack("<Q", 5)] * len(groups)) + array([struct.pack("<4I", i, 1, len(g), len(g)) for i, g in enumerate(groups)]) + array([struct.pack("<I", i) for i in range(len(groups))])
+        + array([struct.pack("<Q", k | i << 4) for i, k in enumerate(kinds)] if kinds else [struct.pack("<Q", 5)] * len(groups)) + array([struct.pack("<4I", i, 1, len(g), len(g)) for i, g in enumerate(groups)]) + array([struct.pack("<I", i) for i in range(len(groups))])
     chunks = [(struct.pack("<QHBB", 5, 0, 0, unreal.LIBRARY), lib), *zip(ids, groups)]
     data, places, blocks = b"", b"", b""
     logical = 0

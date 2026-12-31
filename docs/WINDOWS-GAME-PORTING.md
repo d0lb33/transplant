@@ -325,7 +325,7 @@ The default is 16,384 pairs. Add `--env W64_ATTACH_LIMIT=500` to change the limi
 
 ### Mac Direct3D 11 geometry and tessellation
 
-Tessellation without a geometry shader needs no conversion ([how it works](IOS.md#direct3d-11-shaders)). For the rest, if an effect is absent, look for `geometry or tessellation stages not converted yet` and `.reqx` files under the private `learn` directory. Exercise the affected scene to collect all the variants. The Mac app converter passes a copy of this directory through `--sc` on a subsequent build. For a faster iteration on an existing w64 build, prepare the resources separately.
+Tessellation without a geometry shader needs no conversion ([how it works](IOS.md#direct3d-11-shaders)). A build makes geometry shaders from the game's files ([how it works](IOS.md#geometry-shaders)). If an effect is still absent, look for `geometry or tessellation stages not converted yet` and `.reqx` files under the private `learn` directory. Exercise the affected scene to collect all the variants. The Mac app converter passes a copy of this directory through `--sc` on a subsequent build. For a faster iteration on an existing w64 build, prepare the resources separately.
 
 ```bash
 "$py" -I -B tools/convert_learned_stages.py "$root/learn" "$work/ConvertedStages"
@@ -463,7 +463,7 @@ After a change of the translator, only the functions that changed are compiled. 
 - **Precompiled shaders** is on. Turning it off leaves the shaders out of the next build. Direct3D 12 needs them to draw on iOS. On a Mac the app then converts most of them as it runs. The prepared ones stay in the port folder, so turning it on again does not make them again.
 - **This Mac**, **iPhone and iPad** and **Separate App** choose what is built. iPhone and iPad makes a `.transplant` file for [the Transplant app of many games](IOS.md#many-games-in-one-app), in `Builds/iOS/` of the same title, and a new build replaces it. **Send** then sends it with its zip [over the air to a paired device](IOS.md#sending-games-from-the-mac), or shares it with AirDrop. Separate App makes an IPA of only this game. The Transplant app takes 64-bit games, games with a 32-bit launcher, and the same Steam settings as a separate app. This Mac makes a Mac Catalyst app of a 32-bit or 64-bit game.
 - **Devices**, at the bottom of the sidebar, lists the paired iPhones and iPads. A device's page sends it games and new versions of Transplant, and shows [its log while you play](IOS.md#sending-games-from-the-mac).
-- The d3d8to9 bridge and Unity's geometry shaders still need the commands in this guide.
+- The d3d8to9 bridge still needs the commands in this guide.
 
 #### Configuration and history
 

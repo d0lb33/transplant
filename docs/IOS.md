@@ -197,7 +197,7 @@ A vertex, pixel, compute, hull or domain shader does not have to be in the app. 
 
 Three things are not made on the device:
 
-- Geometry shaders that do more than choose a layer. They have to be built in (the third step below). One that is missing draws nothing and is named in the log.
+- Geometry shaders that do more than choose a layer. A build prepares them ([below](#geometry-shaders)). One that is missing draws nothing and is named in the log.
 - Shaders that the game compiles from HLSL text while it runs (`D3DCompile`), unless `d3dcompiler_47.dll` is in the build. The app has no such compiler of its own. Halo: Reach crashes without it. The Transplant app includes the copy that came with the game when one of its modules imports it or names it. `tools/build_ios.py --auto` finds only an import, so a game that opens it by name needs it in the list of DLLs.
 - Direct3D 12 shaders, unless the build has the experimental [translator](#direct3d-12-shaders-made-on-the-device). A [Mac app](#direct3d-12-shaders) can convert them.
 
@@ -217,11 +217,23 @@ Most games keep their shaders without a root signature and make that one while t
 
 The shaders come from two places: files that hold them openly, as above, and the shader libraries in the archives of Unreal Engine 5 (`.utoc` and `.ucas`, `tools/unreal_archives.py`). An encrypted archive is reported and left alone. Most Unreal games pack their archives with Oodle, which `tools/oodle` unpacks. The first build that needs it makes that small program with [Rust](https://rustup.rs), which has to be on the Mac, fetches [the library it uses](../tools/oodle/README.md) from GitHub, and keeps the result in `~/Library/Caches/DAISY/oodle`. To use another program, put it at `~/Library/Application Support/Transplant/unpack-oodle` or name it in `DAISY_OODLE`. It reads blocks from its input, each as two 32-bit little-endian numbers (packed size and size) and the packed bytes, and writes for each block its size, or 0 if it cannot read it, and its bytes. Without Rust or such a program the build says so and goes on with the other shaders.
 
-Limits: shaders with a geometry or tessellation stage still need a build after playing. An `ExecuteIndirect` command that changes root constants, or a root buffer view that the shader reads as a table, needs the exact pair. A shader that asks for a wave size the GPU does not have cannot be converted, and a game does not choose it either. In a game with 62,000 shaders the search and conversion took 80 seconds on an M5 Max and added 550 MB to the app.
+Limits: a tessellated draw still needs a build after playing. An `ExecuteIndirect` command that changes root constants, or a root buffer view that the shader reads as a table, needs the exact pair. A shader that asks for a wave size the GPU does not have cannot be converted, and a game does not choose it either. In a game with 62,000 shaders the search and conversion took 80 seconds on an M5 Max and added 550 MB to the app.
 
-For geometry and tessellation, `tools/dx12_merged.py` keeps the stage bytecode, root signature and recorded vertex layout together. The converter tries to fold a simple geometry shader into the vertex shader (`.reqm`). For more complex stages it uses the layout (`.reqx`) to make a vertex shader with its own vertex fetch instructions. That version also needs its `.pull` file. A failed combination is reported separately and can be retried on the next build.
+For tessellation, and for the exact form of a draw with a [geometry shader](#geometry-shaders), `tools/dx12_merged.py` keeps the stage bytecode, root signature and recorded vertex layout together. The converter tries to fold a simple geometry shader into the vertex shader (`.reqm`). For more complex stages it uses the layout (`.reqx`) to make a vertex shader with its own vertex fetch instructions. That version also needs its `.pull` file. A failed combination is reported separately and can be retried on the next build.
 
 A Mac app of a game that uses Direct3D 12 also carries Apple's converter and converts the vertex, pixel and compute shaders that were not prepared while the game runs (`w64/d3d12_convert.h`). `shader_converter` in `tools/build_ios.py` puts `Contents/Helpers/conv12` and its library from the installed DAISY kit in the app. It runs in the app's sandbox and needs Rosetta. One shader takes about 25 ms, and the first after a build a few seconds, on the threads that make the pipelines. The results stay in `learn/d3d12/out2` for the next start, and the requests still go into the next build, for an iPhone or iPad too. The log names the first 20 converted (`d3d12: converted …`) and the first 20 that stay missing, then says how many are missing each time the number doubles. New combinations with a geometry or tessellation stage still need a build. iOS does not let an app start another program, so there every shader has to be built in.
+
+#### Geometry shaders
+
+Metal has no geometry stage, so a vertex and a geometry shader become one shader that reads its own vertices. A build makes these from the game's files, before anyone has played (`tools/geometry.py`):
+
+- **Which belong together.** In a Unity game, the programs of one shader. In Unreal Engine's archives, the shaders of one shader map. Elsewhere, any two of which one takes exactly what the other gives. At most 600 pairs are made, and the build says so if there are more.
+- **Any vertex layout.** The shader reads a row for each vertex input with its stride, its step for instances and its format (`tools/stagemerge.py`, `merge` with no layout). The app fills in the rows for each draw (`form12` and `inputs12` in `w64/d3d12.h`).
+- **Any root signature** in Direct3D 12. The pair has one of its own with the places of both stages, and the app puts the game's arguments in that order, as for the other shaders from the game's files. The file is `sc/own_<hash>`.
+
+A run on a Mac still records the layouts it drew with, and the next build makes a shader for each. The app takes that one first, since it does not have to look up the format. Both draw the same picture (`tests/ios/test_geometry.py`).
+
+Not covered: an `ExecuteIndirect` command that changes a vertex buffer of such a draw, geometry shaders of Direct3D 12 games in archives that the build cannot read, and pairs that the game puts together from shaders of two shader maps when more than 64 fit.
 
 #### Direct3D 12 shaders made on the device
 
@@ -245,7 +257,7 @@ After presenting a Direct3D 12 frame, Transplant clears a back buffer marked `DI
 
 **Precompiled shaders** in the Transplant app's settings, `prepared_shaders` in `port.json` and `--no-prepared-shaders` of `tools/build_ios.py` can leave the prepared shaders out for testing. Direct3D 12 games can show a black screen in that case. What was prepared stays in the port folder. iOS and macOS keep what a game compiled before, so only the first run of a new install shows the whole cost. Geometry and tessellation stages are not made on the device and are missing then.
 
-By hand, and for the geometry stages of a Unity game, which need a Mac run:
+By hand:
 
 ```sh
 python3 tools/unity_shaders.py "/path/to/game/Game_Data" work/dxbc
@@ -258,7 +270,7 @@ A pipeline, which joins a vertex and a pixel shader with the state of a draw, ta
 
 Pixel and compute shaders are compiled with relaxed maths, which Direct3D 11 allows and which lets the GPU join and drop operations. Vertex and domain shaders keep exact maths: a game often draws a triangle in two passes, and both must put it in the same place.
 
-The third step is for geometry stages, which are merged into one vertex shader. It also merges tessellation stages, for draws that Metal's tessellator cannot do, such as those with a geometry shader. A geometry shader is also made into a mesh shader, which runs once per input primitive instead of once per output vertex; devices with an A14, M1 or later use it. Merging needs the vertex layout of the draw, which only a Mac run records in its `learn` folder. With `--stages`, every combination of a recorded shader's programs is made, not only those the run drew with. Skip the step when `stages.json` is an empty list. For another engine, use `tools/find_d3d11_shaders.py`, or the `.dxbc` files of a Mac run's `learn` folder, in place of the first step. Metal libraries are for one system only: make them again with `--sdk iphonesimulator` for the simulator.
+The third step is for geometry stages, which are merged into one vertex shader. It also merges tessellation stages, for draws that Metal's tessellator cannot do, such as those with a geometry shader. A geometry shader is also made into a mesh shader, which runs once per input primitive instead of once per output vertex; devices with an A14, M1 or later use it. Merging for one vertex layout needs a Mac run, which records it in its `learn` folder. `tools/port_setup.py` also makes a form for [any layout](#geometry-shaders), without a run. With `--stages`, every combination of a recorded shader's programs is made, not only those the run drew with. Skip the step when `stages.json` is an empty list. For another engine, use `tools/find_d3d11_shaders.py`, or the `.dxbc` files of a Mac run's `learn` folder, in place of the first step. Metal libraries are for one system only: make them again with `--sdk iphonesimulator` for the simulator.
 
 `w64/dxbc.c` is `pe2mac/dxbc.py` in C and has to write the same text. After a change in either, run `tests/ios/test_dxbc.py`; `DAISY_DXBC_DIR=<folder of .dxbc>` adds a game's own shaders. `tests/ios/shaders64.sh <booted simulator UDID>` draws and computes in an app that was built without shaders, then in one that has them from the program's file.
 

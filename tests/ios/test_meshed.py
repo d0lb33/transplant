@@ -19,11 +19,12 @@ O at(float3 p, float2 d, float k) { O o; o.p = float4(p.xy + d * 0.03, 0.5, 1); 
 """
 PS = "float4 main(float4 p : SV_Position, float4 c : COLOR0) : SV_Target { return c; }"
 # a blade of up to four triangles, of which some inputs emit fewer and most emit nothing; two cut strips; separate triangles;
-# lines; several runs of the geometry shader for one input; more vertices emitted than declared
+# without a loop; lines; several runs of the geometry shader for one input; more vertices emitted than declared
 GS = {
     "blade": "[maxvertexcount(6)] void main(point V v[1], inout TriangleStream<O> s) { uint k = (uint)v[0].p.z; if (k % 3) return; for (uint i = 0; i < 3 + k % 4; i++) s.Append(at(v[0].p, float2(i & 1, i * 0.5), i / 6.0)); }",
     "cut": "[maxvertexcount(8)] void main(point V v[1], inout TriangleStream<O> s) { for (uint i = 0; i < 8; i++) { s.Append(at(v[0].p, float2(i & 1, i * 0.5), i / 8.0)); if (i == 3) s.RestartStrip(); } }",
     "wide": "[maxvertexcount(3)] void main(triangle V v[3], inout TriangleStream<O> s) { for (uint i = 0; i < 3; i++) s.Append(at(v[0].p, float2(i & 1, i), i / 3.0)); }",
+    "flat": "[maxvertexcount(4)] void main(point V v[1], inout TriangleStream<O> s) { s.Append(at(v[0].p, float2(0, 0), 0.1)); s.Append(at(v[0].p, float2(1, 0), 0.2)); s.Append(at(v[0].p, float2(0, 1), 0.3)); s.Append(at(v[0].p, 1, 0.4)); }",
     "line": "[maxvertexcount(4)] void main(point V v[1], inout LineStream<O> s) { for (uint i = 0; i < 4; i++) s.Append(at(v[0].p, float2(i & 1, i), i / 4.0)); }",
     "again": "[instance(3)] [maxvertexcount(3)] void main(point V v[1], uint n : SV_GSInstanceID, inout TriangleStream<O> s) { for (uint i = 0; i < 3; i++) s.Append(at(v[0].p, float2(i & 1, i + n), i / 3.0)); }",
 }
