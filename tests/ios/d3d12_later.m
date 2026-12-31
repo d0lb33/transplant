@@ -27,27 +27,28 @@ static code shader(const char *kind, const char *name, int uav) {
     uint32_t p[] = {4, 0, uav, 16, 7, 0, 0, 0}; memcpy(c.b + 44, p, sizeof p); NSString *at = [g12sc stringByAppendingFormat:@"/%s_%016llx_%016llx", kind, fnv(c.b, c.n), rs->hash];
     [NSFileManager.defaultManager copyItemAtPath:@(lib) toPath:[at stringByAppendingString:@".metallib"] error:nil];
     [[NSString stringWithFormat:@"{\"EntryPoint\": \"%s\", \"state\": {\"tg_size\": [1, 1, 1], \"vertex_inputs\": [{\"name\": \"position0\", \"index\": 0}]}}", name] writeToFile:[at stringByAppendingString:@".json"] atomically:YES encoding:4 error:nil]; return c; }
-enum { NODEPTH = 1, ALWAYS = 2, WRITES = 4, INPUT = 8 };
+enum { NODEPTH = 1, ALWAYS = 2, WRITES = 4, INPUT = 8, ADDS = 16, COVERS = 32, NOBUFFER = 64, STENCIL = 128 };
 static t12 *pipeline(const char *ps, int how) {
     uint8_t d[656] = {0}; code v = shader("vs", how & INPUT ? "vs_in" : "vs_a", 0), p = shader("ps", ps, how & WRITES); void *vp = v.b, *pp = p.b; struct { const char *sem; uint32_t w[6]; } il = {"POSITION", {0, 2, 0, 0, 0, 0}}; void *ip = &il;
     memcpy(d, &rs, 8); memcpy(d + 8, &vp, 8); memcpy(d + 16, &v.n, 8); memcpy(d + 24, &pp, 8); memcpy(d + 32, &p.n, 8); for (int i = 0; i < 8; i++) d[120 + 8 + 40 * i + 36] = 15;
-    uint32_t r[] = {3, 1, 0, 0, 0, 0, 1}, z[] = {!(how & NODEPTH), 1, how & ALWAYS ? 8 : 2}, il_n = how & INPUT ? 1 : 0, w[] = {3, 1, RGBA}, dsv = DEPTH, one = 1;
-    memcpy(d + 452, r, sizeof r); memcpy(d + 496, z, sizeof z); memcpy(d + 552, &ip, 8); memcpy(d + 560, &il_n, 4); memcpy(d + 572, w, 12); memcpy(d + 612, &dsv, 4); memcpy(d + 616, &one, 4);
+    if (how & (ADDS | COVERS)) for (int i = 0; i < 8; i++) { uint32_t b[] = {1, 0, 2, how & COVERS ? 1 : 2, 1, 2, 2, 1}; memcpy(d + 128 + 40 * i, b, sizeof b); }     /* source + target, or + target * 0 */
+    uint32_t r[] = {3, 1, 0, 0, 0, 0, 1}, z[] = {!(how & NODEPTH), 1, how & ALWAYS ? 8 : 2}, il_n = how & INPUT ? 1 : 0, w[] = {3, 1, RGBA}, dsv = how & NOBUFFER ? 0 : DEPTH, one = 1, st[] = {1, 0xffff, 1, 1, 3, 8, 1, 1, 3, 8};
+    memcpy(d + 452, r, sizeof r); memcpy(d + 496, z, sizeof z); if (how & STENCIL) memcpy(d + 508, st, sizeof st); memcpy(d + 552, &ip, 8); memcpy(d + 560, &il_n, 4); memcpy(d + 572, w, 12); memcpy(d + 612, &dsv, 4); memcpy(d + 616, &one, 4);
     double t = CACurrentMediaTime(); t12 *o = 0; assert(!w_ID3D12Device_CreateGraphicsPipelineState(0, d, 0, &o) && o); assert(CACurrentMediaTime() - t < .1); memset(d, 0xee, sizeof d); memset(&v, 0xee, sizeof v); memset(&p, 0xee, sizeof p); return o; }   /* what it was made from is the program's again */
 static t12 *tex(uint32_t fmt, uint32_t flags) { uint8_t d[56] = {0}; uint32_t heap[5] = {1}; uint64_t w = N; uint32_t h = N, f[] = {fmt, 1}; d[0] = 3; memcpy(d + 16, &w, 8); memcpy(d + 24, &h, 4); d[28] = d[30] = 1; memcpy(d + 32, f, 8); memcpy(d + 48, &flags, 4); t12 *o = 0; assert(!w_ID3D12Device_CreateCommittedResource(0, heap, 0, d, 0, 0, 0, &o) && o && o->tex); return o; }
 
-static t12 *list, *queue, *color, *vb; static slot rtv, dsv; static uint32_t stride; static int counting; static id<MTLBuffer> seen;
+static t12 *list, *queue, *color, *vb; static slot rtv, dsv; static uint32_t stride; static int counting, keeps; static uint32_t copies = 1; static t12 *indirect, *args; static id<MTLBuffer> seen;
 static void targets(void) { color = tex(RGBA, 1); memset(&rtv, 0, sizeof rtv); memset(&dsv, 0, sizeof dsv); w_ID3D12Device_CreateRenderTargetView(0, color, 0, &rtv); w_ID3D12Device_CreateDepthStencilView(0, tex(DEPTH, 2), 0, &dsv); }
 static t12 *place(t12 *h, uint64_t off, uint32_t fmt, uint32_t flags) { t12 *like = tex(fmt, flags), *o = 0; assert(!w_ID3D12Device_CreatePlacedResource(0, h, off, like->desc, 0, 0, 0, &o) && o); t_release(like); return o; }
 static void placed(t12 *h) { color = place(h, 0, RGBA, 1); memset(&rtv, 0, sizeof rtv); memset(&dsv, 0, sizeof dsv); w_ID3D12Device_CreateRenderTargetView(0, color, 0, &rtv); w_ID3D12Device_CreateDepthStencilView(0, place(h, 1 << 20, DEPTH, 2), 0, &dsv); }
 static uint32_t frame(t12 *p) { @autoreleasepool {
     float black[4] = {0, 0, 0, 1}, vp[6] = {0, 0, N, N, 0, 1}; int32_t sc[4] = {0, 0, N, N}; slot *rt = &rtv, *ds = &dsv; w_ID3D12GraphicsCommandList_Reset(list, 0, p); w_ID3D12GraphicsCommandList_SetGraphicsRootSignature(list, rs);
     w_ID3D12GraphicsCommandList_RSSetViewports(list, 1, vp); w_ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, sc); w_ID3D12GraphicsCommandList_IASetPrimitiveTopology(list, 4);
-    w_ID3D12GraphicsCommandList_ClearRenderTargetView(list, &rtv, black, 0, 0); w_ID3D12GraphicsCommandList_ClearDepthStencilView(list, &dsv, 1, 1, 0, 0, 0); w_ID3D12GraphicsCommandList_OMSetRenderTargets(list, 1, &rt, 0, &ds);
+    if (!keeps) w_ID3D12GraphicsCommandList_ClearRenderTargetView(list, &rtv, black, 0, 0); w_ID3D12GraphicsCommandList_ClearDepthStencilView(list, &dsv, 1, 1, 0, 0, 0); w_ID3D12GraphicsCommandList_OMSetRenderTargets(list, 1, &rt, 0, &ds);
     if (stride) { struct { uint64_t va; uint32_t n, st; } v = {vb->va, 4096, stride}; w_ID3D12GraphicsCommandList_IASetVertexBuffers(list, 0, 1, (void *)&v); }
     if (counting) { list->L->vis = seen; list->L->vismode = MTLVisibilityResultModeCounting; }
     uint32_t draws = g_did.draws, passes = g_did.passes;
-    w_ID3D12GraphicsCommandList_DrawInstanced(list, 3, 1, 0, 0); w_ID3D12GraphicsCommandList_Close(list); w_ID3D12CommandQueue_ExecuteCommandLists(queue, 1, &list); g12frame++;
+    if (indirect) w_ID3D12GraphicsCommandList_ExecuteIndirect(list, indirect, 1, args, 0, 0, 0); else w_ID3D12GraphicsCommandList_DrawInstanced(list, 3, copies, 0, 0); w_ID3D12GraphicsCommandList_Close(list); w_ID3D12CommandQueue_ExecuteCommandLists(queue, 1, &list); g12frame++;
     assert(g_did.draws <= draws + 1 && g_did.passes <= passes + 1);      /* (a draw whose pipeline is not ready is left out) */
     id<MTLBuffer> b = [[g_dev newBufferWithLength:N * N * 4 options:0] autorelease]; id<MTLCommandBuffer> c = [g12q[0] commandBuffer]; id<MTLBlitCommandEncoder> e = [c blitCommandEncoder]; [e waitForFence:g12f[0]];
     [e copyFromTexture:color->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(N, N, 1) toBuffer:b destinationOffset:0 destinationBytesPerRow:N * 4 destinationBytesPerImage:N * N * 4]; [e endEncoding]; [c commit]; [c waitUntilCompleted]; return ((uint32_t *)b.contents)[N * N / 2 + N / 2]; } }
@@ -113,6 +114,17 @@ int main(int c, char **v) { @autoreleasepool {
 
     /* a stride other than the packed one is another pipeline */
     often(red, RED); t12 *p = pipeline("ps_v", INPUT); await12(p); stride = 32; gate("ps_v", 0); g12left = 0; often(p, BLACK); assert(g12left == 5); gate("ps_v", 1); soon(p, GREEN); int n = made; often(p, GREEN); assert(made == n); puts("stride ok");
+
+    /* particles and lights: blended over the picture without a depth test. Several of them may be left out */
+    stride = 0; often(red, RED); enum { FX = NODEPTH | ADDS }; copies = 4; gate("ps_h", 0); p = pipeline("ps_h", FX); g12left = 0; often(p, BLACK); assert(g12left == 5); gate("ps_h", 1); soon(p, GREEN); often(p, GREEN);
+    /* one that replaces what is there, that writes stencil, or that is a menu without a depth buffer may not */
+    waits("ps_i", NODEPTH | COVERS, GREEN); assert(pipeline("ps_j", FX)->P->over && !pipeline("ps_j", FX | STENCIL)->P->over && !pipeline("ps_j", FX | NOBUFFER)->P->over && !pipeline("ps_j", ALWAYS | ADDS)->P->over);
+    copies = 1; waits("ps_k", FX, GREEN); copies = 4;      /* one triangle: it may cover the picture */
+    keeps = 1; often(red, RED); waits("ps_l", FX, RED | GREEN); keeps = 0; often(red, RED);      /* a target that nobody clears collects what is drawn into it */
+    /* the GPU knows how many: left out if it reads vertices, because a pass over the screen makes its own */
+    { uint32_t arg[4] = {0}, count[4] = {3, 1, 0, 0}; void *at = arg; uint8_t sd[24] = {0}; uint32_t w[2] = {16, 1}; memcpy(sd, w, 8); memcpy(sd + 8, &at, 8); assert(!w_ID3D12Device_CreateCommandSignature(0, sd, 0, 0, &indirect) && indirect);
+      assert(!w_ID3D12Device_CreateCommittedResource(0, up, 0, bd, 0, 0, 0, &args) && args->buf); memcpy(args->buf.contents, count, 16);
+      waits("ps_m", FX, GREEN); stride = 32; gate("ps_n", 0); p = pipeline("ps_n", FX | INPUT); g12left = 0; assert(frame(p) == BLACK && g12left == 1); gate("ps_n", 1); soon(p, GREEN); indirect = 0; copies = 1; } puts("blended ok");
 
     /* the next one with that layout is made with that stride at once, and a draw that waits makes only what it needs */
     n = made; p = pipeline("ps_2", INPUT); await12(p); assert(p->P->stride0[0] == 32); often(p, RED); assert(made == n + 1);

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-COLORS = {"r": "1, 0, 0", "g": "0, 1, 0", "a": "1, 0, 0", "b": "0, 0, 1", "c": "1, 0, 0", "d": "0, 1, 0", "e": "0, 0, 1", "f": "1, 0, 0", "v": "0, 1, 0",
+COLORS = {"r": "1, 0, 0", "g": "0, 1, 0", "a": "1, 0, 0", "b": "0, 0, 1", "c": "1, 0, 0", "d": "0, 1, 0", "e": "0, 0, 1", "f": "1, 0, 0", "v": "0, 1, 0", **{k: "0, 1, 0" for k in "hijklmn"},
           **{str(i): "1, 0, 0" for i in range(1, 7)}}
 METAL = """#include <metal_stdlib>
 using namespace metal;
@@ -35,14 +35,16 @@ class Later(unittest.TestCase):
                     self.skipTest("no GPU")
                 return r
             r = run()
-            self.assertEqual((r.returncode, r.stdout), (0, "first ok\nlater ok\nkept ok\nown ok\nturns ok\nstride ok\nonce ok\nfull ok\n"), r.stderr[-3000:])
+            self.assertEqual((r.returncode, r.stdout), (0, "first ok\nlater ok\nkept ok\nown ok\nturns ok\nstride ok\nblended ok\nonce ok\nfull ok\n"), r.stderr[-3000:])
             self.assertRegex(r.stderr, r"the program waited \d+ ms for the pipeline vs_\S+ ps_\S+ rs_\S+ \(no depth test\)")
+            self.assertIn("(may cover the picture)", r.stderr)
+            self.assertIn("(target may keep its picture)", r.stderr)
             kept = tmp / "strides12.cache"
             whole = kept.read_bytes()
-            self.assertEqual(len(whole), 3 * 152)
+            self.assertEqual(len(whole), 4 * 152)
             r = run("again")
             self.assertEqual((r.returncode, r.stdout), (0, "again ok\n"), r.stderr[-3000:])
-            self.assertIn("3 vertex strides known", r.stderr)
+            self.assertIn("4 vertex strides known", r.stderr)
             kept.write_bytes(whole + whole[:40] + b"\0" * 112 + whole[:-9])     # one damaged, one cut short
             self.assertEqual(run("again").returncode, 0)
             self.assertEqual(kept.read_bytes(), whole)

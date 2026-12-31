@@ -18,8 +18,8 @@ static void work12(int soon, void (^b)(void)) {
     dispatch_once(&once, ^{ for (int i = 0; i < 2; i++) { q[i] = [NSOperationQueue new]; q[i].maxConcurrentOperationCount = makers12(i); q[i].qualityOfService = NSQualityOfServiceUserInitiated; } });
     [q[soon] addOperationWithBlock:b]; }
 /* why a draw waits; the log adds up each kind, so it shows which rule costs the most */
-enum { W12_NO, W12_UNTESTED, W12_WRITES, W12_TARGETS, W12_COUNTED, W12_ALL, W12_COMPUTE, W12_OTHER, W12_KINDS };
-static const char *const why12s[W12_KINDS] = {"", "no depth test", "writes elsewhere", "targets not drawn every frame", "counted", "waiting for all", "compute", "other"};
+enum { W12_NO, W12_UNTESTED, W12_WRITES, W12_TARGETS, W12_COUNTED, W12_COVERS, W12_KEEPS, W12_ALL, W12_COMPUTE, W12_OTHER, W12_KINDS };
+static const char *const why12s[W12_KINDS] = {"", "no depth test", "writes elsewhere", "targets not drawn every frame", "counted", "may cover the picture", "target may keep its picture", "waiting for all", "compute", "other"};
 static _Atomic uint64_t g12waitns[W12_KINDS], g12waitf; static _Atomic uint32_t g12waits[W12_KINDS], g12waitn;    /* ns and how many; f, n: in this frame */
 static __thread char g12rare[96];      /* the last target that was not, for the log */
 static void waited12(uint64_t t0, const char *nm, int why) {
@@ -59,8 +59,18 @@ static int writes12(const uint8_t *c, uint64_t n) {
         if (!memcmp(p - 8, "SHEX", 4) || !memcmp(p - 8, "SHDR", 4)) {
             known = 1; for (uint64_t q = 8; q + 4 <= m;) { uint32_t t = RD32(p, q), op = t & 0x7ff, len = t >> 24 & 0x7f; if (op == 53) len = q + 8 <= m ? RD32(p, q + 4) : 0; if (!len || (op >= 156 && op <= 158)) return 1; q += 4ull * len; } } }
     return !known; }
+/* Particles, lights and other effects are blended over a finished picture, often without a depth test. Without such a draw the picture
+   is as it was before it. This says if a pipeline is one: every target blended with what is there, and neither depth nor stencil written.
+   Only with a depth buffer, so with a scene behind it: an interface is blended too, and must not be missing. */
+static int over12(const pdesc *d) {
+    if (!d->ds || !d->dsv || !d->blend || !d->c[1] || (d->ds[0] && d->ds[1])) return 0;
+    if (d->ds[3] && d->ds[4] >> 8 & 0xff) for (int k = 0; k < 2; k++) for (int i = 0; i < 3; i++) if (d->ds[5 + 4 * k + i] > 1) return 0;      /* 1: keep */
+    int any = 0; for (uint32_t i = 0; i < d->nrt && i < 8; i++) { const uint32_t *b = d->blend + 2 + 10 * (d->blend[1] ? i : 0), *part = b + (b[9] & 7 ? 2 : 5); if (!d->fmts[i] || !(b[9] & 15)) continue;
+        if (!b[0] || b[1] || (part[1] == 1 && part[2] < 4)) return 0; any = 1; }      /* what is there times 0: covered. 4, 5: the smaller or larger of both */
+    return any; }
 /* May this draw be left out? The rule of d3d11.m: depth-tested, into targets that are drawn again every frame or two, and
-   nothing written elsewhere. A draw that is counted (an occlusion query) is waited for, or the program would hide the object. */
+   nothing written elsewhere. Or one that is only blended over the picture (over12), if its targets begin anew each frame, or a stroke would be
+   missing for good, and if it is not so small that it may be one rectangle over the whole screen. A draw that is counted (an occlusion query) is waited for, or the program would hide the object. */
 static void row12(long *drawn, int *run, long f) { if (*drawn != f) { *run = *drawn && f - *drawn <= 2 ? *run + 1 : 0; *drawn = f; } }
 /* Unreal places what it draws into in heaps where textures take turns, and uses another texture for the same purpose whenever its list
    of passes changes, which is just when something new comes into view. Such a texture cannot keep its picture, because others lie in the
@@ -73,11 +83,14 @@ static int often12(t12 *t) {
     if (kinds[at].key != key) { kinds[at].key = key; kinds[at].drawn = 0; } row12(&kinds[at].drawn, &kinds[at].run, f); int k = kinds[at].run; pthread_mutex_unlock(&m);
     if (r) return 1; int turns = turns12(t); if (turns && k >= 10) return 1;
     snprintf(g12rare, sizeof g12rare, ": %llux%u, format %u, %s, %d and %d frames", (unsigned long long)RD64(t->desc, 16), RD32(t->desc, 24), RD32(t->desc, 32), turns ? "takes turns" : "alone", t->run, k); return 0; }
+static int fresh12(t12 *t) { return t && (t->shown || (t->cleared && g12frame + 1 - t->cleared <= 2) || turns12(t)); }
 static void count12(lst *L) {      /* every target, whatever the first one says */
     if (L->counted) return; L->counted = 1; L->often = L->hasds && L->ds.tex; for (int i = 0; i < L->nrt; i++) if (L->rt[i].tex) L->often &= often12(L->rt[i].res); if (L->often) L->often = often12(L->ds.res); else if (L->hasds) often12(L->ds.res); }
 static int why12(t12 *l) {         /* W12_NO: it may */
     static int wait = -1; if (wait < 0) wait = getenv("W64_WAIT_SHADERS") && atoi(getenv("W64_WAIT_SHADERS"));
-    lst *L = l->L; count12(L); return wait ? W12_ALL : !L->pso->P->tested ? W12_UNTESTED : L->pso->P->writes ? W12_WRITES : L->vis && L->vismode ? W12_COUNTED : !L->often ? W12_TARGETS : W12_NO; }
+    lst *L = l->L; count12(L); struct pso12 *p = L->pso->P; if (wait) return W12_ALL; if (!p->tested && !p->over) return W12_UNTESTED; if (p->writes) return W12_WRITES;
+    if (L->vis && L->vismode) return W12_COUNTED; if (!L->often) return W12_TARGETS; if (p->tested) return W12_NO; if (L->few) return W12_COVERS;
+    for (int i = 0; i < L->nrt; i++) if (L->rt[i].tex && !fresh12(L->rt[i].res)) return W12_KEEPS; return W12_NO; }
 static void strides_of(lst *L, uint32_t slots, uint32_t *st) { for (int i = 0; i < 32; i++) st[i] = slots >> i & 1 ? L->vb[i].stride : 0; }
 static int need12(t12 *l) {        /* 1: the list's pipeline is there. 0: leave the draw out */
     t12 *o = l->L->pso; struct pso12 *p = o->P; if (p->st == P12_DONE) return 1; int why = why12(l); if (why) { uint32_t st[32]; strides_of(l->L, ~0u, st); await12_for(o, why, st); return 1; }

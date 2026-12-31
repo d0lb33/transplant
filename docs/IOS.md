@@ -265,10 +265,11 @@ The third step is for geometry stages, which are merged into one vertex shader. 
 
 ### Direct3D 12 pipelines
 
-A Direct3D 12 game describes a whole pipeline and asks for it at once, often in the middle of play. `Create*PipelineState` copies the description and returns, and other threads make the Metal pipelines (`w64/d3d12_pipes.h`): as many at once as half of the processors, and a third more for those that a draw already asked for. A draw that comes before its pipeline is ready is left out until it is, by the same rule as Direct3D 11: only depth-tested draws into targets drawn every frame. These wait instead:
+A Direct3D 12 game describes a whole pipeline and asks for it at once, often in the middle of play. `Create*PipelineState` copies the description and returns, and other threads make the Metal pipelines (`w64/d3d12_pipes.h`): as many at once as half of the processors, and a third more for those that a draw already asked for. A draw that comes before its pipeline is ready is left out until it is, by the same rule as Direct3D 11: only depth-tested draws into targets drawn every frame. Particles and lights, which are often drawn without a depth test, may be left out too: they are only blended over the picture, which stays as it was before them. That needs a pipeline that blends every target with what is there and writes neither depth nor stencil, a depth buffer behind it, and targets that begin anew each frame (cleared, shown on the screen, or in memory that other textures use too). These wait instead:
 
 - a compute pass
-- a draw without a depth test, or into a target drawn for the first time or not for a while. A target whose memory in a heap other textures use too cannot keep its picture, so a new one counts as drawn every frame when those of its size and format were in the last ten
+- any other draw without a depth test. Also a blended one of at most six vertices, or an indirect one that reads no vertices, because it may cover the whole picture; and one into a target that may keep its picture, where it would be missing for good
+- a draw into a target drawn for the first time or not for a while. A target whose memory in a heap other textures use too cannot keep its picture, so a new one counts as drawn every frame when those of its size and format were in the last ten
 - a draw whose shader also writes to a buffer or texture, or takes its resources straight from the descriptor heap, which does not say if it writes
 - a draw counted by an occlusion query
 
