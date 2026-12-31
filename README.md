@@ -69,6 +69,20 @@ Two apps do the work. The **Mac app** sets up, builds and sends your games. The 
 
 Frame rates are from an iPhone with an A20 Pro, some of them from short sessions. The [games page](games/README.md) says what was tested, with which settings, and what doesn't work yet. Got another game running? [Add it](games/README.md#add-or-update-a-game).
 
+### Smoother than CrossOver in Satisfactory
+
+Same Mac, same save, same route at 1080p, both starting without a shader cache:
+
+| | CrossOver | Transplant |
+|---|---|---|
+| Freezes of 90 ms or more | 14 a minute | **1 a minute** |
+| Longest freeze | 0.50 s | **0.12 s** |
+| Slowest 1% of frames | 14 fps | **44 fps** |
+| Average frame rate | 90 fps | **96 fps** |
+| Memory | 6.8 GB | **4.1 GB** |
+
+CrossOver hitched about every four seconds. In Transplant you can just run. CrossOver used DirectX 11, because the game crashed there with DirectX 12, which Transplant used. The [full comparison](games/README.md#satisfactory-on-a-mac-transplant-and-crossover) says how it was measured, and where CrossOver is ahead.
+
 **Mac games:** Factorio (demo), The Powder Toy, Veloren and Warzone 2100 have [started on an iPhone](games/README.md#mac-games) at 56 to 60 fps in short sessions.
 
 <div align="center">

@@ -13,7 +13,7 @@ Build presets and test results for [Transplant](../README.md). The ten Windows g
 | Left 4 Dead 2 (32-bit, Source, Direct3D 9) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Plays on iPhone (A20 Pro), from the library of the Transplant app. The Mac Catalyst build plays a level. See [Left 4 Dead 2](#left-4-dead-2) | Frame rate not measured. Later levels, saves and online play are untested |
 | Farming Simulator 19 (64-bit, GIANTS Engine, Direct3D 11) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Plays on iPhone (A20 Pro) and in the Mac Catalyst build. See [Farming Simulator 19](#farming-simulator-19) | Frame rate not measured. An early iPhone build drew water in blocks; newer builds have a fix that has not been confirmed on a phone. Shadows can jump back and forth when time runs fast in the game |
 | Farming Simulator 22 (64-bit, GIANTS Engine, Direct3D 12) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Starts on iPhone (A20 Pro) and shows its main menu at 60 fps, with a modified copy. The first Direct3D 12 game to run on a device. See [Farming Simulator 22](#farming-simulator-22) | An unmodified Steam copy is untested. No frame rate from a farm yet |
-| Satisfactory (64-bit, Unreal Engine 5.6, Direct3D 12) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Plays on iPhone (A20 Pro), with a modified copy of version 1.2.3.1. One session held 59 fps on average for five minutes in the world, others an even 30 with more to draw, at 1152x810 to 1310x900. The newest build held 37 to 50 fps at 1536x1080. Also plays in the Mac Catalyst build. See [Satisfactory](#satisfactory) | Short stops the first time something new is drawn. A large factory is untested. An unmodified Steam copy, version 1.2.4.1 and online play are untested |
+| Satisfactory (64-bit, Unreal Engine 5.6, Direct3D 12) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Plays on iPhone (A20 Pro), with a modified copy of version 1.2.3.1. One session held 59 fps on average for five minutes in the world, others an even 30 with more to draw, at 1152x810 to 1310x900. The newest build held 37 to 50 fps at 1536x1080. On an M5 Max Mac it averages 96 fps at 1080p, with 1 long freeze a minute where CrossOver has 14 ([comparison](#satisfactory-on-a-mac-transplant-and-crossover)). See [Satisfactory](#satisfactory) | Short stops the first time something new is drawn. A large factory is untested. An unmodified Steam copy, version 1.2.4.1 and online play are untested |
 
 ## On a Mac
 
@@ -139,7 +139,27 @@ The game was not in the same place or at the same settings in each, so they do n
 
 **Known problems:** the picture can stop for a moment the first time something new is drawn, most of all in the menu and right after the world loads. Older builds turned distant objects black on the iPhone at Medium video quality and above. That is fixed. Changing the video quality in the game could end it for lack of addresses. Newer builds have a fix that kept enough free on the phone.
 
-On an M5 Max Mac it plays too, with Direct3D 12. The frame rate there has not been measured. Its Direct3D 11 mode (`-dx11`) showed only a black screen. That build used a modified copy with its own Steam library, which is not part of these instructions. The game with a Steam account, online play, saves and longer play are untested.
+On an M5 Max Mac it plays too, with Direct3D 12, at 96 fps on average ([measured below](#satisfactory-on-a-mac-transplant-and-crossover)). Its Direct3D 11 mode (`-dx11`) showed only a black screen. That build used a modified copy with its own Steam library, which is not part of these instructions. The game with a Steam account, online play, saves and longer play are untested.
+
+### Satisfactory on a Mac: Transplant and CrossOver
+
+**Transplant is the smoother way to play it.** Running to the same building from the same save, CrossOver stopped for a tenth of a second or so every four seconds. Transplant did it four times in four minutes. An average frame rate hides that. In a game about running, building and driving, it is what you feel.
+
+| In the world, 1920x1080, about 4 minutes each | CrossOver 26.3 | Transplant |
+|---|---|---|
+| Freezes of 90 ms or more | 56, or 14 a minute | **4, or 1 a minute** |
+| Longest freeze | 0.50 s | **0.12 s** |
+| Slowest 1% of frames, on average | 14 fps | **44 fps** |
+| Average frame rate | 90 fps | **96 fps** |
+| Typical (median) frame rate | 96 fps | **101 fps** |
+| Memory near the end | 6.8 GB | **4.1 GB** |
+| Graphics time per frame | **6.7 ms** | 9.1 ms |
+
+Transplant makes a new effect's pipeline on another thread, and leaves the effect out for a moment instead of stopping the game for it. So something can appear a few frames late.
+
+**How it was measured:** on 30 December 2026, on an M5 Max with macOS 27.2.1, with the same upscaling and quality settings, no frame rate limit, and the shader caches of both emptied first, as on a first play. The frame times are those of Apple's Metal HUD, from just after the save loaded until just before quitting. An earlier pair of runs, whose upscaling settings may have differed, gave the same picture: 22 freezes a minute in CrossOver and 1.4 in Transplant, at 79 and 93 fps.
+
+**What was not the same:** CrossOver ran the game with Direct3D 11, because it crashed there with Direct3D 12, which is what Transplant used. Only Transplant had the launch option `-corelimit=6`. One person played both by hand, so the routes were alike and not identical. Between its freezes CrossOver was a little faster for the first three minutes (108 fps against 102, median), and it needs less graphics time per frame. Freezes become rarer in both once the caches are full, and that was not compared.
 
 ### Halo: Reach
 
