@@ -1,5 +1,6 @@
 /* Windows, messages, keyboard, mouse and raw input of 64-bit programs, on Cocoa. The program's main thread is the Mac main thread. */
 #include "../runtime/refresh.h"
+#include "../runtime/modes.h"
 #include "w64.h"
 #include <TargetConditionals.h>
 #if TARGET_OS_IOS
@@ -871,7 +872,15 @@ U(MonitorFromWindow, void *, void *w, uint32_t f) { return (void *)0x77; }
 U(MonitorFromPoint, void *, uint64_t p, uint32_t f) { return (void *)0x77; }
 U(MonitorFromRect, void *, void *r, uint32_t f) { return (void *)0x77; }
 U(EnumDisplayDevicesW, int, const void *d, uint32_t i, uint8_t *o, uint32_t f) { if (i) return 0; memset(o + 4, 0, 836); const char *s = "\\\\.\\DISPLAY1"; for (int k = 0; s[k]; k++) ((uint16_t *)(o + 4))[k] = s[k]; s = "Mac display"; for (int k = 0; s[k]; k++) ((uint16_t *)(o + 68))[k] = s[k]; uint32_t st = 5; memcpy(o + 324, &st, 4); return 1; }
-static int devmode(uint32_t i, uint8_t *o) { static const int m[][2] = {{0, 0}, {640, 480}, {800, 600}, {1024, 768}, {1280, 720}, {1280, 1024}, {1600, 900}, {1920, 1080}}; int w = CX1, h = CY1; if (i < 0xfffffffe && i) { if (i > 7) return 0; w = m[i][0]; h = m[i][1]; } memset(o, 0, 220); uint16_t z = 220; memcpy(o + 68, &z, 2); uint32_t fl = 0x5c0000; memcpy(o + 72, &fl, 4); uint32_t v[5] = {32, (uint32_t)w, (uint32_t)h, 0, (uint32_t)daisy_refresh()}; memcpy(o + 168, v, 20); return 1; }
+/* the largest the screen may become, for the sizes it says it has */
+static CGSize largest(void) {
+#if TARGET_OS_IOS
+    return w64_ios_largest();
+#else
+    return w64_screen();
+#endif
+}
+static int devmode(uint32_t i, uint8_t *o) { int w = CX1, h = CY1; if (i < 0xfffffffe) { uint32_t m[MODES_ROOM][2]; CGSize z = largest(); if (i >= (uint32_t)usual_modes((int)z.width, (int)z.height, daisy_lines_told(), MODES_D3D, m)) return 0; w = m[i][0]; h = m[i][1]; } memset(o, 0, 220); uint16_t z = 220; memcpy(o + 68, &z, 2); uint32_t fl = 0x5c0000; memcpy(o + 72, &fl, 4); uint32_t v[5] = {32, (uint32_t)w, (uint32_t)h, 0, (uint32_t)daisy_refresh()}; memcpy(o + 168, v, 20); return 1; }
 U(EnumDisplaySettingsW, int, const void *d, uint32_t i, uint8_t *o) { return devmode(i, o); }
 U(EnumDisplaySettingsExW, int, const void *d, uint32_t i, uint8_t *o, uint32_t f) { return devmode(i, o); }
 U(ChangeDisplaySettingsExW, int, const void *d, void *m, void *w, uint32_t f, void *l) { return 0; }

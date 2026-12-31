@@ -558,7 +558,7 @@ static const char *limitOf(double fps, double gpuShare, double threadShare, int 
 // Down at once when it cannot keep up or memory runs out; up only after a calm quarter of a minute, because each change
 // makes the program build its pictures again. A step up that had to be taken back is tried again later and later.
 int daisy_next_lines(int lines, int most, double busy, double fps, uint32_t free_mb, daisy_steps *s) {
-    static const int step[] = {480, 540, 600, 660, 720, 810, 900};
+    static const int step[] = {480, 540, 600, 660, 720, 810, 900, 1080};
     enum { N = sizeof step / sizeof *step };
     int at = 0;
     while (at < N - 1 && step[at + 1] <= lines) at++;
@@ -611,7 +611,7 @@ void daisy_set_rate(int rate) {
     rateChosen = rate;
     rateNow = rate ? rate : MIN(rateNow, 60);
 }
-static _Atomic int linesNow = DAISY_LINES, linesChosen, linesMost = 900, linesUsed, linesKept;
+static _Atomic int linesNow = DAISY_LINES, linesChosen, linesMost = 900, linesUsed, linesTold, linesKept;
 static void useLines(int n) {
     if (n == linesNow || linesKept) return;
     linesNow = n;
@@ -619,7 +619,17 @@ static void useLines(int n) {
 }
 int daisy_lines(void) { linesUsed = 1; return linesNow; }
 int daisy_lines_most(void) { return MIN(linesChosen ?: DAISY_LINES_MOST, linesMost); }
-int daisy_lines_used(void) { return linesUsed; }
+int daisy_lines_told(void) { linesTold = 1; return linesChosen ? linesNow : 0; }     // runtime/modes.h
+int daisy_lines_used(void) { return linesUsed || linesTold; }
+int daisy_lines_fixed(void) { return linesKept || (linesTold && !linesUsed); }
+int daisy_line_choices(int screen, int *o) {
+    static const int all[] = {540, 720, 900, 1080, 1440, 2160};
+    int n = 0;
+    o[n++] = 0;
+    for (int i = 0; i < 6; i++) if (all[i] < screen) o[n++] = all[i];
+    o[n++] = DAISY_LINES_SCREEN;
+    return n;
+}
 void daisy_keep_lines(int lines) {
     if (linesKept) return;
     if (lines) useLines(lines);
@@ -627,6 +637,7 @@ void daisy_keep_lines(int lines) {
     fprintf(stderr, "perf: resolution: stays at %d lines, the program did not take a new size\n", linesNow);
 }
 void daisy_set_lines(int lines, int most) {
+    if (lines == DAISY_LINES_SCREEN) lines = most;
     BOOL changed = lines != linesChosen;
     linesChosen = lines;
     linesMost = most;
@@ -786,7 +797,7 @@ static void report(mark *m, double now, uint32_t hitchesNow) {
         if (next != was) { fprintf(stderr, "perf: frame rate: held at %d, was %d\n", next, was); rateNow = next; steps.calm = 0; }
     }
     if (linesUsed && !linesChosen && !linesKept && s.n >= 15) {     // three frames a second: a scene this slow needs it most
-        int was = linesNow, next = daisy_next_lines(was, linesMost, s.gpu / s.seconds, fps, available, &steps);
+        int was = linesNow, next = daisy_next_lines(was, MIN(linesMost, TARGET_OS_MACCATALYST ? DAISY_LINES_MOST : 900), s.gpu / s.seconds, fps, available, &steps);
         if (next != was) fprintf(stderr, "perf: resolution: %d lines, was %d (graphics busy %.0f%% of the time)\n", next, was, 100 * s.gpu / s.seconds);
         useLines(next);
     }

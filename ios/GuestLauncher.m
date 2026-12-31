@@ -2,10 +2,12 @@
 // of runtime/ and the window layer when a build has --launcher. It is not part of the app itself.
 #import "GuestHost.h"
 #include "../runtime/refresh.h"
+#include "../runtime/modes.h"
 
 #include "MacWindow.h"
 
 int daisy_refresh(void) { return 60; }
+int daisy_lines_told(void) { return 0; }
 #if TARGET_OS_MACCATALYST
 void daisy_mac_asks(int full) { (void)full; }     // the window is the game's: a launcher moves nothing
 #endif

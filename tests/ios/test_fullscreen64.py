@@ -1,5 +1,5 @@
 """A 64-bit game that takes the whole screen in the app gets the size it chose, for its window and the pointer too, and the screen tells it of its own size
-(w64/fullscreen.h, w64/picture.h)."""
+(w64/fullscreen.h, runtime/modes.h)."""
 import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
 import subprocess
@@ -32,6 +32,7 @@ class FullScreen(unittest.TestCase):
         pad, host = (ROOT / "ios/TouchController.m").read_text(), (ROOT / "ios/AppHost64.m").read_text()
         install = pad[pad.index("void daisy_touch_install("):]
         self.assertIn("[pad applyLines]", install[:install.index("\n}")])
+        self.assertIn("daisy_metal_hud(", install[:install.index("\n}")])         # and a Mac loads Apple's HUD at the first use of Metal
         self.assertLess(host.index("daisy_touch_install(self.window)"), host.index("daisy_launch(self.rootVC"))
 
 

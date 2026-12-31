@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <pthread.h>
 #include <unistd.h>
+#include <dlfcn.h>
 
 static dispatch_semaphore_t go, done;
 static double cost;

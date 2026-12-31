@@ -15,11 +15,3 @@ static void picture_point(PictureRect r, double gw, double gh, double *x, double
 /* A movement in the view, in the program's pixels. It has no place, so nothing holds it: as a point beside the corner, every way up and left was 0. */
 static void picture_move(PictureRect r, double gw, double gh, double *dx, double *dy) {
     if (r.w > 0 && gw > 0) *dx = *dx * gw / r.w; if (r.h > 0 && gh > 0) *dy = *dy * gh / r.h; }
-/* The sizes a screen of W by H says it can have, smallest first: the usual ones that fit, in its own shape and in 16:9, and its own. Windows always has that one, and
-   a program that is told only of others cannot fill the screen. */
-static int screen_modes(int W, int H, uint32_t (*o)[2], int most) {
-    static const int lines[] = {720, 900, 1080, 1440, 2160}; int n = 0; if (W < 1 || H < 1 || most < 1) return 0;
-    for (int i = 0; i < 5 && lines[i] <= H; i++) { int l = lines[i], wide = l * 16 / 9, own = W > H ? 2 * (int)((double)W * l / H / 2 + .5) : 0, near = own - wide < 8 && wide - own < 8;
-        int w[2] = {own && !near && own < wide ? own : wide, own && !near && own < wide ? wide : near ? 0 : own};
-        for (int k = 0; k < 2; k++) if (w[k] && w[k] <= W && (w[k] != W || l != H) && n < most - 1) { o[n][0] = w[k]; o[n++][1] = l; } }
-    o[n][0] = W; o[n++][1] = H; return n; }

@@ -28,12 +28,15 @@ typedef struct {
 } daisy_perf_stats;
 // The lines a program draws, on the short side of the screen, for renderers whose window can change size while it runs.
 // 0 chooses by how busy the graphics chip is. DaisyResolutionChanged is posted on the main queue when the answer changes.
-enum { DAISY_LINES = 720, DAISY_LINES_MOST = 1080 };             // the first automatic choice, and the most that can be chosen
+enum { DAISY_LINES = 720, DAISY_LINES_MOST = 1080, DAISY_LINES_SCREEN = -1 };   // the first automatic choice, the most without a choice, and the choice of the screen's own
 int daisy_lines(void);
 int daisy_lines_most(void);                                      // the ones chosen, or the most that could be
 void daisy_set_lines(int lines, int most);                       // most: the screen's own, never exceeded
 void daisy_keep_lines(int lines);                                // the program cannot follow a new size: these (0: what they are now) until it ends
-int daisy_lines_used(void);                                      // whether the renderer asks for them
+int daisy_lines_used(void);                                      // whether the program was told them (runtime/modes.h) or its renderer asks for them
+int daisy_lines_fixed(void);                                     // the program takes a new size only when it starts
+enum { DAISY_LINE_CHOICES = 8 };
+int daisy_line_choices(int screen, int *o);                      // what the menu offers on a screen of so many lines; 0: Auto
 typedef struct { int calm, hold, wait; } daisy_steps;
 int daisy_next_lines(int lines, int most, double busy, double fps, uint32_t free_mb, daisy_steps *s);
 // The most frames a second a program gets to draw. 0 chooses the highest of 30, 40 and 60 that the device holds: an even

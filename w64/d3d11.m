@@ -2,6 +2,7 @@
    folder or the app's Resources: shaders.metallib + shaders.json). One that is not there is made the first time the
    program draws with it: by a helper on the Mac, by the app itself on iOS. */
 #include "../runtime/refresh.h"
+#include "../runtime/modes.h"
 #include "w64.h"
 #include <TargetConditionals.h>
 #if TARGET_OS_IOS

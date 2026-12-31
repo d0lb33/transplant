@@ -1,5 +1,6 @@
 // Drives daisy_next_lines and daisy_next_rate (ios/PerfMonitor.m) with five-second windows; one failed expectation ends the test.
 #include "PerfMonitor.h"
+int daisy_lines_told(void);
 int daisy_refresh(void);
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +21,8 @@ int main(void) {
     want("little memory left", run(720, 1080, .3, 60, 400, 50, &s), 720);
     want("calm, but not for long", run(720, 1080, .3, 60, 2000, 2, &s), 720);
     want("calm", run(720, 1080, .3, 60, 2000, 1, &s), 810);
+    want("room for as many as it may have", run(720, 1080, .3, 60, 2000, 50, &(daisy_steps){0}), 1080);
+    want("and no more on a phone", run(720, 900, .3, 60, 2000, 50, &(daisy_steps){0}), 900);
     want("the screen's own size is the most", run(720, 750, .3, 60, 2000, 50, &(daisy_steps){0}), 720);
     // a step up that is too much is taken back, and tried less and less often
     s = (daisy_steps){0};
@@ -42,6 +45,18 @@ int main(void) {
     for (int i = 0; i < 218; i++) took[i] = i < 131 ? .0167 : .0333;
     want("many long frames", hold(60, 1, daisy_steady_fps(took, 218), 20, 2, &(daisy_pace){0}), 40);
     want("no frames", (int)daisy_steady_fps(took, 0), 0);
+    // what the menu offers: the usual ones below the screen's own, and that one
+    int o[DAISY_LINE_CHOICES], n = daisy_line_choices(2260, o);
+    want("choices on a large screen", n, 8); want("the most of the usual ones", o[6], 2160); want("the screen's own", o[7], DAISY_LINES_SCREEN);
+    want("choices on a phone", daisy_line_choices(1206, o), 6); want("no 1440 there", o[4], 1080);
+    want("1080 is its own", daisy_line_choices(1080, o), 5);
+    // more than 1080 only for who chose it
+    daisy_set_lines(0, 2260); want("Auto", daisy_lines_most(), 1080); want("Auto, for old programs", daisy_lines_told(), 0);
+    want("a program that was only told takes it at its start", daisy_lines_fixed(), 1);
+    daisy_set_lines(1440, 2260); want("1440", daisy_lines_most(), 1440); want("told", daisy_lines_told(), 1440);
+    daisy_set_lines(2160, 1206); want("not above the screen", daisy_lines_told(), 1206);
+    daisy_set_lines(DAISY_LINES_SCREEN, 2260); want("the screen's own", daisy_lines_told(), 2260);
+    want("one that asks as it draws follows", daisy_lines() == 2260 && !daisy_lines_fixed(), 1);
     // a program that did not take the new size gets the old one back, and no other
     daisy_set_lines(900, 1080);
     want("chosen", daisy_lines(), 900);
@@ -49,7 +64,7 @@ int main(void) {
     want("back to the size of its picture", daisy_lines(), 720);
     daisy_set_lines(1080, 1080);
     daisy_keep_lines(540);
-    want("kept", daisy_lines(), 720);
+    want("kept", daisy_lines(), 720); want("until it starts again", daisy_lines_fixed(), 1);
     // slow while it loads, then with room to spare: back at the top within half a minute
     daisy_pace load = {0};
     want("slow while loading", hold(60, 1, 33, 20, 2, &load), 30);

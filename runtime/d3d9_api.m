@@ -5,6 +5,7 @@
 #include <TargetConditionals.h>
 #include "pe2.h"
 #include "refresh.h"
+#include "modes.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -38,13 +39,19 @@ COM(IDirect3D9, GetAdapterIdentifier, 4) {
     v[2] = 0x10de; v[3] = 0x0091; v[4] = 0; v[5] = 0xa1;
     return D3D_OK;
 }
-static const uint32_t MODES[][2] = {{640,480},{800,600},{1024,768},{1152,864},{1280,720},{1280,768},{1280,800},{1280,960},
-                                    {1280,1024},{1360,768},{1440,900},{1600,900},{1600,1200},{1680,1050},{1920,1080}};
-#define NMODES (sizeof MODES / sizeof *MODES)
-COM(IDirect3D9, GetAdapterModeCount, 3) { return a[2] == 22 || a[2] == 23 ? NMODES : 0; }
+/* the same sizes as every other version of Direct3D says (modes.h), with the screen's own */
+static int modes(uint32_t (*o)[2]) {
+    uint32_t w = 0, h = 0;
+#if TARGET_OS_IOS || defined(DAISY_W64)
+    void pe2_screen_size(uint32_t *, uint32_t *); pe2_screen_size(&w, &h);
+#else
+    CGRect b = CGDisplayBounds(CGMainDisplayID()); w = b.size.width; h = b.size.height;
+#endif
+    return usual_modes((int)w, (int)h, daisy_lines_told(), MODES_D3D, o); }
+COM(IDirect3D9, GetAdapterModeCount, 3) { uint32_t m[MODES_ROOM][2]; return a[2] == 22 || a[2] == 23 ? (uint32_t)modes(m) : 0; }
 COM(IDirect3D9, EnumAdapterModes, 5) {
-    if (a[3] >= NMODES) return D3DERR_INVALIDCALL;
-    uint32_t *m = P(a[4]); m[0] = MODES[a[3]][0]; m[1] = MODES[a[3]][1]; m[2] = (uint32_t)daisy_refresh(); m[3] = a[2]; return D3D_OK;
+    uint32_t all[MODES_ROOM][2]; if (a[3] >= (uint32_t)modes(all)) return D3DERR_INVALIDCALL;
+    uint32_t *m = P(a[4]); m[0] = all[a[3]][0]; m[1] = all[a[3]][1]; m[2] = (uint32_t)daisy_refresh(); m[3] = a[2]; return D3D_OK;
 }
 COM(IDirect3D9, GetAdapterDisplayMode, 3) {
     uint32_t *m = P(a[2]);

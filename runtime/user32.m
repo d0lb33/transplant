@@ -3,6 +3,7 @@
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <Metal/Metal.h>
+#include "modes.h"
 #include "pe2.h"
 #include "input.h"
 #include <stdio.h>
@@ -531,14 +532,12 @@ NATIVE(user32, GetSystemMetrics, 1) {
 }
 NATIVE(user32, SystemParametersInfoA, 4) { if (a[2]) memset(P(a[2]), 0, 4); return 1; }
 NATIVE(user32, ChangeDisplaySettingsA, 2) { return 0; }
-static const uint32_t MODES[][2] = {{640,480},{800,600},{1024,768},{1152,864},{1280,720},{1280,768},{1280,800},{1280,960},{1280,1024},{1360,768},{1440,900},{1600,900},{1600,1200},{1680,1050},{1920,1080}};
 NATIVE(user32, EnumDisplaySettingsA, 3) {
     uint8_t *d = P(a[2]); uint32_t i = a[1];
     NSRect s = NSScreen.mainScreen.frame;
     uint32_t w, h;
     if (i == 0xffffffff || i == 0xfffffffe) { w = s.size.width; h = s.size.height; }
-    else if (i < sizeof MODES / sizeof *MODES) { w = MODES[i][0]; h = MODES[i][1]; }
-    else return 0;
+    else { uint32_t m[MODES_ROOM][2]; if (i >= (uint32_t)usual_modes(s.size.width, s.size.height, 0, MODES_D3D, m)) return 0; w = m[i][0]; h = m[i][1]; }
     *(uint16_t *)(d + 36) = 156; *(uint32_t *)(d + 40) = 0x5c0000;
     *(uint32_t *)(d + 104) = 32; *(uint32_t *)(d + 108) = w; *(uint32_t *)(d + 112) = h; *(uint32_t *)(d + 120) = 60;
     return 1;

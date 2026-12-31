@@ -1,5 +1,6 @@
 /* user32 + UIKit / CAMetalLayer / touch / pointer / keyboard host for DAISY iOS / iPadOS. */
 #include "../runtime/refresh.h"
+#include "../runtime/modes.h"
 #import "daisy_ios.h"
 #import <CoreFoundation/CoreFoundation.h>
 #import <QuartzCore/QuartzCore.h>
@@ -371,6 +372,9 @@ void pe2_display_size(uint32_t *w, uint32_t *h) {
     if (h) *h = g_display_h;
 }
 
+/* the screen itself, whatever size the program gave it */
+void pe2_screen_size(uint32_t *w, uint32_t *h) { *w = g_screen_w; *h = g_screen_h; }
+
 static GuestWindow *windowFor(uint32_t handle) {
     if (handle < windowBase || handle - windowBase >= sizeof(g_windows) / sizeof(*g_windows)) return NULL;
     GuestWindow *w = &g_windows[handle - windowBase];
@@ -478,7 +482,7 @@ void pe2_ios_attach_windows(UIView *root) {
     g_views = [NSMutableDictionary new];
     g_paint_labels = [NSMutableDictionary new];
     CGSize sz = UIScreen.mainScreen.bounds.size;
-    daisy_desktop_size(sz.width, sz.height, &g_screen_w, &g_screen_h);
+    daisy_desktop_size(sz.width, sz.height, daisy_lines_told(), &g_screen_w, &g_screen_h);
     g_display_w = g_screen_w; g_display_h = g_screen_h;
     fprintf(stderr, "pe2: the desktop is %ux%u, on a screen of %.0fx%.0f points\n", g_screen_w, g_screen_h, sz.width, sz.height);
     g_display_link = [CADisplayLink displayLinkWithTarget:[DaisyGdiPresenter new] selector:@selector(presentFrames:)];
@@ -1334,6 +1338,23 @@ NATIVE(user32, ShowCursor, 1) {
     pthread_mutex_unlock(&g_qlock);
     requestMouseMode(); return (uint32_t)n;
 }
+/* DEVMODEA and DEVMODEW differ in the length of their two names */
+static uint32_t displayMode(const uint32_t *a, uint32_t names) {
+    uint32_t w = g_display_w, h = g_display_h, m[MODES_ROOM][2];
+    if (!a[2]) return 0;
+    if (a[1] < 0xfffffffeu) {
+        if (a[1] >= (uint32_t)usual_modes((int)g_screen_w, (int)g_screen_h, daisy_lines_told(), MODES_D3D, m)) return 0;
+        w = m[a[1]][0]; h = m[a[1]][1];
+    }
+    uint8_t *d = P(a[2]);
+    uint32_t fields = 0x5c0000, bits = 32, v[4] = {w, h, 0, (uint32_t)daisy_refresh()};
+    uint16_t size = (uint16_t)(92 + 2 * names);
+    memcpy(d + names + 4, &size, 2); memcpy(d + names + 8, &fields, 4);
+    memcpy(d + 2 * names + 40, &bits, 4); memcpy(d + 2 * names + 44, v, sizeof v);
+    return 1;
+}
+NATIVE(user32, EnumDisplaySettingsA, 3) { return displayMode(a, 32); }
+NATIVE(user32, EnumDisplaySettingsW, 3) { return displayMode(a, 64); }
 NATIVE(user32, ChangeDisplaySettingsA, 2) {
     if (!a[0]) { g_display_w = g_screen_w; g_display_h = g_screen_h; return 0; }
     const uint8_t *mode = P(a[0]);

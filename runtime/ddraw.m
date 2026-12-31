@@ -22,6 +22,7 @@ typedef NSView PE2View;
 #import <IOSurface/IOSurface.h>
 #endif
 #include "refresh.h"
+#include "modes.h"
 #include "pe2.h"
 #include "w32heap.h"
 #include "guest_launch.h"
@@ -393,13 +394,13 @@ NATIVE(ddimpl, CreateSurface, 4) {
 }
 NATIVE(ddimpl, DuplicateSurface, 3) { return DDERR_UNSUPPORTED; }
 NATIVE(ddimpl, EnumDisplayModes, 5) {
-    static const int m[][2] = {{320, 200}, {320, 240}, {640, 400}, {640, 480}, {800, 600}, {1024, 768}, {1152, 864}, {1280, 720}, {1280, 800}, {1280, 960}, {1280, 1024}, {1366, 768}, {1600, 900}, {1600, 1200}, {1680, 1050}, {1920, 1080}};
+    uint32_t m[MODES_ROOM][2]; int n = usual_modes(0, 0, daisy_lines_told(), MODES_DDRAW, m);
     static const int b[] = {8, 16, 32};
     int v47 = VER(a[0]) >= 2; uint32_t sz = v47 ? 124 : 108; uint8_t *ds = lo_alloc(sz, 1);
     const uint32_t *flt = P(a[2]);
-    for (int i = 0; i < (int)(sizeof m / sizeof *m); i++) for (int j = 0; j < 3; j++) {
-        if (flt && (flt[1] & 4) && flt[3] != (uint32_t)m[i][0]) continue;
-        if (flt && (flt[1] & 2) && flt[2] != (uint32_t)m[i][1]) continue;
+    for (int i = 0; i < n; i++) for (int j = 0; j < 3; j++) {
+        if (flt && (flt[1] & 4) && flt[3] != m[i][0]) continue;
+        if (flt && (flt[1] & 2) && flt[2] != m[i][1]) continue;
         if (flt && (flt[1] & 0x1000) && ((uint32_t *)(flt + 18))[3] != (uint32_t)b[j]) continue;
         ddsurf t = {0}; t.w = m[i][0]; t.h = m[i][1]; set_format(&t, b[j], 0, 0, 0, 0); t.pitch = t.w * b[j] / 8;
         *(uint32_t *)ds = sz; fill_desc(&t, ds, v47); ((uint32_t *)ds)[1] |= 0x40000; ((uint32_t *)ds)[6] = 60;   /* REFRESHRATE */

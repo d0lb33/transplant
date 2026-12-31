@@ -1,10 +1,11 @@
-// A swap chain that takes the whole screen in the app (w64/fullscreen.h), and the sizes a screen says it has (w64/picture.h).
+// A swap chain that takes the whole screen in the app (w64/fullscreen.h), and the sizes a screen says it has (runtime/modes.h).
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
 #include <pthread.h>
 #import <CoreGraphics/CoreGraphics.h>
 #include "../../w64/picture.h"
+#include "../../runtime/modes.h"
 static CGSize own = {1720, 1080}, mode; static int calls;
 CGSize w64_ios_full(void) { return own; }
 CGSize w64_ios_guest(void) { return mode.width ? mode : own; }

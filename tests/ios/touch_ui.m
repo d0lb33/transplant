@@ -4,6 +4,25 @@
 // the real control-to-XInput path without a guest binary or a paired gamepad.
 #import "../../ios/TouchController.m"
 #include <assert.h>
+#if TARGET_OS_MACCATALYST
+int daisy_mac_whole(double *w, double *h) { *w = 1800; *h = 1130; return 1; }     // ios/MacWindow.m
+#endif
+/* The Resolution menu: up to the screen's own, and a choice made on a larger screen stays until another is made */
+static void checkLines(void) {
+    NSUserDefaults *d = daisy_game_defaults(); id before = [d objectForKey:linesKey];
+    NSArray<NSNumber *> *values; NSInteger at; int screen = daisy_screen_lines();
+    [d setInteger:0 forKey:linesKey]; NSArray *names = daisy_line_names(&values, d, &at);
+    assert(at == 0 && [names[0] isEqual:@"Auto"] && names.count == values.count && [names.lastObject isEqual:([NSString stringWithFormat:@"Native (%dp)", screen])]);
+    for (NSNumber *v in values) assert(v.intValue < screen);
+    [d setInteger:DAISY_LINES_SCREEN forKey:linesKey]; daisy_line_names(&values, d, &at); assert(at == (NSInteger)values.count - 1);
+    [d setInteger:720 forKey:linesKey]; daisy_line_names(&values, d, &at); assert(values[at].intValue == 720);
+    [d setInteger:9000 forKey:linesKey]; daisy_line_names(&values, d, &at); assert(at == (NSInteger)values.count - 1);
+    DaisyTouchPad *pad = [[DaisyTouchPad alloc] initWithFrame:CGRectMake(0, 0, 800, 400)];
+    [pad changed]; assert([d integerForKey:linesKey] == 9000);
+    UISegmentedControl *lines = [pad valueForKey:@"_lines"]; lines.selectedSegmentIndex = 1; [pad changed]; assert([d integerForKey:linesKey] == 540);
+    assert([[pad aboutLines] containsString:@"start"]);
+    if (before) [d setObject:before forKey:linesKey]; else [d removeObjectForKey:linesKey];
+}
 
 dispatch_block_t daisy_launch_home;                       // ios/Launcher.m: set in an app of many games
 NSString *daisy_launch_name;
@@ -543,6 +562,7 @@ static void launchOptions(void) {
 }
 
 int main(void) {
+    @autoreleasepool { checkLines(); }
     @autoreleasepool {
         launchOptions();
         daisy_controls_kept = nil;

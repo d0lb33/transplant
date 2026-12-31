@@ -4,6 +4,7 @@
 #include <stdatomic.h>
 #import "LaunchOptions.h"
 #import "TouchController.h"
+#include "MacWindow.h"
 #import "TouchState.h"
 #import "PerfMonitor.h"
 #import "PadMenu.h"
@@ -408,7 +409,27 @@ static NSString *const traceKey = @"DaisyPadTrace", *const fpsKey = @"DaisyPadFP
     *const statsKey = @"DaisyPerfDetails", *const quickKey = @"DaisyQuickSwitch";
 typedef NS_ENUM(NSInteger, PadMode) { Always, Fades, Touched, Hidden };
 static NSString *const linesKey = @"DaisyResolution";
-static const int lineChoices[] = {0, 540, 720, 900, 1080};
+int daisy_screen_lines(void) {
+    CGSize s = UIScreen.mainScreen.bounds.size;
+#if TARGET_OS_MACCATALYST
+    double w, h;
+    if (daisy_mac_whole(&w, &h)) s = CGSizeMake(w, h);       // without the menu bar's strip beside the camera
+#endif
+    return (int)lround(MIN(s.width, s.height) * UIScreen.mainScreen.scale);
+}
+NSArray<NSString *> *daisy_line_names(NSArray<NSNumber *> **values, NSUserDefaults *settings, NSInteger *chosen) {
+    int screen = daisy_screen_lines(), all[DAISY_LINE_CHOICES], n = daisy_line_choices(screen, all);
+    NSInteger set = [settings integerForKey:linesKey];
+    NSMutableArray *names = [NSMutableArray array], *each = [NSMutableArray array];
+    *chosen = set >= screen ? n - 1 : 0;                     // chosen on a larger screen: this one's own is the nearest
+    for (int i = 0; i < n; i++) {
+        if (all[i] == set) *chosen = i;
+        [each addObject:@(all[i])];
+        [names addObject:all[i] == DAISY_LINES_SCREEN ? [NSString stringWithFormat:@"Native (%dp)", screen] : all[i] ? [NSString stringWithFormat:@"%dp", all[i]] : @"Auto"];
+    }
+    *values = each;
+    return names;
+}
 static NSString *const rateKey = @"DaisyFrameRate";
 #if TARGET_OS_MACCATALYST
 #define DAISY_UNCAPPED_SAYS "Uncapped has no limit. Some older games run too fast above 60, and some use the new limit the next time they start."
@@ -803,6 +824,8 @@ static const CGFloat smallest = .6, largest = 1.6;
     UISwitch *_gamepad, *_float, *_debug, *_counter, *_haptics, *_rest, *_spin, *_stats, *_metal;
     UISlider *_opacity;
     UISegmentedControl *_mode, *_lines, *_rate;
+    NSArray<NSNumber *> *_lineValues;
+    NSInteger _linesSet;                // the choice that is stored
     BOOL _held;                      // the game waits while the settings are open
     BOOL _asleep, _dim, _open, _pad, _touchKeys, _menuEscape, _menuDown;
     Place _places[2][Pieces];
@@ -867,9 +890,10 @@ static const CGFloat smallest = .6, largest = 1.6;
     _debug = [self toggle:traceKey];
     if (pe2_clock_rest([prefs boolForKey:restKey])) _rest = [self toggle:restKey];
     if (pe2_spin_rest([prefs boolForKey:spinKey])) _spin = [self toggle:spinKey];
-    _lines = [[UISegmentedControl alloc] initWithItems:@[@"Auto", @"540p", @"720p", @"900p", @"1080p"]];
-    _lines.selectedSegmentIndex = 0;
-    for (int i = 1; i < 5; i++) if (lineChoices[i] == [daisy_game_defaults() integerForKey:linesKey]) _lines.selectedSegmentIndex = i;
+    NSArray<NSNumber *> *lines;
+    _lines = [[UISegmentedControl alloc] initWithItems:daisy_line_names(&lines, daisy_game_defaults(), &_linesSet)];
+    _lineValues = lines;
+    _lines.selectedSegmentIndex = _linesSet;
     [_lines addTarget:self action:@selector(changed) forControlEvents:UIControlEventValueChanged];
     _rate = [[UISegmentedControl alloc] initWithItems:@[@"Auto", @"30 fps", @"60 fps", @"120 fps", @"Uncapped"]];
     _rate.selectedSegmentIndex = 0;
@@ -1224,7 +1248,7 @@ static const CGFloat smallest = .6, largest = 1.6;
 #endif
     NSString *even = @"Frame rate Auto holds the highest rate that stays even, which looks smoother and keeps the device cooler. It goes up to 60. 120 needs a 120 Hz screen. " DAISY_UNCAPPED_SAYS;
     if (daisy_lines_used()) [groups addObject:@[@"Picture", @[[self row:@"Frame Rate" with:daisy_menu_of(_rate)], [self row:@"Resolution" with:daisy_menu_of(_lines)]],
-        [even stringByAppendingString:@" Resolution Auto lowers the resolution when the graphics chip can't keep up and raises it when there is room. The game may pause briefly when it changes. Some games keep the resolution they started with and take a new one the next time they start."]]];
+        [NSString stringWithFormat:@"%@\n\n%@", even, [self aboutLines]]]];
     else [groups addObject:@[@"Picture", @[[self row:@"Frame Rate" with:daisy_menu_of(_rate)]], even]];
     [groups addObject:@[@"Performance", @[[self row:@"FPS Counter" with:_counter], [self row:@"Performance Details" with:_stats],
         [self row:@"Metal HUD" with:_metal]],
@@ -1584,9 +1608,17 @@ static const CGFloat smallest = .6, largest = 1.6;
 }
 // The resolution chosen for this game. Told before it starts: a game asks for the sizes of the screen once.
 - (void)applyLines {
-    CGSize points = self.bounds.size;
-    CGFloat most = MIN(points.width, points.height) * UIScreen.mainScreen.scale;
-    if (most > 0) daisy_set_lines(lineChoices[MAX(0, _lines.selectedSegmentIndex)], (int)most);
+    int most = daisy_screen_lines();
+    if (most > 0) daisy_set_lines(_lineValues[MAX(0, _lines.selectedSegmentIndex)].intValue, most);
+}
+- (NSString *)aboutLines {
+    daisy_perf_stats now;
+    daisy_perf_read(&now);
+    NSString *size = now.width && now.height ? [NSString stringWithFormat:@"The game draws %u × %u now. ", now.width, now.height] : @"";
+    NSString *takes = daisy_lines_fixed() ? @"This game takes a new resolution when it starts: close it and open it again." :
+        @"Some games follow a new resolution at once, with a short pause. Others need a restart: close the game and open it again.";
+    return [NSString stringWithFormat:@"%@%@ It is also the most that a game offers in its own settings, where you may have to choose it. A higher one needs more graphics power and memory. %@",
+        size, takes, daisy_lines_fixed() ? @"Auto leaves it to the game." : @"Auto lowers it when the graphics chip can't keep up and raises it when there is room."];
 }
 - (void)changed {
     NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
@@ -1606,8 +1638,10 @@ static const CGFloat smallest = .6, largest = 1.6;
     _deck.opacity = _opacity.value;
     if (_rest) { [prefs setBool:_rest.on forKey:restKey]; pe2_clock_rest(_rest.on); }
     if (_spin) { [prefs setBool:_spin.on forKey:spinKey]; pe2_spin_rest(_spin.on); }
-    int lines = lineChoices[MAX(0, _lines.selectedSegmentIndex)];
-    [daisy_game_defaults() setInteger:lines forKey:linesKey];
+    if (_lines.selectedSegmentIndex != _linesSet) {              // else one that was chosen on another screen stays as it is
+        _linesSet = _lines.selectedSegmentIndex;
+        [daisy_game_defaults() setInteger:_lineValues[MAX(0, _linesSet)].integerValue forKey:linesKey];
+    }
     [self applyLines];
     int rate = rateChoices[MAX(0, _rate.selectedSegmentIndex)];
     [daisy_game_defaults() setInteger:rate forKey:rateKey];

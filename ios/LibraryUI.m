@@ -3,6 +3,7 @@
  * is not written yet says so where it stands, and changes nothing. */
 #import "Library.h"
 #import "MacControls.h"
+#import "TouchController.h"
 #import "Launcher.h"
 #import "GameSign.h"
 #import "Engine.h"
@@ -2428,9 +2429,11 @@ static void reopen(DaisyGame *next) {
     if (now != self.navigationItem.title && ![now isEqual:self.navigationItem.title]) self.navigationItem.title = now;
 }
 - (UIButton *)choice:(NSArray *)names values:(NSArray<NSNumber *> *)values key:(NSString *)key {
+    NSUInteger at = [values indexOfObject:@([_game.settings integerForKey:key])];
+    return [self choice:names values:values at:at == NSNotFound ? 0 : at key:key];
+}
+- (UIButton *)choice:(NSArray *)names values:(NSArray<NSNumber *> *)values at:(NSUInteger)at key:(NSString *)key {
     NSUserDefaults *d = _game.settings;
-    NSUInteger at = [values indexOfObject:@([d integerForKey:key])];
-    if (at == NSNotFound) at = 0;
     NSMutableArray *all = [NSMutableArray array];
     for (NSUInteger i = 0; i < names.count; i++) {
         UIAction *a = [UIAction actionWithTitle:names[i] image:nil identifier:nil handler:^(UIAction *x) { (void)x; [d setInteger:values[i].integerValue forKey:key]; }];
@@ -2489,15 +2492,19 @@ static void reopen(DaisyGame *next) {
     }
     {
         DaisyRow *rate = [DaisyRow named:@"Frame Rate" detail:nil symbol:@"speedometer" does:nil], *lines = [DaisyRow named:@"Resolution" detail:nil symbol:@"aspectratio" does:nil];
-        if (live) for (DaisyRow *r in @[rate, lines]) {
-            NSInteger n = [g.settings integerForKey:r == rate ? @"DaisyFrameRate" : @"DaisyResolution"];
-            r.detail = r == rate && n >= DAISY_UNCAPPED ? @"Uncapped" : n ? [NSString stringWithFormat:r == rate ? @"%ld fps" : @"%ldp", (long)n] : @"Auto";
+        NSArray<NSNumber *> *sizes;
+        NSInteger size;
+        NSArray<NSString *> *names = daisy_line_names(&sizes, g.settings, &size);
+        if (live) {
+            NSInteger n = [g.settings integerForKey:@"DaisyFrameRate"];
+            rate.detail = n >= DAISY_UNCAPPED ? @"Uncapped" : n ? [NSString stringWithFormat:@"%ld fps", (long)n] : @"Auto";
+            lines.detail = names[size];
         } else {
             rate.control = [self choice:@[@"Auto", @"30 fps", @"60 fps", @"120 fps", @"Uncapped"] values:@[@0, @30, @60, @120, @(DAISY_UNCAPPED)] key:@"DaisyFrameRate"];
-            lines.control = [self choice:@[@"Auto", @"540p", @"720p", @"900p", @"1080p"] values:@[@0, @540, @720, @900, @1080] key:@"DaisyResolution"];
+            lines.control = [self choice:names values:sizes at:size key:@"DaisyResolution"];
         }
         [groups addObject:@[@"Picture", g.macGame || (live && !daisy_lines_used()) ? @[rate] : @[rate, lines], live ? @"While you play, change this from inside the game: resume it and tap the gear, or hold View and Menu on a controller." :
-            g.macGame ? @"Auto keeps the picture smooth and the device cool. Set the resolution in the game." : @"Auto keeps the picture smooth and the device cool. Some games have a resolution of their own."]];
+            g.macGame ? @"Auto keeps the picture smooth and the device cool. Set the resolution in the game." : @"Auto keeps the picture smooth and the device cool. A higher resolution needs more graphics power and memory. It is the most that the game offers in its own settings, where you may have to choose it."]];
 
         DaisyControlGame *pad = daisy_game_controls(g);
         DaisyRow *controls = [DaisyRow named:@"Controls" detail:g.sample ? @"Global" : daisy_controls_of(pad) symbol:@"hand.tap" does:g.sample ? ^{ daisy_tell(weak, @"This is a sample", @"Add a game of your own to change this."); } :
