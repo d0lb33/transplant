@@ -19,6 +19,7 @@ imm_atomic_umin sync'''.split()
 TEMP, INPUT, OUTPUT, XTEMP, IMM, IMM64, SAMP, RES, CB, ICB, LABEL, PRIMID, ODEPTH, NULL = range(14)
 OMASK, UAV, TGSM, TID, GID, TIG, ICOV, TIGF, ODGE, ODLE = 15, 30, 31, 32, 33, 34, 35, 36, 38, 39
 OCPID, FORKID, JOINID, ICP, OCP, PCONST, DOMAIN = range(22, 29)
+SIGS = {b'N': 24, b'5': 28, b'1': 32}       # bytes of an entry: from 28 on its stream comes first, and the last ends with its precision
 class Bad(Exception): pass
 class Opnd: pass
 class Ins: pass
@@ -30,8 +31,8 @@ class Shader:
         for o in struct.unpack_from('<%dI' % n, b, 32):
             t, z = b[o:o+4], struct.unpack_from('<I', b, o + 4)[0]; d = b[o+8:o+8+z]
             if t in (b'SHDR', b'SHEX'): code = d
-            elif t == b'ISGN': s.isgn = s.sig(d, 24)
-            elif t in (b'OSGN', b'OSG5'): s.osgn = s.sig(d, 28 if t == b'OSG5' else 24)
+            elif t in (b'ISGN', b'ISG1'): s.isgn = s.sig(d, SIGS[t[3:]])
+            elif t in (b'OSGN', b'OSG5', b'OSG1'): s.osgn = s.sig(d, SIGS[t[3:]])
             elif t == b'DXIL': raise Bad('shader model 6 (DXIL)')
         if code is None: raise Bad('no code')
         s.w = struct.unpack('<%dI' % (len(code) // 4), code); s.ver = s.w[0]; s.kind = {0: 'ps', 1: 'vs', 2: 'gs', 3: 'hs', 4: 'ds', 5: 'cs'}[s.ver >> 16]
@@ -53,7 +54,7 @@ class Shader:
     def sig(s, d, stride):
         n = struct.unpack_from('<I', d, 0)[0]; out = []
         for k in range(n):
-            q = 8 + stride * k + (4 if stride == 28 else 0); no, si, sv, ct, rg, mk = struct.unpack_from('<6I', d, q)
+            q = 8 + stride * k + (4 if stride > 24 else 0); no, si, sv, ct, rg, mk = struct.unpack_from('<6I', d, q)
             out.append(dict(name=d[no:d.index(0, no)].decode(), idx=si, sv=sv, type=ct, reg=rg, mask=mk & 15, used=mk >> 8 & 15))
         return out
     def opnd(s, p):

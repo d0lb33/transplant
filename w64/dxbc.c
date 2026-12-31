@@ -177,7 +177,7 @@ static sigs signature(gen *g, size_t d, uint32_t size, uint32_t stride) {
     if (s.n > 256 || end > g->nb) bad(g, "signature");
     s.at = get(g, sizeof *s.at * (s.n + 1));
     for (uint32_t k = 0; k < s.n; k++) {
-        size_t q = d + 8 + (size_t)stride * k + (stride == 28 ? 4 : 0); size_t name = d + rd(g, q);
+        size_t q = d + 8 + (size_t)stride * k + (stride > 24 ? 4 : 0)   /* the stream comes first */; size_t name = d + rd(g, q);
         if (name >= end || !memchr(g->b + name, 0, end - name)) bad(g, "signature name");
         s.at[k] = (sig){F(g, "%s", (const char *)g->b + name), rd(g, q + 4), rd(g, q + 8), rd(g, q + 12), rd(g, q + 16), rd(g, q + 20) & 15, rd(g, q + 20) >> 8 & 15};
     }
@@ -217,7 +217,9 @@ static void parse(gen *g, const void *bytes, size_t n) {
         if (z > n - o - 8) bad(g, "cut short");
         if (!memcmp(t, "SHDR", 4) || !memcmp(t, "SHEX", 4)) { code = o + 8; size = z; }
         else if (!memcmp(t, "ISGN", 4)) g->isgn = signature(g, o + 8, z, 24);
+        else if (!memcmp(t, "ISG1", 4)) g->isgn = signature(g, o + 8, z, 32);      /* with a precision for each, as a shader with min16float has */
         else if (!memcmp(t, "OSGN", 4)) g->osgn = signature(g, o + 8, z, 24);
+        else if (!memcmp(t, "OSG1", 4)) g->osgn = signature(g, o + 8, z, 32);
         else if (!memcmp(t, "OSG5", 4)) g->osgn = signature(g, o + 8, z, 28);
         else if (!memcmp(t, "DXIL", 4)) bad(g, "shader model 6 (DXIL)");
     }

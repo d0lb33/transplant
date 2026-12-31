@@ -100,18 +100,19 @@ def ins(name, *operands, bits=0, off=None, tail=()):
     return [OP[name] | bits | (1 + len(ext) + len(body)) << 24 | (1 << 31 if ext else 0)] + ext + body
 
 
-def signature(rows):
+def signature(rows, precise=False):
     head, names = struct.pack("<2I", len(rows), 8), b""
     for name, idx, sv, kind, reg, mask, *used in rows:
-        head += struct.pack("<6I", 8 + 24 * len(rows) + len(names), idx, sv, kind, reg, mask | (used or [mask])[0] << 8)
+        entry = struct.pack("<6I", 8 + (32 if precise else 24) * len(rows) + len(names), idx, sv, kind, reg, mask | (used or [mask])[0] << 8)
+        head += bytes(4) + entry + struct.pack("<I", 1) if precise else entry      # a stream before it, a precision after it
         names += name.encode() + b"\0"
     return head + names
 
 
-def container(kind, code, isgn=(), osgn=()):
+def container(kind, code, isgn=(), osgn=(), precise=False):
     words = [KIND[kind] << 16 | 0x50, 0] + [w for i in code for w in i]
     words[1] = len(words)
-    chunks = [(b"ISGN", signature(isgn)), (b"OSGN", signature(osgn)), (b"SHEX", struct.pack(f"<{len(words)}I", *words))]
+    chunks = [(b"ISG1" if precise else b"ISGN", signature(isgn, precise)), (b"OSG1" if precise else b"OSGN", signature(osgn, precise)), (b"SHEX", struct.pack(f"<{len(words)}I", *words))]
     at, table, body = 32 + 4 * len(chunks), b"", b""
     for tag, d in chunks:
         table += struct.pack("<I", at + len(body))
@@ -277,6 +278,15 @@ class Dxbc(unittest.TestCase):
         named, read = native(self.tool, jobs)
         self.assertNotIn("a2", named[0])
         self.assertEqual(read, (None, "clip distance read in a pixel shader"))
+
+    def test_signatures_with_a_precision(self):
+        """a shader with min16float lists what it takes and gives in ISG1 and OSG1 (Unity's own shaders of menus)"""
+        code = DCL + [ins("mov", operand(dxbc.OUTPUT, 0, mask=15), operand(dxbc.INPUT, 1)), ins("ret")]
+        jobs = self.files({"plain": container("ps", code, IN, OUT[:1]), "precise": container("ps", code, IN, OUT[:1], True)})
+        self.assertEqual(compare((self.tool, jobs)), ([], 2))
+        plain, precise = native(self.tool, [(p, "f", None) for p, _, _ in jobs])
+        self.assertIn("a1", plain[0])
+        self.assertEqual(precise, plain)
 
     def test_slice_geometry(self):
         v = [ins("mov", operand(dxbc.OUTPUT, 0, mask=15), operand(dxbc.INPUT, k, 0)) for k in range(3)]
