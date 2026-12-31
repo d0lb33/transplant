@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import build_ios  # noqa: E402
 import places  # noqa: E402
+import dx12_own as own  # noqa: E402
+from test_d3d11_shaders import shader  # noqa: E402
 
 KIT = places.part("kit/sc")
 HLSL = """[RootSignature("RootConstants(num32BitConstants=4, b0)")]
@@ -72,12 +74,12 @@ class Live(unittest.TestCase):
             subprocess.run([KIT / "bin/dxc", "-T", "ps_6_0", "-E", "main", "-Fo", tmp / "a.dxc", tmp / "a.hlsl"], check=True, capture_output=True)
             (tmp / "game.exe").write_bytes(b"MZ\0d3d12.dll\0")
             helpers = build_ios.shader_converter(tmp, [tmp / "game.exe"], "maccatalyst")
-            self.assertEqual(len(helpers), 3)
-            for name in ("with", "without", "learn", "learn2"):
+            self.assertEqual(len(helpers), 4)
+            for name in ("with", "without", "learn", "learn2", "learn3", "learn4", "half"):
                 (tmp / name).mkdir()
 
-            def run(probe, learn):
-                r = subprocess.run([probe, tmp / "a.dxc"], capture_output=True, text=True, timeout=60, env={"W64_LEARN_DIR": str(tmp / learn), "HOME": str(tmp)})
+            def run(probe, learn, *shader):
+                r = subprocess.run([probe, *(shader or [tmp / "a.dxc"])], capture_output=True, text=True, timeout=60, env={"W64_LEARN_DIR": str(tmp / learn), "HOME": str(tmp)})
                 if "no GPU" in r.stdout:
                     self.skipTest("no GPU")
                 self.assertEqual(r.returncode, 0, r.stderr[-3000:])
@@ -97,6 +99,17 @@ class Live(unittest.TestCase):
             self.assertEqual(r.stdout, "8 of 8\n")
             self.assertNotIn("converted ps_", r.stderr)
             self.assertEqual(os.stat(libs[0]).st_mtime_ns, before)
+            # the bytecode of shader model 5, as Unity gives it to Direct3D 12, goes through a second program first
+            (tmp / "old.dxc").write_bytes(shader("ps", 1))
+            (tmp / "old.rts").write_bytes(own.root([]))
+            for _ in range(2):
+                r = run(probe, "learn3", tmp / "old.dxc", tmp / "old.rts")
+                self.assertEqual(r.stdout, "8 of 8\n", r.stderr[-3000:])
+            self.assertNotIn("converted ps_", r.stderr)
+            self.assertEqual(next((tmp / "learn3").glob("*.dxc")).read_bytes()[:4], b"DXBC")
+            self.assertFalse(list((tmp / "learn3").glob("live-*")))
+            r = run(catalyst_app(tmp / "half", [h for h in helpers if "dxbc2dxil" not in h[0]]), "learn4", tmp / "old.dxc", tmp / "old.rts")
+            self.assertEqual(r.stdout, "0 of 8\n")
             r = run(catalyst_app(tmp / "without", []), "learn2")                     # an app without it still records
             self.assertEqual(r.stdout, "0 of 8\n")
             self.assertEqual(len(list((tmp / "learn2").glob("*.req"))), 2)

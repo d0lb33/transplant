@@ -177,6 +177,12 @@ static void init12(void) {
         MTLTextureDescriptor *d = [MTLTextureDescriptor new]; d.textureType = ty[k]; d.pixelFormat = k == 5 ? MTLPixelFormatR32Uint : MTLPixelFormatRGBA8Unorm; d.width = d.height = 4; d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite; d.storageMode = MTLStorageModePrivate; g12null[k] = [g_dev newTextureWithDescriptor:d]; [d release]; resident(g12null[k], 1); }
     fprintf(stderr, "d3d12: %s, converted shaders in %s\n", g_dev.name.UTF8String, g12sc.UTF8String); }
 W64(d3d12, D3D12CreateDevice, uint32_t, void *ad, uint32_t lv, const void *iid, t12 **o) { @autoreleasepool { if (lv > 0xc100) { if (o) *o = 0; return 0x887a0004u; } init12(); if (!o) return 1; *o = g12; t_addref(g12); return 0; } }
+/* A Direct3D 11 device beside a Direct3D 12 one, on one of its queues. Both use the same GPU here, so it is the one that every Direct3D 11 program gets.
+   Unity's Direct3D 12 renderer makes it at its start, without a look whether the function is there. It has no ID3D11On12Device: resources cannot be wrapped. */
+W64(d3d11, D3D11On12CreateDevice, uint32_t, t12 *d12, uint32_t fl, const uint32_t *lv, uint32_t nl, t12 *const *q, uint32_t nq, uint32_t node, obj **dev, obj **ctx, uint32_t *flo) {
+    if (dev) *dev = 0; if (ctx) *ctx = 0;
+    if (!d12 || d12->kind != T_DEV || !q || nq != 1 || !q[0] || q[0]->kind != T_QUEUE || node > 1) return E_INVALIDARG;
+    return w_d3d11_D3D11CreateDevice(0, 0, 0, fl, lv, nl, 7, dev, flo, ctx); }
 #define ORD12(n, f) __attribute__((used, section("__DATA,w64nat"))) static const w64_native ord12_##n = {"d3d12.dll", "#" #n, (void *)f};
 ORD12(101, w_d3d12_D3D12CreateDevice) ORD12(102, w_d3d12_D3D12GetDebugInterface)
 M(ID3D12Device, GetNodeCount, uint32_t, t12 *t) { return 1; }
@@ -507,7 +513,7 @@ static NSDictionary *lib12(const char *k, const void *code, uint64_t n, t12 *rs,
 #if DAISY_MAKE12
     if (map && !g12fold && !g12x && !emu && make12_first() && (r0 = made12(k, code, n, h0, rs, fn, map))) return [r0 autorelease];
 #endif
-    if (dir && !g12fold && !g12x && conv12_now(dir, k, h0, rs->hash, emu) && (r0 = load12([lo stringByAppendingPathComponent:N], fn))) return r0;
+    if (dir && !g12fold && !g12x && conv12_now(dir, k, h0, rs->hash, emu, older12(code, n)) && (r0 = load12([lo stringByAppendingPathComponent:N], fn))) return r0;
 #if DAISY_MAKE12
     if (map && !g12fold && !g12x && !emu && !make12_first() && (r0 = made12(k, code, n, h0, rs, fn, map))) return [r0 autorelease];
 #endif
@@ -956,7 +962,7 @@ M(IDXGIOutput6, GetDesc1, uint32_t, obj *t, uint8_t *d) { w_IDXGIOutput_GetDesc(
 M(IDXGIOutput6, CheckHardwareCompositionSupport, uint32_t, obj *t, uint32_t *f) { *f = 0; return 0; }
 M(IDXGIOutput1, GetDisplayModeList1, uint32_t, obj *t, uint32_t f, uint32_t fl, uint32_t *n, uint32_t *o) { int k = nmodes(); if (o) { uint32_t m = *n; for (uint32_t i = 0; i < m && i < (uint32_t)k; i++) { uint32_t v[8] = {g_modes[i][0], g_modes[i][1], (uint32_t)daisy_refresh(), 1, f ? f : 28, 1, 0, 0}; memcpy(o + 8 * i, v, 32); } if (m < (uint32_t)k) return 0x887a0003u; } *n = k; return 0; }
 /* ---- Direct3D 11 draws with tessellation, or with a geometry shader that makes new vertices, go through the Direct3D 12 path above.
-   Their DXBC is learned like Direct3D 12 shaders and becomes DXIL at build (tools/gsmerge.py dxbc11), every stage's registers moved to
+   Their DXBC is learned like Direct3D 12 shaders and becomes DXIL at build (tools/gsmerge.py), every stage's registers moved to
    its own space (d11sp), so the stages merge into one vertex shader without one stage's b0 or t0 standing in for another's.
    One root signature: per stage a table of 14 constant buffers then 128 resources, and a table of 16 samplers. */
 static const uint32_t d11sp[6] = {1, 0, 5, 2, 3, 4}; static const int d11st[5] = {VS, PS, GS, HS, DS};   /* VS PS CS GS HS DS -> space */

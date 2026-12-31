@@ -671,6 +671,36 @@ class BuildTest(Case):
             port_setup.game_shaders(self.tmp, port, own=True)       # made by hand
             self.assertEqual(len(ran), count)
 
+    def test_who_gives_direct3d_12_its_older_shaders(self):
+        (self.game / "Unity.exe").write_bytes(b"MZ")
+        data = self.game / "Unity_Data"
+        data.mkdir()
+
+        def settings(*order):
+            """a serialized file with Unity's build settings alone, which end in the order of the graphics interfaces"""
+            body = b"some fields\0" + struct.pack(f"<I{len(order)}I", len(order), *order)
+            kinds = struct.pack("<iB", 19, 0) + struct.pack("<i", 1) + struct.pack("<iBh", 141, 0, -1) + bytes(16)
+            head = b"2022.3.1f1\0" + kinds + struct.pack("<i", 1)
+            head += bytes(-(48 + len(head)) % 4) + struct.pack("<qqIi", 1, 0, len(body), 0)
+            at = 48 + len(head)
+            (data / "globalgamemanagers").write_bytes(struct.pack(">IIIIB3x", 0, 0, 22, 0, 0) + struct.pack(">Iqqq", len(head), at + len(body), at, 0) + head + body)
+
+        def older(exe="Unity.exe", launch=""):
+            return port_setup.older_for_12({"folder": str(self.game), "exe": exe, "launch": launch})
+        self.assertFalse(older())
+        for order, want in (((2,), False), ((2, 18), False), ((18, 2), True), ((18,), True)):
+            settings(*order)
+            self.assertEqual((order, older()), (order, want))
+        settings(2, 18)
+        self.assertTrue(older(launch="-force-d3d12"))
+        self.assertTrue(older(launch="-force-d3d11 -windowed -force-D3D12"))        # the last one counts
+        settings(18, 2)
+        self.assertFalse(older(launch="-force-d3d11"))
+        for name, text, want in (("a.exe", b"D3D12.dll", True), ("b.exe", b"d3d12.dll d3d11.dll", False), ("c.exe", b"d3d11.dll", False)):
+            (self.game / name).write_bytes(b"MZ\0" + text)
+            self.assertEqual((name, older(name)), (name, want))
+        self.assertTrue(older("b.exe", "-dx12"))
+
     def test_direct3d_12_shaders_of_the_archives_are_prepared_once_for_each_system(self):
         port, ran, fails = {"title": "My Game", "exe": "mygame.exe", "bits": 64, "folder": str(self.game)}, [], []
 

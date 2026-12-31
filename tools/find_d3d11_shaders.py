@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Take the Direct3D 11 shaders out of a game's files, so a build has them before anyone has played.
 
-  find_d3d11_shaders.py <game folder> <new folder> [--dxil <stage folder>] [--geometry <request folder>]
+  find_d3d11_shaders.py <game folder> <new folder> [--dxil <stage folder> [--older]] [--geometry <request folder>]
 
 Compiled Direct3D 11 bytecode is a container that starts with DXBC and says its own length, so it is found in any file:
 as it is, in a ZIP member, in a zlib or LZMA stream inside an archive of the game's own, or in Unity's files
 (tools/unity_shaders.py). Writes <kind>_<hash>.dxbc for tools/build_dx11lib.py. With --dxil, the same pass also
-collects self-contained Direct3D 12 stages for tools/dx12_shaders.py. With --geometry, the vertex and geometry shaders that fit
+collects the Direct3D 12 stages for tools/dx12_shaders.py and tools/dx12_library.py. --older: the game gives its Direct3D 11
+bytecode to Direct3D 12, so that is collected there too. With --geometry, the vertex and geometry shaders that fit
 each other are written for tools/geometry.py. Reads the game only."""
 import argparse
 from concurrent.futures import ProcessPoolExecutor
@@ -25,9 +26,15 @@ import geometry  # noqa: E402
 MOST = 25000                   # a build with more would take many minutes and hundreds of megabytes
 
 
+OLDER = ("vs", "ps", "cs")      # stages that tools/dx12_library.py makes from Direct3D 11 bytecode
+
+
 def programs(b, dxil):
     yield from unity.programs(b)
     if dxil:
+        for kind, code in unity.programs(b, (0x51,)):
+            if kind in OLDER or kind == "gs":
+                yield "dxil_" + ("own" if kind in OLDER else kind), code
         for kind, code in dx12_shaders.embedded(b, others=True):
             yield "dxil_" + kind, code
 
@@ -62,6 +69,7 @@ def main():
     p.add_argument("game", type=Path)
     p.add_argument("out", type=Path)
     p.add_argument("--dxil", type=Path)
+    p.add_argument("--older", action="store_true")
     p.add_argument("--geometry", type=Path)
     p.add_argument("--jobs", type=int, default=0)
     a = p.parse_args()
@@ -86,6 +94,10 @@ def main():
         if len(whole) > MOST:
             print("Too many Direct3D 12 shaders with a root signature to prepare them all, using the executable and recorded pairs")
             stages = [s for s in stages if s not in whole]
+        if a.older:
+            older = [("own", b) for k, b in found if k in OLDER]
+            print(f"The game draws with Direct3D 12, so its {len(older)} shaders in the older form are prepared for that too", flush=True)
+            stages += older
         if stages:
             write(stages, a.dxil, ".dxc")
     if len(found) > MOST:

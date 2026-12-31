@@ -230,8 +230,26 @@ static void check_reuse(uint32_t effect, int discard) {
     [tex release];
     [fence release];
 }
+// A Direct3D 11 device beside the Direct3D 12 one, as Unity asks for it
+static void check_11_beside_12(void) {
+    static const uint8_t dxgi[16] = {0xfa,0x77,0xec,0x54,0x77,0x13,0xe6,0x44,0x8c,0x32,0x88,0xfd,0x5f,0x44,0xc8,0x4c};
+    #define MAKE(d, q, n) w_d3d11_D3D11On12CreateDevice(d, 0, levels, 1, q, n, 0, &dev, &ctx, &got)
+    uint32_t levels[] = {0xb000}, got = 0;
+    obj *dev = (obj *)1, *ctx = (obj *)1, *same = NULL, *plain = NULL;
+    t12 *d12 = NULL, *queue = NULL;
+    assert(!w_d3d12_D3D12CreateDevice(NULL, 0xb000, NULL, &d12) && d12);
+    assert(!w_ID3D12Device_CreateCommandQueue(d12, (uint32_t[4]){0}, NULL, &queue) && queue);
+    assert(MAKE(NULL, &queue, 1) == E_INVALIDARG && !dev && !ctx);
+    assert(MAKE(queue, &queue, 1) == E_INVALIDARG && MAKE(d12, &d12, 1) == E_INVALIDARG);
+    assert(MAKE(d12, NULL, 0) == E_INVALIDARG);
+    assert(!MAKE(d12, &queue, 1) && dev && ctx && got == 0xb000);
+    assert(!w_d3d11_D3D11CreateDevice(NULL, 1, NULL, 0, NULL, 0, 7, &plain, NULL, NULL) && plain == dev);
+    assert(!c_qi(dev, dxgi, &same) && same && same->kind == K_DXGIDEV);
+    #undef MAKE
+}
 int main(void) { @autoreleasepool {
     check_roots();
+    check_11_beside_12();  // first: it needs the whole start of Direct3D, which the rest does without
     g_dev = MTLCreateSystemDefaultDevice();
     assert(g_dev);
     g12q[0] = [g_dev newCommandQueue];

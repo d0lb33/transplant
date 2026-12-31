@@ -112,6 +112,26 @@ class Libraries(unittest.TestCase):
         self.assertNotIn(rows[draw], libraries64.included(found, {draw: False}))
         self.assertTrue(rows[draw]["late"])
 
+    def test_il2cpp_plugin_and_burst(self):
+        self.program(need="UnityPlayer.dll")
+        library(self.game / "Bin/UnityPlayer.dll", names=["GameAssembly.dll"])
+        library(self.game / "Bin/GameAssembly.dll", wide_names=["Sound", "steam_api64", "UnrelatedButLonger"])
+        data = self.game / "Bin/play_Data"
+        for dll in ("Sound", "Mixer", "lib_burst_generated", "steam_api64", "Unrelated"):
+            library(data / f"Plugins/x86_64/{dll}.dll", *(["Mixer.dll"] if dll == "Sound" else []))
+        library(data / "Plugins/Sound.dll")
+        library(self.game / "Bin/Tools/Sound.dll")
+        texts = data / "il2cpp_data/Metadata/global-metadata.dat"
+        texts.parent.mkdir(parents=True)
+        texts.write_bytes(b"one textlib_burst_generatedanother")
+        rows = self.rows()
+        self.assertEqual({p for p, r in rows.items() if r["on"]},
+                         {"Bin/UnityPlayer.dll", "Bin/GameAssembly.dll", *(f"Bin/play_Data/Plugins/x86_64/{n}.dll" for n in ("Sound", "Mixer", "lib_burst_generated"))})
+        sound = rows["Bin/play_Data/Plugins/x86_64/Sound.dll"]
+        self.assertEqual((sound["asked_by"], sound["reason"], sound.get("late")), (["GameAssembly.dll"], "managed", True))
+        texts.write_bytes(b"no such text")
+        self.assertFalse(self.rows()["Bin/play_Data/Plugins/x86_64/lib_burst_generated.dll"]["on"])
+
     def settings(self, **more):
         return {"folder": str(self.game), "exe": "Bin/play.exe", "title": "Made Up", "bits": 64, "files": [], "steam": "none",
                 "steam_app_id": 0, "launch": "", "touch": "xinput", "menu_escape": False, "game_files": "none",

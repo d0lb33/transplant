@@ -56,6 +56,16 @@ class FindTest(unittest.TestCase):
         self.assertIn("files: 5", self.run_tool("find_d3d11_shaders.py", self.game, out))
         self.assertEqual({f.stem for f in out.iterdir()}, {name(k, s) for k, s in (("ps", a), ("vs", b), ("ps", c), ("vs", d), ("ps", e))})
 
+    def test_direct3d_12_gets_the_older_ones_if_the_game_gives_it_those(self):
+        a, b, c = shader("ps", 1), shader("vs", 2), bytearray(shader("vs", 6))
+        c[c.index(b"SHEX") + 8] = 0x51
+        (self.game / "game.exe").write_bytes(b"MZ" + a + b + c)
+        for more, want in ((), {bytes(c)}), (("--older",), {a, b, bytes(c)}):         # version 5.1 is for nothing else
+            out = self.tmp / f"out{len(more)}"
+            self.run_tool("find_d3d11_shaders.py", self.game, out / "11", "--dxil", out / "12", *more)
+            self.assertEqual({f.stem for f in (out / "11").iterdir()}, {name("ps", a), name("vs", b)})
+            self.assertEqual({f.name: f.read_bytes() for f in (out / "12").iterdir()}, {f"{name('own', x)}.dxc": x for x in want})
+
     def test_finds_them_in_lzma(self):
         """With and without the size after the settings, one after another with no mark at their end, and next to things that only look like it."""
         def packed(data, window=18):

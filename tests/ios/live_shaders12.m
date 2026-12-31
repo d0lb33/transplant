@@ -7,12 +7,13 @@ static void unused(void) {}
 void *w64_native_fn(const char *dll, const char *name) { return unused; }
 void *w64_trace_method(const char *i, const char *m, void *f) { return f; }
 
-/* probe <shader with its own root signature>. W64_LEARN_DIR says where to record, or HOME, which is the container in the sandbox */
+/* probe <shader with its own root signature> or <shader> <root signature>. W64_LEARN_DIR says where to record, or HOME, which is the container in the sandbox */
 int main(int argc, char **argv) { @autoreleasepool {
     if (!(g_dev = MTLCreateSystemDefaultDevice())) { puts("no GPU"); return 0; }
     if (!getenv("W64_LEARN_DIR")) { NSString *at = [NSHomeDirectory() stringByAppendingPathComponent:@"learn"]; [NSFileManager.defaultManager createDirectoryAtPath:at withIntermediateDirectories:YES attributes:nil error:nil]; setenv("W64_LEARN_DIR", at.fileSystemRepresentation, 1); }
     NSData *code = [NSData dataWithContentsOfFile:@(argv[1])]; assert(code.length);
-    g12sc = @"/nowhere"; static t12 rs; rs.blob = (void *)code.bytes; rs.blobn = code.length; rs.hash = fnv(code.bytes, code.length); t12 *root = &rs;
+    NSData *own = argc > 2 ? [NSData dataWithContentsOfFile:@(argv[2])] : code; assert(own.length);
+    g12sc = @"/nowhere"; static t12 rs; rs.blob = (void *)own.bytes; rs.blobn = own.length; rs.hash = fnv(own.bytes, own.length); t12 *root = &rs;
     __block _Atomic int got = 0; uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     dispatch_apply(8, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) { @autoreleasepool {
         id<MTLFunction> f = nil; NSDictionary *d = lib12("ps", code.bytes, code.length, root, 0, &f, 0); if (d && f && [d[@"EntryPoint"] isEqual:f.name]) got++; } });

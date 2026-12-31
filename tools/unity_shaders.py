@@ -19,7 +19,8 @@ from pathlib import Path
 import struct
 import sys
 
-SHADER, COMPUTE, D3D11 = 48, 72, 4
+SHADER, COMPUTE, D3D11, BUILD_SETTINGS = 48, 72, 4, 141
+INTERFACES = {2, 17, 18, 21}     # Direct3D 11, OpenGL, Direct3D 12, Vulkan
 KINDS = {0: "ps", 1: "vs", 2: "gs", 3: "hs", 4: "ds", 5: "cs"}
 LZ4_RAW = 0x101
 
@@ -133,8 +134,8 @@ def blobs(b):
     yield None
 
 
-def programs(b):
-    """(kind, bytecode) of every DXBC container with a Direct3D 10 or 11 program in it"""
+def programs(b, versions=range(0x51)):
+    """(kind, bytecode) of every DXBC container with a Direct3D 10 or 11 program in it. Version 5.1 is for Direct3D 12 alone."""
     at = b.find(b"DXBC")
     while at >= 0:
         step = 4
@@ -145,7 +146,7 @@ def programs(b):
                 for o in struct.unpack_from(f"<{chunks}I", code, 32):
                     if code[o:o + 4] in (b"SHEX", b"SHDR") and o + 12 <= size:
                         version, = struct.unpack_from("<I", code, o + 8)
-                        if version >> 16 in KINDS and version & 0xffff <= 0x50:     # 5.1 is Direct3D 12
+                        if version >> 16 in KINDS and version & 0xffff in versions:
                             yield KINDS[version >> 16], code
                             step = size
                         break
@@ -224,6 +225,25 @@ def read(path, scan=programs):
             if {"gs", "hs"} & set(group.values()):
                 groups.append(group)
     return found, shaders, bad, groups
+
+
+def graphics(data):
+    """The graphics interfaces that a game's settings list, the one it starts with first: 2 is Direct3D 11, 18 is Direct3D 12. [] when
+    they cannot be read. They are the end of Unity's build settings, whose earlier fields differ between versions."""
+    for name in ("globalgamemanagers", "data.unity3d"):
+        try:
+            with open(Path(data) / name, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+                for b in bundle(m) if m[:7] == b"UnityFS" else (m[:],):
+                    for cls, start, size in objects(b) or ():
+                        for n in range(1, 9) if cls == BUILD_SETTINGS else ():
+                            at = start + size - 4*n - 4
+                            if at >= start and struct.unpack_from("<I", b, at)[0] == n and at % 4 == start % 4:
+                                found = struct.unpack_from(f"<{n}I", b, at + 4)
+                                if len(set(found)) == n and set(found) <= INTERFACES:
+                                    return list(found)
+        except (OSError, ValueError, IndexError, struct.error, TypeError, lzma.LZMAError):
+            continue
+    return []
 
 
 def main():

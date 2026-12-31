@@ -44,16 +44,17 @@ def containers(data):
 
 def two_targets(code):
     """A pixel shader that writes SV_Target0 and 1 and no other may blend with both. That needs another conversion."""
-    sig = (own.parts(code) or {}).get(b"OSG1", b"")
+    p = own.parts(code) or {}
+    sig, size, skip = (p[b"OSG1"], 32, 4) if b"OSG1" in p else (p.get(b"OSGN", b""), 24, 0)      # the second one in DXIL made of DXBC
     if len(sig) < 8:
         return False
     count, at = struct.unpack_from("<II", sig)
     found = set()
     for i in range(count):
-        e = at + 32*i
-        if e + 32 > len(sig):
+        e = at + size*i
+        if e + size > len(sig):
             return False
-        name, index, system = struct.unpack_from("<III", sig, e + 4)
+        name, index, system = struct.unpack_from("<III", sig, e + skip)
         if system == 64 or sig[name:name + 10].lower() == b"sv_target\0":
             found.add(index)
     return found == {0, 1}
@@ -96,12 +97,18 @@ def run(folder, env):
 
 
 def convert(shaders, scratch, env):
-    """[(hash, code)] to blocks and their entries. One that stops the converter is tried alone, so that it takes no other with it."""
-    asked = []
+    """[(hash, code)] to blocks and their entries. One that stops the converter is tried alone, so that it takes no other with it.
+    The hash is that of the shader as the game has it, also when that is DXBC and becomes DXIL here."""
+    asked, failed = [], []
     with tempfile.TemporaryDirectory(dir=scratch) as tmp:
         folder = Path(tmp)
         for key, code in shaders:
-            kind, found = own.places(code)
+            if (stage := own.older(code)) is not None:
+                code = own.modern(code, env) or b""
+            if not (known := own.places(code)):
+                failed.append(f"{own.KINDS.get(stage, 'xs')}_{key:016x}")
+                continue
+            kind, found = known
             root = own.root(found)
             name = f"{fnv(root):016x}"
             (folder / f"{key:016x}.dxc").write_bytes(code)
@@ -120,7 +127,7 @@ def convert(shaders, scratch, env):
                 for f in (alone / "out").glob("*"):
                     f.replace(folder / "out" / f.name)
                 shutil.rmtree(alone)
-        blocks, entries, now, failed = [], [], bytearray(), []
+        blocks, entries, now = [], [], bytearray()
         for name, key, kind, found in asked:
             try:
                 lib = (folder / "out" / f"{name}.metallib").read_bytes()
@@ -238,7 +245,8 @@ def build(game, out, sdk, loose_folder=None, kit=None, jobs=0, report=print):
     jobs = jobs or max(1, (os.cpu_count() or 2) - 2)
     with tempfile.TemporaryDirectory(dir=out.parent) as scratch, ProcessPoolExecutor(jobs) as pool:
         env = converter(scratch, os.environ, sdk)
-        env.setdefault("DAISY_CONV12", str(Path(kit or places.part("kit/sc")) / "bin/conv12"))
+        for name, tool in (("DAISY_CONV12", "conv12"), ("DAISY_DXBC2DXIL", "dxbc2dxil")):
+            env.setdefault(name, str(Path(kit or places.part("kit/sc")) / "bin" / tool))
         if not Path(env["DAISY_CONV12"]).is_file():
             raise SystemExit(NO_CONVERTER)
         seen, tasks, unread = {int(p.stem[-16:], 16) for p in files}, [], 0

@@ -52,6 +52,7 @@ import storage  # noqa: E402
 import game_data  # noqa: E402
 import dx12_merged  # noqa: E402
 import dx12_shaders  # noqa: E402
+import unity_shaders  # noqa: E402
 import unreal_archives  # noqa: E402
 import unreal_starter  # noqa: E402
 import game_kept  # noqa: E402
@@ -1349,6 +1350,19 @@ def library_place(dest):
     return dest / "shaders11"
 
 
+def older_for_12(port):
+    """Whether the game gives Direct3D 12 its shaders in the form of Direct3D 11. The files hold them once, and nothing says what they are
+    for, so the game's options and its settings decide. Another game would only get a larger app."""
+    options = [*unreal_starter.options(port["folder"], port["exe"]), *launch_args(port.get("launch", ""))]
+    for option in reversed(options):
+        if m := re.fullmatch(r"[-/](?:force-)?(?:d3d|dx)(9|10|11|12)", option.lower()):
+            return m[1] == "12"
+    exe = Path(port["folder"]) / port["exe"]
+    if first := unity_shaders.graphics(exe.with_name(exe.stem + "_Data"))[:1]:
+        return first == [18]
+    return exe.is_file() and build_ios.names_dll([exe], rb"d3d12") and not build_ios.names_dll([exe], rb"d3d11")
+
+
 def game_shaders(dest, port, started=lambda p: None, own=False):
     """The Direct3D 9, 11 and 12 shaders in the game's own files go in the build, so nobody has to play first. Searched once,
     and again when the game folder or the search changes. started: is given each program, so it can be stopped. own: the person
@@ -1363,6 +1377,8 @@ def game_shaders(dest, port, started=lambda p: None, own=False):
     mark = [fingerprint(port["folder"]), hashlib.sha256(b"".join(f.read_bytes() for f in used)).hexdigest()]
     if "overlay" in port:
         mark[1] += hashlib.sha256(json.dumps(port["overlay"], sort_keys=True).encode()).hexdigest()
+    if older := port["bits"] == 64 and older_for_12(port):
+        mark[1] += "+12"
     if game_place.read(note) == mark:
         return
 
@@ -1379,7 +1395,7 @@ def game_shaders(dest, port, started=lambda p: None, own=False):
         return p.wait() == 0
     say("start", 0.01, "Looking for shaders in the game's files")
     try:
-        ok = library_11(dest, port, tools, run) if port["bits"] == 64 else run(used[0], port["folder"], dest / "shaders")
+        ok = library_11(dest, port, tools, run, older) if port["bits"] == 64 else run(used[0], port["folder"], dest / "shaders")
     finally:
         started(None)
     if ok:
@@ -1470,12 +1486,12 @@ def own_library(dest):
         return False
 
 
-def library_11(dest, port, tools, run):
+def library_11(dest, port, tools, run, older=False):
     """Keep the D3D11 library and the self-contained DXIL inputs from the same scan."""
     out, part = library_place(dest), dest / "shaders11.part"
     shutil.rmtree(part, ignore_errors=True)
     try:
-        if not run(tools / "find_d3d11_shaders.py", port["folder"], part / "dxbc", "--dxil", part / "dxil", "--geometry", part / "geometry"):
+        if not run(tools / "find_d3d11_shaders.py", port["folder"], part / "dxbc", "--dxil", part / "dxil", *(["--older"] if older else []), "--geometry", part / "geometry"):
             return False
         count = len(list((part / "dxbc").glob("*.dxbc")))
         if count:

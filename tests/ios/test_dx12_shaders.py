@@ -115,7 +115,7 @@ class ShaderPairs(unittest.TestCase):
             def run(tool, *args):
                 if tool.name == "build_dx11lib.py":
                     return False
-                _, dxbc, option, dxil, more, _ = args
+                _, dxbc, option, dxil, more, _ = args       # no --older: that is for a game that starts with Direct3D 12
                 self.assertEqual((option, more), ("--dxil", "--geometry"))
                 dxbc.mkdir(parents=True)
                 (dxbc / "broken.dxbc").touch()
@@ -139,7 +139,7 @@ class ShaderPairs(unittest.TestCase):
             (game / "levels.bin").write_bytes(packed[:5] + packed[13:-5] + b"trailer" + zlib.compress(ps))
             with zipfile.ZipFile(game / "extra.zip", "w", zipfile.ZIP_DEFLATED) as z:
                 z.writestr("shaders", cs + ps + vs[:-1])
-            port = {"folder": str(game), "bits": 64}
+            port = {"folder": str(game), "exe": "main.exe", "bits": 64}
             expected = {}
             for kind, data in (("vs", vs), ("ps", ps), ("cs", cs)):
                 key = f"{shaders.fnv(data):016x}"

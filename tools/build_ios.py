@@ -1577,6 +1577,14 @@ def shader_converter(outdir, files, sdk, kit=None):
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True)
     out = [dest / "conv12", dest / lib.name, dest / "libdaisytarget.dylib"]
+    older = kit / "bin" / "dxbc2dxil"           # for shaders in the bytecode of shader model 5
+    if older.is_file():
+        out.append(dest / older.name)
+        shutil.copyfile(older, out[-1])
+        out[-1].chmod(0o755)
+    else:
+        warn("Microsoft's dxbc2dxil is missing, so older shaders of a Direct3D 12 game will not be drawn. "
+             "A complete copy of Transplant has it, and so does the free DAISY app")
     shutil.copyfile(tool, out[0])
     out[0].chmod(0o755)
     arch = subprocess.run(["lipo", "-archs", tool], check=True, capture_output=True, text=True).stdout.split()
@@ -1597,7 +1605,7 @@ def shader_converter(outdir, files, sdk, kit=None):
     for path in out:
         subprocess.run(["codesign", "-s", "-", "-f", *(["--entitlements", rights] if path == out[0] else []), path], check=True, capture_output=True)
     print("Direct3D 12 shaders that are not prepared are converted while the game runs", flush=True)
-    return [(str(out[0]), "Helpers"), (str(out[1]), "Frameworks"), (str(out[2]), "Frameworks")]
+    return [(str(p), "Frameworks" if p.suffix == ".dylib" else "Helpers") for p in out]
 
 
 def uses_guest_api(steam_appid, regs):

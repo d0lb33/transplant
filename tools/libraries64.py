@@ -118,11 +118,39 @@ def unreal_companion(primary, candidate):
     return len(other) >= 4 and other[0] == "plugins"
 
 
-def unity_plugins(folder, exe, at):
+def il2cpp_plugins(folder, exe, at, real):
+    """Native plug-ins of a player whose scripts are machine code: GameAssembly.dll has the name of each DllImport as a text of its
+    own, and the metadata has every text of the scripts, where Burst's is."""
+    data = Path(exe).with_name(Path(exe).stem + "_Data")
+    code, texts = Path(exe).with_name("GameAssembly.dll"), folder / data / "il2cpp_data/Metadata/global-metadata.dat"
+    if any(p.is_symlink() or not p.is_file() for p in (folder / code, texts)) or (folder / data).is_symlink():
+        return
+    try:
+        native, script = Path(real.get(code.as_posix(), folder / code)).read_bytes().lower(), texts.read_bytes()
+    except OSError:
+        return
+    for dll in sorted(at):
+        name = dll[:-4]
+        if name == "lib_burst_generated":
+            if name.encode() not in script:
+                continue
+        elif b"\0\0" + name.encode("utf-16le") + b"\0\0" not in native and b"\0" + name.encode() + b"\0" not in native:
+            continue
+        for home in (data / "Plugins/x86_64", data / "Plugins"):
+            path = at[dll].get(str(home / dll).lower())
+            if path and not (folder / path).is_symlink():
+                yield dll, path, code.name
+                break
+
+
+def unity_plugins(folder, exe, at, real):
     """Native plug-ins named by this player's C# assemblies. A DllImport often omits the .dll.
     Burst finds its generated code by name instead of declaring a P/Invoke."""
     data = Path(exe).with_name(Path(exe).stem + "_Data")
     managed = folder / data / "Managed"
+    if not managed.exists():
+        yield from il2cpp_plugins(folder, exe, at, real)
+        return
     if not managed.is_dir() or managed.is_symlink() or (folder / data).is_symlink():
         return
     plugin = data / "Plugins"
@@ -336,7 +364,7 @@ def find(folder, exe, given=None, keep=None, choice=None, *, progress=None, prep
             if add_modules(others):
                 continue
         if not scripts and any(Path(p).name.lower() == "unityplayer.dll" for p in reached):
-            for name, path, assembly in unity_plugins(folder, exe, at):
+            for name, path, assembly in unity_plugins(folder, exe, at, real):
                 if path in reached or out(path) or chosen.get(name, near.get(name, path)) != path:
                     continue
                 chosen[name] = path

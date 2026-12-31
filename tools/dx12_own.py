@@ -4,7 +4,10 @@ A Direct3D 12 shader is converted for a root signature, and a game usually makes
 gets a place of its own, in the order of the shader's list: 8 bytes each. The app puts the game's arguments in that order
 (w64/d3d12_own.h), so that a shader found in the game's files is converted once and fits any root signature that has its
 resources."""
+from pathlib import Path
 import struct
+import subprocess
+import tempfile
 
 KINDS = {0: "ps", 1: "vs", 5: "cs", 13: "ms", 14: "as"}
 CLASS = {1: "s", 2: "b", 3: "t", 4: "t", 5: "t", 6: "u", 7: "u", 8: "u", 9: "u"}      # PSVResourceType
@@ -28,6 +31,28 @@ def parts(data):
             return None
         out[tag] = data[at + 8:at + 8 + length]
     return out
+
+
+def older(data):
+    """The stage of a whole shader in the bytecode of shader model 5 or before (DXBC), numbered as in DXIL, or None. Direct3D 12 takes
+    that too, and Apple's converter does not."""
+    p = parts(data)
+    code = p and b"DXIL" not in p and (p.get(b"SHEX") or p.get(b"SHDR"))
+    return struct.unpack_from("<H", code, 2)[0] if code and len(code) >= 4 else None
+
+
+def modern(data, env):
+    """The same shader as DXIL, by Microsoft's dxbc2dxil, or None. Its registers and spaces stay as they are."""
+    env = {k: v for k, v in env.items() if k != "DYLD_INSERT_LIBRARIES"}        # that is for Apple's converter
+    with tempfile.TemporaryDirectory() as tmp:
+        old, new = Path(tmp) / "old", Path(tmp) / "new"
+        old.write_bytes(data)
+        try:
+            subprocess.run([env["DAISY_DXBC2DXIL"], old, new], env=env, check=True, capture_output=True, timeout=60)
+            made = new.read_bytes()
+        except (OSError, subprocess.SubprocessError):
+            return None
+    return made if b"DXIL" in (parts(made) or {}) else None
 
 
 def places(data):

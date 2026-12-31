@@ -120,31 +120,25 @@ def passgs(vs, n, d, vh):
             open(t + '/p.hlsl', 'w').write(src); q = subprocess.run([DXC, '-T', 'gs_6_0', '-E', 'main', t + '/p.hlsl', '-Fo', f], capture_output=True, text=True)
             if q.returncode: raise stagemerge.Bad('pass-through geometry shader: ' + (q.stderr or q.stdout)[:160])
     return text(f)
-def dxbc11(d):
-    """Shaders learned from a Direct3D 11 game are DXBC: converted to DXIL in place, each stage's registers moved to its own space,
-    because the stages are merged into one shader and every stage has its own b0, t0 and s0."""
+def root11(R):
+    """whether these are the bindings of the root signature of every Direct3D 11 draw (w64/d3d12.h d11rs)"""
+    return {e[1:] for e in R} == {e for sp in range(5) for e in ((2, sp, 0, 14), (0, sp, 0, 128), (3, sp, 0, 16))}
+def own_space(s):
+    """a stage of a Direct3D 11 draw with its registers moved to its own space, because the stages are merged into one shader and every
+    stage has its own b0, t0 and s0"""
+    M = md(s); m = re.search(r'^!dx\.shaderModel = !\{!(\d+)\}', s, re.M); k = re.search(r'!"(\w\w)"', M.get(int(m[1]), '') if m else '')
+    return respace(s, lambda *_: SPACE[k[1]]) if k and k[1] in SPACE else s
+def dxbc(d):
+    """Shaders of a Direct3D 11 game, and those that a program gives Direct3D 12 in the older form, are DXBC: converted to DXIL in place.
+    Their registers stay as they are: a Direct3D 12 root signature names them so."""
     n = bad = 0
     for f in sorted(glob.glob(d + '/*.dxc')):
         b = open(f, 'rb').read()
         if b[:4] != b'DXBC' or b'DXIL' in parts(b): continue
-        with tempfile.TemporaryDirectory() as t:
-            q = subprocess.run([D2D, f, t + '/a.dxil'], capture_output=True, text=True)
-            if q.returncode: print(f'{os.path.basename(f)}: DXBC to DXIL: {(q.stderr or q.stdout)[:160]}'); bad += 1; continue
-            s = text(t + '/a.dxil'); M = md(s); m = re.search(r'^!dx\.shaderModel = !\{!(\d+)\}', s, re.M); k = re.search(r'!"(\w\w)"', M.get(int(m[1]), '') if m else '')
-            if not k or k[1] not in SPACE: print(f'{os.path.basename(f)}: no shader kind'); bad += 1; continue
-            r = re.search(r'^!dx\.resources = !\{!(\d+)\}', s, re.M); ids = set()
-            if r:
-                for x in refs(M[int(r[1])]):
-                    if x is not None: ids.update(y for y in refs(M[x]) if y is not None)
-            sp = SPACE[k[1]]
-            def node(z, sp=sp):   # (as above: no backslash inside an f-string before Python 3.12)
-                inner = re.sub(r'(!"[^"]*", i32 )\d+', lambda w: w[1] + str(sp), z[2], count=1)
-                return f'!{z[1]} = !{{{inner}}}'
-            s = re.sub(r'^!(\d+) = !\{(.*)\}\s*$', lambda z: node(z) if int(z[1]) in ids else z[0], s, flags=re.M)
-            open(t + '/a.ll', 'w').write(stagemerge.clean(s)); q = subprocess.run([ASM, t + '/a.ll', t + '/b.dxc', LIB], capture_output=True, text=True)
-            if q.returncode: print(f'{os.path.basename(f)}: assemble: {q.stdout[:160]}'); bad += 1; continue
-            os.replace(t + '/b.dxc', f); n += 1
-    if n or bad: print(f'{n} Direct3D 11 shaders converted to DXIL, {bad} not')
+        q = subprocess.run([D2D, f, f + '.part'], capture_output=True, text=True)
+        if q.returncode or not os.path.exists(f + '.part'): print(f'{os.path.basename(f)}: DXBC to DXIL: {(q.stderr or q.stdout)[:160]}'); bad += 1; continue
+        os.replace(f + '.part', f); n += 1
+    if n or bad: print(f'{n} shaders converted from DXBC to DXIL, {bad} not')
 def pull(n):
     """what w64/d3d12.h merged12 and mesh11 read about merged stages: counts and slots, a mesh shader's threads and instances, and the
     vertex inputs of a shader that was made for any vertex layout"""
@@ -152,12 +146,13 @@ def pull(n):
     if 'threads' in n: s += f"{n['threads']} {n['inst']}\n"
     return s + ''.join(f'* {a} {i}\n' for a, i in n['inputs'])
 def main(d):
-    dxbc11(d); ok = bad = meshes = 0
+    dxbc(d); ok = bad = meshes = 0
     for p in sorted(glob.glob(d + '/*.reqm')):
         mh, vh, gh, rs = os.path.basename(p)[:-5].split('_'); req = f'{d}/vs_{mh}_{rs}.req'
         if os.path.exists(req): continue
         if not os.path.exists(f'{d}/{mh}.dxc'):
-            r = merge(text(f'{d}/{vh}.dxc'), text(f'{d}/{gh}.dxc'))
+            eleven = os.path.exists(f'{d}/{rs}.rts') and root11(rts(f'{d}/{rs}.rts')); one, two = (own_space(text(f'{d}/{h}.dxc')) if eleven else text(f'{d}/{h}.dxc') for h in (vh, gh))
+            r = merge(one, two)
             if isinstance(r, str): print(f'geometry shader {gh}: not folded, {r}'); bad += 1; continue
             with tempfile.TemporaryDirectory() as t:
                 open(t + '/a.ll', 'w').write(r[0]); q = subprocess.run([ASM, t + '/a.ll', f'{d}/{mh}.dxc', LIB], capture_output=True, text=True)
@@ -168,7 +163,7 @@ def main(d):
         mh, rs = os.path.basename(p)[:-5].split('_'); req = f'{d}/vx_{mh}_{rs}.req'
         L = open(p).read().split('\n'); vh, gh, hh, dh, cps = L[0].split()
         if os.path.exists(req) or (gh != '-' and gh[0] != 'p' and os.path.exists(f'{d}/vs_{int(vh, 16) * 31 % 2**64 ^ int(gh, 16):016x}_{rs}.req')): continue
-        lay = None if L[1] == '*' else [(a[0], *map(int, a[1:])) for a in (x.split() for x in L[1:]) if len(a) == 7]; R = rts(f'{d}/{rs}.rts') if os.path.exists(f'{d}/{rs}.rts') else []; T = lambda h, v=0: None if h == '-' else visfix(text(f'{d}/{h}.dxc'), v, R)
+        lay = None if L[1] == '*' else [(a[0], *map(int, a[1:])) for a in (x.split() for x in L[1:]) if len(a) == 7]; R = rts(f'{d}/{rs}.rts') if os.path.exists(f'{d}/{rs}.rts') else []; S = own_space if root11(R) else (lambda s: s); T = lambda h, v=0: None if h == '-' else visfix(S(text(f'{d}/{h}.dxc')), v, R)
         try: r = stagemerge.merge(T(vh), lay, gs=passgs(T(vh), int(gh[1:]), d, vh) if gh[0] == 'p' else T(gh, 4), hs=T(hh, 2), ds=T(dh, 3), cps=int(cps))
         except Exception as e: r = f'{type(e).__name__} {e}'
         if isinstance(r, str): print(f'merged stages {mh}: {r}'); bad += 1; continue

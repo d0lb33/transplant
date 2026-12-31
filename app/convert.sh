@@ -934,6 +934,11 @@ if [ "$bits" = 64 ] && grep -qail 'd3d12\.dll' "$f"/*.[eE][xX][eE] "$f"/*.[dD][l
             && install_name_tool -add_rpath @executable_path/../Frameworks "$H12/conv12" 2>/dev/null \
             && codesign -s - -f "$H12/conv12" >/dev/null 2>&1 && codesign -s - -f "$F12/libmetalirconverter.dylib" >/dev/null 2>&1 \
             || { echo "FAILED: could not add the Direct3D 12 shader converter"; exit 1; }
+        # shaders in the bytecode of shader model 5 become DXIL first (w64/d3d12_convert.h)
+        if [ -f "$K/kit/sc/bin/dxbc2dxil" ]; then
+            cp "$K/kit/sc/bin/dxbc2dxil" "$H12/dxbc2dxil" && chmod 755 "$H12/dxbc2dxil" && codesign -s - -f "$H12/dxbc2dxil" >/dev/null 2>&1 \
+                || { echo "FAILED: could not add the converter of older Direct3D 12 shaders"; exit 1; }
+        fi
     fi
 fi
 # the program's own icon, from the .exe's resources, read now: an archive's or installer's unpacked copy ($W) is

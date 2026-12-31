@@ -81,6 +81,10 @@ class Geometry(unittest.TestCase):
     def test_direct3d_12_from_shader_model_6_6(self):       # its code names registers in another way
         self.direct3d_12("6_6")
 
+    def test_direct3d_12_with_shaders_in_the_older_form(self):
+        """as Unity gives them: the Direct3D 11 code, with a root signature that names its registers as they are"""
+        self.direct3d_12(None)
+
     def test_direct3d_11(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -118,17 +122,26 @@ class Geometry(unittest.TestCase):
                 (tmp / "s.hlsl").write_text(text)
                 subprocess.run([KIT / "bin/dxc", "-T", profile, "-E", entry, "-Qstrip_rootsignature", "-Fo", tmp / "in" / name, tmp / "s.hlsl"], check=True, capture_output=True)
                 return (tmp / "in" / name).read_bytes()
-            vs = [make(f"vs{k}.dxc", f"vs_{model}", VS.replace("TYPE", t).replace("MAKE", m)) for k, t, m in (
+            vs = model and [make(f"vs{k}.dxc", f"vs_{model}", VS.replace("TYPE", t).replace("MAKE", m)) for k, t, m in (
                 ("f", "float", "v * m.x"), ("u", "uint", "float4(v & 65535) * m.x"), ("i", "int", "float4(v % 65536) * m.x"))]
-            gs, ps = make("gs.dxc", f"gs_{model}", GS), make("ps.dxc", f"ps_{model}", PS)
+            gs, ps = model and make("gs.dxc", f"gs_{model}", GS), model and make("ps.dxc", f"ps_{model}", PS)
             make("root.rts", "rootsig_1_1", f'#define RS "{ROOT12}"\n', "RS")
-            test_own12.archive(tmp / "game/a.utoc", [test_own12.group(c) for c in (*vs, gs, ps)], kinds=[0, 0, 0, 4, 3])
-            dx12_library.build(tmp / "game", tmp / "library/sc/dx12.own", "macosx", report=lambda t: None, jobs=2)
+            if model:
+                test_own12.archive(tmp / "game/a.utoc", [test_own12.group(c) for c in (*vs, gs, ps)], kinds=[0, 0, 0, 4, 3])
+            else:                       # what tools/find_d3d11_shaders.py --older leaves
+                (tmp / "library/dxil").mkdir()
+                made = tokens()
+                for name, code in made.items():
+                    (tmp / f"in/{name}.dxc").write_bytes(code)
+                    if name != "gs":
+                        (tmp / f"library/dxil/own_{learned.fnv(code):016x}.dxc").write_bytes(code)
+                geometry.write([{(n[:2], c) for n, c in made.items()}], tmp / "library/geometry")
+            dx12_library.build(tmp / "game", tmp / "library/sc/dx12.own", "macosx", tmp / "library/dxil", report=lambda t: None, jobs=2)
             said = []
             geometry.find12(tmp / "game", tmp / "library", said.append)
             geometry.prepare(tmp / "library", "macosx", said.append)
             self.assertIn("Direct3D 12 geometry shaders in the game's files: 1, with 3 vertex shaders", said)
-            self.assertIn("Geometry shaders ready for any vertex layout: 3 of 3", said)
+            self.assertIn(f"Geometry shaders ready for any vertex layout: {'3 of 3' if model else '6 of 6'}", said)     # the older ones for Direct3D 11 too
             before = len(said)
             geometry.find12(tmp / "game", tmp / "library", said.append)
             geometry.prepare(tmp / "library", "macosx", said.append)

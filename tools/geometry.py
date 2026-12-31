@@ -115,7 +115,9 @@ def write(groups, out):
 
 
 def stage(code):
-    """the number of a DXIL shader's stage, or None"""
+    """the number of a shader's stage, or None"""
+    if (older := own.older(code)) is not None:
+        return older
     dxil = (own.parts(code) or {}).get(b"DXIL", b"")
     return struct.unpack_from("<H", dxil, 2)[0] if len(dxil) >= 24 else None
 
@@ -207,8 +209,10 @@ def find12(game, library, report=print):
     """The pairs of a Direct3D 12 game: those in Unreal's archives, and those that tools/find_d3d11_shaders.py saw in other files."""
     out, note = library / "geometry12", library / "geometry12.json"
     loose = sorted((library / "dxil").glob("*_*.dxc"))
+    eleven = sorted((library / "geometry").glob("*.reqx"))       # these pairs too, if the game gives its older shaders to Direct3D 12
+    env = {**os.environ, "DAISY_DXBC2DXIL": os.environ.get("DAISY_DXBC2DXIL", str(places.part("kit/sc") / "bin/dxbc2dxil"))}
     archives = [(str(p.relative_to(game)), p.stat().st_size) for p in sorted(Path(game).rglob("*.utoc"))]
-    mark = hashlib.sha256(repr((archives, [p.name for p in loose], bool(unreal.unpacker()))).encode() + Path(__file__).read_bytes()).hexdigest()
+    mark = hashlib.sha256(repr((archives, [p.name for p in loose], [p.name for p in eleven], bool(unreal.unpacker()), Path(env["DAISY_DXBC2DXIL"]).is_file())).encode() + Path(__file__).read_bytes()).hexdigest()
     try:
         if note.read_text() == mark:
             return
@@ -221,16 +225,26 @@ def find12(game, library, report=print):
     vertex = [c for p in loose if p.name.startswith("own_") and stage(c := p.read_bytes()) == VERTEX]
     found = archived(game) if archives else []
     found += [(gs, closest(gs, vertex, exact=True)[:ANYWHERE]) for gs in (p.read_bytes() for p in loose if p.name.startswith("gs_"))]
-    both = dict.fromkeys((vs, gs) for gs, some in found for vs in some)
+    names, together = {p.name for p in loose}, {}
+    for vs, gs, *_ in (p.read_text().split() for p in eleven):
+        if f"own_{vs}.dxc" in names:
+            together.setdefault(gs, []).append(vs)
+    found += [((library / "geometry" / f"{gs}.dxc").read_bytes(), [(library / "geometry" / f"{vs}.dxc").read_bytes() for vs in some])
+              for gs, some in together.items()]
+    both = list(dict.fromkeys((vs, gs) for gs, some in found for vs in some))[:MOST]
+    old = [code for code in dict.fromkeys(c for pair in both for c in pair) if own.older(code) is not None]
+    with ThreadPoolExecutor(max(1, min(6, (os.cpu_count() or 2) - 2))) as pool:
+        new = dict(zip(old, pool.map(lambda code: own.modern(code, env), old)))
     pairs = {}
-    for vs, gs in list(both)[:MOST]:
-        if made := root12(vs, gs):
+    for vs, gs in both:
+        ready = new.get(vs, vs), new.get(gs, gs)
+        if all(ready) and (made := root12(*ready)):
             pairs[vs, gs] = made
     if pairs:
         out.mkdir(parents=True)
     for (vs, gs), (rts, where) in pairs.items():
         for code in (vs, gs):
-            (out / f"{fnv(code):016x}.dxc").write_bytes(code)
+            (out / f"{fnv(code):016x}.dxc").write_bytes(new.get(code, code))        # by the name of what the game gives
         text = f"{fnv(vs):016x} {fnv(gs):016x} - - 0\n*\n"
         rs = f"{fnv(rts):016x}"
         (out / f"{rs}.rts").write_bytes(rts)
@@ -322,14 +336,18 @@ def prepare(library, sdk, report=print):
         return
     report(f"Preparing {len(todo)} geometry shaders and what they draw with")
     jobs = max(1, min(6, (os.cpu_count() or 2) - 2))
-    parts = min(len(todo), max(jobs, len(todo) // 40))
+    batches = []                # one folder at a time: the same shader can be in both, in two forms
+    for folder in folders:
+        mine = [r for r in todo if r.parent == folder]
+        parts = min(len(mine), max(jobs, len(mine) // 40))
+        batches += [mine[i::parts] for i in range(parts)]
     with tempfile.TemporaryDirectory(dir=library.parent) as tmp:
         conv = converter(tmp, env, sdk)
 
         def some(i):
             source, out = Path(tmp) / f"in{i}", Path(tmp) / f"out{i}"
             source.mkdir()
-            for req in todo[i::parts]:
+            for req in batches[i]:
                 for f in (req, *every[req][0]):
                     if not (source / f.name).exists():
                         shutil.copyfile(f, source / f.name)
@@ -338,7 +356,7 @@ def prepare(library, sdk, report=print):
             make(source, out, env, conv)
             return out
         with ThreadPoolExecutor(jobs) as pool:
-            for work in [pool.submit(some, i) for i in range(parts)]:
+            for work in [pool.submit(some, i) for i in range(len(batches))]:
                 try:
                     keep_new(work.result(), stages)
                 except (OSError, subprocess.CalledProcessError) as e:
