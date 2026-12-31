@@ -53,7 +53,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (!bad) puts("draws ok");
 
     /* 16 threads append their numbers behind the three that are there, and 8 take the last ones off again */
-    int was = bad; obj *add = 0, *take = 0, *data = buf(0x88, 0x40, 4, 0, 256), *u = 0, *total = buf(0, 0, 0, 0, 16), *s = 0; NSData *a = code("append"), *t = code("consume"); DEV(CreateComputeShader, a.bytes, a.length, 0, &add); DEV(CreateComputeShader, t.bytes, t.length, 0, &take); need(add); need(take); assert(add->cps && take->cps);
+    int was = bad; obj *add = 0, *take = 0, *data = buf(0x88, 0x40, 4, 0, 256), *u = 0, *total = buf(0, 0, 0, 0, 16), *s = 0; NSData *a = code("append"), *t = code("consume"); DEV(CreateComputeShader, a.bytes, a.length, 0, &add); DEV(CreateComputeShader, t.bytes, t.length, 0, &take); need(add); need(take); assert(kernel(add) && kernel(take));
     uint32_t ud[5] = {0, 1, 0, 64, 2}, count = 3, keep = ~0u; assert(!DEV(CreateUnorderedAccessView, data, ud, &u)); CTX(CSSetShader, add, 0, 0); CTX(CSSetUnorderedAccessViews, 0, 1, &u, &count); CTX(Dispatch, 2, 1, 1); CTX(CopyStructureCount, total, 4, u);
     CTX(CSSetShader, take, 0, 0); CTX(CSSetUnorderedAccessViews, 0, 1, &u, &keep); CTX(Dispatch, 1, 1, 1); CTX(CopyStructureCount, total, 8, u);
     uint32_t sd[6] = {256, 3, 0, 0x20000}; assert(!DEV(CreateBuffer, sd, 0, &s)); CTX(CopyResource, s, data); uint64_t m[2]; assert(!CTX(Map, s, 0, 1, 0, m)); const uint32_t *p = (void *)m[0]; uint32_t got = 0, *n = total->buf.contents;

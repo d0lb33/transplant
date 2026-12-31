@@ -12,7 +12,6 @@ _Static_assert(offsetof(struct tess, vlen) == 208 && offsetof(struct tess, at) =
 enum { T_CP, T_OUT, T_PC, T_FAC, TESS_MOST = 128 << 20 };      /* bytes of one batch of instances */
 static id<MTLBuffer> g_tess[4];
 static id<MTLBuffer> tess_room(int k, NSUInteger n) { if (g_tess[k].length < n) { [g_tess[k] release]; g_tess[k] = [g_dev newBufferWithLength:(n + n / 4 + 65535) & ~(NSUInteger)65535 options:MTLResourceStorageModePrivate]; } return g_tess[k]; }
-static int tess_kernel(obj *o) { if (o->cps) return 1; if (!o->fn || o->asked == 2) return 0; NSError *e = nil; o->cps = [g_dev newComputePipelineStateWithFunction:o->fn error:&e]; if (!o->cps) o->asked = 2, fprintf(stderr, "d3d11: %s: %s\n", o->name, e.localizedDescription.UTF8String); return o->cps != nil; }
 static int tess_int(obj *o, NSString *k, int i) { return [o->bi[k][i] intValue]; }
 /* the draw's pipeline: a domain and a pixel shader, and how the hull shader wants its patches cut */
 static id<MTLRenderPipelineState> tess_pso(void) {
@@ -40,7 +39,7 @@ static id<MTLComputePipelineState> tess_counts(void) {
 /* 0: these shaders cannot be drawn this way. args: the counts are in that buffer. */
 static int tess(int indexed, uint32_t n, uint32_t insts, uint32_t first, int32_t base, uint32_t finst, obj *args, uint32_t ao) {
     obj *vs0 = C.s[VS].sh, *hs = g_hs, *ds = g_ds, *ps = C.s[PS].sh; if (!vs0 || !hs || !ds || g_gs || C.topo < 33 || C.topo > 64) return 0; if (indexed && !C.ib) return 1;
-    obj *vs = slice_vs(vs0, hs); need(hs); need(ds); need(ps); if (!vs || !vs->fn || !hs->fn || !ds->fn || !hs->bi[@"hull"] || (ps && !ps->fn) || !tess_kernel(vs) || !tess_kernel(hs) || (args && !tess_counts())) return 0;
+    obj *vs = slice_vs(vs0, hs); need(hs); need(ds); need(ps); if (!vs || !vs->fn || !hs->fn || !ds->fn || !hs->bi[@"hull"] || (ps && !ps->fn) || !kernel(vs) || !kernel(hs) || (args && !tess_counts())) return 0;
     id<MTLRenderPipelineState> p = tess_pso(); if (!p) return 0; int dom = tess_int(hs, @"hull", 0), nc = tess_int(ds, @"tess", 2) < 0 ? 0 : tess_int(hs, @"hull", 5);
     struct tess t = {.n = C.topo - 32, .nv = [vs->bi[@"nv"] unsignedIntValue], .m = tess_int(hs, @"hull", 3), .nh = tess_int(hs, @"hull", 4), .nc = nc, .through = tess_int(hs, @"hull", 6), .first = first, .base = base};
     /* where each vertex input comes from; a slot with nothing in it, and what is past the end of a buffer, is zero */

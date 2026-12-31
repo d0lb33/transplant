@@ -543,7 +543,8 @@ static void make_ahead(obj *o) {
     int before = [g_drawn containsObject:k], go = !g_made[k] && !strncmp(o->name + 1, "s_", 2) && strchr("vpc", o->name[0]) && (before || g_others++ < AHEAD); pthread_mutex_unlock(&g_madem);
     if (!go) return;
     NSData *code = [NSData dataWithBytes:o->code length:o->ncode];     /* the program may let go of its shader first */
-    NSBlockOperation *op = [NSBlockOperation blockOperationWithBlock:^{ @autoreleasepool { made_here(k.UTF8String, code.bytes, code.length, 0, 0, 0, 1); } }];
+    NSBlockOperation *op = [NSBlockOperation blockOperationWithBlock:^{ @autoreleasepool { NSArray *m = made_here(k.UTF8String, code.bytes, code.length, 0, 0, 0, 1);
+        if ([k hasPrefix:@"cs_"] && m.count && m[0] != NSNull.null) [[g_dev newComputePipelineStateWithFunction:m[0] error:nil] release]; } }];      /* Metal keeps it (d3d11_kernels.h) */
     op.queuePriority = before ? NSOperationQueuePriorityHigh : NSOperationQueuePriorityLow; [g_ahead addOperation:op];
 }
 static void made_shader(const char *name, const void *code, uint64_t n, const void *gs, uint64_t gn, const char *gsname, id<MTLFunction> *fn, id *bi) {
@@ -559,8 +560,8 @@ static void need(obj *o) {
     if (!strncmp(o->name, "gs_", 3)) return;     /* one is never made alone: d11pso in d3d12.h draws it with its vertex shader, and says so if not */
     made_shader(o->name, o->code, o->ncode, 0, 0, 0, &o->fn, &o->bi);
     if (!o->fn && !o->bi) { fprintf(stderr, "d3d11: MISSING SHADER %s\n", o->name); return; }
-    if (o->fn && !strncmp(o->name, "cs_", 3)) { NSError *e = nil; o->cps = [g_dev newComputePipelineStateWithFunction:o->fn error:&e]; if (!o->cps) fprintf(stderr, "d3d11: %s: %s\n", o->name, e.localizedDescription.UTF8String); }
 }
+#include "d3d11_kernels.h"
 /* What a draw needs and nothing has made yet. Three queues, apart from g_ahead, whose threads may all be busy with
    shaders nobody has drawn with: more would take the fast cores the program runs on. */
 static dispatch_queue_t maker(void) {
@@ -591,12 +592,12 @@ static int have(obj *o, int later) {
     need(o); return 1; }
 static uint32_t mkshader(const char *k, const char *iface, const void *code, uint64_t n, obj **out) { POOL;
     if (!out) return 1; obj *o = mk(K_SH, iface, "ID3D11DeviceChild"); snprintf(o->name, 40, "%s_%016llx", k, fnv(code, n)); NSString *s = [NSString stringWithUTF8String:o->name];
-    o->code = memcpy(malloc(n), code, n); o->ncode = n; o->fn = [g_lib newFunctionWithName:s]; o->bi = [g_bind[s] retain];
+    o->code = memcpy(malloc(n), code, n); o->ncode = n; o->fn = [g_lib newFunctionWithName:s]; o->bi = [g_bind[s] retain]; kernels_ahead();
     if (!o->fn && !o->bi) {     /* not in the library: made when first bound (need) */
         make_ahead(o);
         o->lazy = 1; *out = o; return 0; }
     if (!o->fn && !o->bi) { fprintf(stderr, "d3d11: MISSING SHADER %s\n", o->name); const char *dir = getenv("W64_LEARN_DIR"); if (dir) { char p[1024]; snprintf(p, 1024, "%s/%s.dxbc", dir, o->name); FILE *f = fopen(p, "wb"); if (f) { fwrite(code, 1, n, f); fclose(f); } } }
-    else if (o->fn && !strcmp(k, "cs")) { NSError *e = nil; o->cps = [g_dev newComputePipelineStateWithFunction:o->fn error:&e]; if (!o->cps) fprintf(stderr, "d3d11: %s: %s\n", o->name, e.localizedDescription.UTF8String); }
+    else if (!strcmp(k, "cs")) kernel_ahead(o);
     *out = o; return 0; }
 M(ID3D11Device, CreateVertexShader, uint32_t, obj *t, const void *c, uint64_t n, void *l, obj **o) { return mkshader("vs", "ID3D11VertexShader", c, n, o); }
 M(ID3D11Device, CreatePixelShader, uint32_t, obj *t, const void *c, uint64_t n, void *l, obj **o) { return mkshader("ps", "ID3D11PixelShader", c, n, o); }
@@ -902,7 +903,7 @@ X(DrawInstancedIndirect, void, obj *b, uint32_t o) { POOL; if (x11() && tess(0, 
 X(DrawIndexedInstancedIndirect, void, obj *b, uint32_t o) { POOL; if (x11() && tess(1, 0, 0, 0, 0, 0, b, o)) return; if (C.ib && predraw()) [g_re drawIndexedPrimitives:prim() indexType:C.ibf == 57 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32 indexBuffer:C.ib->buf indexBufferOffset:C.ibo indirectBuffer:b->buf indirectBufferOffset:o]; }
 /* Dispatches that follow each other share an encoder, which runs them in order. One that reads its size from a buffer starts a new one: the buffer may
    be what the dispatch before it wrote. */
-static void disp(uint32_t x, uint32_t y, uint32_t z, obj *ib, uint32_t io) { POOL; obj *s = C.s[CS].sh; if (!s || !s->cps) return; reach(CS); if (!g_ce || ib) { end_enc(); g_ce = [[cb() computeCommandEncoder] retain]; g_ce.label = pass_open(); memset(&E, 0, sizeof E); }
+static void disp(uint32_t x, uint32_t y, uint32_t z, obj *ib, uint32_t io) { POOL; obj *s = C.s[CS].sh; if (!s || !kernel(s)) return; reach(CS); if (!g_ce || ib) { end_enc(); g_ce = [[cb() computeCommandEncoder] retain]; g_ce.label = pass_open(); memset(&E, 0, sizeof E); }
     id<MTLComputeCommandEncoder> e = g_ce; struct binds *t = binds(s); id<MTLComputePipelineState> cps = s->cps;
 #if SMALL_FORMATS
     uint32_t small = 0; for (int i = 0; i < 8; i++) { id<MTLTexture> at = C.uav[i] ? viewtex(C.uav[i]) : nil; if (at) small |= small_kind(at.pixelFormat) << 2 * i; }
