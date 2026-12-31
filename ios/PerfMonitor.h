@@ -46,4 +46,6 @@ int daisy_next_rate(int rate, int forty, double fps, double work, daisy_pace *s)
 double daisy_steady_fps(const double *took, uint32_t n);          // seconds a frame, shortest first; the rate without the slowest tenth
 uint64_t daisy_frames(void);
 void daisy_perf_read(daisy_perf_stats *stats);
-void daisy_metal_hud(int on);                                    // Apple's own HUD on every layer the program draws to
+void daisy_metal_hud(int on);                                    // Apple's own HUD on every layer the program draws to. The first call comes before the program uses Metal
+extern NSString *const DaisyMetalHUDKey;                         // the setting, read as the app is loaded
+int daisy_metal_hud_waits(void);                                 // it was turned on too late, and shows when the program starts again

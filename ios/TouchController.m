@@ -405,7 +405,7 @@ static double played;                      // when a control last did something 
 // What belongs to the controls themselves is in the profile that the game uses (ios/ControlProfiles.h).
 static NSString *const traceKey = @"DaisyPadTrace", *const fpsKey = @"DaisyPadFPS",
     *const restKey = @"DaisyRestBetweenFrames", *const spinKey = @"DaisyRestWaitingThreads",
-    *const statsKey = @"DaisyPerfDetails", *const metalKey = @"DaisyMetalHUD", *const quickKey = @"DaisyQuickSwitch";
+    *const statsKey = @"DaisyPerfDetails", *const quickKey = @"DaisyQuickSwitch";
 typedef NS_ENUM(NSInteger, PadMode) { Always, Fades, Touched, Hidden };
 static NSString *const linesKey = @"DaisyResolution";
 static const int lineChoices[] = {0, 540, 720, 900, 1080};
@@ -863,7 +863,7 @@ static const CGFloat smallest = .6, largest = 1.6;
     _gamepad.on = now.pad; _float.on = now.floats; _haptics.on = now.haptics;
     _counter = [self toggle:fpsKey];
     _stats = [self toggle:statsKey];
-    _metal = [self toggle:metalKey];
+    _metal = [self toggle:DaisyMetalHUDKey];
     _debug = [self toggle:traceKey];
     if (pe2_clock_rest([prefs boolForKey:restKey])) _rest = [self toggle:restKey];
     if (pe2_spin_rest([prefs boolForKey:spinKey])) _spin = [self toggle:spinKey];
@@ -1228,7 +1228,8 @@ static const CGFloat smallest = .6, largest = 1.6;
     else [groups addObject:@[@"Picture", @[[self row:@"Frame Rate" with:daisy_menu_of(_rate)]], even]];
     [groups addObject:@[@"Performance", @[[self row:@"FPS Counter" with:_counter], [self row:@"Performance Details" with:_stats],
         [self row:@"Metal HUD" with:_metal]],
-        @"Details show what limits the frame rate. The Metal HUD is Apple's own and covers what the graphics chip does."]];
+        [@"Details show what limits the frame rate. The Metal HUD is Apple's own and covers what the graphics chip does." stringByAppendingString:
+            !TARGET_OS_MACCATALYST ? @"" : daisy_metal_hud_waits() ? @" It appears the next time the game starts." : @" When you turn it on, it appears the next time the game starts."]]];
     NSMutableArray *rests = [NSMutableArray array];
     if (_rest) [rests addObject:[self row:@"Rest Between Frames" with:_rest]];
     if (_spin) [rests addObject:[self row:@"Rest Waiting Threads" with:_spin]];
@@ -1612,7 +1613,7 @@ static const CGFloat smallest = .6, largest = 1.6;
     [daisy_game_defaults() setInteger:rate forKey:rateKey];
     daisy_set_rate(rate);
     [prefs setBool:_stats.on forKey:statsKey];
-    [prefs setBool:_metal.on forKey:metalKey];
+    [prefs setBool:_metal.on forKey:DaisyMetalHUDKey];
     daisy_metal_hud(_metal.on);
     _opacity.enabled = _mode.selectedSegmentIndex != Hidden;
     _gamepad.enabled = _mode.selectedSegmentIndex != Hidden;
@@ -2235,6 +2236,7 @@ void daisy_touch_install(UIWindow *window) {
     [window addSubview:pad];
     installed = pad;
     [pad applyLines];
+    daisy_metal_hud([NSUserDefaults.standardUserDefaults boolForKey:DaisyMetalHUDKey]);         // also read before this, for a Mac (PerfMonitor.m)
 }
 void daisy_touch_settings(UIViewController *over) { [installed settingsOver:over]; }
 NSSet<UIPress *> *daisy_touch_command(NSSet<UIPress *> *presses) {

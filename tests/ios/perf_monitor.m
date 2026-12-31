@@ -22,10 +22,12 @@ static void *mainThread(void *unused) {
 }
 static void *presenter(void *unused) {
     pthread_setname_np("game 0x00401000");
+    daisy_metal_hud(1);                      // as the app does, before Metal is used
     CAMetalLayer *layer = [CAMetalLayer layer];
     layer.device = MTLCreateSystemDefaultDevice();
     layer.drawableSize = CGSizeMake(320,180);
-    daisy_metal_hud(1);
+    assert(!layer.device || dlopen("/usr/lib/libMTLHud.dylib", RTLD_NOLOAD | RTLD_LAZY));     // Apple's HUD is there, not only asked for
+    assert(!daisy_metal_hud_waits());
     id<CAMetalDrawable> drawable = layer.device ? daisy_next_drawable(layer) : nil;
     double next = CACurrentMediaTime();
     for (int i=0; next < CACurrentMediaTime()+1; i++) {
@@ -47,7 +49,7 @@ static void *presenter(void *unused) {
     });
     daisy_metal_hud(0);
     dispatch_async(dispatch_get_main_queue(), ^{
-        assert(!layer.developerHUDProperties);
+        assert(!drawable || [layer.developerHUDProperties[@"mode"] isEqual:@"disabled"]);
         if (drawable) puts("The Metal HUD goes on and off");
         exit(0);
     });

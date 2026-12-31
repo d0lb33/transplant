@@ -51,7 +51,8 @@ static uint32_t hitchCount;
 static daisy_frame_parts detail;
 static uint32_t width, height;
 static NSHashTable<CAMetalLayer *> *layers;
-static BOOL metalHUD;
+NSString *const DaisyMetalHUDKey = @"DaisyMetalHUD";
+static BOOL metalHUD, hudAsked, hudReady;       // hudReady: Metal was told of it before its first use
 static daisy_perf_stats stats;
 static _Atomic uint64_t framesShown;
 static _Atomic int away;
@@ -64,9 +65,18 @@ uint64_t daisy_frames(void) { return atomic_load_explicit(&framesShown, memory_o
 // ---------------------------------------------------------------- the renderer's side
 
 static void applyHUD(CAMetalLayer *layer, BOOL on) {
-    dispatch_async(dispatch_get_main_queue(), ^{ layer.developerHUDProperties = on ? @{@"mode": @"default"} : nil; });
+    dispatch_async(dispatch_get_main_queue(), ^{ layer.developerHUDProperties = on ? @{@"mode": @"default"} : hudReady ? @{@"mode": @"disabled"} : nil; });
 }
+// On a Mac the layer's property alone shows nothing: Metal loads the HUD at its first use, and only if this variable is set by then.
 void daisy_metal_hud(int on) {
+    if (!hudAsked && on) {
+        setenv("MTL_HUD_ENABLED", "1", 1);
+#if TARGET_OS_MACCATALYST
+        setenv("MTL_HUD_SCALE", "0.12", 0);     // a third of its usual area (0.2), which covers much of a window
+#endif
+        hudReady = YES;
+    }
+    hudAsked = YES;
     os_unfair_lock_lock(&lock);
     BOOL changed = metalHUD != (on != 0);
     metalHUD = on != 0;
@@ -107,6 +117,11 @@ static void showsAhead(id<MTLCommandBuffer> work, id<CAMetalDrawable> drawable) 
     [work addCompletedHandler:^(id<MTLCommandBuffer> d) { count(&ahead.drawing); }];
 }
 #endif
+// Before anything else: macOS uses Metal itself for a window, and makes the one of a game that was in full screen before any code of the app runs.
+__attribute__((constructor)) static void hudFirst(void) {
+    @autoreleasepool { if ([NSUserDefaults.standardUserDefaults boolForKey:DaisyMetalHUDKey]) daisy_metal_hud(1); }
+}
+int daisy_metal_hud_waits(void) { return TARGET_OS_MACCATALYST && metalHUD && !hudReady; }
 id<CAMetalDrawable> daisy_next_drawable(CAMetalLayer *layer) {
 #if TARGET_OS_MACCATALYST
     if (layer && layer.displaySyncEnabled == faster()) layer.displaySyncEnabled = !faster();
@@ -123,7 +138,7 @@ id<CAMetalDrawable> daisy_next_drawable(CAMetalLayer *layer) {
     hud = metalHUD;
     if (drawable) { width = (uint32_t)drawable.texture.width; height = (uint32_t)drawable.texture.height; }
     os_unfair_lock_unlock(&lock);
-    if (first && hud) applyHUD(layer, YES);
+    if (first && (hud || hudReady)) applyHUD(layer, hud);
 #if !TARGET_OS_SIMULATOR
     [drawable addPresentedHandler:^(id<MTLDrawable> done) {
         double at = done.presentedTime;
