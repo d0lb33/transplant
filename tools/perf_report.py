@@ -36,7 +36,7 @@ class Symbols:
             rows = [(int(x[0], 16), x[2]) for x in rows if len(x) == 3 and x[1] in 'tT']
             if rows:
                 base = min((int(l.split()[0], 16) for l in r.stdout.splitlines() if l.endswith(('__mh_execute_header', '__mh_dylib_header'))),
-                           default=0x100000000)
+                           default=0x100000000 if rows[0][0] >= 0x100000000 else 0)        # the engine of a library app starts at 0
                 self.at, self.name = [a - base for a, _ in rows], [n for _, n in rows]
                 return
         raise SystemExit(f'{folder}: no symbols for arm64 in it')

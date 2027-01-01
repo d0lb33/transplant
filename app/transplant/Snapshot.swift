@@ -438,6 +438,9 @@ import Network
                 await shot("scrolled" + end)
                 if let s = scrolls(window.contentView!).first(where: { $0.frame.width > 400 }) { s.contentView.scroll(to: NSPoint(x: 0, y: 1e6)); s.contentView.scroll(to: NSPoint(x: 0, y: max(0, (s.documentView?.frame.height ?? 0) - s.contentView.bounds.height))); s.reflectScrolledClipView(s.contentView) }
                 await shot("game-storage" + end)
+                library.selected = game("Harbor Lights"); game("Harbor Lights").picture = ["DaisyResolution": 900, "DaisyMetalHUD": 1]; try? await Task.sleep(for: .milliseconds(500))
+                if let s = scrolls(window.contentView!).first(where: { $0.frame.width > 400 }) { s.contentView.scroll(to: NSPoint(x: 0, y: 620)); s.reflectScrolledClipView(s.contentView) }
+                await shot("game-picture" + end)
                 advanced = true; library.selected = game("Copper Canyon"); await shot("advanced" + end); advanced = false
                 let trilogy = game("Lantern Trilogy")
                 library.selected = trilogy; await shot("collection" + end)

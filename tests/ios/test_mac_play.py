@@ -1,7 +1,8 @@
-"""A game on a Mac: its launch options come from the Transplant app (ios/LaunchOptions.h), and a mod can name the game it is for although
+"""A game on a Mac: its launch options and picture settings come from the Transplant app (ios/LaunchOptions.h), and a mod can name the game it is for although
 the Transplant app adds it (ios/ModPackage.m). The app's list of mods is checked with mac_mods.sh."""
 import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -20,6 +21,19 @@ class MacPlay(unittest.TestCase):
 
     def test_options(self):
         self.run_probe("mac_play.m")
+
+    def test_picture(self):
+        """The settings that the Transplant app starts a game with have the names and values that the game saves them by."""
+        swift = (ROOT / "app/transplant/GameSettings.swift").read_text()
+        keys = re.findall(r'Picture\(key: "(\w+)"', swift)
+        game = "".join((ROOT / "ios" / f).read_text() for f in ("TouchController.m", "PerfMonitor.m"))
+        self.assertEqual(len(keys), 5)
+        for key in keys:
+            self.assertIn(f'= @"{key}"', game)
+        uncapped = re.search(r"DAISY_UNCAPPED = (\d+)", (ROOT / "ios/PerfMonitor.h").read_text())[1]
+        self.assertIn(f"static let uncapped = {uncapped} ", swift)
+        # macOS takes the value of an argument that begins with a minus for the next name
+        self.assertGreater(int(re.search(r"static let native = ([\d_]+)", swift)[1].replace("_", "")), 10000)
 
     def test_mod_of_a_game(self):
         self.run_probe("mod_owner.m", "ios/ModPackage.m", "ios/game_import.m", "ios/zip_stream.m", "ios/zip_blocks.c")

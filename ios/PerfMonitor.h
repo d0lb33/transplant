@@ -46,6 +46,7 @@ enum { DAISY_UNCAPPED = 1000 };                                  // as fast as i
 void daisy_set_rate(int rate);                                   // main thread
 typedef struct { int calm, hold, wait, low, since, rose; } daisy_pace;
 int daisy_next_rate(int rate, int forty, double fps, double work, daisy_pace *s);   // work: ms a frame of whatever is busiest; forty: the screen can show 40
+void daisy_draw_first(int on);                                   // the thread that shows the pictures gets the class of the first thread, if the program left its priority as it was
 double daisy_steady_fps(const double *took, uint32_t n);          // seconds a frame, shortest first; the rate without the slowest tenth
 uint64_t daisy_frames(void);
 void daisy_perf_read(daisy_perf_stats *stats);

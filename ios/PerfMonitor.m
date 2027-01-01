@@ -220,12 +220,33 @@ static void start(void) {
     if (!pthread_create(&thread, NULL, monitor, NULL)) pthread_detach(thread);
 }
 
+// A program often draws on a thread of its own, at the priority Windows gives every thread. Its jobs have the same, and when the
+// system allows little power they share the cores evenly with it, although every picture waits for it. A thread that the program
+// put above or below the others has another class (runtime/threads.h) and is left alone.
+static _Atomic int drawFirst;
+void daisy_draw_first(int on) {
+    if (atomic_exchange(&drawFirst, !!on) != !!on) fprintf(stderr, "perf: drawing first: %s\n", on ? "on" : "off");
+}
+static void takeTurn(void) {
+    static __thread int first;
+    int on = drawFirst, normal = 0;
+    if (!on && !first) return;
+    qos_class_t class = QOS_CLASS_UNSPECIFIED;
+    if (pthread_get_qos_class_np(pthread_self(), &class, &normal)) return;
+    if (on && class == QOS_CLASS_USER_INITIATED && !normal) first = !pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    else if (!on) {
+        if (class == QOS_CLASS_USER_INTERACTIVE) pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+        first = 0;
+    }
+}
+
 void daisy_frame_shown(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{ start(); });
     static __thread uint64_t me;
     if (!me) pthread_threadid_np(NULL, &me);
     presenting = me;
+    takeTurn();
     if ((atomic_exchange(&showing, 0) || rateChosen > screenRate) && rateNow < DAISY_UNCAPPED) pace();       // DirectDraw shows a picture in several parts
     double now = CACurrentMediaTime();
     os_unfair_lock_lock(&lock);

@@ -425,7 +425,7 @@ static double played;                      // when a control last did something 
 // What belongs to the controls themselves is in the profile that the game uses (ios/ControlProfiles.h).
 static NSString *const traceKey = @"DaisyPadTrace", *const fpsKey = @"DaisyPadFPS",
     *const restKey = @"DaisyRestBetweenFrames", *const spinKey = @"DaisyRestWaitingThreads",
-    *const statsKey = @"DaisyPerfDetails", *const quickKey = @"DaisyQuickSwitch";
+    *const statsKey = @"DaisyPerfDetails", *const firstKey = @"DaisyDrawFirst", *const quickKey = @"DaisyQuickSwitch";
 static NSString *const linesKey = @"DaisyResolution";
 int daisy_screen_lines(void) {
     CGSize s = UIScreen.mainScreen.bounds.size;
@@ -454,7 +454,7 @@ static NSString *const rateKey = @"DaisyFrameRate";
 #else
 #define DAISY_UNCAPPED_SAYS "Uncapped goes as high as the screen can show. Both use more battery and heat the device. Some older games run too fast above 60, and some use the new limit the next time they start."
 #endif
-static const int rateChoices[] = {0, 30, 60, 120, DAISY_UNCAPPED};
+static const int rateChoices[] = {0, 30, 40, 60, 120, DAISY_UNCAPPED};
 
 // The runtime's own replace these where a game waiting on the clock (k32_core.c), or a thread waiting for another in a
 // loop (arm64/spin.h), can be given rests.
@@ -839,7 +839,7 @@ static const CGFloat smallest = .6, largest = 1.6;
     BOOL _writing;                   // the change that is announced is this pad's
     BOOL _alone;                     // what is edited becomes this game's own
     __weak DaisySettings *_list;
-    UISwitch *_gamepad, *_float, *_debug, *_counter, *_haptics, *_rest, *_spin, *_stats, *_metal;
+    UISwitch *_gamepad, *_float, *_debug, *_counter, *_haptics, *_rest, *_spin, *_stats, *_metal, *_first;
     UISlider *_opacity;
     UISegmentedControl *_mode, *_lines, *_rate;
     NSArray<NSNumber *> *_lineValues;
@@ -904,6 +904,7 @@ static const CGFloat smallest = .6, largest = 1.6;
     _gamepad.on = now.pad; _float.on = now.floats; _haptics.on = now.haptics;
     _counter = [self toggle:fpsKey];
     _stats = [self toggle:statsKey];
+    _first = [self toggle:firstKey];
     _metal = [self toggle:DaisyMetalHUDKey];
     _debug = [self toggle:traceKey];
     if (pe2_clock_rest([prefs boolForKey:restKey])) _rest = [self toggle:restKey];
@@ -913,9 +914,9 @@ static const CGFloat smallest = .6, largest = 1.6;
     _lineValues = lines;
     _lines.selectedSegmentIndex = _linesSet;
     [_lines addTarget:self action:@selector(changed) forControlEvents:UIControlEventValueChanged];
-    _rate = [[UISegmentedControl alloc] initWithItems:@[@"Auto", @"30 fps", @"60 fps", @"120 fps", @"Uncapped"]];
+    _rate = [[UISegmentedControl alloc] initWithItems:@[@"Auto", @"30 fps", @"40 fps", @"60 fps", @"120 fps", @"Uncapped"]];
     _rate.selectedSegmentIndex = 0;
-    for (int i = 1; i < 5; i++) if (rateChoices[i] == [daisy_game_defaults() integerForKey:rateKey]) _rate.selectedSegmentIndex = i;
+    for (int i = 1; i < 6; i++) if (rateChoices[i] == [daisy_game_defaults() integerForKey:rateKey]) _rate.selectedSegmentIndex = i;
     [_rate addTarget:self action:@selector(changed) forControlEvents:UIControlEventValueChanged];
     _percent = [UILabel new];
     _percent.font = [UIFont monospacedDigitSystemFontOfSize:[UIFont preferredFontForTextStyle:UIFontTextStyleBody].pointSize weight:UIFontWeightRegular];
@@ -1264,14 +1265,15 @@ static const CGFloat smallest = .6, largest = 1.6;
         [groups addObject:@[@"Mods", @[list.mods], @""]];
     }
 #endif
-    NSString *even = @"Frame rate Auto holds the highest rate that stays even, which looks smoother and keeps the device cooler. It goes up to 60. 120 needs a 120 Hz screen. " DAISY_UNCAPPED_SAYS;
+    NSString *even = @"Frame rate Auto holds the highest rate that stays even, which looks smoother and keeps the device cooler. It goes up to 60. 40 and 120 need a 120 Hz screen. " DAISY_UNCAPPED_SAYS;
     if (daisy_lines_used()) [groups addObject:@[@"Picture", @[[self row:@"Frame Rate" with:daisy_menu_of(_rate)], [self row:@"Resolution" with:daisy_menu_of(_lines)]],
         [NSString stringWithFormat:@"%@\n\n%@", even, [self aboutLines]]]];
     else [groups addObject:@[@"Picture", @[[self row:@"Frame Rate" with:daisy_menu_of(_rate)]], even]];
     [groups addObject:@[@"Performance", @[[self row:@"FPS Counter" with:_counter], [self row:@"Performance Details" with:_stats],
-        [self row:@"Metal HUD" with:_metal]],
-        [@"Details show what limits the frame rate. The Metal HUD is Apple's own and covers what the graphics chip does." stringByAppendingString:
-            !TARGET_OS_MACCATALYST ? @"" : daisy_metal_hud_waits() ? @" It appears the next time the game starts." : @" When you turn it on, it appears the next time the game starts."]]];
+        [self row:@"Metal HUD" with:_metal], [self row:@"Draw First" with:_first]],
+        [[@"Details show what limits the frame rate. The Metal HUD is Apple's own and covers what the graphics chip does." stringByAppendingString:
+            !TARGET_OS_MACCATALYST ? @"" : daisy_metal_hud_waits() ? @" It appears the next time the game starts." : @" When you turn it on, it appears the next time the game starts."]
+            stringByAppendingString:@"\n\nDraw First is a test: the part of the game that draws gets its turn before the rest. Turn it off if the game feels less even."]]];
     NSMutableArray *rests = [NSMutableArray array];
     if (_rest) [rests addObject:[self row:@"Rest Between Frames" with:_rest]];
     if (_spin) [rests addObject:[self row:@"Rest Waiting Threads" with:_spin]];
@@ -1667,6 +1669,8 @@ static const CGFloat smallest = .6, largest = 1.6;
     int rate = rateChoices[MAX(0, _rate.selectedSegmentIndex)];
     [daisy_game_defaults() setInteger:rate forKey:rateKey];
     daisy_set_rate(rate);
+    [prefs setBool:_first.on forKey:firstKey];
+    daisy_draw_first(_first.on);
     [prefs setBool:_stats.on forKey:statsKey];
     [prefs setBool:_metal.on forKey:DaisyMetalHUDKey];
     daisy_metal_hud(_metal.on);
@@ -2282,6 +2286,19 @@ static const CGFloat smallest = .6, largest = 1.6;
     for (int i=0; i<Count; i++) [self settle:_keys[i]];
 }
 @end
+
+/* What a game needs a new build for, told over its picture (w64/d3d12_own.h). */
+void daisy_needs_build(const char *title, const char *text) {
+    NSString *t = @(title), *m = @(text);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if (![scene isKindOfClass:UIWindowScene.class] || scene.activationState != UISceneActivationStateForegroundActive) continue;
+            UIViewController *over = ((UIWindowScene *)scene).keyWindow.rootViewController;
+            if (over && !over.presentedViewController) { daisy_tell(over,t,m); return; }
+        }
+    });
+}
+
 
 static __weak DaisyTouchPad *installed;
 void daisy_touch_install(UIWindow *window) {

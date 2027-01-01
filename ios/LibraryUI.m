@@ -2451,6 +2451,17 @@ static void reopen(DaisyGame *next) {
     b.frame = CGRectMake(0, 0, 130, 44);
     return b;
 }
+/* One of the app's own settings, the same for every game. A game reads it as it starts. */
+- (DaisyRow *)shown:(NSString *)name symbol:(NSString *)symbol key:(NSString *)key live:(BOOL)live {
+    DaisyRow *r = [DaisyRow named:name detail:live ? [prefs() boolForKey:key] ? @"On" : @"Off" : nil symbol:symbol does:nil];
+    if (live) return r;
+    UISwitch *s = [UISwitch new];
+    s.on = [prefs() boolForKey:key];
+    s.accessibilityLabel = name;
+    [s addAction:[UIAction actionWithHandler:^(UIAction *a) { [prefs() setBool:((UISwitch *)a.sender).on forKey:key]; }] forControlEvents:UIControlEventValueChanged];
+    r.control = s;
+    return r;
+}
 - (void)look {
     __weak typeof(self) weak = self;
     DaisyGame *g = _game;
@@ -2472,6 +2483,25 @@ static void reopen(DaisyGame *next) {
     if (live) [groups addObject:@[@"Playing now", @[
         [DaisyRow named:@"Close Game" detail:nil symbol:@"xmark.circle" does:^{ [weak closeGame]; }]],
         [NSString stringWithFormat:@"%@ is open and waits for you. What has a lock can be changed after you close it.", g.name]]];
+    {
+        DaisyRow *rate = [DaisyRow named:@"Frame Rate" detail:nil symbol:@"speedometer" does:nil], *lines = [DaisyRow named:@"Resolution" detail:nil symbol:@"aspectratio" does:nil];
+        NSArray<NSNumber *> *sizes;
+        NSInteger size;
+        NSArray<NSString *> *names = daisy_line_names(&sizes, g.settings, &size);
+        if (live) {
+            NSInteger n = [g.settings integerForKey:@"DaisyFrameRate"];
+            rate.detail = n >= DAISY_UNCAPPED ? @"Uncapped" : n ? [NSString stringWithFormat:@"%ld fps", (long)n] : @"Auto";
+            lines.detail = names[size];
+        } else {
+            rate.control = [self choice:@[@"Auto", @"30 fps", @"40 fps", @"60 fps", @"120 fps", @"Uncapped"] values:@[@0, @30, @40, @60, @120, @(DAISY_UNCAPPED)] key:@"DaisyFrameRate"];
+            lines.control = [self choice:names values:sizes at:size key:@"DaisyResolution"];
+        }
+        [groups addObject:@[@"Picture", g.macGame || (live && !daisy_lines_used()) ? @[rate] : @[rate, lines], live ? @"While you play, change this from inside the game: resume it and tap the gear, or hold View and Menu on a controller." :
+            g.macGame ? @"Auto keeps the picture smooth and the device cool. Set the resolution in the game." : @"Auto keeps the picture smooth and the device cool. A higher resolution needs more graphics power and memory. It is the most that the game offers in its own settings, where you may have to choose it."]];
+        [groups addObject:@[@"Performance", @[[self shown:@"FPS Counter" symbol:@"number" key:@"DaisyPadFPS" live:live], [self shown:@"Performance Details" symbol:@"chart.xyaxis.line" key:@"DaisyPerfDetails" live:live],
+            [self shown:@"Metal HUD" symbol:@"cpu" key:DaisyMetalHUDKey live:live]],
+            @"Shown over the picture, in every game. Details say what limits the frame rate. The Metal HUD is Apple’s own and covers what the graphics chip does."]];
+    }
     NSString *where = !g.external ? @"Inside the game" : g.state == GameNeedsFiles ? @"Not added yet" : g.zip ? [NSString stringWithFormat:@"%@%@", g.zip, g.place ? [@" on " stringByAppendingString:g.place] : @""] : [@"On this " stringByAppendingString:device()];
     if (g.macGame) {
         NSString *own = [g.settings stringForKey:daisyOptionsKey], *built = [g.settings stringForKey:daisyBuiltKey];
@@ -2491,21 +2521,6 @@ static void reopen(DaisyGame *next) {
         [groups addObject:@[live ? @"Locked while playing" : @"Before you play", start, g.problem ?: live ? @"The game read these when it started." : @"The game reads these when it starts."]];
     }
     {
-        DaisyRow *rate = [DaisyRow named:@"Frame Rate" detail:nil symbol:@"speedometer" does:nil], *lines = [DaisyRow named:@"Resolution" detail:nil symbol:@"aspectratio" does:nil];
-        NSArray<NSNumber *> *sizes;
-        NSInteger size;
-        NSArray<NSString *> *names = daisy_line_names(&sizes, g.settings, &size);
-        if (live) {
-            NSInteger n = [g.settings integerForKey:@"DaisyFrameRate"];
-            rate.detail = n >= DAISY_UNCAPPED ? @"Uncapped" : n ? [NSString stringWithFormat:@"%ld fps", (long)n] : @"Auto";
-            lines.detail = names[size];
-        } else {
-            rate.control = [self choice:@[@"Auto", @"30 fps", @"60 fps", @"120 fps", @"Uncapped"] values:@[@0, @30, @60, @120, @(DAISY_UNCAPPED)] key:@"DaisyFrameRate"];
-            lines.control = [self choice:names values:sizes at:size key:@"DaisyResolution"];
-        }
-        [groups addObject:@[@"Picture", g.macGame || (live && !daisy_lines_used()) ? @[rate] : @[rate, lines], live ? @"While you play, change this from inside the game: resume it and tap the gear, or hold View and Menu on a controller." :
-            g.macGame ? @"Auto keeps the picture smooth and the device cool. Set the resolution in the game." : @"Auto keeps the picture smooth and the device cool. A higher resolution needs more graphics power and memory. It is the most that the game offers in its own settings, where you may have to choose it."]];
-
         DaisyControlGame *pad = daisy_game_controls(g);
         DaisyRow *controls = [DaisyRow named:@"Controls" detail:g.sample ? @"Global" : daisy_controls_of(pad) symbol:@"hand.tap" does:g.sample ? ^{ daisy_tell(weak, @"This is a sample", @"Add a game of your own to change this."); } :
             ^{ if (weak) sheetThen(weak, daisy_controls_picker(pad), ^{ [weak look]; }); }];

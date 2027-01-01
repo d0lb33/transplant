@@ -669,9 +669,25 @@ struct Progress: Decodable {
         return .init(trouble: ("The zip of \(title) is gone", "It was at \((f.zip as NSString).abbreviatingWithTildeInPath). Put it back, or choose Build Again to make a new one."))
     }
 
+    /// What the game shows and how it runs on this Mac (Picture), by the names of the game's own settings. One that is not here stays as it was in the game.
+    var picture: [String: Int] {
+        get { chosenPicture ?? [:] }
+        set {
+            chosenPicture = newValue
+            do { try JSONEncoder().encode(newValue).write(to: pictureFile, options: .atomic) } catch { problem = "The picture settings could not be saved: \(error.localizedDescription)" }
+        }
+    }
+    private var pictureFile: URL { place.appending(path: "picture.json") }
+    private var chosenPicture: [String: Int]?
+    func readPicture() { if chosenPicture == nil { chosenPicture = (try? Data(contentsOf: pictureFile)).flatMap { try? JSONDecoder().decode([String: Int].self, from: $0) } } }
+    /// macOS lets arguments stand in front of what an app has saved, so that a game that is built already takes them too.
+    var pictureArguments: [String] { Picture.all.flatMap { one in picture[one.key].map { ["-" + one.key, String($0)] } ?? [] } }
+
     private func opening(_ mods: Bool, _ files: URL?) -> NSWorkspace.OpenConfiguration {
         let how = NSWorkspace.OpenConfiguration()
         how.environment = ["DAISY_OPTIONS": settings.launch]
+        readPicture()
+        how.arguments = pictureArguments
         // The game is in a sandbox. A bookmark carries this app's permission for the file along (DaisyGameSource given)
         if let mark = try? files?.bookmarkData() { how.environment["DAISY_GAME_FILES"] = mark.base64EncodedString() }
         if !mods { how.environment["DAISY_NO_MODS"] = "1" }

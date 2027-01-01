@@ -46,6 +46,7 @@ struct EverydaySettings: View {
                 }
             }
             PlaySection(port: port)
+            if port.macApp != nil { PictureSection(port: port) }
             PartsSection(port: port)
             SteamSection(port: port)
             AddedFilesSection(port: port)
@@ -81,6 +82,41 @@ struct EverydaySettings: View {
             }
             LocationSection(port: port)
         }
+    }
+}
+
+/// The settings of a running game that can be chosen before it starts. The names are those the game saves them by (ios/TouchController.m, ios/PerfMonitor.m).
+struct Picture {
+    var key: String, name: String, choices: [(name: String, value: Int)]
+    static let uncapped = 1000                      // DAISY_UNCAPPED in ios/PerfMonitor.h
+    static let native = 100_000                     // more than any screen has is its own (daisy_line_names). macOS takes an argument of -1 for a name
+    static let onOff = [(name: "On", value: 1), (name: "Off", value: 0)]
+    static let rate = Picture(key: "DaisyFrameRate", name: "Frame rate", choices: [("Auto", 0), ("30 fps", 30), ("40 fps", 40), ("60 fps", 60), ("120 fps", 120), ("Uncapped", uncapped)])
+    static let lines = Picture(key: "DaisyResolution", name: "Resolution", choices: [("Auto", 0)] + [540, 720, 900, 1080, 1440, 2160].map { ("\($0)p", $0) } + [("Native", native)])
+    static let counter = Picture(key: "DaisyPadFPS", name: "FPS counter", choices: onOff)
+    static let details = Picture(key: "DaisyPerfDetails", name: "Performance details", choices: onOff)
+    static let hud = Picture(key: "DaisyMetalHUD", name: "Metal HUD", choices: onOff)
+    static let all = [rate, lines, counter, details, hud]
+}
+
+struct PictureSection: View {
+    var port: Port
+    var body: some View {
+        Section {
+            ForEach(Picture.all, id: \.key) { one in
+                Picker(one.name, selection: Binding { port.picture[one.key] } set: { port.picture[one.key] = $0 }) {
+                    Text("As in the game").tag(Int?.none)
+                    Divider()
+                    ForEach(one.choices, id: \.value) { Text($0.name).tag(Int?.some($0.value)) }
+                }
+            }
+        } header: {
+            Text("Picture on This Mac")
+        } footer: {
+            Text("Used each time the game starts from here. “As in the game” keeps what you last chose in the game’s own settings. A resolution above the screen’s own counts as Native, and a game may also need it chosen in its menus.")
+                .foregroundStyle(.secondary)
+        }
+        .onAppear { port.readPicture() }
     }
 }
 

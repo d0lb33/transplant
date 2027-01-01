@@ -1,4 +1,5 @@
 // Drives daisy_next_lines and daisy_next_rate (ios/PerfMonitor.m) with five-second windows; one failed expectation ends the test.
+#include <pthread.h>
 #include "PerfMonitor.h"
 int daisy_lines_told(void);
 int daisy_refresh(void);
@@ -9,6 +10,17 @@ void pe2_spin_times(double *t) { t[0] = t[1] = t[2] = 0; }
 static void want(const char *what, int got, int expected) { if (got != expected) { fprintf(stderr, "%s: %d, not %d\n", what, got, expected); exit(1); } }
 static int run(int lines, int most, double busy, double fps, uint32_t mb, int windows, daisy_steps *s) { while (windows--) lines = daisy_next_lines(lines, most, busy, fps, mb, s); return lines; }
 static int hold(int rate, int forty, double fps, double work, int windows, daisy_pace *s) { while (windows--) rate = daisy_next_rate(rate, forty, fps < rate ? fps : rate, work, s); return rate; }
+// The thread that shows the pictures gets the class of the first thread, and its own back; one that the program moved keeps its own.
+typedef struct { qos_class_t given; int below; qos_class_t on, off; } turn;
+static void *shows(void *p) {
+    turn *t = p; int low;
+    pthread_set_qos_class_self_np(t->given, t->below);
+    daisy_draw_first(1); daisy_frame_shown(); pthread_get_qos_class_np(pthread_self(), &t->on, &low);
+    if (t->given == QOS_CLASS_USER_INITIATED && !t->below) { pthread_set_qos_class_self_np(t->given, 0); daisy_frame_shown(); pthread_get_qos_class_np(pthread_self(), &t->on, &low); }   // the program sets it again
+    daisy_draw_first(0); daisy_frame_shown(); pthread_get_qos_class_np(pthread_self(), &t->off, &low);
+    return NULL;
+}
+static turn shown(qos_class_t given, int below) { turn t = {given, below}; pthread_t h; pthread_create(&h, NULL, shows, &t); pthread_join(h, NULL); return t; }
 int main(void) {
     daisy_steps s = {0};
     want("steady", run(720, 1080, .7, 60, 2000, 50, &s), 720);
@@ -77,8 +89,14 @@ int main(void) {
     // What a program is told of the screen: 60, unless the player asked for more.
     daisy_set_rate(0); want("Auto", daisy_refresh(), 60);
     daisy_set_rate(30); want("30", daisy_refresh(), 60);
+    daisy_set_rate(40); want("40", daisy_refresh(), 60);
     daisy_set_rate(120); want("120", daisy_refresh(), 120);
     daisy_set_rate(DAISY_UNCAPPED); want("uncapped, at least 60", daisy_refresh() >= 60, 1);
     daisy_set_rate(0); want("Auto again", daisy_refresh(), 60);
+    turn t = shown(QOS_CLASS_USER_INITIATED, 0);
+    want("drawing first", t.on, QOS_CLASS_USER_INTERACTIVE); want("as it was", t.off, QOS_CLASS_USER_INITIATED);
+    t = shown(QOS_CLASS_USER_INITIATED, -5); want("below normal stays", t.on, QOS_CLASS_USER_INITIATED);
+    t = shown(QOS_CLASS_DEFAULT, 0); want("low stays", t.on, QOS_CLASS_DEFAULT);
+    t = shown(QOS_CLASS_USER_INTERACTIVE, 0); want("high stays", t.off, QOS_CLASS_USER_INTERACTIVE);
     return 0;
 }
