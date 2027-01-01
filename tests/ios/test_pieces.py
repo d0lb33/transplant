@@ -122,6 +122,25 @@ class Pieces(unittest.TestCase):
         self.build(dest, ["a", "b", "c", "d"], compiled=2)
         self.assertEqual(self.forecast(dest)["state"], "ready")
 
+    def test_a_new_translator_and_a_build_that_was_stopped_before_it_compiled(self):
+        """Its list has nothing yet. What the one before kept is still there, so this is no game without pieces."""
+        for what, state, why in (("translator", "functions", "translator"), ("compiler", "all", "cache")):
+            with self.subTest(what):
+                dest = self.game(what)
+                self.build(dest, ["a", "b", "c", "d"])
+                with mock.patch.object(pieces, "made_with", lambda bits: {**NOW, what: "new"}):
+                    for _ in range(2):                                  # also when it is stopped again
+                        self.build(dest, [], finished=False, stop=True)
+                        got = self.forecast(dest, **{what: "new"})
+                        self.assertEqual((got["state"], got["why"], got["kept"]), (state, why, 4 if state == "functions" else 0))
+
+    def test_a_list_with_nothing_looks_at_that_of_the_other_system(self):
+        dest = self.game("One")
+        self.build(dest, ["a", "b", "c", "d"], target="library")
+        path = pieces.begin(dest, "mac", "", SETTINGS, [1, 2, 3], {})
+        pieces.end(path, {"workers": [{"phase": "compile", "tasks": 4}]}, False)
+        self.assertEqual(self.forecast(dest)["state"], "ready")
+
     # ---- what stays ----
 
     def test_a_build_with_a_new_translator_that_was_stopped(self):

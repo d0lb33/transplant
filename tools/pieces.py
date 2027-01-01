@@ -78,6 +78,9 @@ def begin(dest, target, variant, settings, mark, env):
         path.with_name(path.name + ".old").write_text("".join(f"{e}\n" for e in dict.fromkeys(kept)))
         for n in ("", ".new"):                                          # nothing of a build that was stopped fits any more
             path.with_name(path.name + n).unlink(missing_ok=True)
+        said["before"] = "compiler" if old.get("compiler") != said["compiler"] else old.get("before", "translator")
+    elif "before" in old and not old.get("finished"):
+        said["before"] = old["before"]                                  # stopped again: .old is still what there was before
     path.parent.mkdir(parents=True, exist_ok=True)
     _write(path.with_suffix(".json"), said)
     env[buildcache.PIECES] = str(path)
@@ -166,30 +169,43 @@ def forecast(dest, target, settings, variant="", mark=None, now=None):
         return answer("all" if count else "first", work=count, lift=modules, why="cache")
     if not near:
         return answer("all", work=count, lift=modules, why="translator") if count else answer("first")
-    path, said = near[0].with_suffix(".txt"), read(near[0])
-    entries = set(buildcache._lines(path)) | set(buildcache._lines(path.with_name(path.name + ".new")))
-    entries = {e for e in entries if not e.startswith(buildcache.KEEP)}
     now = now or made_with(settings["bits"])
-    changed = said.get("choices") != choices(settings) or bool(mark and said.get("game") != mark)
-    kept, listed = _there(entries, "guest-obj", root)
-    whole = max(said.get("parts") or 0, listed)
-    if said.get("finished"):
-        whole = listed or whole                     # files of one module can be equal, and are then listed once
-    if not whole:
-        return answer("first")
-    if said.get("compiler") != now["compiler"]:
-        return answer("all", 0, whole, whole, 0 if said.get("translator") == now["translator"] else modules, "compiler", changed)
-    if said.get("translator") != now["translator"]:
-        functions, _ = _there(entries, "guest-parts", root)
-        functions = min(functions, whole)
-        if not functions:
-            return answer("all", 0, whole, whole, modules, "translator", changed)
-        return answer("functions", functions, whole, whole - functions + functions * A_FUNCTION, modules, "translator", changed)
-    lifted, translations = _there(entries, "lift64" if settings["bits"] == 64 else "lift32", root)
-    if not kept:
-        return answer("all", 0, whole, whole, translations - lifted, "cache", changed)
-    lost = "" if kept >= whole else "cache" if said.get("finished") else "stopped"
-    return answer("some" if lost else "ready", kept, whole, whole - kept, translations - lifted, lost, changed)
+
+    def look(path):
+        path, said = path.with_suffix(".txt"), read(path)
+        entries = set(buildcache._lines(path)) | set(buildcache._lines(path.with_name(path.name + ".new")))
+        entries = {e for e in entries if not e.startswith(buildcache.KEEP)}
+        changed = said.get("choices") != choices(settings) or bool(mark and said.get("game") != mark)
+        kept, listed = _there(entries, "guest-obj", root)
+        whole = max(said.get("parts") or 0, listed)
+        if said.get("finished"):
+            whole = listed or whole                     # files of one module can be equal, and are then listed once
+        if not whole:
+            return answer("first")
+        if said.get("compiler") != now["compiler"]:
+            return answer("all", 0, whole, whole, 0 if said.get("translator") == now["translator"] else modules, "compiler", changed)
+        if said.get("translator") != now["translator"]:
+            functions, _ = _there(entries, "guest-parts", root)
+            functions = min(functions, whole)
+            if not functions:
+                return answer("all", 0, whole, whole, modules, "translator", changed)
+            return answer("functions", functions, whole, whole - functions + functions * A_FUNCTION, modules, "translator", changed)
+        lifted, translations = _there(entries, "lift64" if settings["bits"] == 64 else "lift32", root)
+        if not kept:
+            # a build with a new translator that was stopped before it compiled anything: the functions of the one before are there
+            before = buildcache._lines(path.with_name(path.name + ".old")) if said.get("before") == "translator" and not said.get("finished") else []
+            functions = min(_there(set(before), "guest-parts", root)[0], whole)
+            if functions:
+                return answer("functions", functions, whole, whole - functions + functions * A_FUNCTION, translations - lifted, "translator", changed)
+            return answer("all", 0, whole, whole, translations - lifted, "cache", changed)
+        lost = "" if kept >= whole else "cache" if said.get("finished") else "stopped"
+        return answer("some" if lost else "ready", kept, whole, whole - kept, translations - lifted, lost, changed)
+
+    # a list with nothing in the cache says nothing about what the others have
+    found = look(near[0])
+    if found["state"] == "all" and found["why"] == "cache":
+        return next((f for f in map(look, near[1:]) if f["state"] not in ("all", "first")), found)
+    return found
 
 
 # ---- all of the cache --------------------------------------------------------------------------------------------------
