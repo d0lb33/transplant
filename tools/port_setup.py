@@ -1082,7 +1082,7 @@ ERRORS = (
     (r"Needed module failed to lift/compile: (.+)", "Could not translate {0}. Switch it off if the game can do without it, then build again"),
     (r"Steam helper stopped: Steam initialization failed", "Open Steam on this Mac and sign in, then build again. Steam has to confirm that you own this game"),
     (r"Steam helper stopped: (.+)", "Steam could not confirm that you own this game: {0}"),
-    (r"^error: (.+)", "{0}"),
+    (r"^(?:error|ConnectionError): (.+)", "{0}"),
 )
 
 
@@ -1824,8 +1824,8 @@ def build_port(dest, target, folder=None, plan=None, no_zip=False, *, unpacked=N
               if port["bits"] == 64 else "Prepared shaders are off. The game makes its shaders as it runs", flush=True)
     if port.get("device_shaders") and port["bits"] == 64:
         command.append("--device-shaders")
-        if target == "library":
-            print("The Transplant app makes shaders on the device only if it was made with that too: port_setup.py phone-app --device-shaders", flush=True)
+        if target == "library" and not translator_made():
+            print("Update Transplant on the iPhone or iPad too: the app itself makes the missing shaders, and its next update can", flush=True)
     shaders = kept_shaders(dest, port) if prepared else 0
     if shaders:
         if not plan:
@@ -1995,6 +1995,20 @@ def phone_sources():
     return mark.hexdigest()
 
 
+def translator_wanted():
+    """A game here has its missing Direct3D 12 shaders made on the device. In the app of many games the translator is in the app
+    itself, so one such game is enough (tools/dxil_kit.py)."""
+    for at in places.games().glob(f"*/{places.SETTINGS}/{PORT}"):
+        port = game_place.read(at, {})
+        if isinstance(port, dict) and port.get("device_shaders") is True and port.get("bits") == 64:
+            return True
+    return False
+
+
+def translator_made(home=None):
+    return game_place.read((home or places.phone_app()) / "made.json", {}).get("translator", False)
+
+
 def phone_state(home=None):
     """The last IPA that was made here, its engine alone, and whether both still have this checkout's code. Without one: ipa is empty.
     made, starter, shell and fits are what a device is asked for (app/transplant/Nearby.swift)."""
@@ -2005,13 +2019,14 @@ def phone_state(home=None):
         engine = {"engineBytes": more, "made": its["TransplantMade"], "starter": its["TransplantStarter"], "shell": its["TransplantShell"], "fits": its["TransplantFits"]}
     except (OSError, ValueError, KeyError):
         return {"ipa": "", "bytes": 0, "number": 0, "current": False, "engine": "", "engineBytes": 0, "made": 0, "starter": 0, "shell": "", "fits": []}
-    return {"ipa": kept["ipa"], "bytes": size, "number": kept["number"], "current": kept["sources"] == phone_sources(), "engine": kept["engine"], **engine}
+    return {"ipa": kept["ipa"], "bytes": size, "number": kept["number"], "current": kept["sources"] == phone_sources() and (kept.get("translator", False) or not translator_wanted()), "engine": kept["engine"], **engine}
 
 
 def phone_app(home=None, device_shaders=False):
     """Make the IPA from this checkout. A game's package fits only the Transplant app made with the same runtime headers, so
     one from here fits the packages that are built here. Older IPAs stay, with the symbols that read their crash logs."""
     home = home or places.phone_app()
+    device_shaders = device_shaders or translator_wanted()
     home.mkdir(parents=True, exist_ok=True)
     lock = open(home / "build.lock", "w")
     try:
@@ -2053,7 +2068,7 @@ def phone_app(home=None, device_shaders=False):
     with zipfile.ZipFile(engine) as z:
         its = plistlib.loads(z.read("Info.plist"))
     part = home / "made.json.part"
-    part.write_text(json.dumps({"ipa": str(ipa), "engine": str(engine), "its": its, "number": number, "sources": sources, "made": now(), "transplant": transplant_version()}))
+    part.write_text(json.dumps({"ipa": str(ipa), "engine": str(engine), "its": its, "number": number, "sources": sources, "translator": device_shaders, "made": now(), "transplant": transplant_version()}))
     os.replace(part, home / "made.json")
     say("done", 1.0, "Done")
     print("@DONE " + json.dumps(phone_state(home)), flush=True)
@@ -2477,7 +2492,7 @@ def main():
     s.add_argument("--for", dest="target", choices=["mac", "iphone", "library", "desktop"], required=True)
     s = sub.add_parser("phone-app")
     s.add_argument("--check", action="store_true", help="only say what the last one is")
-    s.add_argument("--device-shaders", action="store_true", help="it makes Direct3D 12 shaders that a game's package lacks. Experimental")
+    s.add_argument("--device-shaders", action="store_true", help="it makes Direct3D 12 shaders that a game's package lacks, also if no game here has that switched on. Experimental")
     s = sub.add_parser("export")
     s.add_argument("port")
     s.add_argument("zip")

@@ -462,6 +462,16 @@ static void pointer_apply(void) {   /* main thread */
 }
 @end
 #if TARGET_OS_MACCATALYST
+/* W64_CLICK="secs:x,y secs:x,y" as on a Mac (autoclick), for test runs: clicks at this place of the picture, in the program's own pixels. The Mac's pointer stays where it is. */
+static void test_click(const char *c, double since) {
+    int s, x, y, n = 0; if (sscanf(c, "%d:%d,%d %n", &s, &x, &y, &n) != 3) return; double left = s - (CFAbsoluteTimeGetCurrent() - since);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(0, left) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        W64View *v = nil; for (UIView *i in w64_ios_host_view().subviews) if ([i isKindOfClass:W64View.class] && ((W64View *)i)->w && ((W64View *)i)->w == input_window()) v = (W64View *)i;
+        fprintf(stderr, "w64: test click at %d,%d%s\n", x, y, v ? "" : ": no window"); if (!v) { test_click(c + n, since); return; }
+        v->mouseDown = 1; [v put:CGPointMake(x, y)]; mouse(v->w, 0x200, 0, 0, 0, 0);    /* mouseDown: the Mac's own pointer does not take over in between */
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [v put:CGPointMake(x, y)]; mouse(v->w, 0x201, 1, 1, 1, 0);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (v->w) [v mouseUp]; test_click(c + n, since); }); }); }); }
+__attribute__((constructor)) static void test_clicks(void) { const char *c = getenv("W64_CLICK"); if (c && *c) test_click(c, CFAbsoluteTimeGetCurrent()); }
 static int views_pressed(int let_go) { int n = 0; for (UIView *v in w64_ios_host_view().subviews) if ([v isKindOfClass:W64View.class] && ((W64View *)v)->w && ((W64View *)v)->mouseDown) { n++; if (let_go) [(W64View *)v mouseUp]; } return n; }
 #endif
 static W64View *view_at(UIWindow *from, CGPoint p) {

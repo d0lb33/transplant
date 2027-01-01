@@ -330,12 +330,12 @@ M(ID3D11Device, CreateBuffer, uint32_t, obj *t, const uint32_t *d, void **init, 
    writes to that level is dropped. Only compressed pictures with all their levels that nothing draws into: a smaller
    copy of the same picture is there already, and the coordinates a shader samples with run from 0 to 1. */
 uint64_t w64_memory_limit(void);
-static int halved(const obj *o, uint32_t blk) {
+static int half_size(uint32_t w, uint32_t h, uint32_t mips, uint32_t blk) {   /* for Direct3D 12 too (d3d12.h) */
     static int on = -1;
-    if (on < 0) { uint64_t m = w64_memory_limit(); const char *e = getenv("W64_HALF_TEXTURES"); on = e ? atoi(e) != 0 : m && m < 4608ull << 20; if (on) fprintf(stderr, "d3d11: %llu MB allowed for everything: textures of 1024 and more are kept at half their size\n", (unsigned long long)(m >> 20)); }
-    uint32_t big = o->w > o->h ? o->w : o->h, small = o->w > o->h ? o->h : o->w;
-    return on && blk > 1 && o->dim == 2 && o->usage < 2 && o->bind == 8 && !(o->misc & ~4u) && o->samples == 1 && big >= 1024 && small >= 16 && o->mips > 4;
+    if (on < 0) { uint64_t m = w64_memory_limit(); const char *e = getenv("W64_HALF_TEXTURES"); on = e ? atoi(e) != 0 : m && m < 4608ull << 20; if (on) fprintf(stderr, "Direct3D: textures of 1024 and more are kept at half their size (%llu MB allowed for everything)\n", (unsigned long long)(m >> 20)); }
+    return on && blk > 1 && (w > h ? w : h) >= 1024 && (w > h ? h : w) >= 16 && mips > 4;
 }
+static int halved(const obj *o, uint32_t blk) { return o->dim == 2 && o->usage < 2 && o->bind == 8 && !(o->misc & ~4u) && o->samples == 1 && half_size(o->w, o->h, o->mips, blk); }
 #include "d3d11_tiles.h"
 static __thread int t_creating; static __thread id<MTLCommandBuffer> t_last;   /* this thread's last committed upload */
 static void upload(obj *o, uint32_t sub, const uint8_t *p, uint32_t rowp, uint32_t slp, const uint32_t *box) {

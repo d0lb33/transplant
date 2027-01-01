@@ -1042,6 +1042,21 @@ class ProgressTest(Case):
             self.assertTrue((home / "Transplant-1.ipa").is_file())
             with mock.patch.dict(os.environ, FAKE_MAKES="1"), mock.patch("sys.stdout", io.StringIO()), mock.patch.object(port_setup.signal, "signal"):
                 port_setup.phone_app(home, device_shaders=True)
+            # a game of the library that has its missing shaders made needs the translator in the app
+            game = places.games() / "Needs It" / places.SETTINGS / "port.json"
+            game.parent.mkdir(parents=True)
+            self.addCleanup(shutil.rmtree, game.parents[1])
+            self.assertEqual(make()["number"], 4)
+            for text, wanted in (("{", False), ("[]", False), ('{"bits": 32, "device_shaders": true}', False), ('{"bits": 64, "device_shaders": false}', False), ('{"bits": 64, "device_shaders": true}', True)):
+                game.write_text(text)
+                self.assertEqual(port_setup.phone_state(home)["current"], not wanted, text)
+            with mock.patch.dict(os.environ, FAKE_MAKES="1"):
+                self.assertTrue(make()["current"])
+            self.assertTrue(port_setup.translator_made(home))
+            game.write_text('{"bits": 64}')
+            self.assertTrue(port_setup.phone_state(home)["current"])
+            os.unlink(home / "Transplant-5.ipa")
+            os.unlink(home / "Transplant-4.ipa")
             os.unlink(home / "Transplant-3.ipa")
             os.unlink(home / "Transplant-2.ipa")
             self.assertEqual(port_setup.phone_state(home)["ipa"], "")

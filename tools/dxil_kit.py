@@ -72,7 +72,10 @@ def fetch(cache=None):
             def git(*a):
                 return subprocess.run(["git", "-C", at, *a], check=True, capture_output=True, text=True, env=env).stdout.strip()
             git("init", "-q")
-            git("fetch", "-q", "--depth", "1", url, commit)
+            try:
+                git("fetch", "-q", "--depth", "1", url, commit)
+            except subprocess.CalledProcessError as e:
+                raise ConnectionError(f"The shader translator could not be fetched from {url}. Check the internet connection, or turn off Make missing DirectX 12 graphics while playing. {e.stderr.strip()[:200]}") from None
             git("-c", "advice.detachedHead=false", "checkout", "-q", commit)
             if git("rev-parse", "HEAD") != commit:
                 raise RuntimeError(f"{url} did not give commit {commit}")

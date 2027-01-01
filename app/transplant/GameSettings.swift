@@ -69,7 +69,7 @@ struct EverydaySettings: View {
                 if port.settings.bits == 64 {
                     Toggle(isOn: Binding { port.settings.deviceShaders == true } set: { port.settings.deviceShaders = $0 ? true : nil }) {
                         Text("Make missing DirectX 12 graphics while playing (experimental)")
-                        Text("For DirectX 12 games on iPhone and iPad. Try it if parts of the picture are missing. The device then makes what the build lacks the first time, and keeps it. The first build with this gets the shader translator from the internet. It has no effect on other games.")
+                        Text("For DirectX 12 games on iPhone and iPad. Try it if parts of the picture are missing. The device then makes what the build lacks the first time, and keeps it. The first build with this gets the shader translator from the internet. In Transplant on your iPhone or iPad it comes with the next update of the app. It has no effect on other games.")
                     }
                 }
             }
