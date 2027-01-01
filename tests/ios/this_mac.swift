@@ -6,7 +6,7 @@ enum Places { static let now = (home: "/", 0), engine = URL(fileURLWithPath: "/n
     static func main() {
         let a = CommandLine.arguments
         var m = MacPlaces()
-        m.ownKit = FileManager.default.fileExists(atPath: a[1] + "/kit/sc"); m.applications = [a[1] + "/Applications"]; m.selected = a[2] == "-" ? nil : a[2]; m.others = []
+        m.rosetta = FileManager.default.fileExists(atPath: a[1] + "/rosetta"); m.applications = [a[1] + "/Applications"]; m.selected = a[2] == "-" ? nil : a[2]; m.others = []
         m.room = Int64(a[3]); m.steam = a[4] == "none" ? nil : URL(fileURLWithPath: "/Steam.app"); m.steamOpen = a[4] == "open"
         for n in m.needs() {
             var does = ""

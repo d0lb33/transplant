@@ -444,7 +444,8 @@ class Libraries(unittest.TestCase):
         self.program(need="vcruntime140_1.dll")
         found = port_setup.scan(self.game, "Bin/play.exe")
         need = found["runtime"]["needs"][0]
-        self.assertEqual((need["name"], need["source"], need["asked_by"]), ("vcruntime140_1.dll", "", ["play.exe"]))
+        self.assertEqual((need["name"], need["source"], need["asked_by"]), ("vcruntime140_1.dll", "Microsoft", ["play.exe"]))
+        self.assertTrue(need["coming"])
         self.assertIn("x64", need["product"])
         self.assertIn("2019", need["product"])
         dest = port_setup.save(self.dest, self.settings(libraries={}))

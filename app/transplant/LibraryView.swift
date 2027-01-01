@@ -54,6 +54,7 @@ struct Main: View {
         .sheet(isPresented: $library.addingBuilds) { AddBuildsSheet(library: library) }
         .sheet(isPresented: $library.gettingApp) { PhoneAppSheet() }
         .sheet(isPresented: Binding { ThisMac.shared.asking } set: { ThisMac.shared.asking = $0 }) { SetupSheet() }
+        .sheet(isPresented: Binding { Updates.shared.asking } set: { Updates.shared.asking = $0 }) { UpdateSheet() }
         .modifier(Questions(library: library))
     }
 
@@ -77,7 +78,7 @@ struct Main: View {
                     }
                 }
             }
-            .modifier(BottomBar { DevicesPanel(library: library) })
+            .modifier(BottomBar { VStack(spacing: 0) { UpdateLine(); DevicesPanel(library: library) } })
             .onDeleteCommand { if let port = library.selected, !port.building { library.removing = port } }
             .navigationSplitViewColumnWidth(min: 190, ideal: 232, max: 320)
         } detail: {

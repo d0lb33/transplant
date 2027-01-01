@@ -23,9 +23,9 @@ SETTINGS = Path(__file__).with_name("msc12") / "target_os.c"
 
 
 NO_CONVERTER = ("Apple's shader converter is missing, so what the game draws with its Direct3D 12 shaders will not be shown. "
-                "Installing the free DAISY app adds the converter")
+                "Download Transplant again. For a copy made from source, docs/RELEASE.md says how to add it")
 NO_MERGER = ("Microsoft's shader tools are missing, so what the game draws with geometry and tessellation shaders will not be shown. "
-             "Installing the free DAISY app adds them")
+             "Download Transplant again. For a copy made from source, docs/RELEASE.md says how to add it")
 
 
 def fnv(b):

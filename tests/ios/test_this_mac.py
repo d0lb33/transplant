@@ -1,7 +1,6 @@
 """What the Mac app says a Mac lacks before it can build a game (app/transplant/ThisMac.swift), for made-up Macs."""
 import sandbox  # noqa: F401  first: no test uses a person's folders
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -29,9 +28,6 @@ class ThisMac(unittest.TestCase):
         p.write_text("#!/bin/sh\n" + says + "\n")
         p.chmod(0o755)
 
-    def daisy(self):
-        self.program("Applications/DAISY.app/Contents/Resources/kit/sc/bin/conv12")
-
     def xcode(self, fails="never"):
         self.program("Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild",
                      f'case "$1" in {fails}) exit 69;; -version) echo "Xcode 99.1"; echo "Build version 1A2";; esac')
@@ -43,18 +39,24 @@ class ThisMac(unittest.TestCase):
 
     def test_a_new_mac(self):
         needs, developer = self.look(room=31_000_000_000, steam="none")
-        self.assertEqual(needs, {"daisy": ("note", "Get DAISY github.com"), "xcode": ("missing", "Get Xcode apps.apple.com"),
+        self.assertEqual(needs, {"rosetta": ("note", "How to Get It support.apple.com"), "xcode": ("missing", "Get Xcode apps.apple.com"),
                                  "steam": ("note", "Get Steam store.steampowered.com"), "room": ("note", "")})
         self.assertEqual(developer, "none")
 
     def test_everything_is_there(self):
         self.xcode()
-        for graphics in (self.daisy, lambda: self.program("kit/sc/bin/conv12")):       # DAISY's, or its own
-            graphics()
-            needs, _ = self.look()
-            self.assertNotIn("daisy", needs)
-            self.assertEqual({k: needs[k] for k in ("xcode", "steam", "room")}, dict.fromkeys(("xcode", "steam", "room"), ("good", "")))
-            shutil.rmtree(self.mac / "Applications/DAISY.app", ignore_errors=True)
+        self.program("rosetta")
+        self.program("Applications/Xcode.app/Contents/Developer/usr/bin/simctl", 'echo "== Runtimes =="; echo "iOS 99.0 (99.0 - 1A2) - com.apple"')
+        needs, _ = self.look()
+        needs.pop("metal")          # xcrun finds none in a made-up Xcode
+        self.assertEqual(needs, dict.fromkeys(("xcode", "steam", "room"), ("good", "")))
+
+    def test_parts_of_xcode_that_it_gets_later(self):
+        self.xcode()
+        self.program("rosetta")
+        self.program("Applications/Xcode.app/Contents/Developer/usr/bin/simctl", 'echo "== Runtimes =="')
+        needs, _ = self.look()
+        self.assertEqual({k: needs[k] for k in ("metal", "ios")}, {"metal": ("note", "Open Xcode"), "ios": ("note", "Open Xcode")})
 
     def test_xcode_was_never_opened(self):
         for fails in ("-license", "-checkFirstLaunchStatus"):

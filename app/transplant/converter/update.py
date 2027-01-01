@@ -3,6 +3,7 @@
 from source needs this once for games with Direct3D 11 and 12. Releases get the library from a private repository (share.sh).
 
   update.py <Metal_Shader_Converter_3.0.pkg>          from https://developer.apple.com/download/all/?q=metal%20shader%20converter
+  update.py --library <the package>                   only the library. bundle.py does this with a package in build/parts
 
 Section 2B of Apple's license lets developers distribute the package's dynamic library for converting shaders, so it is in the app. It is
 not for this repository: Git ignores it. Nothing else of the package may be in either, such as the command line tool and the headers.
@@ -30,7 +31,7 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def main(package):
+def main(package, library=False):
     signed = subprocess.run(["/usr/sbin/pkgutil", "--check-signature", package], capture_output=True, text=True).stdout
     if "signed Apple Software" not in signed:
         sys.exit(f"{package} is not signed by Apple")
@@ -41,6 +42,8 @@ def main(package):
         subprocess.run(["/usr/bin/lipo", local / "lib" / thin.name, "-thin", "arm64", "-output", thin], check=True)
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", thin], check=True)
         (HERE / "libmetalirconverter.dylib.xz").write_bytes(lzma.compress(thin.read_bytes(), preset=9 | lzma.PRESET_EXTREME))
+        if library:
+            return
         subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64", "-mmacosx-version-min=13.0", "-O2", "-w", f"-I{local / 'include'}", "-o", HERE / "conv12",
                         SOURCE, f"-L{local / 'lib'}", "-lmetalirconverter", "-Wl,-rpath,@executable_path/../lib", "-Wl,-headerpad_max_install_names"], check=True)
         shutil.copyfile(open_ / "Resources/English.lproj/License.rtf", HERE / "License.rtf")
@@ -50,4 +53,5 @@ def main(package):
 
 
 if __name__ == "__main__":
-    main(os.path.expanduser(sys.argv[1])) if len(sys.argv) == 2 else sys.exit(__doc__)
+    only = sys.argv[1:2] == ["--library"]
+    main(os.path.expanduser(sys.argv[-1]), only) if len(sys.argv) == 2 + only else sys.exit(__doc__)

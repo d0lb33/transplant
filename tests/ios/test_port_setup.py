@@ -311,7 +311,7 @@ class RuntimeTest(Case):
         for name, need in (("a.dll", "msvcp100.dll"), ("b.dll", "other.dll"), ("c.dll", "wldap32.dll")):
             tiny(self.game / name, need)
         found = port_setup.scan(self.game)["runtime"]
-        self.assertEqual([(n["name"], n["source"], n["asked_by"]) for n in found["needs"]], [("msvcp100.dll", "", ["a.dll"])])
+        self.assertEqual([(n["name"], n["source"], n["asked_by"]) for n in found["needs"]], [("msvcp100.dll", "Microsoft", ["a.dll"])])
         self.assertIn("2010", found["needs"][0]["product"])
         self.assertEqual([n["name"] for n in found["missing"]], ["other.dll"])
         self.assertEqual(found["absent"], ["wldap32.dll"])
@@ -353,7 +353,7 @@ class RuntimeTest(Case):
             tiny(self.game / "a.dll", "d3dx9_43.dll:" + function)
             return self.needs(port_setup.scan(self.game, dest=self.dest if self.dest.exists() else None))
         self.assertEqual(ask("D3DXCreateFontA"), {})                # runtime/d3dx9.m has it
-        self.assertEqual(ask("D3DXCompileShader"), {"d3dx9_43.dll": ""})
+        self.assertEqual(ask("D3DXCompileShader"), {"d3dx9_43.dll": "Microsoft"})
         dest = port_setup.save(self.dest, self.port)
         self.assertEqual(port_setup.runtime_files(dest, self.port), ([], ["d3dx9_43.dll"]))
         for name in ("d3dx9_43.dll", "d3dcompiler_43.dll"):
@@ -363,7 +363,7 @@ class RuntimeTest(Case):
         with self.assertRaisesRegex(port_setup.Problem, "June 2010"):
             port_setup.provide(dest, self.lib / "msvcp90.dll")
         self.assertEqual(port_setup.provide(dest, self.lib / "d3dx9_43.dll"), ["d3dx9_43.dll"])
-        self.assertEqual(ask("D3DXCompileShader"), {"d3dx9_43.dll": "d3dx9_43.dll", "d3dcompiler_43.dll": ""})
+        self.assertEqual(ask("D3DXCompileShader"), {"d3dx9_43.dll": "d3dx9_43.dll", "d3dcompiler_43.dll": "Microsoft"})
         port_setup.provide(dest, self.lib / "d3dcompiler_43.dll")
         paths, without = port_setup.runtime_files(dest, self.port)
         self.assertEqual(([Path(p).name for p in paths], without), (["d3dx9_43.dll", "d3dcompiler_43.dll"], []))

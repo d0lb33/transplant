@@ -27,7 +27,7 @@ import bundle                                                                   
 ID = "io.github.d0lb33.transplant"
 PLACE = bundle.ROOT / "build/latest"
 LAUNCHER = Path("/Applications/Transplant Dev.app")
-NOT_IN_IT = {"Snapshot.swift", "Latest.swift", "latest.py", "make_dmg.sh", "icon.py", ".DS_Store"}      # of this folder
+NOT_IN_IT = {"Snapshot.swift", "Latest.swift", "latest.py", "make_dmg.sh", "icon.py", "release.py", "release_key.sh", "release_key.swift", "update-key.txt", ".DS_Store"}      # of this folder
 RUNNING = """ObjC.import('AppKit');
 function run(a) {
     const all = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(a[0]), out = [];
@@ -54,6 +54,7 @@ def files():
     yield from (bundle.ROOT / f"tools/{t}.py" for t in bundle.TOOLS)
     yield from sorted((bundle.ROOT / "games").glob("*.args"))
     yield from sorted(p for p in HERE.iterdir() if p.is_file() and p.name not in NOT_IN_IT)
+    yield from (bundle.CONVERTER / n for n in ("conv12", "made.json", "License.rtf", "Acknowledgements.rtf"))
 
 
 def made_from():
@@ -61,9 +62,12 @@ def made_from():
     total = hashlib.sha256()
     for path in files():
         total.update(f"{path.relative_to(bundle.ROOT)}\0".encode() + hashlib.sha256(path.read_bytes()).digest())
-    for path in (bundle.DAISY.parent / "Info.plist", bundle.ROOT / "build/parts/Metal_Shader_Converter_3.0.pkg"):
-        if path.exists():
-            total.update(f"{path.name} {path.stat().st_size} {path.stat().st_mtime_ns}\n".encode())
+    path = bundle.DAISY.parent / "Info.plist"
+    if path.exists():
+        total.update(f"{path.name} {path.stat().st_size} {path.stat().st_mtime_ns}\n".encode())
+    # Apple's library, which bundle.py takes out of the package when it needs it. made.json says which one it has to be
+    parts = (bundle.CONVERTER / "libmetalirconverter.dylib.xz", bundle.ROOT / "build/parts/Metal_Shader_Converter_3.0.pkg")
+    total.update(str(any(p.is_file() for p in parts)).encode())
     return total.hexdigest()
 
 

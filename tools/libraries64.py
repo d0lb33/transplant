@@ -444,7 +444,7 @@ def find(folder, exe, given=None, keep=None, choice=None, *, progress=None, prep
     for dll, who in sorted(lacks.items()):
         who = [os.path.basename(w).lower() for w in who]
         if ms_runtime.CXX.match(dll):
-            needs.append({"name": dll, "product": ms_runtime.product(dll, True), "asked_by": who, "path": "", "source": ""})
+            needs.append({"name": dll, "product": ms_runtime.product(dll, True), "asked_by": who, "path": "", "source": ms_runtime.coming(dll, True)})
         else:
             (absent if dll.rsplit(".", 1)[0] in windows or ms_runtime.DIRECTX.match(dll) or CARDS.match(dll) else missing).append({"name": dll, "asked_by": who})
     return {"program_bytes": built_size(real[exe]), "files": files, "absent_parts": absent_parts,

@@ -32,8 +32,9 @@ struct Scan: Codable {
     struct Lacking: Codable, Hashable, Identifiable {
         var name: String, product: String   // the Microsoft download it is part of, or ""
         var askedBy: [String], source: String   // where Transplant takes it from, or "" when it is nowhere
+        var coming: Bool?                       // not here yet: the next build gets it from source
         var id: String { name }
-        enum CodingKeys: String, CodingKey { case name, product, askedBy = "asked_by", source }
+        enum CodingKeys: String, CodingKey { case name, product, askedBy = "asked_by", source, coming }
     }
     struct Runtime: Codable { var needs: [Lacking], missing: [Lacking], absent: [String] }    // absent: parts of Windows
 
@@ -588,7 +589,9 @@ struct Progress: Decodable {
         let on = translated.union((scan.runtime?.needs ?? []).map(\.name))
         return all.filter { !on.isDisjoint(with: $0.askedBy) }
     }
-    var added: [Scan.Lacking] { wanted(scan.runtime?.needs ?? []).filter { !$0.source.isEmpty } }
+    var added: [Scan.Lacking] { wanted(scan.runtime?.needs ?? []).filter { !$0.source.isEmpty && $0.coming != true } }
+    /// The next build gets these from Microsoft (tools/ms_download.py).
+    var coming: [Scan.Lacking] { wanted(scan.runtime?.needs ?? []).filter { $0.coming == true } }
     /// Microsoft's, and what the program itself asks for.
     var missing: [Scan.Lacking] { wanted((scan.runtime?.needs ?? []).filter(\.source.isEmpty) + (scan.runtime?.missing ?? []).filter { $0.askedBy.contains(program) }) }
     /// Asked for by a part of the game only. Many games ship without some.
@@ -600,7 +603,7 @@ struct Progress: Decodable {
         if Demo.on { return }
         let p = NSOpenPanel()
         p.allowedContentTypes = ["exe", "msi", "cab", "dll"].compactMap { UTType(filenameExtension: $0) }
-        let products = Set(missing.map(\.product).filter { !$0.isEmpty }).sorted()
+        let missing = missing + coming, products = Set(missing.map(\.product).filter { !$0.isEmpty }).sorted()
         p.message = products.isEmpty ? "Choose \(missing.map(\.name).formatted())" : "Choose the installer of \(products.formatted()), or the file itself"
         p.prompt = "Add"
         guard p.runModal() == .OK, let url = p.url else { return }

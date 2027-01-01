@@ -10,7 +10,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
 #if SNAPSHOT
     func applicationDidFinishLaunching(_ n: Notification) { Task { @MainActor in await Snapshot.run(Delegate.library) } }
 #else
-    func applicationDidFinishLaunching(_ n: Notification) { if !Demo.on { Nearby.shared.restore() }; Task { @MainActor in await ThisMac.shared.look() } }
+    func applicationDidFinishLaunching(_ n: Notification) { if !Demo.on { Nearby.shared.restore() }; Updates.shared.start(); Task { @MainActor in await ThisMac.shared.look() } }
 #endif
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
@@ -55,6 +55,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
 @main struct TransplantApp: App {
     @NSApplicationDelegateAdaptor(Delegate.self) var delegate
+    /// An update asks the new app for its version before it takes this one's place, to see that it starts.
+    init() {
+        if CommandLine.arguments.contains("--version") { print(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""); exit(0) }
+    }
     var body: some Scene {
         Window("Transplant", id: "main") { Main(library: Delegate.library).frame(minWidth: 720, minHeight: 500) }
             .defaultSize(width: 1080, height: 760)
@@ -67,7 +71,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
                     Divider()
                     Button("Check This Mac…") { ThisMac.shared.asking = true }
                 }
-                CommandGroup(replacing: .appInfo) { About() }
+                CommandGroup(replacing: .appInfo) { About(); Button("Check for Updates…") { Updates.shared.check() } }
                 CommandGroup(replacing: .help) { HelpCommands() }
                 CommandGroup(after: .textEditing) {
                     Button("Find Game") { findGame() }.keyboardShortcut("f")

@@ -1,4 +1,50 @@
-# Making a release of the Mac app
+# Releases of the Mac app
+
+Every push to `main` publishes a release. `.github/workflows/release.yml` builds the app on GitHub, and apps that people have offer it to them within a day.
+
+- **Version.** `1.0.<number of commits>`, so it always rises.
+- **What is published.** `Transplant.dmg` for people, `Transplant.zip` for the app's own updates, and `update.json`, which is signed and says what is new. They go into a draft first and come out together. A run that fails publishes nothing.
+- **Pushes close together.** One run at a time. GitHub keeps only the newest of those that wait, and its notes have the changes of the others too. An older version is never published after a newer one.
+- **What changed** is the first line of each commit since the last release, so write it for the people who use Transplant.
+- **What may not be inside.** `release.py` stops if it finds Microsoft's libraries, a game's files or signing files.
+
+`app/transplant/release.py` does each step, so you can try the build without publishing:
+
+```bash
+app/transplant/release.py make build/release
+```
+
+## Set it up once
+
+The app takes only updates that are signed with the project's key. You make this key yourself:
+
+1. Run this in your own terminal. It needs `gh`, signed in to your account.
+
+   ```bash
+   app/transplant/release_key.sh
+   ```
+
+   The private key goes into your Mac's keychain as **Transplant update key**, and into the repository's secrets as `TRANSPLANT_UPDATE_KEY`. It is never shown.
+2. Commit `app/transplant/update-key.txt`, the public half. Without it, the workflow stops before it builds.
+3. Keep a copy of the private key in your password manager. Open Keychain Access, find **Transplant update key** and copy its password from there.
+4. Give releases [Apple's shader converter](#the-shader-converter).
+
+If the key is lost, no app that is out there takes another update, and everyone has to download Transplant again. If someone else gets it, they can sign updates, but still need access to the repository to publish them. Make a new one then, and tell people to download the app again.
+
+## How the app updates itself
+
+`app/transplant/Update.swift` does the work, and `Updates.swift` shows it. Once a day the app reads `update.json` of the latest release. GitHub sees what it sees of any visitor, and no more: no version, no ID. **Settings > About** turns this off, and **Check for Updates** in the app menu asks at once.
+
+1. The signature is checked with the key inside the app. Nothing in the file counts before that.
+2. The download goes to a folder of its own on the same disk. Its size and SHA-256 have to match, and the new app has to be newer, whole, and able to start.
+3. The app waits for builds, the queue, moves and transfers to finish.
+4. The two apps change places in one step. The new one opens, and the old one is removed. If it does not open, the old one comes back.
+
+Until step 4 nothing has changed, so after any problem people still have the version they had. The Transplant folder is never touched. Because the app is not signed with a certificate, macOS may ask again after an update whether it may use the local network.
+
+Copies made with `build.sh`, also with `--dev`, have no address for updates and stay as they are.
+
+## By hand
 
 ```bash
 app/transplant/build.sh          # build/Transplant.app
@@ -19,23 +65,35 @@ The app is in `build/latest/now`. A build that fails leaves it as it was and off
 
 ## What is inside
 
-`app/transplant/bundle.py` puts the parts of this checkout that a build uses in `Engine`, a small Python with Capstone in `Python`, and their terms in `Licenses`. The Python comes from an installed DAISY app (`DAISY_APP` names another one). The finished app needs neither the checkout nor DAISY.
+`app/transplant/bundle.py` puts the parts of this checkout that a build uses in `Engine`, a small Python with Capstone in `Python`, and their terms in `Licenses`. Python, 7-Zip, UPX and Microsoft's shader compiler come from the DAISY app. If it is not installed, `bundle.py` downloads version 1.3 once to `build/parts` and checks its SHA-256. `DAISY_APP` names another one. The finished app needs neither the checkout nor DAISY.
 
 Three things stay outside:
 
 - **Xcode.** A build needs its compiler, the iOS SDK and the Metal compiler. The app sends the person to the App Store.
-- **Microsoft's C++ libraries.** Transplant takes them from the installer that most games bring in a `Redist` folder, or from the DAISY app. `build.sh --with-kit` includes them, only for a copy that you do not give to others.
+- **Microsoft's C++ and DirectX libraries.** Transplant may not give them to others. It takes them from the installer that most games bring in a `Redist` folder, else a build downloads Microsoft's own (`tools/ms_download.py`). `build.sh --with-kit` includes them, only for a copy that you do not give to others.
 - **Steam**, for the games of a Steam account.
 
 ## The shader converter
 
-Direct3D 11 and 12 games need Apple's Metal Shader Converter. Section 2B of its license (version 3.0) lets developers distribute its library for converting shaders, but not its command line tool. So the app has the library, and the license beside it.
+Direct3D 11 and 12 games need Apple's Metal Shader Converter. Section 2B of its license (version 3.0) lets developers distribute its library for converting shaders, so the app has it, with the license beside it. The library is not in this repository, and Git ignores it. `app/transplant/converter` has the license, `conv12`, which is Transplant's own program that calls the library, and `made.json`, which names the SHA-256 that the library has to have.
+
+**To build the app from source**, get the library from Apple once:
 
 1. Sign in at <https://developer.apple.com/download/all/?q=metal%20shader%20converter> with any Apple Account.
-2. Download **Metal Shader Converter 3.0** for macOS, the `.pkg`. Do not take a beta, which can have other terms.
-3. Put it in `build/parts`. `build.sh` checks that Apple signed it and takes what it needs. Nothing gets installed on your Mac.
+2. Download **Metal Shader Converter 3.0** for macOS, the `.pkg`. Read the license of any other version first. A beta can have other terms.
+3. Put it in `build/parts`, where `build.sh` finds it. For a new version, or after a change in `tools/msc12/conv12.c`, run `app/transplant/converter/update.py <package>` instead. It checks that Apple signed it and takes only what the app needs. Nothing gets installed on your Mac.
 
-Microsoft's shader compiler, which is open source, comes from the DAISY app. It is an Intel program, so the few games that need it also need Rosetta. Without Apple's package the finished app still works, and uses the converter of an installed DAISY app.
+Without the library `build.sh` says so and makes an app for games with Direct3D 9 and older.
+
+**Releases** get the library from a private repository that only the owner of the project can read. The workflow reads it with a key that can do nothing else, and `bundle.py` checks the SHA-256. A release without the library stops. Set this up once in your own terminal, after `update.py --library <package>` or a build has made the library:
+
+```bash
+app/transplant/converter/share.sh <owner>/<name of a private repository>
+```
+
+It makes the repository if there is none, and puts the library there. It adds a read-only key, whose private half goes into this repository's secrets as `TRANSPLANT_PARTS_KEY` and is never shown. The name goes into the variable `TRANSPLANT_PARTS_REPO`. Run it again for a new version of the library, or to replace the key.
+
+Microsoft's shader compiler, which is open source, comes from DAISY. It is an Intel program, so the few games that need it also need Rosetta. The app says so on a Mac without it.
 
 ## The icon
 

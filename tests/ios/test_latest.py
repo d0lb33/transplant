@@ -111,11 +111,12 @@ class MadeFrom(unittest.TestCase):
         put = set()                                                             # what bundle.py copies, up to the parts of the DAISY app
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
-            with mock.patch.object(bundle, "DAISY", out / "none"), mock.patch.object(sys, "argv", ["bundle.py", tmp]), self.assertRaises(SystemExit):
+            with mock.patch.object(bundle, "daisy", side_effect=SystemExit), mock.patch.object(sys, "argv", ["bundle.py", tmp]), self.assertRaises(SystemExit):
                 bundle.main()
             put = {str(p.relative_to(out / "Engine")) for p in (out / "Engine").rglob("*") if p.is_file()} - {"version.txt"}
         self.assertGreater(len(put), 100)
         self.assertEqual(put - counted, set())
+        self.assertEqual({"app/transplant/converter/conv12", "app/transplant/converter/made.json"} - counted, set())
 
     def test_a_change_counts(self):
         was = latest.made_from()

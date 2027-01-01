@@ -1571,7 +1571,7 @@ def shader_converter(outdir, files, sdk, kit=None):
     tool, lib = kit / "bin" / "conv12", kit / "lib" / "libmetalirconverter.dylib"
     if not tool.is_file() or not lib.is_file():
         warn("Apple's shader converter is missing, so what needs a Direct3D 12 shader that is not prepared will not be drawn. "
-             "A complete copy of Transplant has it, and so does the free DAISY app")
+             "Download Transplant again. For a copy made from source, docs/RELEASE.md says how to add it")
         return []
     dest = Path(outdir) / "converter"
     shutil.rmtree(dest, ignore_errors=True)
@@ -1584,7 +1584,7 @@ def shader_converter(outdir, files, sdk, kit=None):
         out[-1].chmod(0o755)
     else:
         warn("Microsoft's dxbc2dxil is missing, so older shaders of a Direct3D 12 game will not be drawn. "
-             "A complete copy of Transplant has it, and so does the free DAISY app")
+             "Download Transplant again. For a copy made from source, docs/RELEASE.md says how to add it")
     shutil.copyfile(tool, out[0])
     out[0].chmod(0o755)
     arch = subprocess.run(["lipo", "-archs", tool], check=True, capture_output=True, text=True).stdout.split()

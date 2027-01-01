@@ -3,7 +3,7 @@
 import AppKit
 
 struct Need: Identifiable, Equatable, Sendable {
-    enum Kind: String, Sendable { case daisy, xcode, metal, steam, room }
+    enum Kind: String, Sendable { case xcode, metal, ios, steam, rosetta, room }
     enum State: Sendable { case good, missing, note }        // note: only some games or settings want it
     enum Action: Equatable, Sendable { case page(String, URL), open(String, URL) }       // a button: its words, and what it opens
     var kind: Kind, title: String, detail: String, state: State, action: Action? = nil
@@ -13,7 +13,7 @@ struct Need: Identifiable, Equatable, Sendable {
 /// Where things are looked for. A test gives folders of its own.
 struct MacPlaces: Sendable {
     var home = Places.now.home
-    var ownKit = FileManager.default.fileExists(atPath: Places.engine.path + "/kit/sc")      // a build with everything inside (bundle.py)
+    var rosetta = FileManager.default.fileExists(atPath: "/Library/Apple/usr/libexec/oah/libRosettaRuntime")
     var applications = ["/Applications", NSHomeDirectory() + "/Applications"]
     var selected: String? = MacPlaces.output("/usr/bin/xcode-select", ["-p"])       // says where, and never asks to install anything
     var others: [String] = NSWorkspace.shared.urlsForApplications(withBundleIdentifier: "com.apple.dt.Xcode").map(\.path)
@@ -28,7 +28,6 @@ struct MacPlaces: Sendable {
         room = v?.volumeAvailableCapacityForImportantUsage
     }
 
-    var daisy: Bool { applications.contains { FileManager.default.fileExists(atPath: $0 + "/DAISY.app/Contents/Resources/kit/sc") } }
     /// The Developer folder of a whole Xcode: the selected one, else any that is installed. Apple's command line tools alone cannot
     /// build an app, and stay selected when Xcode is installed after them.
     var developer: String? {
@@ -36,8 +35,8 @@ struct MacPlaces: Sendable {
             .first { FileManager.default.isExecutableFile(atPath: $0 + "/usr/bin/xcodebuild") }
     }
 
-    /// The first line that a program prints, or nil if it fails.
-    static func output(_ path: String, _ arguments: [String], developer: String? = nil) -> String? {
+    /// The first line that a program prints, or the first that begins with some words. nil if it fails or has none of those.
+    static func output(_ path: String, _ arguments: [String], developer: String? = nil, has: String = "") -> String? {
         let p = Process(), out = Pipe()
         p.executableURL = URL(fileURLWithPath: path); p.arguments = arguments
         p.standardOutput = out; p.standardError = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
@@ -47,7 +46,8 @@ struct MacPlaces: Sendable {
         guard (try? p.run()) != nil else { return nil }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         ended.wait()
-        return p.terminationStatus == 0 ? String(decoding: data, as: UTF8.self).split(separator: "\n").first.map(String.init) ?? "" : nil
+        let lines = String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
+        return p.terminationStatus != 0 ? nil : has.isEmpty ? lines.first ?? "" : lines.first { $0.hasPrefix(has) }
     }
 
     func needs() -> [Need] {
@@ -60,9 +60,9 @@ struct MacPlaces: Sendable {
             all.append(steam != nil ? .init(kind: .steam, title: "Steam", detail: "Open. It confirms that you own a Steam game when you build it", state: .good)
                 : .init(kind: .steam, title: "Steam", detail: "Only for Steam games: it confirms that you own them when you build", state: .note, action: page("Get Steam", "https://store.steampowered.com/about/")))
         }
-        if !ownKit, !daisy {
-            all.append(.init(kind: .daisy, title: "Extra graphics tools", detail: "Only for some newer games, with DirectX 11 or 12. They come with DAISY, the free app Transplant is based on. Move it to Applications", state: .note,
-                             action: page("Get DAISY", "https://github.com/nullmoth/daisy/releases/latest")))
+        if !rosetta {       // Microsoft's shader tools are Intel programs
+            all.append(.init(kind: .rosetta, title: "Rosetta", detail: "Only for some newer games, with DirectX 12. It is free from Apple, and lets a Mac run programs made for Intel Macs", state: .note,
+                             action: page("How to Get It", "https://support.apple.com/102527")))
         }
         if let room {
             let free = room.formatted(.byteCount(style: .file))
@@ -80,7 +80,13 @@ struct MacPlaces: Sendable {
             return [.init(kind: .xcode, title: "Xcode", detail: "Almost there. Open it once, agree to its license and let it finish installing", state: .missing, action: .open("Open Xcode", app))]
         }
         let good = Need(kind: .xcode, title: "Xcode", detail: "\(Self.output(tool, ["-version"], developer: developer) ?? "Installed"), ready to use", state: .good)
-        if Self.output("/usr/bin/xcrun", ["metal", "--version"], developer: developer) != nil { return [good] }
-        return [good, .init(kind: .metal, title: "Metal Toolchain", detail: "For preparing a game's graphics ahead of time. In Xcode, choose Settings > Components and get it there", state: .note, action: .open("Open Xcode", app))]
+        var all = [good]
+        if Self.output("/usr/bin/xcrun", ["metal", "--version"], developer: developer) == nil {
+            all.append(.init(kind: .metal, title: "Metal Toolchain", detail: "For preparing a game's graphics ahead of time. In Xcode, choose Settings > Components and get it there", state: .note, action: .open("Open Xcode", app)))
+        }
+        if Self.output(developer + "/usr/bin/simctl", ["list", "runtimes", "iOS", "available"], developer: developer, has: "iOS ") == nil {       // xcodebuild makes no app for a device without it
+            all.append(.init(kind: .ios, title: "iOS for Xcode", detail: "Only for playing on an iPhone or iPad. In Xcode, choose Settings > Components and get iOS there", state: .note, action: .open("Open Xcode", app)))
+        }
+        return all
     }
 }
