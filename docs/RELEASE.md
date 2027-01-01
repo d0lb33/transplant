@@ -2,13 +2,21 @@
 
 Every push to `main` publishes a release. `.github/workflows/release.yml` builds the app on GitHub, and apps that people have offer it to them within a day.
 
+To have it out at once, push and then release from your own Mac. This takes a minute or two and does not wait for a Mac at GitHub:
+
+```bash
+app/transplant/release.py now
+```
+
+It releases exactly what is on `main` on GitHub, from a copy of its own in `build/release/source`. Nothing that you have not pushed gets in. It needs Xcode, Python 3.11 or newer, `gh` signed in to your account, and the key in your keychain. If you forget it, GitHub makes the release. A version that is out already is not built or published again.
+
 - **Version.** `1.0.<number of commits>`, so it always rises.
-- **What is published.** `Transplant.dmg` for people, `Transplant.zip` for the app's own updates, and `update.json`, which is signed and says what is new. They go into a draft first and come out together. A run that fails publishes nothing.
+- **What is published.** `Transplant.dmg` for people, `Transplant.zip` for the app's own updates, and `update.json`, which is signed and says what is new. They go into a draft first and come out together. A run that fails publishes nothing. Every three hours the workflow looks whether `main` has something that is not out, and tries again. GitHub at times has no Mac with Xcode 27 free and gives up after 15 minutes.
 - **Pushes close together.** One run at a time. GitHub keeps only the newest of those that wait, and its notes have the changes of the others too. An older version is never published after a newer one.
 - **What changed** is the first line of each commit since the last release, so write it for the people who use Transplant.
 - **What may not be inside.** `release.py` stops if it finds Microsoft's libraries, a game's files or signing files.
 
-`app/transplant/release.py` does each step, so you can try the build without publishing:
+`app/transplant/release.py` does each step, so you can try the build of this checkout without publishing:
 
 ```bash
 app/transplant/release.py make build/release

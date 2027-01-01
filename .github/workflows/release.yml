@@ -1,8 +1,10 @@
-# Every push to main becomes a release of the Mac app (docs/RELEASE.md).
+# Every push to main becomes a release of the Mac app, unless someone released it from a Mac already (docs/RELEASE.md).
 name: Release
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: "23 */3 * * *" # for a push whose run failed, as when GitHub had no Mac free
   workflow_dispatch:
 
 # One at a time. While one runs, GitHub keeps only the newest of those that wait, and that one has the changes of the others too.
@@ -13,8 +15,27 @@ concurrency:
 permissions: {}
 
 jobs:
-  release:
+  look:
     if: github.repository == 'd0lb33/transplant' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      needed: ${{ steps.look.outputs.needed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 app/transplant/release.py needed >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: look
+    if: needs.look.outputs.needed == 'true'
     runs-on: xcode-27
     timeout-minutes: 45
     permissions:

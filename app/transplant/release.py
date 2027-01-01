@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """Makes a release of the Mac app, as .github/workflows/release.yml does after every push to main.
 
+  release.py now                         releases what is on main from this Mac, without waiting for GitHub. GitHub then skips it
+  release.py needed                      whether main has something that is not out yet
   release.py make <folder> [--build N]   Transplant.app, Transplant.dmg for people, Transplant.zip for the app's own updates, update.json and notes.md
   release.py sign <folder>               signs update.json with the key in TRANSPLANT_UPDATE_KEY (release_key.sh)
   release.py publish <folder>            puts all of it on GitHub at once, unless a newer release is there
 
 The version is 1.0.<number of commits>, so that it always rises. Nothing is public before publish has everything in place."""
 import argparse
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -147,28 +151,98 @@ def publish(out):
     if missing := [n for n in FILES if not (out / n).is_file()]:
         sys.exit(f"{', '.join(missing)} is missing")
     (out / "notes.md").write_text(notes(update["changes"], last, update["system"]))
-    made = False
+    api, mine, out_now = f"repos/{REPO}/releases", None, False
     try:
-        # nobody sees a draft, and the app only asks for the latest release that is out
-        run("gh", "release", "create", tag, *(out / n for n in FILES), "--repo", REPO, "--draft", "--target", git("rev-parse", "HEAD"), "--title", f"Transplant {update['version']}", "--notes-file", out / "notes.md")
-        made = True
-        there = {a["name"]: a["size"] for a in json.loads(said("gh", "release", "view", tag, "--repo", REPO, "--json", "assets"))["assets"]}
-        if there != {n: (out / n).stat().st_size for n in FILES}:
-            sys.exit(f"GitHub has other files than these: {there}")
-        run("gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest")
-        made = False
+        # nobody sees a draft, and the app only asks for the latest release that is out. It goes by its own number: another Mac may have the same version
+        mine = json.loads(said("gh", "api", "-X", "POST", api, "-f", f"tag_name={tag}", "-f", f"target_commitish={git('rev-parse', 'HEAD')}", "-f", f"name=Transplant {update['version']}",
+                               "-F", f"body=@{out / 'notes.md'}", "-F", "draft=true"))
+        to = mine["upload_url"].split("{")[0]
+        for n in FILES:
+            there = json.loads(said("gh", "api", "-X", "POST", f"{to}?name={n}", "-H", "Content-Type: application/octet-stream", "--input", out / n))
+            if (there["name"], there["size"]) != (n, (out / n).stat().st_size):
+                sys.exit(f"GitHub has another {n} than this")
+        if before() < build:
+            said("gh", "api", "-X", "PATCH", f"{api}/{mine['id']}", "-F", "draft=false", "-f", "make_latest=true", "--silent")
+            out_now = True
+    except subprocess.CalledProcessError as e:
+        if before() < build:
+            sys.exit(f"GitHub did not take the release: {(e.stderr or '').strip()}")
     finally:
-        if made:
-            subprocess.run(["gh", "release", "delete", tag, "--repo", REPO, "--yes"])
-    print(f"Published {update['page']}")
+        if mine and not out_now:
+            subprocess.run(["gh", "api", "-X", "DELETE", f"{api}/{mine['id']}", "--silent"])
+    print(f"Published {update['page']}" if out_now else f"{update['version']} came out from another Mac in the meantime")
+
+
+def needed():
+    """For the workflow: whether what is checked out is newer than the newest release."""
+    build, last = commits(), before()
+    print(f"needed={'true' if build > last else 'false'}")
+    print(f"1.0.{build} is here, and 1.0.{last} is out", file=sys.stderr)
+
+
+def now(out):
+    """Releases what is on main on GitHub, from this Mac. From a copy of its own, so that nothing else of this checkout gets into it."""
+    source, env = out / "source", {k: v for k, v in os.environ.items() if not k.startswith(("TRANSPLANT_", "DAISY_"))}
+    out.mkdir(parents=True, exist_ok=True)
+    with (out / "lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("This Mac is making a release already")
+        if source.exists() and subprocess.run(["git", "-C", source, "status", "--porcelain"], capture_output=True, text=True).stdout:
+            shutil.rmtree(source)               # only ever a copy of what is on GitHub
+        if not (source / ".git").exists():
+            run("git", "clone", "--quiet", "--branch", "main", f"https://github.com/{REPO}.git", source)
+        run("git", "-C", source, "fetch", "--quiet", "origin", "main")
+        run("git", "-C", source, "checkout", "--quiet", "--force", "--detach", "FETCH_HEAD")
+        build, last = int(said("git", "-C", source, "rev-list", "--count", "HEAD")), before()
+        here = git("rev-parse", "HEAD")
+        if subprocess.run(["git", "-C", source, "merge-base", "--is-ancestor", here, "HEAD"], capture_output=True).returncode:
+            print("NOTE: this checkout has commits that are not on main. They are not in this release")
+        if last >= build:
+            print(f"Nothing to do: 1.0.{last} is out and has everything that is on main")
+            return
+        print(f"Releasing 1.0.{build}", flush=True)
+        tool, made = source / "app/transplant/release.py", source / "build/release"
+        key = given_key(source, out)            # first, because macOS may ask about it
+        parts = said("gh", "variable", "get", "TRANSPLANT_PARTS_REPO", "--repo", REPO)
+        name = "libmetalirconverter.dylib.xz"
+        (source / "app/transplant/converter" / name).write_bytes(run("gh", "api", f"repos/{parts}/contents/{name}", "-H", "Accept: application/vnd.github.raw", capture_output=True).stdout)
+        log = out / "log.txt"
+        with log.open("w") as f:
+            for what, more in (("make", {}), ("sign", {"TRANSPLANT_UPDATE_KEY": key})):
+                if subprocess.run([sys.executable, tool, what, made], env={**env, **more}, stdout=f, stderr=subprocess.STDOUT).returncode:
+                    sys.exit(f"Nothing was published. This is why:\n{''.join(log.read_text().splitlines(True)[-15:])}")
+        print("Made and signed. Sending it to GitHub", flush=True)
+        if subprocess.run([sys.executable, tool, "publish", made], env=env).returncode:
+            sys.exit("Nothing was published")
+
+
+def given_key(source, out):
+    """The private half of the key, from this Mac's keychain. It goes to the step that signs and nowhere else."""
+    code = source / "app/transplant/release_key.swift"
+    tool = out / hashlib.sha256(code.read_bytes()).hexdigest()[:12] / "key"     # stays, so that macOS knows it the next time
+    if not tool.is_file():
+        tool.parent.mkdir(exist_ok=True)
+        run("xcrun", "--sdk", "macosx", "swiftc", "-O", "-swift-version", "5", code, "-o", tool)
+    r = subprocess.run([tool, "give"], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f"{r.stderr.strip()}. Only a Mac with the key can make a release. GitHub makes this one")
+    return r.stdout
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("what", choices=("make", "sign", "publish"))
-    p.add_argument("folder", type=Path)
+    p.add_argument("what", choices=("now", "needed", "make", "sign", "publish"))
+    p.add_argument("folder", type=Path, nargs="?", default=ROOT / "build/release")
     p.add_argument("--build", type=int, default=0, help="another number than that of the commits, for a test")
     args = p.parse_args()
+    if args.what in ("now", "needed"):
+        try:
+            return now(args.folder.resolve()) if args.what == "now" else needed()
+        except subprocess.CalledProcessError as e:
+            why = e.stderr.decode() if isinstance(e.stderr, bytes) else e.stderr
+            sys.exit(f"Nothing was published. {e.cmd[0]} {e.cmd[1]} failed{': ' + why.strip() if why else ''}")
     make(args.folder, args.build) if args.what == "make" else (sign if args.what == "sign" else publish)(args.folder.resolve())
 
 

@@ -64,9 +64,10 @@ def version():
 
 def daisy():
     """Resources of the DAISY app."""
-    if (DAISY / "py/arm64/bin/python3").exists():
+    release = os.environ.get("TRANSPLANT_BUILD")        # always has the same parts, whichever Mac makes it
+    if (DAISY / "py/arm64/bin/python3").exists() and not release:
         return DAISY
-    if os.environ.get("DAISY_APP"):
+    if os.environ.get("DAISY_APP") and not release:
         sys.exit(f"DAISY_APP is {os.environ['DAISY_APP']}, which is not the DAISY app")
     url, size, sha = RELEASE
     parts = ROOT / "build/parts"

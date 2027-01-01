@@ -44,7 +44,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | First run, guide and settings of the Mac app | `app/transplant/Welcome.swift`, `Guide.swift`, `Preferences.swift`, `Sunrise.swift` |
 | First run on an iPhone or iPad | `ios/LibraryUI.m` (`DaisyGuide`), `docs/IOS.md` (Many games in one app) |
 | What the Mac app holds, its icon, signing and the installer | `docs/RELEASE.md`, `app/transplant/bundle.py`, `converter/`, `icon.py`, `sign.sh`, `make_dmg.sh`, `installer/` |
-| The release that every push to `main` publishes, and how the Mac app updates itself | `docs/RELEASE.md`, `.github/workflows/release.yml`, `app/transplant/release.py`, `release_key.sh`, `Update.swift`, `Updates.swift`, `tests/ios/test_updates.py` |
+| The release that every push to `main` publishes, releasing from this Mac (`release.py now`), and how the Mac app updates itself | `docs/RELEASE.md`, `.github/workflows/release.yml`, `app/transplant/release.py`, `release_key.sh`, `Update.swift`, `Updates.swift`, `tests/ios/test_updates.py` |
 | The sample game | `games/sample/` |
 | Opening the Mac app as the checkout has it, built only when something changed (**Transplant Dev** in Applications) | `docs/RELEASE.md` (While you work on it), `app/transplant/latest.py`, `app/transplant/Latest.swift`, `tests/ios/test_latest.py` |
 | The name and icon of a game's app on a Mac | `tools/build_ios.py` (`mac_looks`, `shown_name`), `tools/exeicon.py` (`icon_set`), `tests/ios/test_build_ios.py` |

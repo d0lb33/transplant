@@ -29,14 +29,31 @@ import release  # noqa: E402
 PROGRAM = """#include <stdio.h>
 #include <string.h>
 int main(int n, char **a) { if (n > 1 && !strcmp(a[1], "--version")) { puts(SAYS); return 0; } return 1; }"""
-GH = """#!/bin/sh
-echo "$@" >> "$LOG"
-case "$1 $2" in
-  "release list") cat "$TAGS";;
-  "release create") [ -z "$FAIL_CREATE" ] || exit 1;;
-  "release view") cat "$ASSETS";;
-esac
+GH = """#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]
+with open(os.environ["LOG"], "a") as f:
+    f.write(" ".join(a) + "\\n")
+tags, step = os.environ["TAGS"], a[3] if a[0] == "api" and a[1] == "-X" else ""
+if step == os.environ.get("RACE"):          # another Mac is faster
+    with open(tags, "a") as f:
+        f.write("\\nv1.0.20\\n")
+if a[0] == "release":
+    print(open(tags).read())
+elif a[0] == "variable":
+    print("someone/parts")
+elif a[2] == "DELETE":
+    pass
+elif step and step == os.environ["FAIL"]:
+    sys.exit("GitHub says no")
+elif "?name=" in step:
+    print(json.dumps({"name": step.split("=")[1], "size": os.path.getsize(a[-1]) - int(os.environ["SHORT"])}))
+elif a[2] == "POST":
+    print(json.dumps({"id": 77, "upload_url": "https://uploads.example/77/assets{?name,label}"}))
+elif "contents" in a[1]:
+    print("the library")
 """
+POST, UPLOAD, PATCH = "repos/d0lb33/transplant/releases", "https://uploads.example/77/assets?name=Transplant.zip", "repos/d0lb33/transplant/releases/77"
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -249,22 +266,25 @@ class Release(unittest.TestCase):
             (self.out / n).write_bytes(n.encode())
         (self.out / "update.txt").write_text(json.dumps({"version": "1.0.20", "build": 20, "system": "14.0", "page": "p", "changes": [
             {"build": 20, "text": "Twenty"}, {"build": 19, "text": "Nineteen"}, {"build": 18, "text": "Eighteen"}]}))
-        self.tags, self.assets = self.tmp / "tags", self.tmp / "assets"
-        self.assets.write_text(json.dumps({"assets": [{"name": n, "size": len(n)} for n in release.FILES]}))
-        self.env = {"PATH": f"{self.tmp}/bin:{os.environ['PATH']}", "LOG": str(self.tmp / "log"), "TAGS": str(self.tags), "ASSETS": str(self.assets), "FAIL_CREATE": ""}
+        self.tags = self.tmp / "tags"
+        self.env = {"PATH": f"{self.tmp}/bin:{os.environ['PATH']}", "LOG": str(self.tmp / "log"), "TAGS": str(self.tags), "FAIL": "", "RACE": "-", "SHORT": "0"}
 
     def publish(self, tags, **env):
         self.tags.write_text("\n".join(tags))
         (self.tmp / "log").write_text("")
+        said = io.StringIO()
         try:
-            with mock.patch.dict(os.environ, {**self.env, **env}):
+            with mock.patch.dict(os.environ, {**self.env, **env}), contextlib.redirect_stdout(said):
                 release.publish(self.out)
         finally:
-            self.asked = [line.split(" --repo")[0].split(" /")[0] for line in (self.tmp / "log").read_text().splitlines()]
+            self.said = said.getvalue()
+            self.asked = ["list" if line.startswith("release") else " ".join(line.split()[2:4]) for line in (self.tmp / "log").read_text().splitlines()]
 
     def test_it_is_out_when_everything_is_there(self):
         self.publish(["some-video", "v1.0.9", "v1.0.18"])
-        self.assertEqual(self.asked, ["release list", "release create v1.0.20", "release view v1.0.20", "release edit v1.0.20"])
+        uploads = [f"POST https://uploads.example/77/assets?name={n}" for n in release.FILES]
+        self.assertEqual(self.asked, ["list", f"POST {POST}", *uploads, "list", f"PATCH {PATCH}"])
+        self.assertIn("draft=true", (self.tmp / "log").read_text())
         text = (self.out / "notes.md").read_text()
         self.assertIn("- Twenty\n- Nineteen\n\n### Install", text)          # also those of a push that was skipped
         self.assertNotIn("Eighteen", text)
@@ -278,20 +298,74 @@ class Release(unittest.TestCase):
     def test_a_newer_one_is_out(self):
         for tag in ("v1.0.20", "v1.0.100"):
             self.publish(["v1.0.9", tag])
-            self.assertEqual(self.asked, ["release list"])
+            self.assertEqual(self.asked, ["list"])
+
+    def test_another_mac_is_faster(self):
+        """Only the draft of this one goes, by its number. The other has the same tag."""
+        for step, env in ((UPLOAD, {}), (PATCH, {"FAIL": PATCH})):
+            self.publish(["v1.0.9"], RACE=step, **env)
+            self.assertIn("from another Mac", self.said)
+            self.assertEqual(self.asked[-1], f"DELETE {PATCH}")
 
     def test_nothing_is_left_of_one_that_failed(self):
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.publish([], FAIL_CREATE="1")
-        self.assertNotIn("release edit v1.0.20", self.asked)
-        self.assets.write_text('{"assets": []}')
         with self.assertRaises(SystemExit):
-            self.publish([])
-        self.assertEqual(self.asked[-1], "release delete v1.0.20")
+            self.publish([], FAIL=POST)
+        self.assertEqual(self.asked, ["list", f"POST {POST}", "list"])
+        for env in ({"FAIL": UPLOAD}, {"SHORT": "1"}, {"FAIL": PATCH}):
+            with self.assertRaises(SystemExit):
+                self.publish([], **env)
+            self.assertEqual(self.asked[-1], f"DELETE {PATCH}")
         (self.out / "update.json").unlink()                                 # not signed
         with self.assertRaises(SystemExit):
             self.publish([])
-        self.assertEqual(self.asked, ["release list"])
+        self.assertEqual(self.asked, ["list"])
+
+    def test_from_this_mac(self):
+        """What is on main on GitHub, from a copy of its own, with the key only for the step that signs."""
+        hub, place, log = self.tmp / "hub", self.tmp / "made", self.tmp / "steps"
+        git = ["git", "-C", hub, "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false"]
+
+        def commit(text):
+            subprocess.run([*git, "add", "-A"], check=True)
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", text], check=True)
+        (hub / "app/transplant/converter").mkdir(parents=True)
+        (hub / "app/transplant/converter/made.json").write_text("{}")
+        (hub / ".gitignore").write_text("*.xz\n/build/\n")
+        (hub / "app/transplant/release_key.swift").write_text('import Foundation\nprint("the secret", terminator: "")\n')
+        (hub / "app/transplant/release.py").write_text(f"""import os, sys
+from pathlib import Path
+lib = Path(__file__).with_name("converter") / "libmetalirconverter.dylib.xz"
+with open({str(log)!r}, "a") as f: print(sys.argv[1], os.environ.get("TRANSPLANT_UPDATE_KEY"), os.environ.get("DAISY_APP"), lib.read_text().strip(), file=f)
+if (Path(__file__).parents[2] / "broken").exists() and sys.argv[1] == "make": sys.exit("does not compile")
+""")
+        subprocess.run(["git", "init", "-q", "-b", "main", hub], check=True)
+        commit("First")
+        env = {**self.env, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.{hub.as_uri()}.insteadOf", "GIT_CONFIG_VALUE_0": "https://github.com/d0lb33/transplant.git", "DAISY_APP": "mine"}
+
+        def start(*tags):
+            self.tags.write_text("\n".join(tags))
+            log.write_text("")
+            r = subprocess.run([sys.executable, APP / "release.py", "now", place], env={**os.environ, **env}, capture_output=True, text=True, timeout=120)
+            self.assertNotIn("the secret", r.stdout + r.stderr)
+            return r.returncode, r.stdout + r.stderr, log.read_text().splitlines()
+        steps = ["make None None the library", "sign the secret None the library", "publish None None the library"]
+        code, said, did = start()
+        self.assertEqual((code, did), (0, steps), said)
+        self.assertIn("Releasing 1.0.1", said)
+        self.assertIn("commits that are not on main", said)
+        self.assertEqual(start("v1.0.1")[::2], (0, []))                     # out already
+        (place / "source/stray.txt").write_text("left over")                # a copy with something in it is made again
+        (hub / "broken").write_text("")
+        commit("Second")
+        code, said, did = start("v1.0.1")
+        self.assertEqual((code, did), (1, steps[:1]))
+        self.assertIn("does not compile", said)
+        self.assertFalse((place / "source/stray.txt").exists())
+        (hub / "broken").unlink()
+        commit("Third")
+        code, said, did = start("v1.0.1")
+        self.assertEqual((code, did), (0, steps), said)
+        self.assertIn("Releasing 1.0.3", said)
 
     def test_changes_come_from_the_history(self):
         def git(*args):

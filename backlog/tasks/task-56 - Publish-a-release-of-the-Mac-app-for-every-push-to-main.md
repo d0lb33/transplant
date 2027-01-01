@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2027-01-01T15:46:00Z'
-updated_date: '2027-01-01T16:43:00Z'
+updated_date: '2027-01-01T17:14:00Z'
 labels: []
 dependencies: []
 priority: high
@@ -37,6 +37,8 @@ Full tests: 767 in four parts at once, and ports.sh. Two timing tests of test_pe
 Apple's converter library is not in Git. The workflow reads it from a private repository with a read-only key (app/transplant/converter/share.sh), and a release without it stops.
 
 The first run on GitHub took under 4 minutes and published 1.0.1042. Downloaded again from there: signature, contents and the same app in the disk image and the zip. An app of version 5 updated itself from it. sign.sh now leaves Apple's signature on Apple's library.
+
+Added: release.py now releases main from a Mac with the key, in a copy of its own (build/release/source). The workflow looks first whether main has something new, and again every three hours, because GitHub once had no xcode-27 machine for 15 minutes. Drafts go by their id, so two Macs cannot remove each other's release.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
