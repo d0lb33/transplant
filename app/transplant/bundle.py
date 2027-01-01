@@ -25,7 +25,7 @@ DAISY = Path(os.environ.get("DAISY_APP") or "/Applications/DAISY.app") / "Conten
 FOLDERS = ("runtime", "w64", "ios", "macios/kit", "pe2mac", "app/transplant/Transplant.icon", "games/mac", "tools/oodle", "tools/msc12",
            "tools/unity_patches", "tools/unity_autogen")
 # m32/shim/plugipc.h: w64/plugwin.h includes it
-FILES = ("m32/shim/plugipc.h", "LICENSE", "tools/apiargs.json.gz", "tools/pack_blocks.c", "tools/d3d9_recipes.c", "tools/shtool.c",
+FILES = ("m32/shim/plugipc.h", "LICENSE", "tools/apiargs.json.gz", "tools/pack_blocks.c", "tools/d3d9_recipes.c", "tools/shtool.c", "tools/tessellate.hlsl",
          "tools/unity_aot.sh")
 TOOLS = """port_setup port_config places build build_ios build_jobs build_library buildcache lift_cache guest_parts guest_slices module_places pieces storage sign_masks rebuild_ios guest_archive
 fault_rows a64thunks package_ios prepare_pe intake anticheat libraries64 clrmeta variants64 ms_runtime steam_appid steamstub unreal_starter unity_regions unity unity_gen unity_cache

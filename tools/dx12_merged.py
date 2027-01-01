@@ -92,7 +92,7 @@ def keep(learned, kept):
 
 def mark(stages):
     """(the note of the merge tools that made what is there, what it says for those of now)"""
-    tools = [Path(__file__).with_name(f) for f in ("gsmerge.py", "stagemerge.py")]
+    tools = [Path(__file__).with_name(f) for f in ("gsmerge.py", "stagemerge.py", "tessellate.hlsl")]
     return stages / "merged.txt", hashlib.sha256(b"".join(f.read_bytes() for f in tools)).hexdigest()
 
 

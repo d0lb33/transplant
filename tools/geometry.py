@@ -1,10 +1,13 @@
-"""Geometry shaders of a Direct3D 11 or 12 game, ready before anyone has played.
+"""Geometry shaders of a Direct3D 11 or 12 game, and tessellation in Direct3D 12, ready before anyone has played.
 
 Metal has no geometry stage, so a vertex and a geometry shader become one shader that reads its own vertices (tools/gsmerge.py). It
 used to need the vertex layout of the draw and, in Direct3D 12, the root signature: only a run of the game shows them. Here the pairs
 come from the game's files and are made for any layout. The app gives the shader the layout when it draws (w64/d3d12.h merged12). In
 Direct3D 12 they also get a root signature of their own, as other shaders do (tools/dx12_own.py), so that they fit any. What a Mac run
-records still goes into the next build, for that draw alone (tools/dx12_merged.py), and the app takes that one first."""
+records still goes into the next build, for that draw alone (tools/dx12_merged.py), and the app takes that one first.
+
+A vertex, a hull and a domain shader of Direct3D 12 become an amplification and a mesh shader in the same way, and one vertex shader for
+devices without those. Direct3D 11 draws tessellation with Metal's own (w64/d3d11_tess.h) and needs none of these."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -25,9 +28,9 @@ import unreal_archives as unreal
 
 MOST = 600                  # pairs. A build with more would take many minutes
 ANYWHERE = 64               # vertex shaders for a Direct3D 12 geometry shader, where the game's files do not say which belong to it
-VERTEX, GEOMETRY = 1, 2     # stages as DXIL numbers them
-SEEN_BY = {VERTEX: 1, GEOMETRY: 4}      # and as a root signature does
-TOOLS = [Path(__file__).with_name(f) for f in ("geometry.py", "gsmerge.py", "stagemerge.py")] + [SETTINGS]
+VERTEX, GEOMETRY, HULL, DOMAIN = 1, 2, 3, 4     # stages as DXIL numbers them
+SEEN_BY = {VERTEX: 1, HULL: 2, DOMAIN: 3, GEOMETRY: 4}      # and as a root signature does
+TOOLS = [Path(__file__).with_name(f) for f in ("geometry.py", "gsmerge.py", "stagemerge.py", "tessellate.hlsl")] + [SETTINGS]
 MADE_BY_SYSTEM = ("SV_PRIMITIVEID", "SV_ISFRONTFACE", "SV_SAMPLEINDEX", "SV_COVERAGE")
 
 
@@ -50,7 +53,7 @@ def signature(code, chunks):
     count, = struct.unpack_from("<I", code, 28)
     for o in struct.unpack_from(f"<{count}I", code, 32):
         if code[o:o + 4] in chunks:
-            size = {b"ISGN": 24, b"OSGN": 24, b"OSG5": 28}.get(code[o:o + 4], 32)
+            size = {b"ISGN": 24, b"OSGN": 24, b"PCSG": 24, b"OSG5": 28}.get(code[o:o + 4], 32)
             found = set()
             for i in range(struct.unpack_from("<I", code, o + 8)[0]):
                 name, index, _, _, register = struct.unpack_from("<5I", code, o + 16 + size * i + (4 if size > 24 else 0))
@@ -83,15 +86,36 @@ def pairs(group):
     return [(vs, gs) for _, vs, gs in sorted(found, key=lambda f: f[0])], pixels
 
 
-def write(groups, out):
+def patches(group):
+    """[(vertex, hull, domain)] of the (kind, bytecode) in group that fit each other, the closest fits first. What a hull shader says
+    of a whole patch (PCSG) has to be there too."""
+    of = {k: sorted(code for kind, code in group if kind == k) for k in ("vs", "hs", "ds")}
+    if not of["hs"] or not of["ds"]:
+        return []
+    out = {vs: gives(vs) for vs in of["vs"]}
+    whole = (b"PCSG", b"PSG1")
+    there = {hs: (takes(hs), gives(hs), signature(hs, whole)) for hs in of["hs"]}
+    found = []
+    for ds in of["ds"]:
+        want, patch = takes(ds), signature(ds, whole)
+        for hs, (first, have, says) in there.items():
+            if want <= have and patch <= says:
+                found += [(len(given - first) + len(have - want), vs, hs, ds) for vs, given in out.items() if first <= given]
+    return [(vs, hs, ds) for _, vs, hs, ds in sorted(found, key=lambda f: f[0])]
+
+
+def write(groups, out, twelve=False):
     """Requests for tools/gsmerge.py in the new folder out. groups: sets of (kind, bytecode) that a draw may put together.
+    twelve: the game gives them to Direct3D 12 too, so find12 needs to know what its tessellation puts together.
     Returns how many pairs there are and how many were left out."""
-    both, pixels = {}, set()
+    both, pixels, tiles = {}, set(), {}
     for group in groups:
         some, ps = pairs(group)
         both.update(dict.fromkeys(some))
         pixels |= ps
-    if not both:
+        if twelve:
+            tiles.update(dict.fromkeys(patches(group)))
+    if not both and not tiles:
         return 0, 0
     out.mkdir(parents=True)
     rs, names = root(), {}
@@ -101,6 +125,10 @@ def write(groups, out):
             names[code] = f"{fnv(code):016x}"
             (out / (names[code] + end)).write_bytes(code)
         return names[code]
+    for three in list(tiles)[:MOST]:
+        (out / ("_".join(map(name, three)) + ".patch")).touch()
+    if not both:
+        return 0, 0
     base = name(rs, ".rts")
     chosen = list(both)[:MOST]
     for vs, gs in chosen:
@@ -123,17 +151,17 @@ def stage(code):
 
 
 def uses(code):
-    """What dx12_own.places says a vertex or geometry shader uses. It knows no geometry stage, but the list has one form for all."""
+    """What dx12_own.places says a shader of a merged stage uses. It knows only the vertex stage of these, but the list has one form for all."""
     count, = struct.unpack_from("<I", code, 28)
     at = next(o for o in struct.unpack_from(f"<{count}I", code, 32) if code[o:o + 4] == b"DXIL") + 10
     found = own.places(code[:at] + struct.pack("<H", VERTEX) + code[at + 2:])
     return None if found is None else found[1]
 
 
-def root12(vs, gs):
-    """(root signature, its places with the stage that each is for) of the two together, or None"""
-    both = [(uses(vs), SEEN_BY[VERTEX]), (uses(gs), SEEN_BY[GEOMETRY])]
-    if any(found is None for found, _ in both):
+def root12(*codes):
+    """(root signature, its places with the stage that each is for) of the shaders together, or None"""
+    both = [(uses(code), SEEN_BY.get(stage(code))) for code in codes]
+    if any(found is None or seen is None for found, seen in both):
         return None
     found = [(*place, seen) for some, seen in both for place in some]
     if len(found) > 60:                 # the hidden buffers of merged stages come after them
@@ -210,9 +238,10 @@ def find12(game, library, report=print):
     out, note = library / "geometry12", library / "geometry12.json"
     loose = sorted((library / "dxil").glob("*_*.dxc"))
     eleven = sorted((library / "geometry").glob("*.reqx"))       # these pairs too, if the game gives its older shaders to Direct3D 12
+    tiles = sorted((library / "geometry").glob("*.patch"))      # and its tessellation
     env = {**os.environ, "DAISY_DXBC2DXIL": os.environ.get("DAISY_DXBC2DXIL", str(places.part("kit/sc") / "bin/dxbc2dxil"))}
     archives = [(str(p.relative_to(game)), p.stat().st_size) for p in sorted(Path(game).rglob("*.utoc"))]
-    mark = hashlib.sha256(repr((archives, [p.name for p in loose], [p.name for p in eleven], bool(unreal.unpacker()), Path(env["DAISY_DXBC2DXIL"]).is_file())).encode() + Path(__file__).read_bytes()).hexdigest()
+    mark = hashlib.sha256(repr((archives, [p.name for p in loose], [p.name for p in (*eleven, *tiles)], bool(unreal.unpacker()), Path(env["DAISY_DXBC2DXIL"]).is_file())).encode() + Path(__file__).read_bytes()).hexdigest()
     try:
         if note.read_text() == mark:
             return
@@ -232,20 +261,23 @@ def find12(game, library, report=print):
     found += [((library / "geometry" / f"{gs}.dxc").read_bytes(), [(library / "geometry" / f"{vs}.dxc").read_bytes() for vs in some])
               for gs, some in together.items()]
     both = list(dict.fromkeys((vs, gs) for gs, some in found for vs in some))[:MOST]
+    threes = [tuple((library / "geometry" / f"{h}.dxc").read_bytes() for h in p.stem.split("_")) for p in tiles if f"own_{p.stem[:16]}.dxc" in names][:MOST]
+    both += threes
     old = [code for code in dict.fromkeys(c for pair in both for c in pair) if own.older(code) is not None]
     with ThreadPoolExecutor(max(1, min(6, (os.cpu_count() or 2) - 2))) as pool:
         new = dict(zip(old, pool.map(lambda code: own.modern(code, env), old)))
     pairs = {}
-    for vs, gs in both:
-        ready = new.get(vs, vs), new.get(gs, gs)
+    for codes in both:
+        ready = [new.get(c, c) for c in codes]
         if all(ready) and (made := root12(*ready)):
-            pairs[vs, gs] = made
+            pairs[codes] = made
     if pairs:
         out.mkdir(parents=True)
-    for (vs, gs), (rts, where) in pairs.items():
-        for code in (vs, gs):
+    for codes, (rts, where) in pairs.items():
+        for code in codes:
             (out / f"{fnv(code):016x}.dxc").write_bytes(new.get(code, code))        # by the name of what the game gives
-        text = f"{fnv(vs):016x} {fnv(gs):016x} - - 0\n*\n"
+        vs, *rest = (f"{fnv(code):016x}" for code in codes)
+        text = " ".join((vs, *(("-", *rest) if len(rest) == 2 else (*rest, "-", "-")), "0")) + "\n*\n"
         rs = f"{fnv(rts):016x}"
         (out / f"{rs}.rts").write_bytes(rts)
         (out / f"{rs}.own").write_text(json.dumps(where, separators=(",", ":")))
@@ -254,7 +286,9 @@ def find12(game, library, report=print):
     note.write_text(mark)
     if found:
         without = sum(not some for _, some in found)
-        report(f"Direct3D 12 geometry shaders in the game's files: {len(found)}, with {len(pairs)} vertex shaders" + (f". {without} without one that is known" if without else ""))
+        report(f"Direct3D 12 geometry shaders in the game's files: {len(found)}, with {sum(len(codes) == 2 for codes in pairs)} vertex shaders" + (f". {without} without one that is known" if without else ""))
+    if threes:
+        report(f"Tessellation in the game's files, for Direct3D 12: {len(threes)} sets of a vertex, a hull and a domain shader, {sum(len(codes) == 3 for codes in pairs)} of them usable")
 
 
 def requests(folder):
@@ -264,10 +298,10 @@ def requests(folder):
         kind, code, rs = req.stem.split("_")
         found[req] = [folder / f"{code}.dxc", folder / f"{rs}.rts"], [req.stem]
     for req in sorted(folder.glob("*.reqx")):
-        vs, gs, *_ = req.read_text().split()
+        vs, gs, hs, ds, *_ = req.read_text().split()
         merged, rs = req.stem.split("_")
         if (folder / f"{rs}.own").is_file():        # Direct3D 12: any root signature, so its name has none
-            found[req] = [folder / f"{f}.{end}" for f, end in ((vs, "dxc"), (gs, "dxc"), (rs, "rts"))], ["own_" + merged]
+            found[req] = [*(folder / f"{f}.dxc" for f in (vs, gs, hs, ds) if f != "-"), folder / f"{rs}.rts"], ["own_" + merged]
             continue
         name = folded_name(vs, gs, rs)
         fold = folder / f"{name.split('_')[1]}_{vs}_{gs}_{rs}.reqm"
@@ -296,8 +330,6 @@ def make(source, out, env, conv):
             continue
         name, where = lib.stem, source / f"{lib.stem.split('_')[-1]}.own"
         if where.is_file():             # the app finds the program's arguments with this list (w64/d3d12_own.h)
-            if not (source / f"{name[3:]}.reqx").is_file():
-                continue                # its mesh form is only for Direct3D 11
             said["own"], name = json.loads(where.read_text()), "own_" + name.split("_")[1]
             note.write_text(json.dumps(said, separators=(",", ":")))
         for f in (lib, note, pull):
@@ -334,7 +366,7 @@ def prepare(library, sdk, report=print):
     if not Path(env.setdefault("DAISY_CONV12", str(kit / "bin/conv12"))).is_file() or not there:
         report(NO_MERGER if not there else NO_CONVERTER)       # they may be there for the next build
         return
-    report(f"Preparing {len(todo)} geometry shaders and what they draw with")
+    report(f"Preparing {len(todo)} geometry and tessellation shaders and what they draw with")
     jobs = max(1, min(6, (os.cpu_count() or 2) - 2))
     batches = []                # one folder at a time: the same shader can be in both, in two forms
     for folder in folders:
@@ -360,11 +392,16 @@ def prepare(library, sdk, report=print):
                 try:
                     keep_new(work.result(), stages)
                 except (OSError, subprocess.CalledProcessError) as e:
-                    report(f"Some geometry shaders could not be prepared: {e}")
+                    report(f"Some geometry and tessellation shaders could not be prepared: {e}")
     if stages.is_dir():
         merged, now = mark(stages)
         merged.write_text(now)
     failed |= {r.name for r in todo if not any(map(ready, every[r][1]))}
     note.write_text(json.dumps({"tools": tools, "failed": sorted(failed)}))
     pairs = [r for r in every if r.suffix == ".reqx"]
-    report(f"Geometry shaders ready for any vertex layout: {sum(any(map(ready, every[r][1])) for r in pairs)} of {len(pairs)}")
+    fast = [r for r in pairs if r.parent.name == "geometry12" and len(r.read_text().split()) > 3 and r.read_text().split()[2] != "-"]
+    def quick(r):
+        return all(ready(f"own_{int(r.stem[:16], 16) ^ x:016x}") for x in (0x6d65736873686472, 0x616d706c69667921))      # gsmerge.py MESH, AMPLIFY
+    if slow := sum(not quick(r) for r in fast):
+        report(f"Tessellation in Direct3D 12: {slow} of {len(fast)} sets have only the slower form")
+    report(f"Geometry and tessellation shaders ready for any vertex layout: {sum(any(map(ready, every[r][1])) for r in pairs)} of {len(pairs)}")

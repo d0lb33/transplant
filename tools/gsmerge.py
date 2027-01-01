@@ -9,6 +9,17 @@ DXC = os.environ.get('DAISY_DXC', os.path.join(DATA, 'sc/bin/dxc'))
 LIB = os.environ.get('DAISY_DXLIB', os.path.join(DATA, 'sc/lib/libdxcompiler.dylib'))
 ASM = os.environ.get('DAISY_DXASM', os.path.join(DATA, 'dxilconv/dxasm'))
 MESH = 0x6d65736873686472   # the mesh form of merged stages <m> is named <m> ^ this (w64/d3d12.h mesh11)
+AMPLIFY = 0x616d706c69667921    # and the amplification shader of tessellation <m> ^ this
+TESSELLATOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tessellate.hlsl'); FRAMES = {}
+def frame(stage, opts):
+    """tessellate.hlsl as the text of an amplification (0) or a mesh shader (1), for stagemerge.patches"""
+    key = (stage, *sorted(opts.items()))
+    if key not in FRAMES:
+        with tempfile.TemporaryDirectory() as t:
+            q = subprocess.run([DXC, '-T', ('as_6_5', 'ms_6_5')[stage], '-E', 'main', '-D', f'STAGE={stage}', *(x for k, v in opts.items() for x in ('-D', f'{k}={v}')), TESSELLATOR, '-Fo', t + '/f', '-Qstrip_debug', '-Qstrip_reflect'], capture_output=True, text=True)
+            if q.returncode: raise stagemerge.Bad('tessellate.hlsl: ' + (q.stderr or q.stdout)[:300])
+            FRAMES[key] = text(t + '/f')
+    return FRAMES[key]
 def text(p): return subprocess.run([DXC, '-dumpbin', p], capture_output=True, text=True, errors='replace').stdout
 def md(t): return {int(m[1]): m[2] for m in re.finditer(r'^!(\d+) = (?:distinct )?!\{(.*)\}\s*$', t, re.M)}
 def refs(s): return [None if x.strip() == 'null' else int(x.strip()[1:]) for x in s.split(',')]
@@ -140,10 +151,11 @@ def dxbc(d):
         os.replace(f + '.part', f); n += 1
     if n or bad: print(f'{n} shaders converted from DXBC to DXIL, {bad} not')
 def pull(n):
-    """what w64/d3d12.h merged12 and mesh11 read about merged stages: counts and slots, a mesh shader's threads and instances, and the
+    """what w64/d3d12.h merged12 and mesh11 read about merged stages: counts and slots, a mesh shader's threads and instances with the patches
+    that an amplification shader takes before it, and the
     vertex inputs of a shader that was made for any vertex layout"""
     s = ' '.join(map(str, [2 + len(n['slots']), n['nv'], n['vpp'], n['out'], *n['slots']])) + '\n'
-    if 'threads' in n: s += f"{n['threads']} {n['inst']}\n"
+    if 'threads' in n: s += f"{n['threads']} {n['inst']} {n.get('patches', 0)}\n"
     return s + ''.join(f'* {a} {i}\n' for a, i in n['inputs'])
 def main(d):
     dxbc(d); ok = bad = meshes = 0
@@ -173,17 +185,21 @@ def main(d):
         os.makedirs(d + '/out', exist_ok=True)
         for f in (f'{d}/{mh}.pull', f'{d}/out/vx_{mh}_{rs}.pull'): open(f, 'w').write(pull(r[1]))
         open(req, 'w').close(); ok += 1
-        # where the device has mesh shaders, a geometry shader runs once per primitive as one (w64/d3d12.h mesh11); the vertex shader stays for the rest
-        if gh == '-' or not MESH: continue
-        try: r = stagemerge.merge(T(vh), lay, gs=passgs(T(vh), int(gh[1:]), d, vh) if gh[0] == 'p' else T(gh, 4), mesh=True)
+        # where the device has mesh shaders, a geometry shader runs once per primitive as one, and the stages before the domain shader once
+        # per patch (w64/d3d12.h mesh11). The vertex shader stays for the rest
+        try: r = stagemerge.patches(T(vh), lay, T(hh, 2), T(dh, 3), frame) if gh == '-' else stagemerge.merge(T(vh), lay, gs=passgs(T(vh), int(gh[1:]), d, vh) if gh[0] == 'p' else T(gh, 4), mesh=True)
         except Exception as e: r = f'{type(e).__name__} {e}'
         if isinstance(r, str): print(f'merged stages {mh}: no mesh shader, {r}'); continue
-        xh = f'{int(mh, 16) ^ MESH:016x}'
-        with tempfile.TemporaryDirectory() as t:
-            open(t + '/a.ll', 'w').write(r[0]); q = subprocess.run([ASM, t + '/a.ll', f'{d}/{xh}.dxc', LIB, 'inline'], capture_output=True, text=True)
-        if q.returncode: print(f'merged stages {mh}: mesh shader, assemble: {q.stdout[:200]}'); continue
-        for f in (f'{d}/{xh}.pull', f'{d}/out/vx_{xh}_{rs}.pull'): open(f, 'w').write(pull(r[1]))
-        open(f'{d}/vx_{xh}_{rs}.req', 'w').close(); meshes += 1
-    if meshes: print(f'{meshes} geometry shaders also as mesh shaders')
+        made = [(f'{int(mh, 16) ^ x:016x}', t) for x, t in zip((MESH,) if len(r) == 2 else (AMPLIFY, MESH), r)]; bad_ = ''
+        for xh, ll in made:
+            with tempfile.TemporaryDirectory() as t:
+                open(t + '/a.ll', 'w').write(ll); q = subprocess.run([ASM, t + '/a.ll', f'{d}/{xh}.dxc', LIB, 'inline'], capture_output=True, text=True)
+            if q.returncode: bad_ = q.stdout[:200] or str(q.returncode)
+        if bad_: print(f'merged stages {mh}: mesh shader, assemble: {bad_}'); continue
+        for xh, _ in made:
+            for f in (f'{d}/{xh}.pull', f'{d}/out/vx_{xh}_{rs}.pull'): open(f, 'w').write(pull(r[-1]))
+            open(f'{d}/vx_{xh}_{rs}.req', 'w').close()
+        meshes += 1
+    if meshes: print(f'{meshes} of them also as mesh shaders')
     print(f'{ok} geometry/tessellation stages merged, {bad} not')
 if __name__ == '__main__': main(sys.argv[1])

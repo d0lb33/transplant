@@ -60,8 +60,11 @@ class FindTest(unittest.TestCase):
         a, b, c = shader("ps", 1), shader("vs", 2), bytearray(shader("vs", 6))
         c[c.index(b"SHEX") + 8] = 0x51
         (self.game / "game.exe").write_bytes(b"MZ" + a + b + c)
-        for more, want in ((), {bytes(c)}), (("--older",), {a, b, bytes(c)}):         # version 5.1 is for nothing else
-            out = self.tmp / f"out{len(more)}"
+        for n, (more, want) in enumerate((((), {bytes(c)}), (("--older",), {a, b, bytes(c)}), (("--older-alone",), {bytes(c)}),       # version 5.1 is for nothing else
+                                          (("--older-alone",), {a, b}))):
+            if n == 3:
+                (self.game / "game.exe").write_bytes(b"MZ" + a + b)
+            out = self.tmp / f"out{n}"
             self.run_tool("find_d3d11_shaders.py", self.game, out / "11", "--dxil", out / "12", *more)
             self.assertEqual({f.stem for f in (out / "11").iterdir()}, {name("ps", a), name("vs", b)})
             self.assertEqual({f.name: f.read_bytes() for f in (out / "12").iterdir()}, {f"{name('own', x)}.dxc": x for x in want})

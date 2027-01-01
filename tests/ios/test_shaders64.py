@@ -35,11 +35,11 @@ def ints(*v):
     return struct.pack(f"<{len(v) + 1}I", len(v), *v)
 
 
-def shader(other, d3d11):
+def shader(other, d3d11, form=b""):
     """The end of a Shader object: another platform's block, then Direct3D 11's."""
     a, b = lz4_literal(other), lz4_literal(d3d11)
     one = struct.pack("<I", 1)
-    return b"some parsed form\0\0\0\0" + ints(18, 4) + struct.pack("<I", 2) + ints(0) + ints(len(a)) \
+    return b"some parsed form\0\0\0\0" + form + ints(18, 4) + struct.pack("<I", 2) + ints(0) + ints(len(a)) \
         + struct.pack("<I", 2) + ints(len(a)) + ints(len(b)) + struct.pack("<I", 2) + ints(len(other)) + ints(len(d3d11)) \
         + struct.pack("<I", len(a) + len(b)) + a + b + bytes(-(len(a) + len(b)) % 4) + one
 
@@ -125,6 +125,15 @@ class Unity(unittest.TestCase):
             self.assertEqual({p.name: p.read_bytes() for p in out.glob("*.dxbc")},
                              {f"{k}_{unity_shaders.fnv(c):016x}.dxbc": c for k, c in (("vs", vs), ("ps", ps), ("ps", late), ("cs", cs))})
             self.assertEqual(json.loads((out / "stages.json").read_text()), [])
+
+
+    def test_numbers_that_look_like_a_block_do_not_hide_the_programs(self):
+        code = program(PS, [7] * 40)
+        for platform in (0, 4):         # one platform, one block of 3 bytes: what a shader's own numbers can look like
+            form = ints(platform) + ints(0) + ints(3) + ints(9) + struct.pack("<I", 3) + b"abc\0"
+            self.assertEqual([unity_shaders.fnv(c) for b in unity_shaders.blobs(shader(b"other" * 9, code, form)) for _, c in unity_shaders.programs(b)],
+                             [unity_shaders.fnv(code)])
+        self.assertEqual(list(unity_shaders.blobs(form + bytes(64))), [None])
 
 
 class Resources(unittest.TestCase):

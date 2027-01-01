@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Vertex + geometry, or vertex + hull + domain, as ONE vertex shader that reads its own vertices (done once, at build).
 merge(vs, gs=.. | hs=..,ds=.., layout=[(name, index, format, slot, offset, class, step)], cps=n) -> (text, notes) or a reason it cannot.
+Where the device has mesh shaders, patches() gives tessellation two shaders instead, which cost far less.
 With mesh=True, vertex + geometry become a MESH shader instead: a vertex shader has to run both stages again for every corner it
 draws, also for primitives that emit nothing; a mesh shader runs them once per input primitive and hands on only what was emitted.
 Hidden buffers, space 2000: t0 draw numbers {index bytes, first, base vertex, start instance, strip, index residue, primitives (mesh), 0, stride[16], residue[16]},
 t1 indices, t2.. one per vertex buffer slot used.
 With layout None the vertex layout is not in the shader, so one shader does for every layout and can be made before anyone has played: t2.. is
 then one buffer per vertex input (notes "inputs": [(NAME, index)]), and t0 has a row for each at byte ROWS: {stride, address residue,
-instances per step (0 per vertex, ~0 never), form = bits | kind << 8 | components << 16 | BGRA << 24}, kinds KIND. Tessellation draws a fixed grid (GRID per edge); edges are snapped to their own factor."""
+instances per step (0 per vertex, ~0 never), form = bits | kind << 8 | components << 16 | BGRA << 24}, kinds KIND. The one vertex
+shader of tessellation draws a fixed grid (GRID per edge); edges are snapped to their own factor."""
 import re
 GRID = 16
 ROWS = 256; INPUTS = 32; KIND = 'usfnm'   # w64/d3d12.h form12
@@ -18,7 +20,7 @@ class Mod:
     def __init__(s, text, k, off):
         t = clean(text); s.k = k
         for n in sorted(set(re.findall(r'^(%(?:"[^"]+"|[\w.$]+)) = type ', t, re.M)), key=len, reverse=True):
-            if n.startswith('%dx.types.'): continue
+            if n.startswith(('%dx.types.', '%struct.st_Load')): continue
             new = f'%m{k}.' + re.sub(r'\W', '_', n[1:].strip('"')) ; t = re.sub(re.escape(n) + r'(?![\w.$])', lambda m: new, t)
         for n in sorted(set(re.findall(r'^define [^@\n]*(@(?:"[^"]+"|[\w.$]+))\(', t, re.M) + re.findall(r'^(@(?:"[^"]+"|[\w.$]+)) = ', t, re.M)), key=len, reverse=True):
             new = f'@m{k}.' + re.sub(r'\W', '_', n[1:].strip('"')); t = re.sub(re.escape(n) + r'(?![\w.$])', lambda m: new, t)
@@ -28,7 +30,7 @@ class Mod:
         s.types = dict(re.findall(r'^(%\S+) = (type .*)$', t, re.M)); s.decl = re.findall(r'^declare .*$', t, re.M); s.attr = re.findall(r'^attributes .*$', t, re.M); s.glob = re.findall(r'^@\S+ = .*$', t, re.M)
         s.fn = {m[1]: m[2] for m in re.finditer(r'^define [^@\n]*(@\S+?)\(\)[^\n]*\{\n(.*?)^\}', t, re.M | re.S)}
         e = s.md[s.named['dx.entryPoints'][0]]; s.entry = re.match(r'void \(\)\* (@\S+?|null),', e); s.entry = s.entry[1] if s.entry else None
-        f = [None if x == 'null' else int(x[1:]) for x in re.findall(r'(!\d+|null)', e.split('", ', 1)[1])]; s.sigs = s.refs(f[0]); s.res = s.refs(f[1]) if f[1] is not None else [None] * 4
+        f = [None if x == 'null' else int(x[1:]) for x in re.findall(r'(!\d+|null)', e.split('", ', 1)[1])]; s.sigs = s.refs(f[0]) if f[0] is not None else [None] * 3; s.res = s.refs(f[1]) if f[1] is not None else [None] * 4
         s.props = {}
         if f[2] is not None:
             p = s.md[f[2]]; it = re.findall(r'i32 (\d+), (i64 -?\d+|!\d+|null)', p)
@@ -129,9 +131,9 @@ def meshgroup(sig, slots, corners, maxv, prims):
 def merge(vs, layout_, gs=None, hs=None, ds=None, cps=0, mesh=False):
     try: return _merge(vs, layout_, gs, hs, ds, cps, mesh)
     except Bad as e: return str(e)
-def _merge(vs, lay, gs, hs, ds, cps, mesh=False):
-    if mesh and not gs: raise Bad("only a geometry shader becomes a mesh shader")
-    M = [Mod(x, k, 10000 * k) for k, x in enumerate([vs] + ([gs] if gs else [hs, ds]))]; V = M[0]; last = M[-1]; minor = max(m.minor for m in M)
+def resources(M):
+    """the resources of the stages M in one list for each class, numbered anew in their code"""
+    minor = max(m.minor for m in M)
     if any((m.minor >= 6) != (minor >= 6) and any('createHandle' in d for d in m.decl) for m in M): raise Bad('shader models mix two ways of naming resources')
     # resources
     cls = [[], [], [], []]
@@ -142,7 +144,10 @@ def _merge(vs, lay, gs, hs, ds, cps, mesh=False):
             for n in ids:
                 i = int(re.match(r'i32 (\d+)', m.md[n])[1]); m.md[n] = re.sub(r'^i32 \d+', f'i32 {base + i}', m.md[n]); cls[c].append(n)
             for f in m.fn: m.fn[f] = re.sub(r'(@dx\.op\.createHandle\(i32 57, i8 %d, i32 )(\d+)' % c, lambda x: f'{x[1]}{int(x[2]) + base}' if base else x[0], m.fn[f]) if base else m.fn[f]
-    slots = []; fn = []; extra = {}; vin = V.sig(0); anyl = lay is None
+    return cls
+def vertices(V, lay, cls, minor, extra, fn):
+    """the vertex shader V as a function that reads its own vertices, and what puts a primitive's vertices together"""
+    slots = []; vin = V.sig(0); anyl = lay is None
     inputs = [(nm, x) for _, nm, kd, ix, *_ in vin if kd not in (1, 2) for x in ix] if anyl else []
     if len(inputs) > INPUTS: raise Bad(f'{len(inputs)} vertex inputs')
     el = {(n.upper(), i): (f, s, of, c, st) for n, i, f, s, of, c, st in lay or ()}
@@ -216,11 +221,7 @@ def _merge(vs, lay, gs, hs, ds, cps, mesh=False):
         else: o.e(f'{d} = bitcast float {fl} to float')
     vout = V.sig(1); N = layout(vout)[2]
     fn.append('define internal void @st.v(i32 %vid, i32 %iid, i32* %O) #90000 {\n' + body(V.fn[V.entry], {'loadInput': vload, 'storeOutput': storehook('%O', vout)}) + '}\n')
-    main = Out(); m = main; m.n = 5000
-    if mesh: vid = None; iid = m.op('call i32 @dx.op.groupId.i32(i32 94, i32 1)')
-    else: vid = m.op('call i32 @dx.op.loadInput.i32(i32 4, i32 0, i32 0, i8 0, i32 undef)'); iid = m.op('call i32 @dx.op.loadInput.i32(i32 4, i32 1, i32 0, i8 0, i32 undef)')
-    notes = {'slots': slots, 'inputs': inputs}
-    def fetch(nv, prim, ptr, step3):
+    def fetch(m, iid, nv, prim, ptr, step3):
         P = handle(m, 0); ibb = ldraw(m, P, 0); strip = ldraw(m, P, 16); isz = m.op(f'icmp ne i32 {strip}, 0'); odd = m.op(f'trunc i32 {prim} to i1'); sw = m.op(f'and i1 {isz}, {odd}')
         b = m.op(f'select i1 {isz}, i32 {prim}, i32 {mul(m, prim, nv)}'); ind = m.op(f'icmp ne i32 {ibb}, 0'); first = ldraw(m, P, 4); res = ldraw(m, P, 20); w32 = m.op(f'icmp eq i32 {ibb}, 4'); H = handle(m, 1)
         for c in range(nv):
@@ -229,6 +230,26 @@ def _merge(vs, lay, gs, hs, ds, cps, mesh=False):
             lo2 = m.op(f'and i32 {off}, 2'); sh = m.op(f'shl i32 {lo2}, 3')   # (one level of f-string: Python 3.9 has no deeper)
             s16 = m.op(f'lshr i32 {v}, {sh}'); s16 = m.op(f'and i32 {s16}, 65535'); v = m.op(f'select i1 {w32}, i32 {v}, i32 {s16}'); v = m.op(f'select i1 {ind}, i32 {v}, i32 {k}')
             m.e(f'call void @st.v(i32 {v}, i32 {iid}, i32* {m.op(f"getelementptr i32, i32* {ptr}, i32 {c * N}")})')
+    return handle, fetch, vout, N, {'slots': slots, 'inputs': inputs}
+def hull(Hm, vout, N, fn):
+    """a hull shader as two functions, one for a control point and one for the whole patch. (points in, points out, domain, partitioning, triangles)"""
+    pm = Hm.md[int(Hm.props[3][1:])]; pcf = re.match(r'void \(\)\* (@\S+?),', pm); nums = [int(x) for x in re.findall(r'i32 (\d+)', pm)]
+    if not pcf: raise Bad('hull shader without a patch constant function')
+    cpf = Hm.fn[Hm.entry] if Hm.entry else passcp(Hm.sig(1))   # no control point function (DXBC from fxc): each point passes through
+    nin, nout, dom, part, otopo = nums[:5]
+    if dom not in (2, 3): raise Bad('isolines')
+    cpsig, pcsig = Hm.sig(1), Hm.sig(2); Nc = layout(cpsig)[2]
+    fn.append('define internal void @st.h(i32 %prim, i32 %cp, i32* %I, i32* %O) #90000 {\n' + body(cpf, {'loadInput': loadhook('%I', Hm.sig(0), vout, N), 'storeOutput': storehook('%O', cpsig), 'outputControlPointID': const('%cp'), 'primitiveID': const('%prim')}) + '}\n')
+    fn.append('define internal void @st.pc(i32 %prim, i32* %I, i32* %C, i32* %P) #90000 {\n' + body(Hm.fn[pcf[1]], {'loadInput': loadhook('%I', Hm.sig(0), vout, N), 'loadOutputControlPoint': loadhook('%C', cpsig, cpsig, Nc), 'storePatchConstant': storehook('%P', pcsig), 'primitiveID': const('%prim')}) + '}\n')
+    return nin, nout, dom, part, otopo, cpsig, pcsig
+def _merge(vs, lay, gs, hs, ds, cps, mesh=False):
+    if mesh and not gs: raise Bad("only a geometry shader becomes a mesh shader")
+    M = [Mod(x, k, 10000 * k) for k, x in enumerate([vs] + ([gs] if gs else [hs, ds]))]; V = M[0]; last = M[-1]; minor = max(m.minor for m in M)
+    cls = resources(M); fn = []; extra = {}
+    handle, fetch, vout, N, notes = vertices(V, lay, cls, minor, extra, fn)
+    main = Out(); m = main; m.n = 5000
+    if mesh: vid = None; iid = m.op('call i32 @dx.op.groupId.i32(i32 94, i32 1)')
+    else: vid = m.op('call i32 @dx.op.loadInput.i32(i32 4, i32 0, i32 0, i8 0, i32 undef)'); iid = m.op('call i32 @dx.op.loadInput.i32(i32 4, i32 1, i32 0, i8 0, i32 undef)')
     al = []
     def alloca(n, nm): al.append(f'  %{nm}.a = alloca [{max(n, 1)} x i32], align 4\n  %{nm} = getelementptr [{max(n, 1)} x i32], [{max(n, 1)} x i32]* %{nm}.a, i32 0, i32 0'); return f'%{nm}'
     if gs:
@@ -249,7 +270,7 @@ def _merge(vs, lay, gs, hs, ds, cps, mesh=False):
         for i in range(Mo): wr(m, C, str(i), 'i32', '0')
         t = m.op('call i32 @dx.op.flattenedThreadIdInGroup.i32(i32 96)'); k = add(m, mul(m, m.op('call i32 @dx.op.groupId.i32(i32 94, i32 0)'), n), t); prim = m.op(f'udiv i32 {k}, {inst}'); gi = m.op(f'urem i32 {k}, {inst}')
         m.e(f'%run = icmp ult i32 {prim}, {ldraw(m, handle(m, 0), 24)}'); m.e('br i1 %run, label %shade, label %count\nshade:')
-        fetch(nv, prim, I, nv == 3); P = ', i32* %I, i32* %C, i32* %W, i32* %X, i32* %S'; m.e(f'call void @st.g(i32 {prim}, i32 {gi}{P})'); m.e('br label %count\ncount:')
+        fetch(m, iid, nv, prim, I, nv == 3); P = ', i32* %I, i32* %C, i32* %W, i32* %X, i32* %S'; m.e(f'call void @st.g(i32 {prim}, i32 {gi}{P})'); m.e('br label %count\ncount:')
         def emit(o, d, ty, a): o.e('call void @st.emit(i32* %C, i32* %W, i32* %X, i32* %S)')
         def cut(o, d, ty, a): wr(o, '%S', '0', 'i32', '0')
         def both(o, d, ty, a): emit(o, d, ty, a); cut(o, d, ty, a)
@@ -285,7 +306,7 @@ def _merge(vs, lay, gs, hs, ds, cps, mesh=False):
         prim = m.op(f'udiv i32 {vid}, {VPP}'); k = m.op(f'urem i32 {vid}, {VPP}'); gi = m.op(f'udiv i32 {k}, {prims * K}'); k = m.op(f'urem i32 {k}, {prims * K}'); want = m.op(f'udiv i32 {k}, {K}'); corner = m.op(f'urem i32 {k}, {K}')
         for i in range(3): wr(m, S, str(i), 'i32', '0')
         for i in range(Mo): wr(m, C, str(i), 'i32', '0')
-        fetch(nv, prim, I, nv == 3)
+        fetch(m, iid, nv, prim, I, nv == 3)
         P = ', i32* %I, i32* %C, i32* %H, i32* %S, i32* %R'; args = 'i32 %prim, i32 %gi, i32 %want, i32 %corner' + P; m.e(f'call void @st.g(i32 {prim}, i32 {gi}, i32 {want}, i32 {corner}{P})')
         def emit(o, d, ty, a): o.e('call void @st.emit(i32 %want, i32 %corner, i32* %C, i32* %H, i32* %S, i32* %R)')
         def cut(o, d, ty, a): wr(o, '%S', '0', 'i32', '0')
@@ -305,19 +326,13 @@ def _merge(vs, lay, gs, hs, ds, cps, mesh=False):
         o.e('br label %end\nend:\n  ret void'); fn.append('define internal void @st.emit(i32 %want, i32 %corner, i32* %C, i32* %H, i32* %S, i32* %R) #90000 {\n' + '\n'.join(o.l) + '\n}\n')
         rd(m, S, '2', 'i32', '%found'); good = m.op('icmp ne i32 %found, 0')
     else:
-        Hm, D = M[1], M[2]; pm = Hm.md[int(Hm.props[3][1:])]; pcf = re.match(r'void \(\)\* (@\S+?),', pm); nums = [int(x) for x in re.findall(r'i32 (\d+)', pm)]
-        if not pcf: raise Bad('hull shader without a patch constant function')
-        cpf = Hm.fn[Hm.entry] if Hm.entry else passcp(Hm.sig(1))   # no control point function (DXBC from fxc): each point passes through
-        nin, nout, dom, part, otopo = nums[:5]
-        if dom not in (2, 3): raise Bad('isolines')
-        cpsig, pcsig = Hm.sig(1), Hm.sig(2); Nc, Np = layout(cpsig)[2], layout(pcsig)[2]; I = alloca(N * nin, 'I'); C = alloca(Nc * nout, 'C'); P_ = alloca(Np, 'P'); oute = D.sig(1); R = alloca(layout(oute)[2], 'R')
+        D = M[2]; nin, nout, dom, part, otopo, cpsig, pcsig = hull(M[1], vout, N, fn)
+        Nc, Np = layout(cpsig)[2], layout(pcsig)[2]; I = alloca(N * nin, 'I'); C = alloca(Nc * nout, 'C'); P_ = alloca(Np, 'P'); oute = D.sig(1); R = alloca(layout(oute)[2], 'R')
         VPP = GRID * GRID * (3 if dom == 2 else 6); notes.update(nv=nin, vpp=VPP, out=3); prim = m.op(f'udiv i32 {vid}, {VPP}'); k = m.op(f'urem i32 {vid}, {VPP}')
         for i in range(Np): wr(m, P_, str(i), 'i32', '0')
-        fetch(nin, prim, I, False)
+        fetch(m, iid, nin, prim, I, False)
         for c in range(nout): m.e(f'call void @st.h(i32 {prim}, i32 {c}, i32* {I}, i32* {m.op(f"getelementptr i32, i32* {C}, i32 {c * Nc}")})')
         m.e(f'call void @st.pc(i32 {prim}, i32* {I}, i32* {C}, i32* {P_})')
-        fn.append('define internal void @st.h(i32 %prim, i32 %cp, i32* %I, i32* %O) #90000 {\n' + body(cpf, {'loadInput': loadhook('%I', Hm.sig(0), vout, N), 'storeOutput': storehook('%O', cpsig), 'outputControlPointID': const('%cp'), 'primitiveID': const('%prim')}) + '}\n')
-        fn.append('define internal void @st.pc(i32 %prim, i32* %I, i32* %C, i32* %P) #90000 {\n' + body(Hm.fn[pcf[1]], {'loadInput': loadhook('%I', Hm.sig(0), vout, N), 'loadOutputControlPoint': loadhook('%C', cpsig, cpsig, Nc), 'storePatchConstant': storehook('%P', pcsig), 'primitiveID': const('%prim')}) + '}\n')
         pa = layout(pcsig)[0]; ne = 3 if dom == 2 else 4; F = []; good = None
         for e in range(ne):
             f = m.t(); rd(m, P_, str(pa[('SV_TESSFACTOR', e)]), 'float', f); g = m.op(f'fcmp ogt float {f}, 0.000000e+00'); good = g if good is None else m.op(f'and i1 {good}, {g}')
@@ -351,8 +366,7 @@ def _merge(vs, lay, gs, hs, ds, cps, mesh=False):
             for cond, e in ((ea, 0), (ec, 2)): v = m.op(f'select i1 {cond}, float {snap(v0, F[e])}, float {v}')
             for cond, e in ((eb, 1), (ed, 3)): u = m.op(f'select i1 {cond}, float {snap(u0, F[e])}, float {u}')
         m.e(f'call void @st.d(i32 {prim}, float {u}, float {v}, float {w}, i32* {C}, i32* {P_}, i32* {R})')
-        def domloc(o, d, ty, a): o.e(f'{d} = fadd float {("%u", "%v", "%w")[int(a[1])]}, 0.0')
-        fn.append('define internal void @st.d(i32 %prim, float %u, float %v, float %w, i32* %C, i32* %P, i32* %O) #90000 {\n' + body(D.fn[D.entry], {'loadInput': loadhook('%C', D.sig(0), cpsig, Nc), 'loadPatchConstant': loadhook('%P', D.sig(2), pcsig, 0), 'storeOutput': storehook('%O', oute), 'domainLocation': domloc, 'primitiveID': const('%prim')}) + '}\n')
+        fn.append('define internal void @st.d(i32 %prim, float %u, float %v, float %w, i32* %C, i32* %P, i32* %O) #90000 {\n' + domain(D, cpsig, pcsig, Nc, storehook('%O', oute)) + '}\n')
     # outputs
     b = layout(oute)[1]
     for i, nm, kd, ix, c, ty, _ in [] if mesh else oute:
@@ -363,7 +377,73 @@ def _merge(vs, lay, gs, hs, ds, cps, mesh=False):
                 if kd == 3: v = m.op(f'select i1 {good}, float {v}, float {"1.0" if q == 3 else "2.0"}')
                 m.e(f'call void @dx.op.storeOutput.{SUF.get(t, t)}(i32 5, i32 {i}, i32 {r}, i8 {q}, {t} {v})')
     m.e('ret void'); fn.append('define void @main() {\n' + '\n'.join(al) + '\n' + '\n'.join(m.l) + '\n}\n')
-    # module
+    return module(M, cls, fn, oute, minor, extra, ('ms', notes['threads'], notes['threads'] * maxv, notes['threads'] * prims, K - 1, 0) if mesh else ('vs',)), notes
+def worst(quad, most, k):
+    """how many parts of k triangles the strips of the largest patch have (tessellate.hlsl strip)"""
+    parts = lambda n: -(-n // k)
+    if quad: return 4 * parts(2 * most - 2) + (most - 2) * parts(2 * most - 4)
+    return sum(3 * parts(2 * n - 2) for n in range(most, 1, -2)) + most % 2
+def patches(vs, lay, hs, ds, compiled):
+    """vertex, hull and domain shader as an amplification and a mesh shader: (their two texts, notes) or a reason it cannot. The stages
+    before the domain shader run once per patch, and the patch gets the triangles that its factors ask for. compiled(stage 0 or 1,
+    {name: value}) is the text of tools/tessellate.hlsl, where the game's stages go."""
+    try: return _patches(vs, lay, hs, ds, compiled)
+    except Bad as e: return str(e)
+def _patches(vs, lay, hs, ds, compiled):
+    V, H, D = Mod(vs, 0, 0), Mod(hs, 1, 10000), Mod(ds, 0, 0); oute = D.sig(1)
+    if any(kd in (4, 5, 10) for _, _, kd, *_ in oute): raise Bad("a layer, viewport or primitive number belongs to a mesh shader's primitives")
+    if (V.minor >= 6) != (H.minor >= 6): raise Bad('shader models mix two ways of naming resources')
+    minor = max(V.minor, H.minor); cls = resources([V, H]); fn = []; extra = {}
+    handle, fetch, vout, N, notes = vertices(V, lay, cls, minor, extra, fn)
+    nin, nout, dom, part, otopo, cpsig, pcsig = hull(H, vout, N, fn); Nc = layout(cpsig)[2] * nout; W = Nc + layout(pcsig)[2]; pa = layout(pcsig)[0]
+    top = re.search(r'float ([\d.e+-]+)\s*$', H.md[int(H.props[3][1:])]); most = max(2, min(64, int(float(top[1]) + .999))) if top else 64
+    at = [pa.get((nm, i)) for nm, n in (('SV_TESSFACTOR', dom + 1), ('SV_INSIDETESSFACTOR', dom - 1)) for i in range(n)]
+    if None in at: raise Bad('a tessellation factor is missing')
+    v = min(128, 7168 // max(layout(oute)[2], 1)) & ~3; n = 32
+    while n and (2 + 9 * n + n * W > 4096 or n * worst(dom == 3, most, v - 2) > 1024): n //= 2
+    if not n: raise Bad(f'{W} values for each patch are too many')
+    load = 4 * (2 + 9 * n + n * W); notes.update(nv=nin, vpp=0, out=3, threads=v, inst=1, patches=n)
+    opts = {'W': W, 'G': n, 'V': v, 'P': max(v - 2, min(256, 2 * v - 32)), 'T': v, 'QUAD': int(dom == 3), 'PART': part if part in (3, 4) else 1, 'FLIP': int(otopo == 4), 'MOST': most, 'AT': '{' + ','.join(str(Nc + a) for a in at) + '}'}
+    def frame(stage, k):
+        m = Mod(compiled(stage, opts), k, 10000 * k); return m, re.sub(r', !(?:tbaa|llvm\.loop) !\d+', '', m.fn[m.entry])
+    # the vertex and hull shaders of one patch
+    A, main = frame(0, 2); m = Out(); al = [f'  %I.a = alloca [{N * nin} x i32], align 4\n  %I = getelementptr [{N * nin} x i32], [{N * nin} x i32]* %I.a, i32 0, i32 0']
+    m.e(f'%run = icmp ult i32 %prim, {ldraw(m, handle(m, 0), 24)}'); m.e('br i1 %run, label %shade, label %none\nnone:\n  ret i32 0\nshade:'); m.e(f'%C = getelementptr [{W} x i32], [{W} x i32]* %D, i32 0, i32 0'); m.e(f'%P = getelementptr [{W} x i32], [{W} x i32]* %D, i32 0, i32 {Nc}')
+    fetch(m, '%iid', nin, '%prim', '%I', False)
+    for c in range(nout): m.e(f'call void @st.h(i32 %prim, i32 {c}, i32* %I, i32* {m.op(f"getelementptr i32, i32* %C, i32 {c * (Nc // nout)}")})')
+    m.e('call void @st.pc(i32 %prim, i32* %I, i32* %C, i32* %P)\n  ret i32 1')
+    fn.append(f'define internal i32 @st.p(i32 %prim, i32 %iid, [{W} x i32]* %D) #90000 {{\n' + '\n'.join(al + m.l) + '\n}\n')
+    main, k = re.subn(r'call fastcc i32 @m2\.\S*?st_patch\S*?\(', 'call i32 @st.p(', main); assert k == 1
+    one = module([V, H, A], cls, fn + [f'define void @main() {{\n{main}}}\n'], [], minor, extra, ('as', n, load))
+    # the domain shader of one point
+    T, main = frame(1, 1); cls = resources([D]); o = Out(); load_ = re.search(r'(%\S+) = call %struct\.st_Load\*', main)[1]
+    put = re.search(r'(?:  call void @dx\.op\.storeVertexOutput\.f32\(i32 171, .*\n){4}', main); u, p = [x[0] for x in re.findall(r'float (\S+), i32 (\S+)\)', put[0])], re.search(r'i32 (\S+)\)', put[0])[1]
+    q = o.op(f'bitcast float {u[3]} to i32'); w = o.op(f'mul i32 {q}, {W}'); b = o.op(f'load i32, i32* {o.op(f"getelementptr %struct.st_Load, %struct.st_Load* {load_}, i32 0, i32 0")}, align 4')
+    c, s = (o.op(f'getelementptr %struct.st_Load, %struct.st_Load* {load_}, i32 0, i32 6, i32 {x}') for x in (w, o.op(f'add i32 {w}, {Nc}')))
+    o.e(f'call void @st.d(i32 {o.op(f"add i32 {b}, {q}")}, float {u[0]}, float {u[1]}, float {u[2]}, i32* {c}, i32* {s}, i32 {p})'); main = main.replace(put[0], '\n'.join(o.l) + '\n')
+    # every component is written once, x before y: Apple's converter crashes when a mesh shader writes them in another order
+    slots, first, last = {}, [], Out()
+    for i, nm, kd, ix, c, ty, _ in oute:
+        ty_ = outtype(ty)
+        for r in range(len(ix)):
+            for q in range(c):
+                slots[i, r, q] = name = f'%O.{i}.{r}.{q}'; first.append(f'  {name} = alloca {ty_}, align 4'); value = f'%o.{i}.{r}.{q}'; last.e(f'{value} = load {ty_}, {ty_}* {name}, align 4')
+                last.e(f'call void @dx.op.storeVertexOutput.{SUF.get(ty_, ty_)}(i32 171, i32 {i}, i32 {r}, i8 {q}, {ty_} {value}, i32 %at)')
+    first += [f'  store {t} {"0" if t[0] == "i" else "0.0"}, {t}* {n}, align 4' for n, t in (re.match(r'  (\S+) = alloca (\w+)', x).groups() for x in first)]
+    def out(o, d, ty, a):
+        if (k := (int(a[1]), int(a[2]), int(a[3]))) in slots: o.e(f'store {ITY[ty]} {a[4]}, {ITY[ty]}* {slots[k]}, align 4')
+    label, text = re.match(r'((?:[-\w.$]+:.*\n)?)([\s\S]*)', domain(D, cpsig, pcsig, Nc // nout, out).lstrip('\n')).groups()
+    text = label + '\n'.join(first) + '\n' + text.replace('  ret void', '  br label %written') + 'written:\n' + '\n'.join(last.l) + '\n  ret void\n'
+    fn = ['define internal void @st.d(i32 %prim, float %u, float %v, float %w, i32* %C, i32* %P, i32 %at) #90000 {\n' + text + '}\n', f'define void @main() {{\n{main}}}\n']
+    return one, module([D, T], cls, fn, oute, D.minor, {}, ('ms', v, v, opts['P'], 2, load)), notes
+def domain(D, cpsig, pcsig, n, store):
+    """the body of a domain shader that reads its patch at %C and %P"""
+    def place(o, d, ty, a): o.e(f'{d} = fadd float {("%u", "%v", "%w")[int(a[1])]}, 0.0')
+    return body(D.fn[D.entry], {'loadInput': loadhook('%C', D.sig(0), cpsig, n), 'loadPatchConstant': loadhook('%P', D.sig(2), pcsig, 0), 'storeOutput': store, 'domainLocation': place, 'primitiveID': const('%prim')})
+def module(M, cls, fn, oute, minor, extra, kind):
+    """The text of a module with the functions fn, whose entry is @main. kind: ('vs',), ('ms', threads, vertices, primitives, 1 lines or
+    2 triangles, bytes of its payload) or ('as', threads, bytes of the payload)"""
+    mesh = kind[0] == 'ms'
     types = {'%pull.B': 'type { i32 }', '%dx.types.ResRet.i32': 'type { i32, i32, i32, i32, i32 }', '%dx.types.Handle': 'type { i8* }'}
     if minor >= 6: types.update({'%dx.types.ResBind': 'type { i32, i32, i32, i8 }', '%dx.types.ResourceProperties': 'type { i32, i32 }'})
     for x in M: types.update(x.types)
@@ -375,7 +455,7 @@ def _merge(vs, lay, gs, hs, ds, cps, mesh=False):
     for n, d in (('loadInput.i32', 'i32 @dx.op.loadInput.i32(i32, i32, i32, i8, i32)'), ('bufferLoad.i32', '%dx.types.ResRet.i32 @dx.op.bufferLoad.i32(i32, %dx.types.Handle, i32, i32)'), ('unary.f32', 'float @dx.op.unary.f32(i32, float)'), ('binary.f32', 'float @dx.op.binary.f32(i32, float, float)'), ('legacyF16ToF32', 'float @dx.op.legacyF16ToF32(i32, i32)'), ('storeOutput.f32', 'void @dx.op.storeOutput.f32(i32, i32, i32, i8, float)'), ('storeOutput.i32', 'void @dx.op.storeOutput.i32(i32, i32, i32, i8, i32)'), ('createHandle', '%dx.types.Handle @dx.op.createHandle(i32, i8, i32, i32, i1)') if minor < 6 else ('createHandleFromBinding', '%dx.types.Handle @dx.op.createHandleFromBinding(i32, %dx.types.ResBind, i32, i1)'), ('annotateHandle', '%dx.types.Handle @dx.op.annotateHandle(i32, %dx.types.Handle, %dx.types.ResourceProperties)')):
         if n == 'annotateHandle' and minor < 6: continue
         at = ' #90002' if n.startswith('storeOutput') else ' #90001'; decl.setdefault('@dx.op.' + n, f'declare {d}{at}')
-    n_ = notes.get('threads'); code = '\n'.join(fn); decl = {n: d for n, d in decl.items() if n + '(' in code}
+    code = '\n'.join(fn); decl = {n: d for n, d in decl.items() if n + '(' in code}
     md = {}
     for x in M: md.update(x.md)
     md.update(extra); flags = 16
@@ -385,7 +465,9 @@ def _merge(vs, lay, gs, hs, ds, cps, mesh=False):
     md[91004] = ', '.join(f'!{91000 + c}' if cls[c] else 'null' for c in range(4)); md[91005] = 'void ()* @main, !"main", !91006, !91004, !91010'; md[91006] = '!91007, !91008, null'; md[91007] = '!91011, !91012'; md[91008] = L(n for *_, n in oute) if oute else ''
     md[91010] = f'i32 0, i64 {flags}'; md[91011] = 'i32 0, !"SV_VertexID", i8 5, i8 1, !91013, i8 0, i32 1, i8 1, i32 0, i8 0, !91014'; md[91012] = 'i32 1, !"SV_InstanceID", i8 5, i8 2, !91013, i8 0, i32 1, i8 1, i32 1, i8 0, !91014'; md[91013] = 'i32 0'; md[91014] = 'i32 3, i32 1'
     md[91015] = f'!"vs", i32 6, i32 {minor}'; md[91016] = f'i32 1, i32 {minor}'
-    if mesh: minor = max(minor, 5); md[91006] = 'null, !91008, null'; md[91010] = f'i32 0, i64 {flags}, i32 9, !91020'; md[91020] = f'!91021, i32 {n_ * maxv}, i32 {n_ * prims}, i32 {K - 1}, i32 0'; md[91021] = f'i32 {n_}, i32 1, i32 1'; md[91015] = f'!"ms", i32 6, i32 {minor}'; md[91016] = f'i32 1, i32 {minor}'
+    if kind[0] != 'vs':
+        minor = max(minor, 5); md[91006] = 'null, !91008, null' if mesh else 'null, null, null'; md[91010] = f'i32 0, i64 {flags}, i32 {9 if mesh else 10}, !91020'; md[91020] = ', '.join(['!91021', *(f'i32 {x}' for x in kind[2:])])
+        md[91021] = f'i32 {kind[1]}, i32 1, i32 1'; md[91015] = f'!"{kind[0]}", i32 6, i32 {minor}'; md[91016] = f'i32 1, i32 {minor}'
     for *_, n in oute: md[n] = re.sub(r'(!"SV_PrimitiveID", i8 \d+, i8 )10(, !\d+, i8 )\d+', r'\g<1>0\g<2>1', md[n])
     # functions reached only through a merged module's own metadata are not kept
     keep = {i: x for i, x in md.items() if not re.search(r'@m\d\.', x)}; need = set(); todo = [91005, 91015, 91016] + [int(x) for x in re.findall(r'!(\d+)\b', code)]
@@ -394,7 +476,7 @@ def _merge(vs, lay, gs, hs, ds, cps, mesh=False):
         if n in need or n not in keep: continue
         need.add(n); todo += [int(x) for x in re.findall(r'!(\d+)\b', keep[n])]
     num = {n: i for i, n in enumerate(sorted(need))}; rn = lambda s: re.sub(r'!(\d+)\b', lambda x: f'!{num[int(x[1])]}', s)
-    t = ['target datalayout = "e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64"', 'target triple = "dxil-ms-dx"', ''] + [f'{n} = {x}' for n, x in types.items()] + [g for x in M for g in x.glob] + ([f'@st.n = external addrspace(3) global [{n_} x i32], align 4'] if mesh else []) + ['', rn(code)] + list(decl.values())
+    t = ['target datalayout = "e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64"', 'target triple = "dxil-ms-dx"', ''] + [f'{n} = {x}' for n, x in types.items()] + [g for x in M for g in x.glob] + ([f'@st.n = external addrspace(3) global [{kind[1]} x i32], align 4'] if '@st.n' in code else []) + ['', rn(code)] + list(decl.values())
     t += [a for x in M for a in x.attr] + ['attributes #90000 = { alwaysinline nounwind }', 'attributes #90001 = { nounwind readonly }', 'attributes #90002 = { nounwind }', 'attributes #90003 = { noduplicate nounwind }', '']
     t += [f'!{n} = !{{!{num[i]}}}' for n, i in (('dx.version', 91016), ('dx.shaderModel', 91015), ('dx.resources', 91004), ('dx.entryPoints', 91005))] + [f'!{num[n]} = !{{{rn(keep[n])}}}' for n in sorted(need)]
-    return '\n'.join(t) + '\n', notes
+    return '\n'.join(t) + '\n'

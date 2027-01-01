@@ -1351,16 +1351,19 @@ def library_place(dest):
 
 
 def older_for_12(port):
-    """Whether the game gives Direct3D 12 its shaders in the form of Direct3D 11. The files hold them once, and nothing says what they are
-    for, so the game's options and its settings decide. Another game would only get a larger app."""
+    """How the shaders in the form of Direct3D 11 are prepared for Direct3D 12 too, as an option of tools/find_d3d11_shaders.py, or "". The
+    files hold them once, and nothing says what they are for. A game that offers both can change to Direct3D 12 at any time, in its own
+    settings or with a launch option, also on a phone, and nobody has to build again for that. So an option for Direct3D 11 takes nothing away."""
     options = [*unreal_starter.options(port["folder"], port["exe"]), *launch_args(port.get("launch", ""))]
-    for option in reversed(options):
-        if m := re.fullmatch(r"[-/](?:force-)?(?:d3d|dx)(9|10|11|12)", option.lower()):
-            return m[1] == "12"
+    if any(re.fullmatch(r"[-/](?:force-)?(?:d3d|dx)12", o.lower()) for o in options):
+        return "--older"
     exe = Path(port["folder"]) / port["exe"]
-    if first := unity_shaders.graphics(exe.with_name(exe.stem + "_Data"))[:1]:
-        return first == [18]
-    return exe.is_file() and build_ios.names_dll([exe], rb"d3d12") and not build_ios.names_dll([exe], rb"d3d11")
+    if listed := unity_shaders.graphics(exe.with_name(exe.stem + "_Data")):
+        return "--older" if 18 in listed else ""
+    if not exe.is_file() or not build_ios.names_dll([exe], rb"d3d12"):
+        return ""
+    # One that also names Direct3D 11 mostly has other shaders for 12, and then these are not for it
+    return "--older-alone" if build_ios.names_dll([exe], rb"d3d11") else "--older"
 
 
 def game_shaders(dest, port, started=lambda p: None, own=False):
@@ -1377,8 +1380,8 @@ def game_shaders(dest, port, started=lambda p: None, own=False):
     mark = [fingerprint(port["folder"]), hashlib.sha256(b"".join(f.read_bytes() for f in used)).hexdigest()]
     if "overlay" in port:
         mark[1] += hashlib.sha256(json.dumps(port["overlay"], sort_keys=True).encode()).hexdigest()
-    if older := port["bits"] == 64 and older_for_12(port):
-        mark[1] += "+12"
+    if older := older_for_12(port) if port["bits"] == 64 else "":
+        mark[1] += "+12" + older[7:]
     if game_place.read(note) == mark:
         return
 
@@ -1486,12 +1489,12 @@ def own_library(dest):
         return False
 
 
-def library_11(dest, port, tools, run, older=False):
+def library_11(dest, port, tools, run, older=""):
     """Keep the D3D11 library and the self-contained DXIL inputs from the same scan."""
     out, part = library_place(dest), dest / "shaders11.part"
     shutil.rmtree(part, ignore_errors=True)
     try:
-        if not run(tools / "find_d3d11_shaders.py", port["folder"], part / "dxbc", "--dxil", part / "dxil", *(["--older"] if older else []), "--geometry", part / "geometry"):
+        if not run(tools / "find_d3d11_shaders.py", port["folder"], part / "dxbc", "--dxil", part / "dxil", *filter(None, [older]), "--geometry", part / "geometry"):
             return False
         count = len(list((part / "dxbc").glob("*.dxbc")))
         if count:
@@ -1860,6 +1863,8 @@ def build_port(dest, target, folder=None, plan=None, no_zip=False, *, unpacked=N
             geometry.prepare(library.parent, shader_sdk, lambda line: say("start", 0.018, line))
         except OSError as e:
             print(f"Could not prepare the geometry shaders of the game's files: {e}", flush=True)
+        if library.is_file() and (library.parent / "sc/dx12.own").is_file():
+            print("This build has the game's shaders for Direct3D 11 and for Direct3D 12. Changing between them needs no new build", flush=True)
         if library.is_file() or (library.parent / "sc").is_dir():
             command += ["--d3d11-shaders", str(library.parent)]
             stages = len(list((library.parent / "sc").glob("*.metallib")))
@@ -2182,6 +2187,9 @@ def reason(lines, port, build, words=""):
         return answer("The game reported an error after an executable memory request failed", detail)
     if failed:
         return answer("The game closed itself", f"It ended with code {ended[1]}, which usually means that something went wrong.")
+    if any("this build has no Direct3D 12 shaders of the game" in t for t in lines):
+        return answer("This build is not ready for Direct3D 12", "It was made without the game's Direct3D 12 shaders, so parts of the picture were missing.",
+                      "Build it again. Until then, play it with Direct3D 11")
     if ended:
         return answer("The game closed normally", "The log has no sign of a problem.", "")
     return answer("The log does not say why", "The app was closed while the game was still running.", "If it froze or closed by itself, export a report")

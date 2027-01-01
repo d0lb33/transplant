@@ -414,6 +414,10 @@ class EndingTest(unittest.TestCase):
         self.assertIn("missing", self.ending("pe2: cannot read /a/b/bink.dll")["title"])
         self.assertIn("bink.dll", self.ending("pe2: cannot read /a/b/bink.dll")["detail"])
         self.assertIn("does not say", self.ending("DAISY +10.0s running")["title"])
+        older = "d3d12: this build has no Direct3D 12 shaders of the game. Build it again"
+        self.assertEqual(self.ending(older, fine)["title"], "This build is not ready for Direct3D 12")
+        self.assertIn("Build it again", self.ending(older, fine)["advice"])
+        self.assertIn("crashed", self.ending(older, "pe2: signal 11 pc=0x1 addr=0x0")["title"])
 
     def test_64_bit_exit_process(self):
         called = "w64: MISSING engine.dll!?Init@@ called (answered 0, the program goes on)"
@@ -687,19 +691,17 @@ class BuildTest(Case):
 
         def older(exe="Unity.exe", launch=""):
             return port_setup.older_for_12({"folder": str(self.game), "exe": exe, "launch": launch})
-        self.assertFalse(older())
-        for order, want in (((2,), False), ((2, 18), False), ((18, 2), True), ((18,), True)):
+        self.assertEqual(older(), "")
+        for order, want in (((2,), ""), ((2, 18), "--older"), ((18, 2), "--older"), ((18,), "--older")):
             settings(*order)
             self.assertEqual((order, older()), (order, want))
-        settings(2, 18)
-        self.assertTrue(older(launch="-force-d3d12"))
-        self.assertTrue(older(launch="-force-d3d11 -windowed -force-D3D12"))        # the last one counts
-        settings(18, 2)
-        self.assertFalse(older(launch="-force-d3d11"))
-        for name, text, want in (("a.exe", b"D3D12.dll", True), ("b.exe", b"d3d12.dll d3d11.dll", False), ("c.exe", b"d3d11.dll", False)):
+        self.assertEqual(older(launch="-force-d3d11"), "--older")       # the person can take the option out without a new build
+        settings(2)
+        self.assertEqual(older(launch="-force-d3d12"), "--older")
+        for name, text, want in (("a.exe", b"D3D12.dll", "--older"), ("b.exe", b"d3d12.dll d3d11.dll", "--older-alone"), ("c.exe", b"d3d11.dll", "")):
             (self.game / name).write_bytes(b"MZ\0" + text)
             self.assertEqual((name, older(name)), (name, want))
-        self.assertTrue(older("b.exe", "-dx12"))
+        self.assertEqual(older("b.exe", "-dx12"), "--older")
 
     def test_direct3d_12_shaders_of_the_archives_are_prepared_once_for_each_system(self):
         port, ran, fails = {"title": "My Game", "exe": "mygame.exe", "bits": 64, "folder": str(self.game)}, [], []

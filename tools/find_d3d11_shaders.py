@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Take the Direct3D 11 shaders out of a game's files, so a build has them before anyone has played.
 
-  find_d3d11_shaders.py <game folder> <new folder> [--dxil <stage folder> [--older]] [--geometry <request folder>]
+  find_d3d11_shaders.py <game folder> <new folder> [--dxil <stage folder> [--older | --older-alone]] [--geometry <request folder>]
 
 Compiled Direct3D 11 bytecode is a container that starts with DXBC and says its own length, so it is found in any file:
 as it is, in a ZIP member, in a zlib or LZMA stream inside an archive of the game's own, or in Unity's files
 (tools/unity_shaders.py). Writes <kind>_<hash>.dxbc for tools/build_dx11lib.py. With --dxil, the same pass also
 collects the Direct3D 12 stages for tools/dx12_shaders.py and tools/dx12_library.py. --older: the game gives its Direct3D 11
-bytecode to Direct3D 12, so that is collected there too. With --geometry, the vertex and geometry shaders that fit
-each other are written for tools/geometry.py. Reads the game only."""
+bytecode to Direct3D 12, so that is collected there too. --older-alone: only if no other Direct3D 12 stage is found. With --geometry, the vertex and geometry shaders that fit
+each other are written for tools/geometry.py, and for Direct3D 12 those of tessellation. Reads the game only."""
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
@@ -40,14 +40,14 @@ def programs(b, dxil):
 
 
 def look(path, dxil=False):
-    """the (kind, bytecode) of every shader in one file, and ("together", a set of them) for each of Unity's shaders with a geometry stage"""
+    """the (kind, bytecode) of every shader in one file, and ("together", a set of them) for each of Unity's shaders with a geometry stage or tessellation"""
     try:
         with open(path, "rb") as f:
             head = f.read(24)
         if head[:7] == b"UnityFS" or len(head) == 24 and 17 <= struct.unpack_from(">I", head, 8)[0] <= 22:
             found, objects, _, groups = unity.read(path, partial(programs, dxil=dxil))
             if objects or head[:7] == b"UnityFS":
-                sets = {frozenset((kind, code) for code, kind in g.items()) for g in groups if "gs" in g.values()}
+                sets = {frozenset((kind, code) for code, kind in g.items()) for g in groups if {"gs", "hs"} & set(g.values())}
                 return {(kind, code) for code, kind in found.items()} | {("together", s) for s in sets}
     except OSError as e:
         print(f"{path} cannot be searched: {e}", file=sys.stderr)
@@ -70,6 +70,7 @@ def main():
     p.add_argument("out", type=Path)
     p.add_argument("--dxil", type=Path)
     p.add_argument("--older", action="store_true")
+    p.add_argument("--older-alone", action="store_true")
     p.add_argument("--geometry", type=Path)
     p.add_argument("--jobs", type=int, default=0)
     a = p.parse_args()
@@ -82,7 +83,7 @@ def main():
     found = [(k, b) for k, b in found if k != "together"]
     if a.geometry:
         apart = {s for g in groups for s in g}      # other engines do not say which belong together
-        n, left = geometry.write([*groups, {s for s in found if s not in apart and s[0] in ("vs", "gs", "ps")}], a.geometry)
+        n, left = geometry.write([*groups, {s for s in found if s not in apart and s[0] in ("vs", "gs", "hs", "ds", "ps")}], a.geometry, a.older or a.older_alone)
         if n:
             print(f"Pairs of a vertex and a geometry shader in the game's files: {n}" + (f", and {left} more that are too many to prepare" if left else ""), flush=True)
     if a.dxil:
@@ -94,9 +95,9 @@ def main():
         if len(whole) > MOST:
             print("Too many Direct3D 12 shaders with a root signature to prepare them all, using the executable and recorded pairs")
             stages = [s for s in stages if s not in whole]
-        if a.older:
+        if a.older or a.older_alone and not stages:
             older = [("own", b) for k, b in found if k in OLDER]
-            print(f"The game draws with Direct3D 12, so its {len(older)} shaders in the older form are prepared for that too", flush=True)
+            print(f"The game can draw with Direct3D 12, so its {len(older)} shaders in the older form are prepared for that too", flush=True)
             stages += older
         if stages:
             write(stages, a.dxil, ".dxc")

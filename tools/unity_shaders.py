@@ -96,9 +96,12 @@ def table(b, at, end, platforms):
 
 def blobs(b):
     """The decompressed Direct3D 11 blocks of one Shader object. Its length varies with the parsed form before the
-    arrays, so they are found by their shape: platforms, offsets, both lengths, then a blob they fit exactly."""
-    end = len(b)
+    arrays, so they are found by their shape: platforms, offsets, both lengths, then a blob they fit exactly. Other numbers
+    can have that shape by chance, so only one with blocks that unpack ends the search."""
+    end, skip, bad = len(b), 0, None
     for at in range(0, end - 24, 4):
+        if at < skip:
+            continue
         n, = struct.unpack_from("<I", b, at)
         if not 1 <= n <= 8:
             continue
@@ -126,12 +129,17 @@ def blobs(b):
                     continue
             except (struct.error, ValueError):
                 continue
-            for i, platform in enumerate(platforms):
-                if platform == D3D11:
-                    for o, c, f in zip(offs[i], packed[i], full[i]):
-                        yield lz4(b[p + o:p + o + c], f)
-            return
-    yield None
+            if D3D11 not in platforms:
+                skip = p + size
+                break
+            i = platforms.index(D3D11)
+            found = [lz4(b[p + o:p + o + c], f) for o, c, f in zip(offs[i], packed[i], full[i])]
+            if any(x is not None for x in found):
+                yield from found
+                return
+            bad = bad or found
+            break
+    yield from bad or ((None,) if not skip else ())
 
 
 def programs(b, versions=range(0x51)):
