@@ -102,6 +102,7 @@ def make(out, build):
         (out / name).unlink(missing_ok=True)
     run(HERE / "build.sh", out, env={**os.environ, "TRANSPLANT_BUILD": str(build)})
     look_inside(app)
+    run("/usr/bin/codesign", "--verify", "--strict", "-R=anchor apple", app / "Contents/Resources/Engine/kit/sc/lib/libmetalirconverter.dylib")     # as Apple made it
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     if info["CFBundleVersion"] != str(build) or info["TransplantUpdateKey"] != KEY.read_text().strip():
         sys.exit("The app does not have its version or the public key")
