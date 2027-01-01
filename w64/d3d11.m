@@ -313,7 +313,7 @@ static uint32_t mipd(uint32_t v, uint32_t m) { v >>= m; return v ? v : 1; }
 static void pitch(const obj *t, uint32_t m, uint32_t *row, uint32_t *rows) { fmtinfo f = fi(t->fmt, t->bind & 0x40); *row = (mipd(t->w, m) + f.blk - 1) / f.blk * f.bpp; *rows = (mipd(t->h, m) + f.blk - 1) / f.blk; }
 /* ---- creation */
 /* A large buffer that only the GPU writes is in a file (disk_memory.h), so that iOS does not count it. The rest behind its size is zero, as for others. */
-static id<MTLBuffer> in_file(NSUInteger n, MTLResourceOptions how) { n = (n + 65535) & ~(NSUInteger)65535; int small = n < W64_BIG; void *p = small ? w64_pages_take(n) : w64_disk_memory(0, n); if (!p) return nil;
+static id<MTLBuffer> in_file(NSUInteger n, MTLResourceOptions how) { n = (n + 65535) & ~(NSUInteger)65535; int small = n < W64_BIG; void *p = small ? w64_pages_take(n) : w64_disk_filled(n); if (!p) return nil;
     id<MTLBuffer> b = [g_dev newBufferWithBytesNoCopy:p length:n options:how deallocator:^(void *q, NSUInteger l) { if (small) w64_pages_give(q, l); else munmap(q, l); }];
     if (!b) { if (small) w64_pages_give(p, n); else munmap(p, n); } return b; }
 static id<MTLBuffer> filed(uint32_t size, uint32_t usage, uint32_t bind, uint32_t cpu) { return size < 65536 || usage > 1 || cpu || bind & 4 ? nil : in_file(size, MTLResourceStorageModeShared); }

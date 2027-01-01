@@ -102,6 +102,13 @@ void *w64_disk_memory(void *at, uint64_t n) {
     if (g_off() || !n || n > 1ull << 40) return 0;
     int keep = errno; void *m = file_memory(at, whole(n), PROT_READ | PROT_WRITE, 0); errno = keep; return m; }
 
+/* The first use of a page whose space was reserved takes the system 14 us, so 32 MB took 30 ms. To write the zeros first takes 3 in all. */
+void *w64_disk_filled(uint64_t n) {
+    static const char zero[1 << 20]; if (g_off() || !n || n > 1ull << 40) return 0;
+    int keep = errno, fd = file_of(n = whole(n)); void *m = MAP_FAILED;
+    for (uint64_t at = 0; fd >= 0 && at < n; at += sizeof zero) if (pwrite(fd, zero, n - at < sizeof zero ? n - at : sizeof zero, (off_t)at) < 0) break;   /* what is missing comes when it is used */
+    if (fd >= 0) { m = mmap(0, n, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); close(fd); }
+    errno = keep; return m == MAP_FAILED ? 0 : m; }
 int w64_disk_file(uint64_t n) { if (g_off() || !n || n > 1ull << 40) return -1; int keep = errno; more_files(); int fd = file_of(whole(n)); errno = keep; return fd; }
 
 /* Unreal's allocator takes its memory in pieces of 64 KB: Satisfactory holds 2.4 GB in 40,000 of them. A file for each is too many, so

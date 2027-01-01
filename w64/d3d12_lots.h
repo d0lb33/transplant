@@ -4,8 +4,8 @@
    Metal buffers. One starts at a step of 4 KB, and at least LOT_GAP zeros follow it: they are also what lies in front of the next. To make one
    takes no call into Metal unless a new lot is needed.
    A lot is in a file (disk_memory.h), as those of Direct3D 11 are, so that iOS does not count it. That takes addresses, which a private buffer does
-   not, and an iPhone has some 7 GB: with less than LOT_SPARE free it is an ordinary one. The system takes 10 ms to find the pages of a new
-   one, so the next is made ahead on another thread, which also looks how many addresses are left.
+   not, and an iPhone has some 7 GB: with less than LOT_SPARE free it is an ordinary one. The next one is made ahead on another
+   thread, which also looks how many addresses are left.
    One that goes waits four presented frames, as everything that goes (bury). Then it is cleared, because a new buffer is zero on Windows, and when the
    GPU is done with that its place is free. A lot with nothing in it goes, unless it is the only one. */
 enum { LOT_STEP = 4096, LOT_GAP = 4096, LOT = 32 << 20, LOT_STEPS = LOT / LOT_STEP };
@@ -14,17 +14,16 @@ typedef struct lot { id<MTLBuffer> b; uint64_t n; uint32_t steps, left, most; /*
 typedef struct { id<MTLBuffer> b; uint64_t at, size; } lot_place;
 static lot *g12lots; static pthread_mutex_t g12lotmu = PTHREAD_MUTEX_INITIALIZER; static struct { uint64_t all, used; uint32_t n; } g12lotn;
 static struct { lot_place *p; uint32_t n, c; } g12went[5], g12wash; static int g12lotage;      /* with this lock, not that of bury: one that goes meanwhile waits its whole time */
-static _Atomic int g12lotfile = -1;   /* whether there are addresses for more in files */
-static void lot_look(void) { vmf_use u; vmf_count(&u); g12lotfile = u.free > LOT_SPARE; }
-static id<MTLBuffer> lot_filed(uint64_t n) { if (g12lotfile < 0) lot_look(); if (!g12lotfile) return nil; void *p = w64_disk_memory(0, n); if (!p) return nil;
+static _Atomic int64_t g12lotroom = INT64_MIN;      /* addresses that more of them may take. To count them can take long, so those of a large lot are only taken off until the other thread has counted */
+static void lot_look(void) { vmf_use u; vmf_count(&u); g12lotroom = (int64_t)(u.free - LOT_SPARE); }
+static id<MTLBuffer> lot_filed(uint64_t n) { if (g12lotroom == INT64_MIN) lot_look(); if (g12lotroom < (int64_t)n) return nil; void *p = w64_disk_filled(n); if (!p) return nil; g12lotroom -= (int64_t)n;
     id<MTLBuffer> b = [g_dev newBufferWithBytesNoCopy:p length:n options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked deallocator:^(void *q, NSUInteger l) { munmap(q, l); }]; if (!b) munmap(p, n); return b; }
 static lot *lot_new(uint32_t steps) { uint64_t n = (((uint64_t)steps + 1) * LOT_STEP + 16383) & ~16383ull; id<MTLBuffer> b = lot_filed(n); if (!b) b = [g_dev newBufferWithLength:n options:MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked]; if (!b) return 0;
     lot *l = calloc(1, sizeof *l); if (!l || !(l->has = calloc(1, steps))) abort(); l->b = b; l->n = n; l->steps = l->left = l->most = steps; return l; }
 static lot *g12lotnext; static int g12lotmaking;     /* with the lock */
-static void lot_ahead(void) { if (g12lotnext || g12lotmaking || !g12lotfile) return; g12lotmaking = 1; dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ @autoreleasepool { lot_look(); lot *l = g12lotfile ? lot_new(LOT_STEPS) : 0;
-    if (l) for (uint64_t i = 0; l->b.storageMode == MTLStorageModeShared && i < l->n; i += 16384) ((volatile char *)l->b.contents)[i] = 0;
-    pthread_mutex_lock(&g12lotmu); g12lotnext = l; g12lotmaking = 0; pthread_mutex_unlock(&g12lotmu); } }); }
-static lot *lot_more(uint32_t steps) { lot *l = steps == LOT_STEPS ? g12lotnext : 0; if (l) g12lotnext = 0; else if (!(l = lot_new(steps))) return 0; vaadd(l->b, l->b.gpuAddress, l->n); resident(l->b, 1); if (steps == LOT_STEPS) lot_ahead(); return l; }
+static void lot_ahead(void) { if (g12lotmaking) return; g12lotmaking = 1; int more = !g12lotnext; dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ @autoreleasepool { lot_look(); lot *l = more ? lot_new(LOT_STEPS) : 0;
+    pthread_mutex_lock(&g12lotmu); if (l) g12lotnext = l; g12lotmaking = 0; pthread_mutex_unlock(&g12lotmu); } }); }
+static lot *lot_more(uint32_t steps) { lot *l = steps == LOT_STEPS ? g12lotnext : 0; if (l) g12lotnext = 0; else if (!(l = lot_new(steps))) return 0; vaadd(l->b, l->b.gpuAddress, l->n); resident(l->b, 1); lot_ahead(); return l; }
 /* room for n bytes: the buffer it is in and where, or nil */
 static id<MTLBuffer> lot_take(uint64_t n, uint64_t *at, uint64_t *size) { if (n > UINT32_MAX) return nil; uint32_t k = (uint32_t)((n + LOT_GAP + LOT_STEP - 1) / LOT_STEP); pthread_mutex_lock(&g12lotmu); lot *l = g12lots; uint32_t i = 0, run = 0;
     for (; l; l = l->next) if (l->most >= k) { uint32_t best = 0; for (i = run = 0; i < l->steps && run < k; i++) { run = l->has[i] ? 0 : run + 1; if (run > best) best = run; } if (run == k) { i -= k; break; } l->most = best; }

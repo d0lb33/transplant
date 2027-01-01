@@ -19,7 +19,7 @@ class Lots12(unittest.TestCase):
             run = subprocess.run([probe], capture_output=True, text=True, timeout=120, env={**os.environ, "MTL_DEBUG_LAYER": "1"})
             if "no GPU" in run.stdout:
                 self.skipTest("no GPU")
-            self.assertEqual((run.returncode, run.stdout), (0, "".join(f"{k} ok\n" for k in "places gaps again large threads gone".split())), run.stderr[-2000:])
+            self.assertEqual((run.returncode, run.stdout), (0, "".join(f"{k} ok\n" for k in "places gaps again large threads few gone".split())), run.stderr[-2000:])
             if os.environ.get("SHOW"):
                 print(run.stderr[-900:])
 

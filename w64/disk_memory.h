@@ -6,6 +6,7 @@
 #define W64_BIG (16ull << 20)
 /* n zeroed bytes, read and write: over what is mapped at `at`, or anywhere for 0. NULL, and nothing changed, if it cannot be done. */
 void *w64_disk_memory(void *at, uint64_t n);
+void *w64_disk_filled(uint64_t n);   /* the same anywhere, for what is used at once and as a whole, such as a buffer of the GPU */
 /* the file alone, for whoever maps it only while it is in use: a descriptor to close, or -1 */
 int w64_disk_file(uint64_t n);
 /* the same as an allocation: free, realloc and malloc_size take it. NULL if it cannot be done. */

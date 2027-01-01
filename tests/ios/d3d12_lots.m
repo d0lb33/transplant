@@ -40,5 +40,11 @@ int main(void) { @autoreleasepool {
     dispatch_apply(8, dispatch_get_global_queue(0, 0), ^(size_t t) { @autoreleasepool { for (int r = 0; r < 40; r++) { t12 *m[60]; for (int i = 0; i < 60; i++) m[i] = buffer(1, sizes((int)t + i + r)); for (int i = 0; i < 60; i++) for (int k = 0; k < i; k++) assert(m[i]->buf != m[k]->buf || m[i]->at != m[k]->at); for (int i = 0; i < 60; i++) t_release(m[i]); } } });
     for (int i = 0; i < 6; i++) picture(); assert(g12lotn.used == used); puts("threads ok");
 
+    /* large ones, when addresses for one and a half are left: the first takes some, the others none. Nobody counts again meanwhile. When there are enough again, files are used again */
+    for (int busy = 1; busy; usleep(1000)) { pthread_mutex_lock(&g12lotmu); if (!(busy = g12lotmaking)) g12lotmaking = 1; pthread_mutex_unlock(&g12lotmu); } g12lotroom = 48 << 20;
+    { t12 *m[4]; for (int i = 0; i < 4; i++) { if (i == 3) g12lotroom = 1 << 30; m[i] = buffer(1, 32 << 20); assert(m[i]->buf.storageMode == (i % 3 ? MTLStorageModePrivate : MTLStorageModeShared)); } for (int i = 0; i < 4; i++) t_release(m[i]); }
+    { uint64_t n = (16 << 20) + 5; uint8_t *z = w64_disk_filled(n); assert(z && !z[0] && !z[n - 1] && !memcmp(z, z + 1, n - 1)); memset(z, 1, n); munmap(z, n); }
+    g12lotmaking = 0; for (int i = 0; i < 6; i++) picture(); assert(g12lotn.used == used); puts("few ok");
+
     for (int i = 0; i < N; i++) t_release(b[i]); for (int i = 0; i < 6; i++) picture(); assert(g12lotn.n == 1 && !g12lotn.used && g12lotn.all == LOT + 16384); puts("gone ok");
     double t = CACurrentMediaTime(); for (int i = 0; i < 2000; i++) b[i % N] = buffer(1, 4096), t_release(b[i % N]); fprintf(stderr, "a small buffer: %.2f us\n", (CACurrentMediaTime() - t) * 1e6 / 2000); return 0; } }
