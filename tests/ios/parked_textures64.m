@@ -29,7 +29,7 @@ static int loads(void) {
     enum { N = 1500 }; static obj *t[N]; uint64_t from = used(), most = 0; for (int i = 0; i < N; i++) @autoreleasepool { t[i] = make(2, 1024, 1024, 1, 1, 1, 98, 0, i); if (i % 50 == 49) flush(1), time_wait(t_last); most = MAX(most, used()); }
     int filed = 0; for (int i = 0; i < N; i++) filed += t[i]->shelf != 0; fprintf(stderr, "MEASURED %llu MB before, %llu at most, %d of %d in files\n", from, most, filed, N); assert(filed > N / 2 && most < 1000 && g_nshelf > 2 * ON_HAND && g_onhand <= ON_HAND + 1); for (int i = 0; i < N; i += 97) assert(same_as(t[i], i));
     /* a new scene: all of them in one frame */
-    uint32_t top = 0; g_parkon = 0; for (int i = 0; i < N; i++) @autoreleasepool { obj *o = t[i * 37 % N]; wake(o, Drawn); assert(o->tex && !o->shelf); top = MAX(top, g_mapped); } fprintf(stderr, "MEASURED %u files at most\n", top); assert(top > ON_HAND && top <= AT_MOST); for (int i = 0; i < N; i += 53) assert(same_as(t[i], i));
+    uint64_t top = 0; g_parkon = 0; for (int i = 0; i < N; i++) @autoreleasepool { obj *o = t[i * 37 % N]; wake(o, Drawn); assert(o->tex && !o->shelf); top = MAX(top, g_mapped); } fprintf(stderr, "MEASURED %llu MB mapped at most\n", top >> 20); assert(top > AT_MOST / 2 && top <= AT_MOST); for (int i = 0; i < N; i += 53) assert(same_as(t[i], i));
     /* no addresses for a buffer: what the program writes arrives all the same */
     for (int whole = 0; whole < 2; whole++) for (int bind = 1; bind <= 4; bind *= 4) { obj *b = 0, *s = 0; uint32_t d[] = {4096, 0, bind, 0, 0, 0}, sd[] = {4096, 3, 0, 0x20000, 0, 0}, box[6] = {1024, 0, 0, 2048, 1, 1}; uint64_t m[2]; static uint8_t in[4096]; memset(in, 7, sizeof in); assert(!w_ID3D11Device_CreateBuffer(0, d, 0, &b) && !w_ID3D11Device_CreateBuffer(0, sd, 0, &s));
         w_ID3D11DeviceContext_UpdateSubresource(0, b, 0, 0, in, 0, 0); g_refuse = 1; memset(in, 9, sizeof in); w_ID3D11DeviceContext_UpdateSubresource(0, b, 0, whole ? 0 : box, in, 0, 0); g_refuse = 0;
@@ -73,7 +73,8 @@ int main(int argc, char **argv) { @autoreleasepool {
     /* a file that nothing uses has no addresses, and the textures in it come back as they were */
     vmf_use had, has; for (uint32_t i = 0; i < g_nshelf; i++) { pthread_mutex_lock(&g_parkm); assert(on_hand(g_shelf[i])); g_shelf[i]->pins++; pthread_mutex_unlock(&g_parkm); } assert(g_onhand == g_nshelf && g_nshelf >= 18); vmf_count(&had); for (uint32_t i = 0; i < g_nshelf; i++) g_shelf[i]->pins--;
     for (int i = 0; i < 90 && g_onhand; i++) settle(), usleep(100000); assert(!g_onhand); usleep(300000); vmf_count(&has); assert(has.free > had.free + (g_nshelf * 32ull - 40 << 20));
-    assert(viewtex(s[N - 1]) && g_onhand == 1 && same_as(t[N - 1], N - 1));
+    { vmf_count(&had); uint64_t held = g_mapped; assert(viewtex(s[N - 1]) && !g_onhand && g_mapped == held + (1 << 20)); vmf_count(&has); assert(has.free + (8 << 20) > had.free); }   /* the GPU gets the texture alone, not its file */
+    assert(same_as(t[N - 1], N - 1)); for (int i = 0; i < 100 && g_mapped; i++) settle(), usleep(1000); assert(!g_mapped);
     double a = now(); for (int i = 0; i < 100; i++) assert(viewtex(s[i])); double b = now(); flush(0); id<MTLCommandBuffer> c = [g_q commandBuffer]; [c commit]; [c waitUntilCompleted]; double d = now();
     pthread_t th[3]; for (int i = 0; i < 3; i++) pthread_create(&th[i], 0, loader, &t[i]); double worst = 0;
     for (int i = 0; i < 200; i++) @autoreleasepool { double from = now(); park(); worst = MAX(worst, now() - from); viewtex(s[i * 7 % N]); flush(0); usleep(8000); } stop = 1; for (int i = 0; i < 3; i++) pthread_join(th[i], 0); reap();

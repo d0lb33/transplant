@@ -92,6 +92,8 @@ static void check_features(void) {
     memset(before, 0xa5, sizeof before);
     memcpy(data, before, sizeof data);
     #define QUERY(f, p, n) w_ID3D12Device_CheckFeatureSupport(NULL, f, p, n)
+    /* FORMAT_INFO: depth with stencil has two planes, and a program copies each by itself */
+    for (uint32_t f = 1; f < 100; f++) { uint32_t info[2] = {f, 0}; int two = (f >= 19 && f <= 22) || (f >= 44 && f <= 47); if (!QUERY(5, info, 8) && info[1] & 255) assert((info[1] & 255) == (two ? 2 : 1)); else assert(!two); }
     assert(QUERY(8, data, 4) == E_INVALIDARG);  // OPTIONS1 needs 24 bytes
     assert(QUERY(7, data, 8) == E_INVALIDARG);  // SHADER_MODEL needs 4
     assert(QUERY(37, NULL, 24) == E_INVALIDARG);

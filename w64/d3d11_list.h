@@ -14,7 +14,7 @@ static void list_say(void) {      /* on the thread that uses the context, after 
     static const char *const use[] = {"textures only read", "textures drawn into", "textures shaders write", "staging", "buffers", "buffers in files"};
     struct { uint64_t b, n, away; } sum[6] = {0}, unused[6] = {0}; uint32_t n = 0; uint64_t small = 0;
     pthread_mutex_lock(&g_listm); pthread_mutex_lock(&g_parkm); struct listed *l = calloc(g_nlist + 1, sizeof *l);
-    for (uint32_t i = 0; i < g_nlist; i++) { obj *o = g_list[i]; uint64_t b = o->tex ? o->tex.allocatedSize : 0, away = o->shelf ? each_level(o, nil, 0) : 0; if (o->tiles) b = 0;      /* the log has those (tiles_say) */
+    for (uint32_t i = 0; i < g_nlist; i++) { obj *o = g_list[i]; uint64_t b = o->tex ? o->tex.allocatedSize : 0, away = o->shelf ? each_level(o, nil, 0, nil) : 0; if (o->tiles) b = 0;      /* the log has those (tiles_say) */
         int file = o->kind == K_BUF && o->size >= 65536 && o->usage < 2 && !o->cpu && !(o->bind & 4); b += o->buf.allocatedSize + o->stg.allocatedSize;
         int u = o->kind == K_BUF ? file ? 5 : o->usage == 3 ? 3 : 4 : o->usage == 3 ? 3 : o->bind & 0x60 ? 1 : o->bind & 0x80 ? 2 : 0; sum[u].b += b; sum[u].n++; sum[u].away += away; int idle = o->kind == K_TEX && g_sec - o->seen > 10; if (idle) unused[u].b += b, unused[u].n++; if (b + away < 65536) { small += b; continue; }
         struct listed x = {.w = o->kind == K_BUF ? o->size : o->w, .h = o->kind == K_BUF ? 0 : o->h, .d = o->d, .mips = o->mips, .arr = o->arr, .fmt = o->fmt, .samples = o->samples, .bind = o->bind, .usage = o->usage};

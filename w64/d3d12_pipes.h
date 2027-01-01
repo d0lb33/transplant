@@ -31,7 +31,7 @@ static void waits12(void) {     /* every 300 frames */
 static void fill12(t12 *o);     /* d3d12.h: makes what o->P->want describes */
 static int build12(t12 *o) {    /* 0: another thread is at it, or was */
     int queued = P12_QUEUED; if (!atomic_compare_exchange_strong(&o->P->st, &queued, P12_MAKING)) return 0;
-    @autoreleasepool { fill12(o); }
+    uint64_t was = own_maths(); @autoreleasepool { fill12(o); } back_maths(was);
     pthread_mutex_lock(&g12pm); o->P->st = P12_DONE; pthread_cond_broadcast(&g12pc); pthread_mutex_unlock(&g12pm); return 1; }
 static void strides_ahead(t12 *o);
 static void ahead12(t12 *o) { @autoreleasepool { if (build12(o)) strides_ahead(o); } }
@@ -134,7 +134,7 @@ static void stride_first(struct pso12 *p) {
     if (!p->nel) return; if (g12want) { for (int i = 0; i < 32; i++) p->stride0[i] = p->slots >> i & 1 ? g12want[i] : 0; return; }
     if (!p->key) return; strides_read(); pthread_mutex_lock(&g12pm); NSData *d = [g12strides[@(p->key)] anyObject] ?: g12layouts[layout12(p)]; if (d) memcpy(p->stride0, d.bytes, 128); pthread_mutex_unlock(&g12pm); }
 static void vstore12(struct pso12 *p, const uint32_t *st, NSData *key) {
-    id<MTLRenderPipelineState> r = vmake12(p, st); pthread_mutex_lock(&g12pm); p->var[key] = r ? r : (id)NSNull.null; pthread_cond_broadcast(&g12pc); pthread_mutex_unlock(&g12pm);
+    uint64_t was = own_maths(); id<MTLRenderPipelineState> r = vmake12(p, st); back_maths(was); pthread_mutex_lock(&g12pm); p->var[key] = r ? r : (id)NSNull.null; pthread_cond_broadcast(&g12pc); pthread_mutex_unlock(&g12pm);
     if (r) stride_remember(p, st); [r release]; }
 /* The pipeline for these strides. skip: when it is not there, have it made and return nil. In p->var it is, until then,
    @NO: asked for (whoever needs it first may make it), @YES: being made, and NSNull when Metal refuses it. */

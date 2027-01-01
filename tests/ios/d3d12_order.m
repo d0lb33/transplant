@@ -37,7 +37,7 @@ static void run(void) { w_ID3D12GraphicsCommandList_Close(list); w_ID3D12Command
 
 int main(int c, char **v) { @autoreleasepool {
     g_dev = MTLCreateSystemDefaultDevice(); if (!g_dev) { puts("no GPU"); return 0; } lib = v[1]; g12sc = [@(v[2]) retain]; if (c > 3) g12overlap = atoi(v[3]);
-    for (int i = 0; i < 3; i++) { g12q[i] = [g_dev newCommandQueue]; g12f[i] = [g_dev newFence]; g12v[i] = [g_dev newFence]; g12w[i] = [g_dev newFence]; } rs = mk12(T_RS, "ID3D12RootSignature", ""); rs->hash = 1;
+    for (int i = 0; i < 3; i++) { g12q[i] = [g_dev newCommandQueue]; g12f[i] = [g_dev newFence]; g12v[i] = [g_dev newFence]; g12w[i] = [g_dev newFence]; g12t[i] = [g_dev newFence]; } rs = mk12(T_RS, "ID3D12RootSignature", ""); rs->hash = 1;
     uint32_t qd[4] = {0}; w_ID3D12Device_CreateCommandQueue(0, qd, 0, &queue); w_ID3D12Device_CreateCommandList(0, 0, 0, 0, 0, 0, &list);
     t12 *color[2], *other = tex(RGBA, 1), *up = buffer(2, BIG), *big = buffer(1, BIG), *vb = buffer(1, 4096); for (int i = 0; i < 2; i++) { color[i] = tex(RGBA, 1); w_ID3D12Device_CreateRenderTargetView(0, color[i], 0, &at[i]); }
 
@@ -48,10 +48,10 @@ int main(int c, char **v) { @autoreleasepool {
 
     if (g12overlap) {
         begin(vb); target(0); assert(draw(plain) == W_BUFFERS); target(1); assert(draw(plain) == W_SEEN);      /* a new list: it does not know what came before */
-        target(0); assert(draw(reads) == W_ALL); target(1); assert(draw(reads) == W_SEEN);
+        uint32_t n = list->L->npass; assert(draw(reads) == W_SEEN && list->L->npass == n);   /* but for textures it has waited, so the pass is not split */
         barrier(0, other, 4, 0x80); assert(draw(reads) == W_SEEN);                                   /* a texture for the fragment stage */
         barrier(0, other, 4, 0x80 | 0x40); assert(draw(plain) == W_SEEN);                            /* for all stages, but this one reads none */
-        uint32_t n = list->L->npass; assert(draw(reads) == W_ALL && list->L->npass == n + 1);        /* in the same pass: it is split */
+        n = list->L->npass; assert(draw(reads) == W_ALL && list->L->npass == n + 1);        /* in the same pass: it is split */
         assert(draw(plain) == W_ALL && list->L->npass == n + 1); target(0); assert(draw(reads) == W_SEEN);
         barrier(0, vb, 1, 0x400); assert(draw(plain) == W_SEEN); barrier(0, vb, 0x400, 1); assert(draw(plain) == W_BUFFERS);         /* a buffer that is copied to, and then read */
         barrier(0, vb, 8, 0x200); assert(draw(plain) == W_BUFFERS); barrier(0, vb, 8, 0x40); assert(draw(plain) == W_BUFFERS); barrier(0, vb, 8, 0); assert(draw(plain) == W_BUFFERS);
@@ -66,4 +66,49 @@ int main(int c, char **v) { @autoreleasepool {
         w_ID3D12GraphicsCommandList_CopyBufferRegion(list, big, 0, up, 0, BIG); w_ID3D12GraphicsCommandList_CopyBufferRegion(list, fresh, 0, up, 0, 48); barrier(0, fresh, 0x400, 1); target(0); draw(plain); run();
         id<MTLCommandBuffer> b = [g12q[0] commandBuffer]; id<MTLBlitCommandEncoder> e = [b blitCommandEncoder]; [e waitForFence:g12f[0]]; [e copyFromTexture:color[0]->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(N, N, 1) toBuffer:back destinationOffset:0 destinationBytesPerRow:N * 4 destinationBytesPerImage:N * N * 4];
         [e updateFence:g12f[0]]; [e endEncoding]; [b commit]; [b waitUntilCompleted]; assert(!b.error); for (int j = 0; j < N * N; j++) if (((uint32_t *)back.contents)[j] != GREEN) { printf("vertices too early in run %d\n", i); return 1; } t_release(fresh); }
-    puts("order ok"); return 0; } }
+    /* the same from a texture, which another list has written and given to the vertex stage */
+    t12 *fine = tex(2, 0), *heap = 0, *pulls = pipeline("vs_tex", 3); uint32_t hd[] = {0, 4, 1, 0}; w_ID3D12Device_CreateDescriptorHeap(0, hd, 0, &heap); w_ID3D12Device_CreateShaderResourceView(0, fine, 0, heap->slots); uint32_t qc[] = {0}; t12 *first = 0; w_ID3D12Device_CreateCommandList(0, 0, 0, 0, 0, 0, &first);
+    float *q2 = (float *)((char *)up->buf.contents + 65536); for (int i = 0; i < 3; i++) memcpy(q2 + 4 * i, q + 4 * i, 16);
+    for (int i = 0; i < 20; i++) @autoreleasepool {
+        t12 *keep = list; w_ID3D12GraphicsCommandList_Reset(first, 0, 0); list = first; struct { t12 *r; uint32_t type, sub; uint64_t pad[4]; } D = {fine, 0}, B = {up, 1}, S = {up, 1}; uint32_t foot[] = {2, N, N, 1, 256}; uint64_t o0 = 1 << 20, o1 = 65536;
+        memcpy((char *)&B + 16, &o0, 8); memcpy((char *)&B + 24, foot, 20); memcpy((char *)&S + 16, &o1, 8); memcpy((char *)&S + 24, foot, 20);
+        w_ID3D12GraphicsCommandList_CopyTextureRegion(first, (void *)&D, 0, 0, 0, (void *)&B, 0); w_ID3D12GraphicsCommandList_CopyBufferRegion(first, big, 0, up, 0, BIG); w_ID3D12GraphicsCommandList_CopyTextureRegion(first, (void *)&D, 0, 0, 0, (void *)&S, 0); w_ID3D12GraphicsCommandList_Close(first);
+        t12 *give = 0; w_ID3D12Device_CreateCommandList(0, 0, 0, 0, 0, 0, &give); list = give; barrier(0, fine, 0x400, 0x40); w_ID3D12GraphicsCommandList_Close(give); list = keep;       /* a list with the barrier alone */
+        begin(vb); target(0); w_ID3D12GraphicsCommandList_SetDescriptorHeaps(list, 1, &heap); draw(pulls); w_ID3D12GraphicsCommandList_Close(list); t12 *all[] = {first, give, list}; w_ID3D12CommandQueue_ExecuteCommandLists(queue, 3, all);
+        id<MTLCommandBuffer> b = [g12q[0] commandBuffer]; id<MTLBlitCommandEncoder> e = [b blitCommandEncoder]; [e waitForFence:g12f[0]]; [e copyFromTexture:color[0]->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(N, N, 1) toBuffer:back destinationOffset:0 destinationBytesPerRow:N * 4 destinationBytesPerImage:N * N * 4];
+        [e updateFence:g12f[0]]; [e endEncoding]; [b commit]; [b waitUntilCompleted]; assert(!b.error); for (int j = 0; j < N * N; j++) if (((uint32_t *)back.contents)[j] != GREEN) { printf("texture too early in run %d\n", i); return 1; } t_release(give); }
+    puts("order ok");
+
+    /* the copy queue keeps its work and its signals until somebody can notice, and then all of it goes, in order */
+    t12 *copies = 0, *cl[3], *f = 0, *g = 0; uint32_t cq[4] = {3}; w_ID3D12Device_CreateCommandQueue(0, cq, 0, &copies); w_ID3D12Device_CreateFence(0, 0, 0, 0, &f); w_ID3D12Device_CreateFence(0, 0, 0, 0, &g); t12 *to = buffer(3, 65536);
+    for (int i = 0; i < 3; i++) w_ID3D12Device_CreateCommandList(0, 0, 3, 0, 0, 0, &cl[i]); uint32_t *u = up->buf.contents;
+    for (int way = 0; way < 4; way++) { uint64_t v = 10 * way;
+        for (uint32_t i = 0; i < 3; i++) { u[i * 1024] = 100 * way + i + 1; w_ID3D12GraphicsCommandList_Reset(cl[i], 0, 0); w_ID3D12GraphicsCommandList_CopyBufferRegion(cl[i], to, 4 * i, up, 4096 * i, 4); w_ID3D12GraphicsCommandList_Close(cl[i]);
+            w_ID3D12CommandQueue_ExecuteCommandLists(copies, 1, &cl[i]); w_ID3D12CommandQueue_Signal(copies, f, v + i + 1); w_ID3D12CommandQueue_Signal(copies, g, v + i + 1); w_ID3D12CommandQueue_Wait(queue, f, v + i + 1); }
+        assert(g12held[2].n == 1 && g12row.nsig == 2 && g12held[0].nwait == 1 && g12held[0].wait[0].v == v + 3 && !g12held[0].n);
+        if (way == 0) w_ID3D12Fence_SetEventOnCompletion(f, v + 3, 0);                                      /* waits */
+        if (way == 1) { double t = CACurrentMediaTime(); while (w_ID3D12Fence_GetCompletedValue(g) < v + 3) assert(CACurrentMediaTime() - t < 5); }     /* asks again and again */
+        if (way == 2) { begin(vb); target(0); draw(plain); run(); w_ID3D12CommandQueue_Signal(queue, f, 1000); assert(g12held[0].n == 1); w_ID3D12Fence_SetEventOnCompletion(g, v + 3, 0); w_ID3D12Fence_SetEventOnCompletion(f, 1000, 0); f->val = f->ev.signaledValue = 25; f->asked = 0; }      /* other work */
+        if (way == 3) { begin(vb); target(0); draw(plain); run(); w_ID3D12Fence_SetEventOnCompletion(g, v + 3, 0); }
+        if (way != 2 && way != 3) { assert(!g12nheld); w_ID3D12Fence_SetEventOnCompletion(g, v + 3, 0); } for (uint32_t i = 0; i < 3; i++) assert(((uint32_t *)to->buf.contents)[i] == 100 * way + i + 1); assert(!g12held[2].n); g12held[0].nwait = 0; }
+    /* lists of one copy each, which overlap in any way, with waits, other signals and a list that needs a command buffer of its own between them: as if each ran by itself */
+    { enum { WORDS = 64 }; t12 *at[2] = {buffer(3, 4 * WORDS), buffer(3, 4 * WORDS)}, *many[400], *h = 0; uint32_t *was[2] = {at[0]->buf.contents, at[1]->buf.contents}, want[2][WORDS]; w_ID3D12Device_CreateFence(0, 0, 0, 0, &h); unsigned x = 7;
+      for (int i = 0; i < WORDS; i++) for (int k = 0; k < 2; k++) was[k][i] = want[k][i] = 1000 * k + i; for (int i = 0; i < 8192; i++) u[i] = 5000 + i;
+      for (int i = 0; i < 400; i++) { w_ID3D12Device_CreateCommandList(0, 0, 3, 0, 0, 0, &many[i]); int copies_in = 1 + i % 3; if (i % 50 == 20) assert(real12(many[i]));
+          for (int j = 0; j < copies_in; j++) { x = x * 1103515245 + 12345; int d = x >> 8 & 1, n = 1 + (x >> 9 & 15), to_ = (x >> 13 & 63) % (WORDS - n), from_ = (x >> 19 & 63) % (WORDS - n + 1), new = (x >> 25 & 3) == 0; uint32_t w = (x >> 10) % 8000;
+              if (j) { if (!new) continue; d = 0; n = 1; to_ = WORDS - 1; }      /* the last word is for these: copies of one list may not overlap */
+              if (new) { w_ID3D12GraphicsCommandList_CopyBufferRegion(many[i], at[d], 4 * to_, up, 4 * w, 4 * n); memcpy(want[d] + to_, u + w, 4 * n); }
+              else { w_ID3D12GraphicsCommandList_CopyBufferRegion(many[i], at[d], 4 * to_, at[!d], 4 * from_, 4 * n); memcpy(want[d] + to_, want[!d] + from_, 4 * n); } }
+          w_ID3D12GraphicsCommandList_Close(many[i]); w_ID3D12CommandQueue_ExecuteCommandLists(copies, 1, &many[i]); w_ID3D12CommandQueue_Signal(copies, h, i + 1); if (i % 70 == 69) { w_ID3D12CommandQueue_Wait(copies, h, i + 1); w_ID3D12CommandQueue_Signal(copies, g, 400 + i / 70); } }
+      assert(g12held[2].n < 60); w_ID3D12Fence_SetEventOnCompletion(h, 400, 0); assert(!memcmp(was[0], want[0], sizeof want[0]) && !memcmp(was[1], want[1], sizeof want[1])); for (int i = 0; i < 400; i++) t_release(many[i]); puts("row ok"); }
+    /* somebody waits already when the signal comes */
+    __block int over = 0; dispatch_semaphore_t sem = dispatch_semaphore_create(0); dispatch_async(dispatch_get_global_queue(0, 0), ^{ w_ID3D12Fence_SetEventOnCompletion(g, 500, 0); dispatch_semaphore_signal(sem); }); usleep(50000); w_ID3D12CommandQueue_Signal(copies, g, 500); assert(!dispatch_semaphore_wait(sem, dispatch_time(0, 5 * NSEC_PER_SEC)));
+    /* one queue waits for what another signals later, and somebody sleeps for the first one. Nothing comes after that signal */
+    { t12 *one = 0, *two = 0, *l = 0; w_ID3D12Device_CreateFence(0, 0, 0, 0, &one); w_ID3D12Device_CreateFence(0, 0, 0, 0, &two); w_ID3D12Device_CreateCommandList(0, 0, 0, 0, 0, 0, &l); w_ID3D12GraphicsCommandList_Close(l);
+      w_ID3D12CommandQueue_Wait(copies, one, 1); w_ID3D12CommandQueue_Signal(copies, two, 1); dispatch_async(dispatch_get_global_queue(0, 0), ^{ w_ID3D12Fence_SetEventOnCompletion(two, 1, 0); dispatch_semaphore_signal(sem); }); usleep(50000);
+      w_ID3D12CommandQueue_ExecuteCommandLists(queue, 1, &l); w_ID3D12CommandQueue_Signal(queue, one, 1); assert(!dispatch_semaphore_wait(sem, dispatch_time(0, 5 * NSEC_PER_SEC)));
+    /* the root arguments of a list stay until the GPU is done with it, however many pictures that takes and although the list is recorded anew */
+      t12 *l2 = 0; uint64_t va = 0, vb = 0; w_ID3D12Device_CreateCommandList(0, 0, 0, 0, 0, 0, &l2); for (int i = 0; i < 3; i++) assert(own_room(l2->L, 65536, &va)); w_ID3D12GraphicsCommandList_Close(l2); int had = g12spares;
+      w_ID3D12CommandQueue_Wait(queue, one, 2); w_ID3D12CommandQueue_ExecuteCommandLists(queue, 1, &l2); lreset(l2, 0); for (int i = 0; i < 12; i++) exhume(); assert(g12spares == had); assert(own_room(l2->L, 256, &vb) && vb != va);
+      signal_cpu(one, 2); w_ID3D12CommandQueue_Signal(queue, two, 2); w_ID3D12Fence_SetEventOnCompletion(two, 2, 0); for (int i = 0; i < 100 && g12spares < 3; i++) usleep(10000); assert(g12spares >= 3); assert(own_room(l2->L, 65536, &vb)); t_release(l2); t_release(l); puts("later ok"); }
+    for (int i = 0; i < 300; i++) w_ID3D12CommandQueue_Signal(i % 2 ? copies : queue, g, 501 + i); assert(g12held[0].n <= HOLDS && g12held[2].n <= HOLDS); w_ID3D12Fence_SetEventOnCompletion(g, 800, 0); puts("queues ok"); return 0; } }

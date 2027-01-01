@@ -117,6 +117,11 @@ static int cut(struct cutter *c, int k) {   /* k free places in a row, or -1; fr
     while (c->from < c->cuts && bit(c->used, c->from)) c->from++;
     for (int i = c->from, n = 0; i < c->cuts; i++) { if (!(i & 63) && !n && c->used[i >> 6] == ~0ull) { i += 63; continue; } if (bit(c->used, i)) n = 0; else if (++n == k) return i - k + 1; }
     return -1; }
+/* Zeroes what was in use before. What the system has written out is not read in for that: 8 MB took 2.7 ms on a Mac, and 0.35 this way. */
+static void clear(int fd, uint8_t *p, uint64_t at, uint64_t n) {
+    static const uint8_t zero[4 * CUT]; char in[W64_BIG / 16384]; size_t page = (size_t)getpagesize(); int away = 0;
+    for (uint64_t i = 0, k; i < n; i += k) { k = n - i < sizeof zero ? n - i : sizeof zero; if (k / page <= sizeof in && !mincore(p + i, k, in)) { away = 0; for (size_t j = 0; j < k / page; j++) away |= !(in[j] & MINCORE_INCORE); }
+        if (!away || pwrite(fd, zero, k, (off_t)(at + i)) != (ssize_t)k) memset(p + i, 0, k); } }
 void *w64_pages_take(uint64_t n) {
     if (g_off() || !n || n >= W64_BIG) return 0;
     int k = (int)((n + CUT - 1) / CUT), at = -1, keep = errno; struct cutter *c = 0; uint8_t *p = 0; pthread_mutex_lock(&g_cutmu);
@@ -132,7 +137,7 @@ void *w64_pages_take(uint64_t n) {
     uint64_t dirty[W64_BIG / CUT / 64 + 1] = {0};
     if (at >= 0 && !mprotect(c->p + at * CUT, k * CUT, PROT_READ | PROT_WRITE)) {
         p = c->p + at * CUT; for (int i = at; i < at + k; i++) { if (bit(c->old, i)) dirty[(i - at) >> 6] |= 1ull << ((i - at) & 63); c->used[i >> 6] |= 1ull << (i & 63); c->old[i >> 6] |= 1ull << (i & 63); } c->left -= k; }
-    pthread_mutex_unlock(&g_cutmu); if (p) for (int i = 0; i < k; i++) if (bit(dirty, i)) memset(p + i * CUT, 0, CUT);   /* it is this thread's alone now */
+    int fd = p ? c->fd : -1; pthread_mutex_unlock(&g_cutmu); if (p) for (int i = 0, j; i < k; i = j) { for (j = i + 1; j < k && bit(dirty, j) == bit(dirty, i); j++) ; if (bit(dirty, i)) clear(fd, p + i * CUT, (at + i) * CUT, (j - i) * CUT); }   /* it is this thread's alone now */
     errno = keep; return p; }
 int w64_pages_give(void *a, uint64_t n) {
     uint8_t *p = a; int yes = 0, keep = errno; pthread_mutex_lock(&g_cutmu);
@@ -157,7 +162,7 @@ uint32_t w64_sheet_take(void *at, int k) {
         if (c && (c->fd = file_of(CUT * CUTS)) >= 0) { c->left = c->cuts = CUTS; g_sheet[j] = c; g_sheets++; if (j == g_nsheet) g_nsheet++; from = 0; } else { free(c); g_sheetwait = 4096; } }
     if (from >= 0) { struct cutter *c = g_sheet[j]; uint8_t *p = at;
         if (mmap(p, k * CUT, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, c->fd, (off_t)(from * CUT)) == (void *)p) {
-            for (int i = from; i < from + k; i++) { if (bit(c->old, i)) memset(p + (i - from) * CUT, 0, CUT); c->used[i >> 6] |= 1ull << (i & 63); c->old[i >> 6] |= 1ull << (i & 63); }
+            for (int i = from; i < from + k; i++) { if (bit(c->old, i)) clear(c->fd, p + (i - from) * CUT, i * CUT, CUT); c->used[i >> 6] |= 1ull << (i & 63); c->old[i >> 6] |= 1ull << (i & 63); }
             mprotect(p, k * CUT, PROT_NONE); c->left -= k; g_lastsheet = j; name = (uint32_t)(j * CUTS + from + 1); }
         else mmap(p, k * CUT, PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0); }
     pthread_mutex_unlock(&g_cutmu); errno = keep; return name; }

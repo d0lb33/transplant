@@ -77,4 +77,6 @@ int main(int argc, char **argv) {
     assert(w_KERNEL32_VirtualFree((uint64_t)p, 0, 0x8000));
     h = realloc(h, 80 * MB); assert(h && h[0] == 9 && h[64 * MB - 1] == 9); h = realloc(h, 100); assert(h && h[99] == 9 && malloc_size(h) < MB); free(h);
     pthread_t t[6]; for (int i = 0; i < 6; i++) pthread_create(&t[i], 0, busy, 0); for (int i = 0; i < 6; i++) pthread_join(t[i], 0);
+    /* a block that the system had written out is zero when it is taken again, also where only a part of it was */
+    for (int k = 0; !off && k < 3; k++) { uint8_t *w = w64_pages_take(8 * MB); assert(w); memset(w, 5, 8 * MB); msync(w, k ? 8 * MB : 3 * MB, MS_SYNC); msync(w, k ? 8 * MB : 3 * MB, MS_INVALIDATE | MS_SYNC); assert(w64_pages_give(w, 8 * MB)); uint8_t *v = w64_pages_take(k == 2 ? 5 * MB : 8 * MB); assert(v == w && zeros(v, k == 2 ? 5 * MB : 8 * MB)); w64_pages_give(v, k == 2 ? 5 * MB : 8 * MB); }
     small(off); reserved(off); heap(off); assert(malloc_zone_check(0)); puts("ok"); return 0; }

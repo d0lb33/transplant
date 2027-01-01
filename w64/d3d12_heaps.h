@@ -14,7 +14,7 @@ static void shared12(t12 *h, uint64_t off, t12 *o, MTLTextureDescriptor *t) { ui
         h->mh = [g_dev newHeapWithDescriptor:d]; for (int i = 0; !h->mh && i < 4 && w64_make_room(size); i++) h->mh = [g_dev newHeapWithDescriptor:d];
         if (h->mh) { resident(h->mh, 1); h->memk = 3; h->mem = size; g12mem[3].n++; g12mem[3].b += (int64_t)size; g12turns.heaps += (int64_t)size; } }
     id<MTLHeap> m = [h->mh retain]; pthread_mutex_unlock(&g12inmu); if (m && (o->tex = [m newTextureWithDescriptor:t offset:off])) o->mh = m; else [m release]; }
-static void enter12(t12 *h, uint64_t off, t12 *o) { if (!o->buf && !drawn12(o)) return; if (o->buf) { o->from = off; o->till = off + o->buf.length; } pthread_mutex_lock(&g12inmu);
+static void enter12(t12 *h, uint64_t off, t12 *o) { if (!o->buf && !drawn12(o)) return; if (o->buf) { o->from = off; o->till = off + o->size; } pthread_mutex_lock(&g12inmu);
     if (o->buf) { if ((o->turns = overlaps12(h, o->from, o->till, 0))) g12turns.bufs += (int64_t)o->mem; } else if (o->mh) { t_addref(h); g12turns.n++; g12turns.b += (int64_t)(o->till - o->from); } else h->alone += o->till - o->from;
     if (h->nhas == h->chas && !(h->has = realloc(h->has, sizeof *h->has * (h->chas = h->chas ? 2 * h->chas : 16)))) abort(); h->has[h->nhas++] = o; o->in = h; pthread_mutex_unlock(&g12inmu); }
 static void leave12(t12 *o) { t12 *last = o->mh ? o->in : 0; pthread_mutex_lock(&g12inmu); if (o->turns) g12turns.bufs -= (int64_t)o->mem; if (o->mh) { g12turns.n--; g12turns.b -= (int64_t)(o->till - o->from); }

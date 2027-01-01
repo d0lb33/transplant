@@ -35,6 +35,12 @@ static NSData *own_block(uint32_t i) {   /* unpacked; the last few are kept, bec
     uint8_t *in = b->packed == b->size ? out : malloc(b->packed ? b->packed : 1); int ok = in && own_read(g12ownfd, in, b->packed, b->at); if (ok && in != out) ok = compression_decode_buffer(out, b->size, in, b->packed, 0, COMPRESSION_LZFSE) == b->size; if (in != out) free(in);
     if (!ok) { free(out); once12("a block of the game's shaders is damaged"); return nil; }
     d = [NSData dataWithBytesNoCopy:out length:b->size freeWhenDone:YES]; pthread_mutex_lock(&m); [kept[turn].d release]; kept[turn].d = [d retain]; kept[turn].i = i; turn = (turn + 1) % 8; pthread_mutex_unlock(&m); return d; }
+/* A shader is missing, and the build prepared none of the game's. So it was made before the program could draw with Direct3D 12, and every picture will
+   lack something. The player is told once, after a few of them (ios/TouchController.m), and tools/port_setup.py reads the line in the log. */
+extern void daisy_needs_build(const char *title, const char *text) __attribute__((weak_import));
+static void none_ready12(void) { static _Atomic int n; if (own_file() || ++n != 4) return;
+    fprintf(stderr, "d3d12: this build has no Direct3D 12 shaders of the game. Build it again\n");
+    if (daisy_needs_build) daisy_needs_build("This build is not ready for Direct3D 12", "It was made without the game\u2019s Direct3D 12 shaders, so parts of the picture will be missing. Build the game again in Transplant on your Mac. Until then, remove the launch option for Direct3D 12 or choose Direct3D 11 in the game."); }
 /* the shader stage a root parameter is for: 0 is every stage */
 static uint32_t own_stage(const char *k) { return *k == 'v' ? 1 : *k == 'p' ? 5 : *k == 'a' ? 6 : *k == 'm' ? 7 : 0; }
 /* one resource of the shader in the program's root signature. 0: it is not there */
@@ -65,7 +71,7 @@ static NSDictionary *own_load(const char *k, uint64_t key, const t12 *rs, id<MTL
 /* a vertex and a geometry shader of the game's files as one, for any vertex layout */
 static NSDictionary *own_pair(uint64_t h, const t12 *rs, id<MTLFunction> *fn, struct own12 **map) { NSDictionary *info = load12([g12sc stringByAppendingFormat:@"/own_%016llx", h], fn); if (!info) return nil; if ((*map = own_map(info[@"own"], "v", rs))) return info; [*fn release]; *fn = nil; return nil; }
 /* memory of the list for what a root argument has to point at. It goes when the list is reset, some frames later */
-static uint8_t *own_room(lst *L, uint32_t n, uint64_t *va) { n = (n + 255) & ~255u; if (!L->room || L->roomat + n > L->room.length) { bury(L->room, 1); L->room = [g_dev newBufferWithLength:64 << 10 options:MTLResourceStorageModeShared]; L->roomat = 0; if (!L->room) return 0; resident(L->room, 1); } uint32_t at = L->roomat; L->roomat += n; *va = L->room.gpuAddress + at; return (uint8_t *)L->room.contents + at; }
+static uint8_t *own_room(lst *L, uint32_t n, uint64_t *va) { n = (n + 255) & ~255u; if (!L->room || L->roomat + n > L->room.length) { full_room12(L); if (!(L->room = spare_take(64 << 10))) { L->room = [g_dev newBufferWithLength:64 << 10 options:MTLResourceStorageModeShared]; if (!L->room) return 0; resident(L->room, 1); } } uint32_t at = L->roomat; L->roomat += n; *va = L->room.gpuAddress + at; return (uint8_t *)L->room.contents + at; }
 /* the program's root arguments in the order of a shader's own list */
 static uint32_t own_bytes(lst *L, int k, const struct own12 *o, uint64_t *out) {
     for (int i = 0; i < o->n; i++) { const uint8_t *from = L->root[k] + o->at[i].off; uint64_t v = 0, w = 0, off = 0; if (o->at[i].off + 8 > (int)sizeof L->root[k] && o->at[i].from != OWN_WORDS) { out[i] = 0; continue; }

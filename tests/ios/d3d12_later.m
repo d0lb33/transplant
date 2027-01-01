@@ -20,11 +20,13 @@ static id slow_c(id s, SEL c, id<MTLFunction> f, NSError **e) { pass(f); return 
 static void swap(SEL s, void *with, void *was) { Method m = class_getInstanceMethod(object_getClass(g_dev), s); assert(m); *(IMP *)was = method_getImplementation(m); class_replaceMethod(object_getClass(g_dev), s, with, method_getTypeEncoding(m)); }
 
 /* a shader as the program has it: a container that names what it binds, converted beforehand to the Metal function of that name */
-typedef struct { uint8_t b[96]; uint64_t n; } code;
+typedef struct { uint8_t b[208]; uint64_t n; } code;
 static t12 *rs; static const char *lib;
 static code shader(const char *kind, const char *name, int uav) {
     code c = {.n = 96}; memcpy(c.b, "DXBC", 4); strlcpy((char *)c.b + 4, name, 16); uint32_t w[] = {96, 1, 36, 0, 52}; memcpy(c.b + 24, w, 20); memcpy(c.b + 36, "PSV0", 4);
-    uint32_t p[] = {4, 0, uav, 16, 7, 0, 0, 0}; memcpy(c.b + 44, p, sizeof p); NSString *at = [g12sc stringByAppendingFormat:@"/%s_%016llx_%016llx", kind, fnv(c.b, c.n), rs->hash];
+    uint32_t p[] = {4, 0, uav, 16, 7, 0, 0, 0}; memcpy(c.b + 44, p, sizeof p);
+    if (!strcmp(name, "ps_z")) { /* gives out a color and a depth: the list of that is another part */ memset(c.b + 24, 0, 184); uint32_t h[] = {208, 2, 40, 100, 0, 52}, o[] = {2, 8, 56, 0, 64, 3, 0, 15, 66, 0, 0, 3, ~0u, 1}; c.n = 208; memcpy(c.b + 24, h, 24); memcpy(c.b + 40, "PSV0", 4); memcpy(c.b + 48, p, sizeof p); uint32_t z = 100; memcpy(c.b + 100, "OSGN", 4); memcpy(c.b + 104, &z, 4); memcpy(c.b + 108, o, sizeof o); memcpy(c.b + 108 + 56, "SV_Target\0SV_Depth", 19); }
+    NSString *at = [g12sc stringByAppendingFormat:@"/%s_%016llx_%016llx", kind, fnv(c.b, c.n), rs->hash];
     [NSFileManager.defaultManager copyItemAtPath:@(lib) toPath:[at stringByAppendingString:@".metallib"] error:nil];
     [[NSString stringWithFormat:@"{\"EntryPoint\": \"%s\", \"state\": {\"tg_size\": [1, 1, 1], \"vertex_inputs\": [{\"name\": \"position0\", \"index\": 0}]}}", name] writeToFile:[at stringByAppendingString:@".json"] atomically:YES encoding:4 error:nil]; return c; }
 enum { NODEPTH = 1, ALWAYS = 2, WRITES = 4, INPUT = 8, ADDS = 16, COVERS = 32, NOBUFFER = 64, STENCIL = 128 };
@@ -41,6 +43,8 @@ static t12 *list, *queue, *color, *vb; static slot rtv, dsv; static uint32_t str
 static void targets(void) { color = tex(RGBA, 1); memset(&rtv, 0, sizeof rtv); memset(&dsv, 0, sizeof dsv); w_ID3D12Device_CreateRenderTargetView(0, color, 0, &rtv); w_ID3D12Device_CreateDepthStencilView(0, tex(DEPTH, 2), 0, &dsv); }
 static t12 *place(t12 *h, uint64_t off, uint32_t fmt, uint32_t flags) { t12 *like = tex(fmt, flags), *o = 0; assert(!w_ID3D12Device_CreatePlacedResource(0, h, off, like->desc, 0, 0, 0, &o) && o); t_release(like); return o; }
 static void placed(t12 *h) { color = place(h, 0, RGBA, 1); memset(&rtv, 0, sizeof rtv); memset(&dsv, 0, sizeof dsv); w_ID3D12Device_CreateRenderTargetView(0, color, 0, &rtv); w_ID3D12Device_CreateDepthStencilView(0, place(h, 1 << 20, DEPTH, 2), 0, &dsv); }
+static uint32_t *pixels(void) { static uint32_t out[N * N]; @autoreleasepool { id<MTLBuffer> b = [[g_dev newBufferWithLength:N * N * 4 options:0] autorelease]; id<MTLCommandBuffer> c = [g12q[0] commandBuffer]; id<MTLBlitCommandEncoder> e = [c blitCommandEncoder]; [e waitForFence:g12f[0]];
+    [e copyFromTexture:color->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(N, N, 1) toBuffer:b destinationOffset:0 destinationBytesPerRow:N * 4 destinationBytesPerImage:N * N * 4]; [e endEncoding]; [c commit]; [c waitUntilCompleted]; memcpy(out, b.contents, sizeof out); } return out; }
 static uint32_t frame(t12 *p) { @autoreleasepool {
     float black[4] = {0, 0, 0, 1}, vp[6] = {0, 0, N, N, 0, 1}; int32_t sc[4] = {0, 0, N, N}; slot *rt = &rtv, *ds = &dsv; w_ID3D12GraphicsCommandList_Reset(list, 0, p); w_ID3D12GraphicsCommandList_SetGraphicsRootSignature(list, rs);
     w_ID3D12GraphicsCommandList_RSSetViewports(list, 1, vp); w_ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, sc); w_ID3D12GraphicsCommandList_IASetPrimitiveTopology(list, 4);
@@ -79,7 +83,7 @@ int main(int c, char **v) { @autoreleasepool {
     assert(!writes12(g_vs, sizeof g_vs) && !writes12(g_ps, sizeof g_ps) && writes12(g_ps, 200) && writes12((uint8_t *)"none", 4));
     g_dev = MTLCreateSystemDefaultDevice(); if (!g_dev) { puts("no GPU"); return 0; } lib = v[1]; g12sc = [@(v[2]) retain]; shut = [NSMutableSet new]; int again = c > 3;
     swap(@selector(newRenderPipelineStateWithDescriptor:error:), slow_r, &real_r); swap(@selector(newComputePipelineStateWithFunction:error:), slow_c, &real_c);
-    for (int i = 0; i < 3; i++) { g12q[i] = [g_dev newCommandQueue]; g12f[i] = [g_dev newFence]; g12v[i] = [g_dev newFence]; g12w[i] = [g_dev newFence]; } rs = mk12(T_RS, "ID3D12RootSignature", ""); rs->hash = 1;
+    for (int i = 0; i < 3; i++) { g12q[i] = [g_dev newCommandQueue]; g12f[i] = [g_dev newFence]; g12v[i] = [g_dev newFence]; g12w[i] = [g_dev newFence]; g12t[i] = [g_dev newFence]; } rs = mk12(T_RS, "ID3D12RootSignature", ""); rs->hash = 1;
     uint32_t qd[4] = {0}; w_ID3D12Device_CreateCommandQueue(0, qd, 0, &queue); w_ID3D12Device_CreateCommandList(0, 0, 0, 0, 0, 0, &list); targets();
     uint8_t bd[56] = {0}; uint32_t up[5] = {2}; uint64_t bn = 4096; bd[0] = 1; memcpy(bd + 16, &bn, 8); bd[24] = bd[28] = bd[30] = bd[36] = 1; bd[44] = 1; assert(!w_ID3D12Device_CreateCommittedResource(0, up, 0, bd, 0, 0, 0, &vb) && vb->buf);
     seen = [g_dev newBufferWithLength:4096 options:0];
@@ -130,6 +134,22 @@ int main(int c, char **v) { @autoreleasepool {
     n = made; p = pipeline("ps_2", INPUT); await12(p); assert(p->P->stride0[0] == 32); often(p, RED); assert(made == n + 1);
     while (g12queued) usleep(1000); gate("ps_1", 0); for (int i = 0; i < many; i++) busy[i] = pipeline("ps_1", 0); while (stuck < many) usleep(1000);
     n = made; stride = 64; p = pipeline("ps_3", INPUT | ALWAYS); frame(p); assert(made == n + 1 && p->P->stride0[0] == 64); stride = 32; gate("ps_1", 1); while (g12queued) usleep(1000); puts("once ok");
+
+    /* a shader that writes depth in a pipeline without a depth target: drawn in a pass without one, among others that write none, and in a pass with one */
+    { stride = 0; assert(makes_depth(shader("ps", "ps_z", 0).b, 208) == 1 && !makes_depth(shader("ps", "ps_r", 0).b, 96)); waits("ps_z", NODEPTH | NOBUFFER, GREEN); t12 *z = pipeline("ps_z", NODEPTH | NOBUFFER); await12(z); assert(z->P->deep && z->P->rps);
+      slot *rt = &rtv; float vp[6] = {0, 0, N, N, 0, 1}; int32_t sc[4] = {0, 0, N / 2, N}; w_ID3D12GraphicsCommandList_Reset(list, 0, red); w_ID3D12GraphicsCommandList_SetGraphicsRootSignature(list, rs); w_ID3D12GraphicsCommandList_RSSetViewports(list, 1, vp); w_ID3D12GraphicsCommandList_IASetPrimitiveTopology(list, 4); w_ID3D12GraphicsCommandList_OMSetRenderTargets(list, 1, &rt, 0, 0);
+      t12 *blue = pipeline("ps_b", NODEPTH | NOBUFFER); await12(blue); sc[2] = N; w_ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, sc); w_ID3D12GraphicsCommandList_SetPipelineState(list, blue); w_ID3D12GraphicsCommandList_DrawInstanced(list, 3, 1, 0, 0); sc[2] = N / 2; w_ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, sc); w_ID3D12GraphicsCommandList_SetPipelineState(list, z); w_ID3D12GraphicsCommandList_DrawInstanced(list, 3, 1, 0, 0);
+      assert(list->L->nodepth); w_ID3D12GraphicsCommandList_Close(list); w_ID3D12CommandQueue_ExecuteCommandLists(queue, 1, &list); uint32_t *q = pixels(); assert(q[N * 3 + 2] == GREEN && q[N * 3 + N - 2] == BLUE); puts("deep ok"); }
+
+    /* rectangles of a target are cleared, and the rest stays: colors, whole numbers, depth and stencil */
+    { float c1[4] = {1, 0, 0, 1}, c2[4] = {0, 0, 1, 1}, c3[4] = {3, 200, 70000, 9}; int32_t a[8] = {2, 3, 5, 7, 10, 10, 99, 99}, whole[8] = {1, 1, 2, 2, 0, 0, N, N}; w_ID3D12GraphicsCommandList_Reset(list, 0, 0); w_ID3D12GraphicsCommandList_ClearRenderTargetView(list, &rtv, c1, 0, 0); w_ID3D12GraphicsCommandList_ClearRenderTargetView(list, &rtv, c2, 2, a);
+      t12 *ints = tex(3, 1), *deep = tex(20, 2); slot iv = {0}, dv = {0}; w_ID3D12Device_CreateRenderTargetView(0, ints, 0, &iv); w_ID3D12Device_CreateDepthStencilView(0, deep, 0, &dv); float zero[4] = {0}; w_ID3D12GraphicsCommandList_ClearRenderTargetView(list, &iv, zero, 0, 0); w_ID3D12GraphicsCommandList_ClearRenderTargetView(list, &iv, c3, 1, a);
+      w_ID3D12GraphicsCommandList_ClearDepthStencilView(list, &dv, 3, 1, 5, 0, 0); w_ID3D12GraphicsCommandList_ClearDepthStencilView(list, &dv, 1, .25, 77, 1, a); w_ID3D12GraphicsCommandList_ClearDepthStencilView(list, &dv, 2, .5, 200, 1, a + 4); w_ID3D12GraphicsCommandList_Close(list); w_ID3D12CommandQueue_ExecuteCommandLists(queue, 1, &list);
+      uint32_t *q = pixels(); uint32_t iw[N * N][4]; float d[N * N]; uint8_t st[N * N]; { id<MTLCommandBuffer> c = [g12q[0] commandBuffer]; id<MTLBlitCommandEncoder> e = [c blitCommandEncoder]; [e waitForFence:g12f[0]]; id<MTLBuffer> b = [g_dev newBufferWithLength:N * N * 32 options:0]; MTLSize z = MTLSizeMake(N, N, 1); MTLOrigin o = {0};
+        [e copyFromTexture:ints->tex sourceSlice:0 sourceLevel:0 sourceOrigin:o sourceSize:z toBuffer:b destinationOffset:0 destinationBytesPerRow:N * 16 destinationBytesPerImage:N * N * 16]; [e copyFromTexture:deep->tex sourceSlice:0 sourceLevel:0 sourceOrigin:o sourceSize:z toBuffer:b destinationOffset:N * N * 16 destinationBytesPerRow:N * 4 destinationBytesPerImage:N * N * 4 options:MTLBlitOptionDepthFromDepthStencil];
+        [e copyFromTexture:deep->tex sourceSlice:0 sourceLevel:0 sourceOrigin:o sourceSize:z toBuffer:b destinationOffset:N * N * 20 destinationBytesPerRow:N destinationBytesPerImage:N * N options:MTLBlitOptionStencilFromDepthStencil]; [e endEncoding]; [c commit]; [c waitUntilCompleted]; memcpy(iw, b.contents, sizeof iw); memcpy(d, (char *)b.contents + N * N * 16, sizeof d); memcpy(st, (char *)b.contents + N * N * 20, sizeof st); }
+      for (int i = 0; i < N * N; i++) { int x = i % N, y = i / N, one = x >= 2 && x < 5 && y >= 3 && y < 7, two = x >= 10 && y >= 10; assert(q[i] == (one || two ? BLUE : RED)); for (int k = 0; k < 4; k++) assert(iw[i][k] == (one ? (uint32_t)c3[k] : 0)); assert(d[i] == (one ? .25f : 1) && st[i] == (two ? 200 : 5)); }
+      assert(part(&rtv, 1, a) && !part(&rtv, 2, whole)); puts("parts ok"); }
 
     /* a program that loads thousands makes the ones past the limit itself, so they do not pile up */
     stride = 0; g12queued += P12_AHEAD; t12 *full = pipeline("ps_6", 0); assert(full->P->st == P12_DONE); g12queued -= P12_AHEAD; puts("full ok"); return 0; } }
