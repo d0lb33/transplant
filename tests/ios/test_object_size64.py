@@ -16,7 +16,7 @@ class ObjectSize(unittest.TestCase):
             probe = Path(tmp) / "probe"
             subprocess.run(["clang", "-arch", "arm64", "-O1", "-g", "-Wno-everything", "-fsanitize=address", *(f"-I{ROOT / d}" for d in ("w64", "runtime", "runtime/arm64")),
                             "-undefined", "dynamic_lookup", *(x for f in ("Cocoa", "Metal", "QuartzCore") for x in ("-framework", f)),
-                            Path(__file__).with_name("object_size64.m"), "-o", probe], check=True)
+                            Path(__file__).with_name("object_size64.m"), ROOT / "w64/disk_memory.c", "-o", probe], check=True)
             run = subprocess.run([probe], capture_output=True, text=True, timeout=60, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
             if "no GPU" in run.stdout:
                 self.skipTest("no GPU")
