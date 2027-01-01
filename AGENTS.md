@@ -107,7 +107,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Unity's C# heap: in files, and its empty blocks returned at a full collection | `docs/UNITY.md` (9), `tools/unity_patches/unity-2022.3-mbe/34-return-empty-blocks.patch`, `35-heap-in-files.patch`, `w64/disk_memory.c` (`w64_heap_take`), `tests/ios/test_unity_empty_blocks.py` |
 | A list of what a Direct3D 11 game's memory goes to, in the log (`W64_MEMORY_LIST`) | `w64/d3d11_list.h`, `docs/IOS.md` |
 | Large Direct3D 11 buffers that only the GPU writes, in files | `w64/d3d11.m` (`filed`), `tests/ios/test_filed_buffers64.py` |
-| Direct3D 11 textures that nothing uses, also those a game draws into: moved to files, and back when something uses them; new ones that start there | `w64/d3d11_park.h` (`park`, `can_move`, `start_in_file`), `w64/d3d11.m` (`viewtex`, `part_shown`, `newtex`, `copysub`, `upload`), `tests/ios/test_parked_textures64.py` |
+| Direct3D 11 textures that nothing uses, also those a game draws into: moved to files, and back when something uses them; new ones that start there | `w64/d3d11_park.h` (`park`, `can_move`, `start_in_file`, `on_hand`, `put_away`, `short_of_memory`), `w64/d3d11.m` (`viewtex`, `part_shown`, `newtex`, `copysub`, `upload`), `tests/ios/test_parked_textures64.py` |
 | Very large Direct3D 11 textures that fill up in parts (virtual texturing), with memory only for what was written | `w64/d3d11_tiles.h` (`tiles_make`, `written`), `w64/d3d11.m` (`upload`, `copysub`), `tests/ios/test_large_textures64.py` |
 | Direct3D 12 textures that nothing uses: which may leave, and how they come back | `w64/d3d12_park.h` (`use12`, `back12`, `park12`), `w64/d3d11_park.h`, `w64/d3d12.h` (`setslot`), `tests/ios/test_parked_textures12.py` |
 | Direct3D 12 textures placed in the same part of a heap, and typed views of buffers | `w64/d3d12_heaps.h`, `w64/d3d12_views.h`, `w64/d3d12.h` (`mkres_in`, `setslot`, `barr12`), `tests/ios/test_heaps12.py`, `tests/ios/test_views12.py` |
@@ -136,7 +136,8 @@ A successful port should be reproducible from a clean checkout, a private game d
 | A game's picture below the title bar of its window on a Mac | `ios/GameArea.h`, `ios/AppHost.m`, `ios/AppHost64.m`, `tests/ios/test_game_area.py` |
 | A mouse button that stays down in a 64-bit game after switching back to it | `w64/mac_pointer.h` (`mac_watch`), `w64/user32.m` (`buttons_up`), `tests/ios/test_mouse_release64.py` |
 | A 64-bit game in a Mac Catalyst app | `docs/IOS.md` (On a Mac), `w64/mac_pointer.h`, `w64/picture.h`, `tools/port_setup.py` |
-| Addresses a 64-bit game reserves | `w64/k32.c` (`VirtualAlloc`), `w64/vm_free.h`, `tools/unity_regions.py` |
+| Addresses a 64-bit game reserves | `w64/k32.c` (`VirtualAlloc`, `va_snug`), `w64/vm_free.h`, `tools/unity_regions.py`, `tests/ios/test_few_addresses64.py`, `tests/ios/test_regions64.py` |
+| Running a 64-bit game on a Mac with an iPhone's addresses and memory limit (`W64_PHONE=1`) | `docs/IOS.md`, `w64/like_phone.h`, `w64/a64glue.c`, `tests/ios/test_few_addresses64.py` |
 | Large reservations of a 64-bit game when addresses are few, and the list of its blocks | `w64/k32.c` (`va_lend`, `va_back`, `va_slot`), `w64/disk_memory.c` (`w64_lent`, `w64_map`, `w64_elsewhere`, `w64_spare_take`), `w64/vm_free.h`, `tests/ios/test_few_addresses64.py` |
 | What threads of a 64-bit game have not used of their stacks, and the fault tables that stay in its library's file | `w64/a64glue.c` (`a64_stacks_lend`, `stack_back`, `take_images`), `w64/fault_rows.h`, `tests/ios/test_thread_stacks64.py`, `tests/ios/test_rows64.py` |
 | Room to load a game's library while 64-bit addresses are held | `w64/places.h`, `w64/a64glue.c`, `ios/Library.m` (`room`), `tests/ios/test_places64.py` |

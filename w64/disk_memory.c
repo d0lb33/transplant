@@ -25,14 +25,17 @@ int w64_lend(uint64_t from, uint64_t to) {
     g_lent[i].from = ~0ull; g_lent[i].to = to; g_lent[i].from = from; if (i == n) g_nlent = n + 1; return 1; }
 uint64_t w64_lent(const void *p, uint64_t n) {
     uint64_t a = (uint64_t)p; for (int i = 0, k = g_nlent; i < k; i++) { uint64_t to = g_lent[i].to; if (a < to && a + n > g_lent[i].from) return to; } return 0; }
+uint64_t w64_addresses_end;
 void *w64_map(uint64_t hint, uint64_t n, int tag) {
 #ifdef W64_TEST_LIST
     extern uint64_t w64_nomap; if (w64_nomap && n >= w64_nomap) { errno = ENOMEM; return MAP_FAILED; }
 #endif
+    if (w64_addresses_end && hint >= w64_addresses_end) hint = 0;
     int low = 0;   /* the system looks upward from the hint, then from the lowest address: each part that was given back is stepped over */
     for (int i = 2 * g_nlent + 3; i; i--) {
         void *p = mmap((void *)hint, n, PROT_NONE, MAP_ANON | MAP_PRIVATE, tag, 0);
         if (p == MAP_FAILED) { if (!hint || low++) return p; hint = 0; continue; }
+        if (w64_addresses_end && (uint64_t)p >= w64_addresses_end) { munmap(p, n); if (!hint || low++) break; hint = 0; continue; }
         uint64_t past = w64_lent(p, n); if (!past) return p;
         munmap(p, n); hint = past; }
     static _Atomic int said; if (!said++) fprintf(stderr, "vm: no room for %llu KB outside of what was given back\n", (unsigned long long)n >> 10);
@@ -98,6 +101,8 @@ static void more_files(void) { static int once; struct rlimit l; if (!once++ && 
 void *w64_disk_memory(void *at, uint64_t n) {
     if (g_off() || !n || n > 1ull << 40) return 0;
     int keep = errno; void *m = file_memory(at, whole(n), PROT_READ | PROT_WRITE, 0); errno = keep; return m; }
+
+int w64_disk_file(uint64_t n) { if (g_off() || !n || n > 1ull << 40) return -1; int keep = errno; more_files(); int fd = file_of(whole(n)); errno = keep; return fd; }
 
 /* Unreal's allocator takes its memory in pieces of 64 KB: Satisfactory holds 2.4 GB in 40,000 of them. A file for each is too many, so
    they are cut from files of 64 MB, or of 32 or 16 where free addresses have no larger part. What was given back is zeroed when it is taken again, and a file that is all free is let go. */

@@ -26,7 +26,7 @@ static void place_back(pk12 *p) { give_place(p->shelf, p->place, p->n); p->shelf
 static void gone12(t12 *o) { if (!o->pk) return; pthread_mutex_lock(&g_parkm); pk12 *p = pk(o->pk); if (p->shelf) place_back(p); p->st = HERE; p->o = 0; pthread_mutex_unlock(&g_parkm); }   /* its number is free again when no descriptor has it */
 
 /* The counts. use12: first the count, then where the texture is; park12: first where it is, then the count. So one of the two always sees the other. */
-static void back12(pk12 *p) { pthread_mutex_lock(&g_parkm); if (p->o && p->st != HERE) @autoreleasepool {
+static void back12(pk12 *p) { pthread_mutex_lock(&g_parkm); if (p->o && p->st != HERE && (p->st != AWAY || on_hand(p->shelf))) @autoreleasepool {
         if (p->st == AWAY) { t12 *o = p->o; if (!g_wakeev) g_wakeev = [g_dev newSharedEvent]; resident(o->tex, 1); [o->tex setPurgeableState:MTLPurgeableStateNonVolatile]; if (!g_wakecb) { g_wakecb = [[g_q commandBuffer] retain]; g_wakee = [[g_wakecb blitCommandEncoder] retain]; }
             at_work(p->shelf, g_wakecb); levels12(o, p, g_wakee, 1); g_nwoken++; }
         place_back(p); p->st = HERE; } pthread_mutex_unlock(&g_parkm); }
@@ -55,6 +55,7 @@ static void park12(void) { static pk12 *out[256]; static uint32_t nout; uint32_t
     id<MTLCommandBuffer> cb = nil; id<MTLBlitCommandEncoder> e = nil; uint64_t moved = 0; uint32_t look = g_parkon && !g_nofile ? MIN(g12npk, 256) : 0;
     while (look-- && moved < PARK_FRAME && nout < 256) { if (g12pkat >= g12npk) g12pkat = 0; uint32_t i = g12pkat++; if (!i) continue; pk12 *p = pk(i); if (!p->o || p->st != HERE || p->used || g_sec - p->seen <= after) continue;
         if (!shelve(p->n, &p->shelf, &p->place)) { g12pkat--; break; }
+        if (!on_hand(p->shelf)) { place_back(p); break; }
         if (!cb) { woken(); cb = [g_q commandBuffer]; e = [cb blitCommandEncoder]; }
         at_work(p->shelf, cb); p->job = [cb retain]; levels12(p->o, p, e, 0); moved += p->n; p->st = LEAVING; if (p->used) { place_back(p); p->st = HERE; continue; } int k = 0; for (uint32_t j = 0; j < nout; j++) k |= out[j] == p; if (!k) out[nout++] = p; }
     [e endEncoding]; [cb commit]; pthread_mutex_unlock(&g_parkm); }

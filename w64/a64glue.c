@@ -141,7 +141,13 @@ static void take_images(void) {
 }
 void w64_places_ready(void) { take_images(); }
 #else
+#if TARGET_OS_MACCATALYST
+#include "like_phone.h"
+#endif
 __attribute__((constructor(101))) static void take_images(void) {
+#if TARGET_OS_MACCATALYST
+    like_phone_if_asked();
+#endif
     if (!app_a64) return;
     count_modules(); vmf_scan(&g_free0, FREE_FROM, 32 << 20, 0);
     for (int i = 0; app_a64[i].m; i++) {
@@ -185,6 +191,9 @@ static int image_from_file(void *dst, uint64_t n, const a64_reg *r) {
     return mmap(dst, (size_t)n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, g_images, (off_t)at) == dst; }
 #endif
 int w64_map_images(char *err, size_t errcap) {
+#if TARGET_OS_MACCATALYST && !defined(DAISY_LIBRARY_HOST)
+    like_phone_say();
+#endif
     if (!app_a64) return 0;
     if (!g_near) { size_t k = 1; for (const a64_reg *r = app_a64; r->m; r++) k++; g_near = calloc(k, sizeof *g_near); }
 #ifdef DAISY_LIBRARY_HOST

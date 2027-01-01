@@ -6,6 +6,8 @@
 #define W64_BIG (16ull << 20)
 /* n zeroed bytes, read and write: over what is mapped at `at`, or anywhere for 0. NULL, and nothing changed, if it cannot be done. */
 void *w64_disk_memory(void *at, uint64_t n);
+/* the file alone, for whoever maps it only while it is in use: a descriptor to close, or -1 */
+int w64_disk_file(uint64_t n);
 /* the same as an allocation: free, realloc and malloc_size take it. NULL if it cannot be done. */
 void *w64_disk_alloc(uint64_t n);
 /* the same for the many small ones: n < W64_BIG zeroed bytes on a 64 KB boundary, read and write. NULL if it cannot be done.
@@ -34,6 +36,7 @@ void w64_disk_use(uint64_t *all, uint64_t *left, uint64_t *big);
 int w64_lend(uint64_t from, uint64_t to);
 uint64_t w64_lent(const void *p, uint64_t n);
 void *w64_map(uint64_t hint, uint64_t n, int tag);
+extern uint64_t w64_addresses_end;   /* 0, or a program gets nothing from there on (like_phone.h) */
 void *w64_elsewhere(uint64_t n);
 static inline void *w64_alloc(uint64_t n, int zero) {
     void *p = n >= W64_BIG ? w64_disk_alloc(n) : 0; if (p) return p;

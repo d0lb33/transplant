@@ -64,6 +64,7 @@ static void gaps(void) {
 static _Atomic int g_gate = 1, g_looks, g_here; static _Atomic uint64_t g_says = 4096 * MB; static pthread_t g_first;
 static void slowly(vmf_use *u) { if (pthread_equal(pthread_self(), g_first)) g_here++; g_looks++; while (!g_gate) usleep(500); *u = (vmf_use){.free = g_says, .most = 1536 * MB}; }
 static void looked(int n) { for (int i = 0; i < 10000 && (g_looks < n || g_looking); i++) usleep(1000); assert(g_looks == n && !g_looking); }
+static void quiet(void) { for (int i = 0, n = 0; n < 20; i++) { assert(i < 20000); n = g_looking ? 0 : n + 1; usleep(1000); } }   /* none runs, and none is about to */
 static void behind(void) {
     setenv("W64_FEW", "1", 1); g_first = pthread_self(); g_count = slowly;
     uint64_t a = (uint64_t)VA(0, 512 * MB, 0x2000, 1); assert(a && VA(a, MB, 0x1000, 4) && w64_spare_size() == 512 * MB); looked(2); assert(g_here == 1);   /* the first look, before anything runs, is the only one here */
@@ -72,11 +73,36 @@ static void behind(void) {
     w64_nomap = 1; uint8_t *in = VA(0, 40 * MB, 0x3000, 4); assert(in && w64_spare_in(in) && !in[40 * MB - 1]);   /* a block without room does not wait for it */
     void *rest = w64_spare_take(w64_spare_size() - 40 * MB); assert(rest); uint8_t *out = VA(0, 40 * MB, 0x3000, 4); w64_nomap = 0; assert(!out && is_free(a + 100 * MB, 400 * MB) && g_looks == 3);   /* it takes back what is unused itself */
     assert(!w64_unmap(rest, w64_spare_size() - 40 * MB) && VF((uint64_t)in, 0, 0x8000)); g_gate = 1; looked(3); assert(!w64_spare_size());
-    uint64_t b = (uint64_t)VA(0, 512 * MB, 0x2000, 1); assert(VA(b, MB, 0x1000, 4)); for (int i = 0; i < 4; i++) VF((uint64_t)few(), 0, 0x8000); looked(g_looks); for (int i = 0; i < 10000 && !is_free(b + 100 * MB, 400 * MB); i++) usleep(1000);
+    uint64_t b = (uint64_t)VA(0, 512 * MB, 0x2000, 1); assert(VA(b, MB, 0x1000, 4)); for (int i = 0; i < 4; i++) VF((uint64_t)few(), 0, 0x8000); quiet(); for (int i = 0; i < 10000 && !is_free(b + 100 * MB, 400 * MB); i++) usleep(1000);
     assert(is_free(b + 100 * MB, 400 * MB) && VA(b + 200 * MB, MB, 0x1000, 4) && g_here == 1);   /* what is lent later comes back when the program gets there */
     pthread_t t[4]; for (uint64_t i = 0; i < 4; i++) pthread_create(&t[i], 0, turns, (void *)(i + 1)); for (int i = 0; i < 4; i++) pthread_join(t[i], 0);
-    for (int i = 0; i < 40; i++) assert(VF((uint64_t)p[i], 0, 0x8000)); looked(g_looks); assert(g_here == 1 && VF(a, 0, 0x8000) && VF(b, 0, 0x8000)); }
+    for (int i = 0; i < 40; i++) assert(VF((uint64_t)p[i], 0, 0x8000)); quiet(); assert(g_here == 1 && VF(a, 0, 0x8000) && VF(b, 0, 0x8000)); }
+/* an iPhone's addresses, and in what is left only the part of a reservation that the program will keep has room (Unity's regions) */
+#include "../../w64/like_phone.h"
+static uint64_t aligned(uint64_t n, uint64_t edge) {   /* as Unity does it */
+    uint64_t r = (uint64_t)VA(0, n + edge - 4096, 0x2000, 1); if (!r) return 0; uint64_t a = (r + edge - 1) & ~(edge - 1); assert(VF(a, n, 0x4000)); return a; }
+static void phone(void) {
+    vmf_use u; vmf_count(&u); assert(u.free > 1ull << 40);
+    setenv("W64_PHONE", "1", 1); like_phone_if_asked(); vmf_count(&u); assert(u.free < 8192 * MB && u.free > 5000 * MB && w64_memory_limit() == 3376 * MB);
+    for (int i = 0; i < 8; i++) { void *p = mmap(0, 64 * MB, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0); assert((uint64_t)p < g_phone[0].e || ((uint64_t)p >= g_phone[1].a && (uint64_t)p < PHONE_END)); munmap(p, 64 * MB); }
+    /* what is free is taken, but for one part of 300 MB with one boundary of 256 MB in it that has room behind it */
+    uint64_t hole = 0x7100000000 - 20 * MB; w64_spare_keep(65536); static vmf_map m; vmf_scan(&m, 0x100000000, 0x4000, 0); static void *was[600]; static uint64_t size[600]; int n = 0; int own = 0;   /* 128 MB lower down stay free for the system's own blocks */
+    for (int i = 0; i < m.n; i++) for (uint64_t a = m.r[i].a; a < m.r[i].e;) { uint64_t e = m.r[i].e; if (a >= hole && a < hole + 300 * MB) { a = hole + 300 * MB; continue; } if (a < hole && e > hole) e = hole; if (e - a > 256 * MB) e = a + 256 * MB; if (!own && e - a == 256 * MB) { own = 1; a += 128 * MB; }
+        was[n] = mmap((void *)a, e - a, PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0); assert(was[n] == (void *)a && n < 599); size[n++] = e - a; a = e; }
+    uint64_t next = (uint64_t)hole + 300 * MB; /* behind the hole: blocks of the program */ munmap((void *)next, 16 * MB); uint8_t *mine = VA(next, 16 * MB, 0x3000, 4); assert(mine == (void *)next); mine[5] = 7;
+    uint64_t r = (uint64_t)VA(0, 512 * MB - 4096, 0x2000, 1); assert(r == 0x7100000000 && w64_lent((void *)(r + 256 * MB), 1));   /* on the boundary, and what is behind it is lent */
+    assert(VA((uint64_t)mine + MB, 65536, 0x1000, 4) && mine[5] == 7);   /* a block that is there already is still the program's */
+    assert(VF(r, 256 * MB, 0x4000) && !w64_lent((void *)(r + 256 * MB), 1)); uint8_t *p = VA(r, 256 * MB, 0x1000, 4); assert(p == (void *)r && !p[256 * MB - 1]); memset(p, 3, 256 * MB); assert(mine[5] == 7);
+    assert(!aligned(256 * MB, 256 * MB) && last() == 8); assert(VF(r, 0, 0x8000) && is_free(r, 256 * MB));
+    assert(aligned(256 * MB, 256 * MB) == r && VF(r, 0, 0x8000) && is_free(hole, 300 * MB));
+    /* a program that uses all of it: what is free behind it comes back, and what is in use does not */
+    r = (uint64_t)VA(0, 512 * MB - 4096, 0x2000, 1); assert(r == 0x7100000000 && VA(r, 270 * MB, 0x1000, 4) == (void *)r && !VA(r + 400 * MB, 65536, 0x1000, 4) && last() == 8 && VF(r, 0, 0x8000) && is_free(hole, 300 * MB) && !w64_lent((void *)(r + 300 * MB), 1));
+    /* 384 MB is 256 on a boundary of 128, or 320 on one of 64: it keeps what it says */
+    r = (uint64_t)VA(0, 384 * MB - 4096, 0x2000, 1); assert(r == 0x7100000000 && VF(r, 320 * MB, 0x4000) && VA(r, 256 * MB, 0x1000, 4) && !VA(r + 300 * MB, 65536, 0x1000, 4) && mine[5] == 7 && VF(r, 0, 0x8000) && is_free(hole, 300 * MB));
+    assert(!VA(0, 400 * MB, 0x2000, 1) && !VA(0, 512 * MB - 4096, 0x3000, 4));   /* another size, or all of it at once */
+    assert(VF((uint64_t)mine, 0, 0x8000)); }
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "phone")) { phone(); puts("ok"); return 0; }
     if (argc > 1 && !strcmp(argv[1], "behind")) { behind(); puts("ok"); return 0; }
     if (argc > 1 && !strcmp(argv[1], "gaps")) { gaps(); puts("ok"); return 0; }
     if (argc > 1 && !strcmp(argv[1], "aside")) { aside(); puts("ok"); return 0; }

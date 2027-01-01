@@ -260,18 +260,27 @@ static int nclr; static void clears(void);
 /* Command buffers are numbered as they are committed: g_ser is the number of the one being filled, g_done the last that finished. */
 static uint64_t g_ser = 1; static _Atomic uint64_t g_done; static pthread_mutex_t g_donem = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_donec = PTHREAD_COND_INITIALIZER;
 static void numbered(id<MTLCommandBuffer> c) { uint64_t n = g_ser++; [c addCompletedHandler:^(id<MTLCommandBuffer> b) { pthread_mutex_lock(&g_donem); if (g_done < n) g_done = n; pthread_cond_broadcast(&g_donec); pthread_mutex_unlock(&g_donem); }]; }
+/* A buffer that the processor fills. When the system has no addresses for one, what nobody uses is given back first. Still nil: whoever asks waits for
+   the GPU and writes where the old contents were. */
+static id<MTLBuffer> fresh(NSUInteger n) {
+#ifdef W64_TEST_REFUSE
+    extern int g_refuse; if (g_refuse) return nil;
+#endif
+    id<MTLBuffer> b = [g_dev newBufferWithLength:n options:MTLResourceStorageModeShared]; for (int i = 0; !b && i < 4 && w64_make_room(n); i++) b = [g_dev newBufferWithLength:n options:MTLResourceStorageModeShared]; return b; }
+static void flush(int wait);
 /* A constant, vertex or index buffer the program discards comes back once the GPU is past everything that could read it. Making a new one
    for each Map is a call into the kernel, thousands of times a frame. */
 static struct { NSUInteger len; struct { id<MTLBuffer> b; uint64_t ser; } *q; uint32_t at, n, cap; } g_pool[256]; static uint64_t g_pooled;
 static id<MTLBuffer> renewed(id<MTLBuffer> old, uint32_t bind, uint32_t size) {   /* takes old, gives one of the same length with undefined contents, and zeros behind its size (reach) */
     NSUInteger len = old.length; uint32_t h = (uint32_t)(len >> 8) * 2654435761u >> 24, k = 0; while (k < 256 && g_pool[(h + k) & 255].len && g_pool[(h + k) & 255].len != len) k++;
-    if (k == 256 || bind & ~7u) { [old release]; return [g_dev newBufferWithLength:len options:MTLResourceStorageModeShared]; }
+    if (k == 256 || bind & ~7u) { id<MTLBuffer> b = fresh(len); if (!b) { flush(1); return old; } [old release]; return b; }
     typeof(&g_pool[0]) p = &g_pool[(h + k) & 255]; p->len = len; id<MTLBuffer> b = nil; if (p->n && p->q[p->at].ser <= g_done) { b = p->q[p->at].b; p->at = (p->at + 1) % p->cap; p->n--; g_pooled -= len; }
+    int made = !b; if (made && !(b = fresh(len))) { flush(1); return old; }
     if (g_pooled + len > 64u << 20) [old release]; else {
         if (p->n == p->cap) { uint32_t c = p->cap ? 2 * p->cap : 8; typeof(p->q) q = malloc(c * sizeof *q); for (uint32_t i = 0; i < p->n; i++) q[i] = p->q[(p->at + i) % p->cap]; free(p->q); p->q = q; p->cap = c; p->at = 0; }
         uint32_t e = (p->at + p->n++) % p->cap; p->q[e].b = old; p->q[e].ser = g_ser; g_pooled += len; }
-    if (b && bind & 5 && len > size) memset((char *)b.contents + size, 0, len - size);
-    return b ? b : [g_dev newBufferWithLength:len options:MTLResourceStorageModeShared]; }
+    if (!made && bind & 5 && len > size) memset((char *)b.contents + size, 0, len - size);
+    return b; }
 /* When the GPU fails in the middle of a job, Metal turns away everything that its queue is given afterwards: the picture stands still for good, half drawn, while the program
    runs on (Halo: Reach). Each job is therefore watched. One that failed says which pass it was in and what that drew with, and what follows goes to a new queue. */
 struct pass { uint32_t no, n, w, h, fmt[9]; char sh[40][2][24]; }; static struct pass g_passes[512]; static uint32_t g_passn; static _Atomic int g_failed;
@@ -324,11 +333,11 @@ static int halved(const obj *o, uint32_t blk) {
 static __thread int t_creating; static __thread id<MTLCommandBuffer> t_last;   /* this thread's last committed upload */
 static void upload(obj *o, uint32_t sub, const uint8_t *p, uint32_t rowp, uint32_t slp, const uint32_t *box) {
     uint32_t m = sub % o->mips, a = sub / o->mips; if (m < o->skip || (!t_creating && update_file(o, sub, p, rowp, slp, box))) return; fmtinfo f = fi(o->fmt, o->bind & 0x40); uint32_t x = box ? box[0] : 0, y = box ? box[1] : 0, z = box ? box[2] : 0, w = box ? box[3] - x : mipd(o->w, m), h = box ? box[4] - y : mipd(o->h, m), d = box ? box[5] - z : o->dim == 3 ? mipd(o->d, m) : 1;
-    uint32_t row = (w + f.blk - 1) / f.blk * f.bpp, rows = (h + f.blk - 1) / f.blk; g_did.uploads++; g_did.bytes += (uint64_t)row * rows * d; id<MTLBuffer> b = [g_dev newBufferWithLength:(NSUInteger)row * rows * d options:MTLResourceStorageModeShared];
+    uint32_t row = (w + f.blk - 1) / f.blk * f.bpp, rows = (h + f.blk - 1) / f.blk; g_did.uploads++; g_did.bytes += (uint64_t)row * rows * d; id<MTLBuffer> b = fresh((NSUInteger)row * rows * d);
     /* a loader thread can have many uploads in flight, each holding its staging buffer until the GPU runs it, and then a
        large staging buffer is refused (FFXIV: three 4 MB BC7 textures lost). Wait for this thread's last upload, try
        again, and if that still fails send the rows in two halves. */
-    if (!b && o->tex && t_last) { time_wait(t_last); [t_last release]; t_last = nil; b = [g_dev newBufferWithLength:(NSUInteger)row * rows * d options:MTLResourceStorageModeShared]; }
+    if (!b && o->tex && t_last) { time_wait(t_last); [t_last release]; t_last = nil; b = fresh((NSUInteger)row * rows * d); }
     if (!b && o->tex && rows > 1 && o->tex.pixelFormat != MTLPixelFormatDepth32Float_Stencil8) { uint32_t hr = rows / 2, bx[6] = {x, y, z, x + w, y + hr * f.blk, z + d}; upload(o, sub, p, rowp, slp, bx);
         bx[1] = y + hr * f.blk; bx[4] = y + h; upload(o, sub, p + (size_t)hr * rowp, rowp, slp, bx); return; }
     if (!b || !o->tex) { fprintf(stderr, "d3d11: upload skipped: format %u %ux%ux%u, bytes %u, texture %s\n", o->fmt, w, h, d, row * rows * d, o->tex ? "ok" : "MISSING"); [b release]; return; }
@@ -837,7 +846,7 @@ static void usetex(int s, id enc, id<MTLTexture> t, int ix) { if (E.tex[s][ix] =
    Metal reads what lies there, often another object's constants: a rock lit by them for one frame (Halo: Reach). So such a buffer is
    made longer the first time it is drawn with, before the encoder that uses it is opened, and what is behind its size stays zero. */
 /* o gets a buffer of at least need bytes, with what it holds and zeros behind that */
-static void longer(obj *o, NSUInteger need) { id<MTLBuffer> n = [g_dev newBufferWithLength:(need + 255) & ~(NSUInteger)255 options:MTLResourceStorageModeShared]; if (!n) return;
+static void longer(obj *o, NSUInteger need) { id<MTLBuffer> n = fresh((need + 255) & ~(NSUInteger)255); if (!n) return;
     if (o->usage == 2) memcpy(n.contents, o->buf.contents, o->size); else { id<MTLBlitCommandEncoder> e = blit(); [e copyFromBuffer:o->buf sourceOffset:0 toBuffer:n destinationOffset:0 size:MIN(o->size, o->buf.length)]; [e endEncoding]; }
     [o->buf release]; o->buf = n; }
 static void reach_(int s, obj *sh) { stage *g = &C.s[s]; if (!sh) return; struct binds *t = binds(sh);
@@ -923,16 +932,18 @@ X(DispatchIndirect, void, obj *b, uint32_t o) { disp(0, 0, 0, b, o); }
    the program gets a copy: waiting for all of it would make the processor and the GPU take turns, once in every frame that uploads this way. */
 static uint32_t readwait(obj *r, uint32_t type, uint32_t fl) { if (r->usage != 3) { flush(1); return 0; }
     id<MTLCommandBuffer> c = r->wcb; if (c) { if (c == g_cb) flush(0); if (c.status < MTLCommandBufferStatusCompleted) { if (fl & 0x100000) return 0x887a000au; time_wait(c); } [r->wcb release]; r->wcb = nil; }
-    if (type != 1 && r->ucb) { if (r->ucb.status < MTLCommandBufferStatusCompleted) { id<MTLBuffer> *b = r->kind == K_BUF ? &r->buf : &r->stg, n = [g_dev newBufferWithBytes:(*b).contents length:(*b).length options:MTLResourceStorageModeShared]; [*b release]; *b = n; } [r->ucb release]; r->ucb = nil; }
+    if (type != 1 && r->ucb) { if (r->ucb.status < MTLCommandBufferStatusCompleted) { id<MTLBuffer> *b = r->kind == K_BUF ? &r->buf : &r->stg, n = fresh((*b).length); if (n) { memcpy(n.contents, (*b).contents, n.length); [*b release]; *b = n; } else { flush(0); time_wait(r->ucb); } } [r->ucb release]; r->ucb = nil; }
     return 0; }
 X(Map, uint32_t, obj *r, uint32_t sub, uint32_t type, uint32_t fl, uint64_t *m) { POOL;
     if (timing) maps++;
     if (r->kind == K_BUF) { if (type == 4) r->buf = renewed(r->buf, r->bind, r->size); else if (type != 5) { uint32_t w = readwait(r, type, fl); if (w) return w; } m[0] = (uint64_t)r->buf.contents; m[1] = (uint64_t)r->size << 32 | r->size; return 0; }
-    if (!r->stg) return E_INVALIDARG; if (type == 4) { id<MTLBuffer> n = [g_dev newBufferWithLength:r->stg.length options:MTLResourceStorageModeShared]; [r->stg release]; r->stg = n; } else if (type != 5) { uint32_t w = readwait(r, type, fl); if (w) return w; }
+    if (!r->stg) return E_INVALIDARG; if (type == 4) { id<MTLBuffer> n = fresh(r->stg.length); if (n) { [r->stg release]; r->stg = n; } else flush(1); } else if (type != 5) { uint32_t w = readwait(r, type, fl); if (w) return w; }
     uint32_t row, rows; pitch(r, sub % r->mips, &row, &rows); m[0] = (uint64_t)r->stg.contents + r->stgoff[sub]; m[1] = (uint64_t)(r->stgpitch[sub % r->mips] * rows) << 32 | r->stgpitch[sub % r->mips]; return 0; }
 X(Unmap, void, obj *r, uint32_t sub) { POOL; if (r->kind == K_TEX && r->usage == 2) { uint32_t m = sub % r->mips, row, rows; pitch(r, m, &row, &rows); upload(r, sub, (uint8_t *)r->stg.contents + r->stgoff[sub], r->stgpitch[m], r->stgpitch[m] * rows, 0); } }
 X(UpdateSubresource, void, obj *r, uint32_t sub, const uint32_t *box, const void *p, uint32_t rp, uint32_t dp) { POOL;
-    if (r->kind == K_BUF) { uint32_t o = box ? box[0] : 0, n = box ? box[3] - box[0] : r->size; if (!o && n == r->size && r->bind == 4) { r->buf = renewed(r->buf, 4, r->size); memcpy(r->buf.contents, p, n); return; } id<MTLBuffer> s = [g_dev newBufferWithBytes:p length:n options:MTLResourceStorageModeShared]; if (!o && n == r->size) { id<MTLBuffer> f = [g_dev newBufferWithLength:r->buf.length options:MTLResourceStorageModeShared]; memcpy(f.contents, p, n); if (r->bind & ~4u) { id<MTLBlitCommandEncoder> e = blit(); [e copyFromBuffer:s sourceOffset:0 toBuffer:r->buf destinationOffset:0 size:n]; [e endEncoding]; [f release]; } else { [r->buf release]; r->buf = f; } } else { id<MTLBlitCommandEncoder> e = blit(); [e copyFromBuffer:s sourceOffset:0 toBuffer:r->buf destinationOffset:o size:n]; [e endEncoding]; } [s release]; return; }
+    if (r->kind == K_BUF) { uint32_t o = box ? box[0] : 0, n = box ? box[3] - box[0] : r->size; if (!o && n == r->size && r->bind == 4) { r->buf = renewed(r->buf, 4, r->size); memcpy(r->buf.contents, p, n); return; }
+        int all = !o && n == r->size; id<MTLBuffer> s = fresh(n), f = s && all ? fresh(r->buf.length) : nil; if (!s || (all && !f)) { [s release]; flush(1); memcpy((uint8_t *)r->buf.contents + o, p, n); return; } memcpy(s.contents, p, n);
+        if (all) { memcpy(f.contents, p, n); if (r->bind & ~4u) { id<MTLBlitCommandEncoder> e = blit(); [e copyFromBuffer:s sourceOffset:0 toBuffer:r->buf destinationOffset:0 size:n]; [e endEncoding]; [f release]; } else { [r->buf release]; r->buf = f; } } else { id<MTLBlitCommandEncoder> e = blit(); [e copyFromBuffer:s sourceOffset:0 toBuffer:r->buf destinationOffset:o size:n]; [e endEncoding]; } [s release]; return; }
     if (r->tex || r->moves) upload(r, sub, p, rp, dp, box); }   /* one that is in a file has no tex */
 static void copysub(obj *d, uint32_t ds, uint32_t x, uint32_t y, uint32_t z, obj *s, uint32_t ss, const uint32_t *box) {
     if (d->kind != K_BUF && ((d->tex && ds % d->mips < d->skip) || (s->tex && ss % s->mips < s->skip))) {   /* a level that is not kept */

@@ -8,10 +8,13 @@ an address to its allocator by the address's upper bits. The engine starts about
 empty, so it takes about 5 GB of addresses before the first frame. Windows and macOS have plenty; an iPhone app has a few
 GB in all, in pieces, and the engine crashed when a region was refused. With 32 MB regions the same start takes 0.6 GB.
 
-The size is a constant in a few instructions of the allocator: shifts by 28, masks and roundings. This finds the table's
-lookup function by its code and changes those instructions and nothing else; their lengths stay the same. A player whose
-instructions are not the known set is refused. The game's own file is not changed: the output is only what gets translated.
+The size is a constant in a few instructions of the allocator: shifts by 28, masks, roundings and what sets an allocator's
+region size. Each version of the engine has them in a form of its own. This finds the table's lookup function and the
+other places by their code and changes those instructions and nothing else; their lengths stay the same. A player whose
+instructions are not one of the known sets is refused. The game's own file is not changed: the output is only what gets
+translated.
 """
+import re
 import sys
 from pathlib import Path
 
@@ -21,8 +24,27 @@ sys.path.insert(0, str(HERE))
 OLD, NEW = 28, 25
 # the lookup: and rdx,-1<<28; mov r10,rcx; mov r8,rdx; shr r8,28; movsxd rax,r8d; shr rax,12
 LOOKUP = bytes.fromhex("4881e2000000f0" "4c8bd1" "4c8bc2" "49c1e81c" "4963c0" "48c1e80c")
-BEFORE, AFTER = 0x2000, 0x8000                 # the allocator's code around it
-KNOWN = {"shift": 7, "mask": 4, "round": 3, "align": 1, "size": 1}
+BEFORE, AFTER = 0x2000, 0x8000                 # the shifts, the division and Unity 2021's size are this near to it
+_le = lambda v: (v & 0xffffffff).to_bytes(4, "little")
+SIZE, MASK, ROUND = 1 << OLD, -(1 << OLD), (1 << OLD) - 1
+_S = b"(" + re.escape(_le(SIZE)) + b")"
+# (kind, what the constant is, near the lookup only, the code with the constant in groups)
+CODE = [(kind, was, near, re.compile(code, re.S)) for kind, was, near, code in (
+    ("shift", None, True, rb"[\x48\x49]\xc1[\xe0-\xef](\x1c)"),                        # shl/shr r64, 28
+    ("mask", MASK, False, rb"[\x48\x49]\x81[\xe0-\xe7](\x00\x00\x00\xf0)"),            # and r64, -1 << 28
+    ("round", ROUND, False, rb"[\x48\x49]\x81[\xc0-\xc7](\xff\xff\xff\x0f)"),          # add r64, (1 << 28) - 1
+    ("round", ROUND, False, rb"[\x48\x49\x4c\x4d]\x8d(?:[\x80-\x83\x85-\x8b\x8d-\x93\x95-\x9b\x9d-\xa3\xa5-\xab\xad-\xb3\xb5-\xbb\xbd-\xbf])(\xff\xff\xff\x0f)"),   # lea r64, [r64 + (1 << 28) - 1]
+    ("align", SIZE, True, rb"\xb8" + _S + rb"[\x48\x49]\xf7[\xf0-\xf7]"),                # mov eax, 1 << 28; div r64
+    # an allocator's region size, and the largest step it grows by
+    ("size", SIZE, True, rb"[\x48\x49]\xc7[\x00-\x03\x06\x07]" + _S),                   # 2021: mov qword [r64], 1 << 28
+    ("size 2022", SIZE, False, rb"\x41\xb8" + _S + rb".{60,200}?\x49\x3b\xc0\x48\x8b\xc8\x49\x0f\x47\xc8\x49\x3b\xc8"),   # mov r8d, 1 << 28 ... cmp rax, r8; cmova rcx, r8; cmp rcx, r8
+    ("size 6000", SIZE, False, rb"\xb9" + _S + rb"\x48\x3d" + _S + rb"\x77\x02\x8b\xc8\x48\x81\xf9" + _S + rb"\x49\x89\x8e.{4}\x49\xc7\x86.{4}" + _S),
+    # the memory of an allocator that has all of it from the start: max(its block, 1 << 28), and rounded up to that
+    ("whole 2022", SIZE, False, rb"\xb8" + _S + rb"\x44\x0f\xb7\x46.\x41\x81\xe0\xff\x07\x00\x00\x48\x3b\xc8\x48\x0f\x47\xc1"),
+    ("whole 6000", SIZE, False, rb"\xb9" + _S + rb"\x48\x89\x86.{40,90}?\x41\x81\xe0\xff\x07\x00\x00\x48\x3b\xc1\x48\x0f\x47\xc8"))]
+KNOWN = {"2021": {"shift": 7, "mask": 4, "round": 3, "align": 1, "size": 1},
+         "2022": {"shift": 7, "mask": 3, "round": 2, "align": 1, "size 2022": 1, "whole 2022": 1},
+         "6000": {"shift": 7, "mask": 3, "round": 2, "align": 1, "size 6000": 4, "whole 6000": 1}}
 
 
 class Unknown(Exception):
@@ -30,31 +52,20 @@ class Unknown(Exception):
 
 
 def sites(code):
-    """[(offset of the constant, its new bytes, kind)] in the allocator's code around the lookup function in `code`."""
+    """[(offset of the constant, its new bytes, kind)] of the allocator's code in `code`, the engine's code section."""
     at = code.find(LOOKUP)
     if at < 0 or code.find(LOOKUP, at + 1) >= 0:
         raise Unknown("this player has no allocator table of the known kind")
-    lo, hi = max(0, at - BEFORE), min(len(code), at + AFTER)
-    le = lambda v: (v & 0xffffffff).to_bytes(4, "little")
-    size, mask, rnd = le(1 << OLD), le(-(1 << OLD)), le((1 << OLD) - 1)
     out = []
-    for i in range(lo, hi - 11):
-        b = code[i:i + 11]
-        if b[0] in (0x48, 0x49) and b[1] == 0xc1 and b[2] & 0xc0 == 0xc0 and b[2] >> 3 & 7 in (4, 5) and b[3] == OLD:
-            out.append((i + 3, bytes([NEW]), "shift"))                                # shl/shr r64, 28
-        elif b[0] in (0x48, 0x49) and b[1] == 0x81 and b[2] & 0xf8 == 0xe0 and b[3:7] == mask:
-            out.append((i + 3, le(-(1 << NEW)), "mask"))                              # and r64, -1 << 28
-        elif b[0] in (0x48, 0x49) and b[1] == 0x81 and b[2] & 0xf8 == 0xc0 and b[3:7] == rnd:
-            out.append((i + 3, le((1 << NEW) - 1), "round"))                          # add r64, (1 << 28) - 1
-        elif b[0] & 0xf8 == 0x48 and b[1] == 0x8d and b[2] & 0xc0 == 0x80 and b[2] & 7 != 4 and b[3:7] == rnd:
-            out.append((i + 3, le((1 << NEW) - 1), "round"))                          # lea r64, [r64 + (1 << 28) - 1]
-        elif b[0] == 0xb8 and b[1:5] == size and b[5] in (0x48, 0x49) and b[6] == 0xf7 and b[7] & 0xf8 == 0xf0:
-            out.append((i + 1, le(1 << NEW), "align"))                                # mov eax, 1 << 28; div r64
-        elif b[0] in (0x48, 0x49) and b[1] == 0xc7 and b[2] & 0xf8 == 0 and b[2] & 7 not in (4, 5) and b[3:7] == size:
-            out.append((i + 3, le(1 << NEW), "size"))                                 # mov qword [r64], 1 << 28
-    found = {k: sum(s[2] == k for s in out) for k in KNOWN}
-    if found != KNOWN:
-        raise Unknown(f"this player's allocator is not the known one: {found}, not {KNOWN}")
+    for kind, was, near, find in CODE:
+        new = bytes([NEW]) if was is None else _le({SIZE: 1 << NEW, MASK: -(1 << NEW), ROUND: (1 << NEW) - 1}[was])
+        for m in find.finditer(code, max(0, at - BEFORE) if near else 0, min(len(code), at + AFTER) if near else len(code)):
+            out += [(m.start(g), new, kind) for g in range(1, find.groups + 1)]
+    found = {}
+    for _, _, kind in out:
+        found[kind] = found.get(kind, 0) + 1
+    if found not in KNOWN.values():
+        raise Unknown(f"this player's allocator is not a known one: {found}")
     return out
 
 
@@ -86,7 +97,7 @@ def main():
     except Unknown as e:
         raise SystemExit(f"{src.name}: {e}")
     dst.write_bytes(new)
-    print(f"{src.name}: regions of {1 << NEW >> 20} MB instead of {1 << OLD >> 20} MB ({sum(KNOWN.values())} instructions)")
+    print(f"{src.name}: regions of {1 << NEW >> 20} MB instead of {1 << OLD >> 20} MB")
 
 
 if __name__ == "__main__":

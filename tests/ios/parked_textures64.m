@@ -1,8 +1,11 @@
 // Textures that nothing uses leave the memory of the app and come back as they were (w64/d3d11_park.h).
+#define W64_TEST_REFUSE
+int g_refuse;
 #include "../../w64/d3d11.m"
 #undef NDEBUG
 #include <assert.h>
-id<MTLFence> pe2_present_fence; uint64_t w64_memory_limit(void) { return 0; }
+#include "../../w64/vm_free.h"
+id<MTLFence> pe2_present_fence; static uint64_t g_most; uint64_t w64_memory_limit(void) { return g_most; }
 static void unused(void) {}
 void *w64_native_fn(const char *dll, const char *name) { return unused; }
 void *w64_trace_method(const char *i, const char *m, void *f) { return f; }
@@ -21,9 +24,23 @@ static int same_as(obj *o, uint32_t seed) { int ok = 1; for (uint32_t s = 0; s <
 static void settle(void) { @autoreleasepool { flush(1); park(); id<MTLCommandBuffer> c = [g_q commandBuffer]; [c commit]; [c waitUntilCompleted]; } }
 static void all_leave(void) { for (int i = 0; i < 23; i++) settle(), usleep(100000); for (int quiet = 0; quiet < 6;) { uint32_t n = g_nparked; settle(); usleep(4000); quiet = n == g_nparked && !g_making ? quiet + 1 : 0; } }
 static _Atomic int stop; static void *loader(void *a) { for (uint32_t i = 0; !stop; i++) @autoreleasepool { obj *o = make(2, 256, 256, 1, 9, 1, 98, 0, i), *v = 0, *w = 0; assert(!w_ID3D11Device_CreateShaderResourceView(0, o, 0, &v)); assert(!w_ID3D11Device_CreateShaderResourceView(0, *(obj **)a, 0, &w)); assert(w->tex || w->res->shelf); c_release(w); c_release(v); c_release(o); usleep(500); } return 0; }
-int main(void) { @autoreleasepool {
+/* a level that loads: no frame is drawn, and the textures go to files as soon as half of what the app may have is in use */
+static int loads(void) {
+    enum { N = 1500 }; static obj *t[N]; uint64_t from = used(), most = 0; for (int i = 0; i < N; i++) @autoreleasepool { t[i] = make(2, 1024, 1024, 1, 1, 1, 98, 0, i); if (i % 50 == 49) flush(1), time_wait(t_last); most = MAX(most, used()); }
+    int filed = 0; for (int i = 0; i < N; i++) filed += t[i]->shelf != 0; fprintf(stderr, "MEASURED %llu MB before, %llu at most, %d of %d in files\n", from, most, filed, N); assert(filed > N / 2 && most < 1000 && g_nshelf > 2 * ON_HAND && g_onhand <= ON_HAND + 1); for (int i = 0; i < N; i += 97) assert(same_as(t[i], i));
+    /* a new scene: all of them in one frame */
+    uint32_t top = 0; g_parkon = 0; for (int i = 0; i < N; i++) @autoreleasepool { obj *o = t[i * 37 % N]; wake(o, Drawn); assert(o->tex && !o->shelf); top = MAX(top, g_mapped); } fprintf(stderr, "MEASURED %u files at most\n", top); assert(top > ON_HAND && top <= AT_MOST); for (int i = 0; i < N; i += 53) assert(same_as(t[i], i));
+    /* no addresses for a buffer: what the program writes arrives all the same */
+    for (int whole = 0; whole < 2; whole++) for (int bind = 1; bind <= 4; bind *= 4) { obj *b = 0, *s = 0; uint32_t d[] = {4096, 0, bind, 0, 0, 0}, sd[] = {4096, 3, 0, 0x20000, 0, 0}, box[6] = {1024, 0, 0, 2048, 1, 1}; uint64_t m[2]; static uint8_t in[4096]; memset(in, 7, sizeof in); assert(!w_ID3D11Device_CreateBuffer(0, d, 0, &b) && !w_ID3D11Device_CreateBuffer(0, sd, 0, &s));
+        w_ID3D11DeviceContext_UpdateSubresource(0, b, 0, 0, in, 0, 0); g_refuse = 1; memset(in, 9, sizeof in); w_ID3D11DeviceContext_UpdateSubresource(0, b, 0, whole ? 0 : box, in, 0, 0); g_refuse = 0;
+        w_ID3D11DeviceContext_CopyResource(0, s, b); assert(!w_ID3D11DeviceContext_Map(0, s, 0, 1, 0, m)); for (int i = 0; i < 4096; i++) assert(((uint8_t *)m[0])[i] == (whole || (i >= 1024 && i < 2048) ? 9 : 7)); c_release(b); c_release(s); }
+    { obj *b = 0; uint32_t d[] = {4096, 2, 1, 0x10000, 0, 0}; uint64_t m[2]; assert(!w_ID3D11Device_CreateBuffer(0, d, 0, &b)); g_refuse = 1; assert(!w_ID3D11DeviceContext_Map(0, b, 0, 4, 0, m) && m[0]); memset((void *)m[0], 1, 4096); g_refuse = 0; c_release(b); }
+    for (int i = 0; i < N; i++) c_release(t[i]); reap(); puts("ok"); return 0; }
+int main(int argc, char **argv) { @autoreleasepool {
+    if (argc > 1) g_most = 1200ull << 20;
     setvbuf(stdout, 0, _IONBF, 0); g_dev = MTLCreateSystemDefaultDevice(); if (!g_dev) { puts("no GPU"); return 0; } g_q = [g_dev newCommandQueue];
     g_device = mk(K_DEV, "ID3D11Device1", "ID3D11Device"); g_ctx = mk(K_CTX, "ID3D11DeviceContext1", "ID3D11DeviceChild ID3D11DeviceContext"); park(); g_parkon = 0;
+    if (argc > 1) return loads();
     obj *k[] = {make(2, 1000, 300, 1, 10, 1, 98, 0, 1), make(2, 256, 256, 1, 9, 6, 71, 4, 2), make(3, 64, 64, 32, 7, 1, 28, 0, 3), make(2, 512, 512, 1, 1, 5, 77, 0, 4), make(1, 16384, 1, 1, 1, 4, 28, 0, 5), make(2, 300, 200, 1, 9, 1, 10, 0, 6)}; int n = sizeof k / sizeof *k;
     uint32_t part[6] = {98, 4, 3, 2}; obj *v[6], *low = 0; for (int i = 0; i < n; i++) assert(!w_ID3D11Device_CreateShaderResourceView(0, k[i], 0, &v[i])); assert(!w_ID3D11Device_CreateShaderResourceView(0, k[0], part, &low)); assert(low->tex.width == 125 && low->tex.mipmapLevelCount == 2);
     all_leave(); for (int i = 0; i < n; i++) if (!k[i]->shelf || k[i]->tex || v[i]->tex) printf("%d stayed\n", i);
@@ -53,6 +70,10 @@ int main(void) { @autoreleasepool {
     /* a lot of them: the memory of the app goes down, and all are back in one frame */
     enum { N = 600 }; static obj *t[N], *s[N]; uint64_t empty = used(); g_parkon = 0; for (int i = 0; i < N; i++) @autoreleasepool { t[i] = make(2, 1024, 1024, 1, 1, 1, 98, 0, i); assert(!w_ID3D11Device_CreateShaderResourceView(0, t[i], 0, &s[i])); if (i % 50 == 49) flush(1), time_wait(t_last); }
     settle(); uint64_t full = used(); all_leave(); uint64_t gone = used(); assert(g_nparked == N);
+    /* a file that nothing uses has no addresses, and the textures in it come back as they were */
+    vmf_use had, has; for (uint32_t i = 0; i < g_nshelf; i++) { pthread_mutex_lock(&g_parkm); assert(on_hand(g_shelf[i])); g_shelf[i]->pins++; pthread_mutex_unlock(&g_parkm); } assert(g_onhand == g_nshelf && g_nshelf >= 18); vmf_count(&had); for (uint32_t i = 0; i < g_nshelf; i++) g_shelf[i]->pins--;
+    for (int i = 0; i < 90 && g_onhand; i++) settle(), usleep(100000); assert(!g_onhand); usleep(300000); vmf_count(&has); assert(has.free > had.free + (g_nshelf * 32ull - 40 << 20));
+    assert(viewtex(s[N - 1]) && g_onhand == 1 && same_as(t[N - 1], N - 1));
     double a = now(); for (int i = 0; i < 100; i++) assert(viewtex(s[i])); double b = now(); flush(0); id<MTLCommandBuffer> c = [g_q commandBuffer]; [c commit]; [c waitUntilCompleted]; double d = now();
     pthread_t th[3]; for (int i = 0; i < 3; i++) pthread_create(&th[i], 0, loader, &t[i]); double worst = 0;
     for (int i = 0; i < 200; i++) @autoreleasepool { double from = now(); park(); worst = MAX(worst, now() - from); viewtex(s[i * 7 % N]); flush(0); usleep(8000); } stop = 1; for (int i = 0; i < 3; i++) pthread_join(th[i], 0); reap();
