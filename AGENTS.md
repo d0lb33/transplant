@@ -47,7 +47,8 @@ A successful port should be reproducible from a clean checkout, a private game d
 | A dropped game: its copy in the Transplant folder | `tools/bring.py`, `tests/ios/test_places.py` |
 | First run, guide and settings of the Mac app | `app/transplant/Welcome.swift`, `Guide.swift`, `Preferences.swift`, `Sunrise.swift` |
 | First run on an iPhone or iPad | `ios/LibraryUI.m` (`DaisyGuide`), `docs/IOS.md` (Many games in one app) |
-| What the Mac app holds, its icon, signing and the installer | `docs/RELEASE.md`, `app/transplant/bundle.py`, `icon.py`, `sign.sh`, `make_dmg.sh`, `installer/` |
+| What the Mac app holds, its icon, signing and the installer | `docs/RELEASE.md`, `app/transplant/bundle.py`, `converter/`, `icon.py`, `sign.sh`, `make_dmg.sh`, `installer/` |
+| The release that every push to `main` publishes, releasing from this Mac (`release.py now`), and how the Mac app updates itself | `docs/RELEASE.md`, `.github/workflows/release.yml`, `app/transplant/release.py`, `release_key.sh`, `Update.swift`, `Updates.swift`, `tests/ios/test_updates.py` |
 | The sample game | `games/sample/` |
 | Opening the Mac app as the checkout has it, built only when something changed (**Transplant Dev** in Applications) | `docs/RELEASE.md` (While you work on it), `app/transplant/latest.py`, `app/transplant/Latest.swift`, `tests/ios/test_latest.py` |
 | The name and icon of a game's app on a Mac | `tools/build_ios.py` (`mac_looks`, `shown_name`), `tools/exeicon.py` (`icon_set`), `tests/ios/test_build_ios.py` |
@@ -58,7 +59,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | What a Mac game writes into its own folder | `ios/MacFiles.m`, `ios/Library.m` (`tidy`), `tests/ios/test_mac_files.py`, `docs/MAC-GAMES.md` (Play) |
 | Steam choices, added files, file sets and DLL providers | `app/transplant/FileSets.swift`, `tools/variants64.py`, `tools/port_setup.py` (`variant`), `w64/providers.h`, `w64/loader.c`, `tests/ios/test_variants64.py`, `tests/ios/variants64.sh` |
 | Libraries of a 64-bit game, Unity plug-ins of Mono and IL2CPP games, and the games of a collection to include | `tools/libraries64.py`, `tools/port_setup.py` (`libraries_of`, `with_libraries`), `app/transplant/Libraries.swift`, `tests/ios/test_libraries64.py`, `docs/IOS.md` |
-| Microsoft libraries a game lacks, and why a game closed | `tools/ms_runtime.py`, `tools/port_setup.py` (`why`), `docs/IOS.md` |
+| Microsoft libraries a game lacks, which a build downloads from Microsoft, and why a game closed | `tools/ms_runtime.py`, `tools/ms_download.py`, `tests/ios/test_ms_download.py`, `tools/port_setup.py` (`why`), `docs/IOS.md` |
 | Xcode projects, SDK selection, build identity and export | `tools/build_ios.py`, `tools/rebuild_ios.py`, `tools/ios_shaderlib.py`, `tools/package_ios.py` |
 | Backups of saves, restoring and deleting them | `ios/Saves.m`, `ios/LibraryUI.m` (`DaisySavesPage`), `tests/ios/test_saves.py`, `docs/IOS.md` (Saves) |
 | The library of games in one app, its screens, and controller menus | `ios/Library.m`, `ios/LibraryUI.m`, `ios/PadMenu.m`, `ios/Glass.h`, `tools/build_library.py`, `tests/ios/library.sh` |

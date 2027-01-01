@@ -157,7 +157,7 @@ struct AdvancedSettings: View {
                 }
                 ForEach(port.scan.notes.filter { !$0.hasPrefix("Transplant picks the files of a 64-bit game by itself.") }, id: \.self) { Label($0, systemImage: "info.circle").foregroundStyle(.secondary) }
             }
-            if let runtime = port.scan.runtime, !port.missing.isEmpty || !port.unsure.isEmpty || !port.added.isEmpty || !runtime.absent.isEmpty { LackingSection(port: port, absent: runtime.absent) }
+            if let runtime = port.scan.runtime, !port.missing.isEmpty || !port.unsure.isEmpty || !port.added.isEmpty || !port.coming.isEmpty || !runtime.absent.isEmpty { LackingSection(port: port, absent: runtime.absent) }
             LibrariesSection(port: port)
             if port.scan.bits == 32 {
                 Section {
@@ -291,6 +291,16 @@ struct LackingSection: View {
                     Text("\(f.product). " + (f.source == "DAISY" ? "Comes with DAISY." : "Taken from \(f.source).")).font(.callout).foregroundStyle(.secondary)
                 } icon: { Image(systemName: "checkmark.circle").foregroundStyle(.green) }
             }
+            ForEach(port.coming) { f in
+                HStack(alignment: .firstTextBaseline) {
+                    Label {
+                        Text(f.name)
+                        Text("\(f.product). Transplant downloads it from Microsoft when you build.").font(.callout).foregroundStyle(.secondary)
+                    } icon: { Image(systemName: "arrow.down.circle").foregroundStyle(.tint) }
+                    Spacer()
+                    Button("Add File…") { Task { await port.addMissing() } }.help("For a Mac without internet: choose Microsoft’s installer, or the file itself")
+                }
+            }
             ForEach(port.unsure) { f in
                 Label("\(f.askedBy.prefix(3).formatted()) asks for \(f.name), which is not in this folder. The game may not need it.", systemImage: "info.circle").foregroundStyle(.secondary)
             }
@@ -300,7 +310,7 @@ struct LackingSection: View {
         } header: {
             Text("Files the Game Lacks")
         } footer: {
-            if !port.added.isEmpty { Text("Transplant puts the checked files in the app for you. Your game folder stays as it is.").foregroundStyle(.secondary) }
+            if !port.added.isEmpty || !port.coming.isEmpty { Text("Transplant puts these files in the app for you. Your game folder stays as it is.").foregroundStyle(.secondary) }
         }
     }
 }

@@ -7,12 +7,17 @@
   Python/   a small Python for Apple silicon with Capstone, which reads the instructions of a program
   Licenses/ what each part is, and its terms
 
-Direct3D 11 and 12 shaders need Apple's Metal Shader Converter. Its license lets an app include its library (section 2B), so save
-Apple's package for macOS as build/parts/Metal_Shader_Converter_3.0.pkg, or name it with TRANSPLANT_CONVERTER. Take a finished
-version: a beta can have other terms. Without the package the app uses the DAISY app's converter, if that is installed (tools/places.py, part).
+Python, Capstone, 7-Zip, UPX and Microsoft's shader compiler come from the DAISY app: the installed one (DAISY_APP names another
+place), else its release from GitHub, which is fetched once into build/parts and has to have the checksum from here.
+
+Direct3D 11 and 12 shaders need the library of Apple's Metal Shader Converter, in the converter folder. It is not in
+this repository: converter/update.py takes it out of Apple's package. Without it the app is made for other games only, and a release stops.
 
 Microsoft's C++ libraries are only in a copy that --with-kit makes, which you do not give to others."""
 import argparse
+import hashlib
+import json
+import lzma
 import os
 from pathlib import Path
 import shutil
@@ -22,13 +27,15 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 DAISY = Path(os.environ.get("DAISY_APP") or "/Applications/DAISY.app") / "Contents/Resources"
+RELEASE = ("https://github.com/nullmoth/daisy/releases/download/v1.3/DAISY.zip", 97425403, "e5fb2659d94db4a473eac02fbc589965631ef1f6595664c22aa909e615075cac")
+CONVERTER = ROOT / "app/transplant/converter"
 FOLDERS = ("runtime", "w64", "ios", "macios/kit", "pe2mac", "app/transplant/Transplant.icon", "games/mac", "tools/oodle", "tools/msc12",
            "tools/unity_patches", "tools/unity_autogen")
 # m32/shim/plugipc.h: w64/plugwin.h includes it
 FILES = ("m32/shim/plugipc.h", "LICENSE", "tools/apiargs.json.gz", "tools/pack_blocks.c", "tools/d3d9_recipes.c", "tools/shtool.c", "tools/tessellate.hlsl",
          "tools/unity_aot.sh")
 TOOLS = """port_setup port_config places build build_ios build_jobs build_library buildcache lift_cache guest_parts guest_slices module_places pieces storage sign_masks rebuild_ios guest_archive
-fault_rows a64thunks package_ios prepare_pe intake anticheat libraries64 clrmeta variants64 ms_runtime steam_appid steamstub unreal_starter unity_regions unity unity_gen unity_cache
+fault_rows a64thunks package_ios prepare_pe intake anticheat libraries64 clrmeta variants64 ms_runtime ms_download steam_appid steamstub unreal_starter unity_regions unity unity_gen unity_cache
 game_data game_kept game_place movies find_d3d9_shaders ios_shaderlib find_d3d11_shaders unity_shaders build_dx11lib dx12_shaders dx12_merged geometry
 dx12_library dx12_own convert_learned_stages gsmerge stagemerge unreal_archives dxil_kit steam_ios_helper steam_ios_wifi steam_sdk gen_steam
 bring mac_port mac_image build_m64 m64sigs cxx_kit perf_report exeicon""".split()
@@ -55,25 +62,60 @@ def version():
     return (commit or "unknown") + (" with local changes" if changed else "")
 
 
-def converter(package, engine, terms):
-    """The shader tools: Apple's library as it is in Apple's package, conv12 made for it, and Microsoft's compiler."""
-    signed = subprocess.run(["/usr/sbin/pkgutil", "--check-signature", package], capture_output=True, text=True).stdout
-    if "signed Apple Software" not in signed:
-        sys.exit(f"{package} is not signed by Apple")
+def daisy():
+    """Resources of the DAISY app."""
+    release = os.environ.get("TRANSPLANT_BUILD")        # always has the same parts, whichever Mac makes it
+    if (DAISY / "py/arm64/bin/python3").exists() and not release:
+        return DAISY
+    if os.environ.get("DAISY_APP") and not release:
+        sys.exit(f"DAISY_APP is {os.environ['DAISY_APP']}, which is not the DAISY app")
+    url, size, sha = RELEASE
+    parts = ROOT / "build/parts"
+    at = parts / f"DAISY-{sha[:8]}"
+    if not at.is_dir():
+        print(f"Getting {url}", flush=True)
+        parts.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=parts, prefix="getting-") as tmp:
+            file, out = Path(tmp) / "DAISY.zip", Path(tmp) / "out"
+            subprocess.run(["/usr/bin/curl", "-fsSL", "--retry", "3", "--proto", "=https", "--max-filesize", str(size), "-o", file, url], check=True)
+            with file.open("rb") as f:
+                if hashlib.file_digest(f, "sha256").hexdigest() != sha:
+                    sys.exit(f"{url} is not the file it should be")
+            subprocess.run(["/usr/bin/ditto", "-xk", file, out], check=True)
+            out.rename(at)
+    return at / "DAISY.app/Contents/Resources"
+
+
+def converter(engine, terms, parts):
+    """The shader tools: Apple's library as Apple signed it, conv12 made for it, and Microsoft's compiler."""
+    made = json.loads((CONVERTER / "made.json").read_text())
+    if hashlib.sha256((ROOT / "tools/msc12/conv12.c").read_bytes()).hexdigest() != made["conv12_source_sha256"]:
+        sys.exit("tools/msc12/conv12.c has changed since app/transplant/converter/conv12 was made from it. Run update.py there")
+    packed, package = CONVERTER / "libmetalirconverter.dylib.xz", ROOT / "build/parts" / made["package"]
+    if not packed.is_file() and package.is_file() and hashlib.sha256(package.read_bytes()).hexdigest() == made["package_sha256"]:
+        subprocess.run([sys.executable, CONVERTER / "update.py", "--library", package], check=True)
+    if not packed.is_file():
+        why = "Apple's shader converter is not in app/transplant/converter. docs/RELEASE.md (The shader converter) says how to get it"
+        if os.environ.get("TRANSPLANT_BUILD"):
+            sys.exit(f"{why}. A release needs it")
+        print(f"NOTE: {why}. This app builds games with Direct3D 9 and older, but not most with Direct3D 11 and 12", flush=True)
+        return
+    try:
+        library = lzma.decompress(packed.read_bytes())
+    except (lzma.LZMAError, EOFError):
+        library = b""
+    if hashlib.sha256(library).hexdigest() != made["library_sha256"]:
+        sys.exit("The library in app/transplant/converter is not the one that made.json names")
     kit = engine / "kit/sc"
-    with tempfile.TemporaryDirectory() as tmp:
-        open_ = Path(tmp) / "package"
-        subprocess.run(["/usr/sbin/pkgutil", "--expand-full", package, open_], check=True)
-        local = next(open_.glob("*/Payload/usr/local"))
-        for name in ("bin", "lib"):
-            (kit / name).mkdir(parents=True)
-        shutil.copy2(local / "lib/libmetalirconverter.dylib", kit / "lib")
-        subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64", "-mmacosx-version-min=13.0", "-O2", "-w", f"-I{local / 'include'}", "-o", kit / "bin/conv12",
-                        ROOT / "tools/msc12/conv12.c", f"-L{local / 'lib'}", "-lmetalirconverter", "-Wl,-rpath,@executable_path/../lib", "-Wl,-headerpad_max_install_names"], check=True)
-        shutil.copy2(open_ / "Resources/English.lproj/License.rtf", terms / "Metal Shader Converter.rtf")
-        shutil.copy2(local / "include/metal_irconverter/Acknowledgements.rtf", terms / "Metal Shader Converter Acknowledgements.rtf")
+    for name in ("bin", "lib"):
+        (kit / name).mkdir(parents=True)
+    (kit / "lib/libmetalirconverter.dylib").write_bytes(library)
+    (kit / "lib/libmetalirconverter.dylib").chmod(0o755)
+    shutil.copy2(CONVERTER / "conv12", kit / "bin")
+    shutil.copy2(CONVERTER / "License.rtf", terms / "Metal Shader Converter.rtf")
+    shutil.copy2(CONVERTER / "Acknowledgements.rtf", terms / "Metal Shader Converter Acknowledgements.rtf")
     for name in ("bin/dxc", "bin/dxasm", "bin/dxbc2dxil", "lib/libdxcompiler.dylib"):
-        shutil.copy2(DAISY / "kit/sc" / name, kit / name)
+        shutil.copy2(parts / "kit/sc" / name, kit / name)
 
 
 def main():
@@ -94,29 +136,24 @@ def main():
         shutil.copytree(ROOT / "games/sample", engine / "games/sample", ignore=SKIP)
     (engine / "version.txt").write_text(version() + "\n")
 
-    if not (DAISY / "py/arm64/bin/python3").exists():
-        sys.exit(f"bundle.py takes Python, Capstone and 7-Zip from the DAISY app, which is not at {DAISY.parent.parent}. DAISY_APP=<app> names another place")
-    shutil.copytree(DAISY / "py/arm64", python, symlinks=True, ignore=SKIP)
+    parts = daisy()
+    shutil.copytree(parts / "py/arm64", python, symlinks=True, ignore=SKIP)
     (engine / "bin").mkdir()
-    subprocess.run(["/usr/bin/lipo", DAISY / "bin/7zz", "-thin", "arm64", "-output", engine / "bin/7zz"], check=True)
+    subprocess.run(["/usr/bin/lipo", parts / "bin/7zz", "-thin", "arm64", "-output", engine / "bin/7zz"], check=True)
     if args.with_kit:
         for name in ("sys", "sys32"):
-            shutil.copytree(DAISY / "kit" / name, engine / "kit" / name, symlinks=True, ignore=SKIP)
+            shutil.copytree(parts / "kit" / name, engine / "kit" / name, symlinks=True, ignore=SKIP)
     terms.mkdir()
     (terms / "Parts.txt").write_text(PARTS)
     shutil.copy2(ROOT / "LICENSE", terms / "Transplant.txt")
-    shutil.copy2(DAISY / "bin/7zz-License.txt", terms / "7-Zip.txt")
-    if (DAISY / "bin/upx").is_file():
-        shutil.copy2(DAISY / "bin/upx", engine / "bin/upx")
+    shutil.copy2(parts / "bin/7zz-License.txt", terms / "7-Zip.txt")
+    if (parts / "bin/upx").is_file():
+        shutil.copy2(parts / "bin/upx", engine / "bin/upx")
         for notice in ("upx-COPYING", "upx-LICENSE"):
-            shutil.copy2(DAISY / "bin" / notice, terms / notice)
-        with (terms / "Parts.txt").open("a") as parts:
-            parts.write("\nUPX  https://upx.github.io/  GPL (upx-COPYING, upx-LICENSE). A separate program.\n")
-    package = Path(os.environ.get("TRANSPLANT_CONVERTER") or ROOT / "build/parts/Metal_Shader_Converter_3.0.pkg")
-    if package.is_file():
-        converter(package, engine, terms)
-    else:
-        print(f"NOTE: {package.name} is not in {package.parent}, so this app needs the DAISY app for some Direct3D 11 and 12 games (docs/RELEASE.md)")
+            shutil.copy2(parts / "bin" / notice, terms / notice)
+        with (terms / "Parts.txt").open("a") as f:
+            f.write("\nUPX  https://upx.github.io/  GPL (upx-COPYING, upx-LICENSE). A separate program.\n")
+    converter(engine, terms, parts)
     # what a build starts first has to work from here, with this Python and nothing else
     r = subprocess.run([python / "bin/python3", "-I", "-B", engine / "tools/port_setup.py", "--help"], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "HOME": os.environ["HOME"]})
     if r.returncode:

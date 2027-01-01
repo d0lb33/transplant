@@ -15,7 +15,7 @@ hdiutil create -quiet -size "$((size + 40))m" -fs HFS+ -volname "${name%.app}" "
 mkdir "$tmp/at"; disk="$(hdiutil attach -nobrowse -noautoopen -mountrandom "$tmp/at" "$tmp/disk.dmg" | awk -F'\t' '/\/dev\//{ if ($3 != "") print $3 }' | tail -1)"
 [ -d "$disk" ] || { echo "The disk could not be opened" >&2; exit 1; }
 ditto "$app" "$disk/$name"; ln -s /Applications "$disk/Applications"
-mkdir "$disk/.background"; "$tmp/art" "$disk/.background/background.tiff"
+mkdir "$disk/.background"; "$tmp/art" "$disk/.background/background.tiff" ${TRANSPLANT_NOTARY:+notarized}
 python3 "$here/installer/layout.py" "$disk" "$name"
 if [ -f "$app/Contents/Resources/Transplant.icns" ]; then cp "$app/Contents/Resources/Transplant.icns" "$disk/.VolumeIcon.icns"; xcrun SetFile -a C "$disk" 2>/dev/null || true; fi
 rm -rf "$disk/.fseventsd" "$disk/.Trashes"

@@ -4,7 +4,8 @@ looked for in tools/libraries64.py, which takes Microsoft's from here (wide=True
 
 A game's own files import msvcr90.dll, msvcp90.dll or mfc90.dll, and its folder has only the installer (vcredist_x86.exe).
 runtime/crt32.c answers for the C runtime, but C++ exceptions, casts between classes and the C++ library are Microsoft's own
-code. vcruntime140.dll, which comes with DAISY, has the first two for every version. The rest is taken out of the installer.
+code. vcruntime140.dll, the newest, has the first two for every version. The rest is taken out of the installer in the game's
+folder. What is in neither place, a build gets from Microsoft (tools/ms_download.py).
 
 D3DX is the same: runtime/d3dx9.m answers for text and a few pictures. A game that asks it for more, such as compiling a shader,
 crashes without Microsoft's d3dx9_43.dll. That one loads D3DCompiler_43.dll while it runs."""
@@ -21,6 +22,7 @@ import tempfile
 
 import build as daisy_build
 import build_ios
+import ms_download
 import places
 
 HERE = Path(__file__).resolve().parent.parent
@@ -47,8 +49,30 @@ def product(name, wide=False):
     return f"Microsoft Visual C++ {'2019 or later' if LATER.match(name) else YEARS[m[1]]} ({'x64' if wide else 'x86'})"
 
 
+def package(name, wide=False):
+    """The key of the download in tools/ms_download.py that has a library, or None."""
+    m = CXX.match(name)
+    key = ("directx" if D3DX.match(name) else m[1] if m else "", wide)
+    return key if key in ms_download.PACKAGES else None
+
+
+def from_microsoft(names, wide=False):
+    """(installer, the names it should have) for libraries that are nowhere else. Nothing outside of a build."""
+    wanted = {}
+    for name in sorted(names) if ms_download.told else ():
+        if key := package(name, wide):
+            wanted.setdefault(key, []).append(name)
+    for key, those in wanted.items():
+        yield ms_download.get(key, product(those[0], wide)), those
+
+
+def coming(name, wide=False):
+    """What a scan says about a library that is not here yet: the next build gets it, or ''."""
+    return ms_download.MICROSOFT if package(name, wide) else ""
+
+
 def kit(wide=False):
-    """The folder with the newest of these libraries, which came with this app or with DAISY."""
+    """The folder with the newest of these libraries, which came with this app or with DAISY, if that is installed."""
     if wide:
         return Path(os.environ.get("DAISY_SYS") or places.part("kit/sys"))
     return Path(os.environ.get("DAISY_SYS32") or places.part("kit/sys32"))
@@ -67,7 +91,8 @@ def is_library(path, name, wide=False):
             return pe.machine == 0x8664 and pe.cstr(struct.unpack_from("<I", pe.img, pe.dirs[0][0] + 12)[0]).lower() == name
         pe = PE(str(path))
         at = pe.off(pe.u32(pe.dirs[0][0] + 12))
-        return bytes(pe.b[at:at + 64]).split(b"\0")[0].decode("latin1").lower() == name
+        calls = bytes(pe.b[at:at + 64]).split(b"\0")[0].decode("latin1").lower()
+        return calls == name or calls == "d3dcompiler.dll" and Path(path).name.lower() == name and D3DX.match(name) is not None     # the oldest lack their number
     except (Exception, SystemExit):      # PE ends the program for a file that is not 32-bit
         return False
 
@@ -127,14 +152,16 @@ def take_out(source, wanted, dest, wide=False):
             (tmp / "cabs").mkdir()
             subprocess.run([tool, "x", "-y", "-bd", f"-o{tmp / 'in'}", "--", str(path)], stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
-            files = [p for p in sorted((tmp / "in").rglob("*")) if p.is_file() and not p.is_symlink()]
+            files = [p for p in (tmp / "in").rglob("*") if p.is_file() and not p.is_symlink()]
+            names = [w[:-4] for w in wanted]        # DirectX has more than a hundred cabinets, and the name says what is in one
+            files.sort(key=lambda p: (not any(n in p.name.lower() for n in names), not any(re.search(r"_\d+", n) and re.search(r"_\d+", n)[0] in p.name for n in names), p))
             for p in files:
                 keep(p)
-            inner = [p for p in files if p.suffix.lower() in (".cab", ".msi", ".exe") or is_cabinet(p)]
+            inner = [p for p in files if p.suffix.lower() in (".cab", ".msi", ".msm", ".exe") or is_cabinet(p)]
             if depth == 0 or not inner:
                 inner += cabinets(path, tmp / "cabs")
             for p in inner:
-                if wanted - set(got) and p.stat().st_size < Path(path).stat().st_size + 1:
+                if wanted - set(got) and p.stat().st_size < 4 * Path(path).stat().st_size + 1:      # the package of 2005 is larger than its installer
                     look(p, depth + 1)
     if Path(source).suffix.lower() == ".dll":
         keep(source)
@@ -205,8 +232,8 @@ def survey(files, own, sources=()):
 
     files: paths of its translated files. own: names of every library in its folder. sources: folders with libraries that
     were taken out of an installer. Returns (needs, missing, absent):
-    needs: libraries of Microsoft's to put in the app, each {name, product, asked_by, path, source}. The last two are '' for
-      one that is in none of the places.
+    needs: libraries of Microsoft's to put in the app, each {name, product, asked_by, path, source}. path is '' for one that is
+      in none of the places, and source then says whether a build gets it from Microsoft.
     missing: {name, asked_by} that should have been in the game folder.
     absent: {name, asked_by} of libraries of Windows that Transplant has nothing of."""
     names, asked, beyond = {Path(f).name.lower() for f in files}, {}, set()
@@ -233,7 +260,7 @@ def survey(files, own, sources=()):
         place = next((p for p in folders if (p / want).is_file()), None)
         path = place and place / want
         needs.append({"name": want, "product": product(want), "asked_by": asked[dll], "path": str(path or ""),
-                      "source": "" if not path else "DAISY" if place == kit() else origins(place).get(want, "added")})
+                      "source": coming(want) if not path else "DAISY" if place == kit() else origins(place).get(want, "added")})
         if path:
             before = set(asked)
             read(path, want)
@@ -266,6 +293,8 @@ def look(folder, files, own, given, dest):
             lacking -= set(got)
             if not lacking:
                 break
+        for source, names in from_microsoft(lacking):
+            note_origin(dest, take_out(source, names, dest), ms_download.MICROSOFT)
 
 
 def take_wide(folder, wanted, given, dest):
@@ -279,6 +308,8 @@ def take_wide(folder, wanted, given, dest):
         lacking -= set(got)
         if not lacking:
             break
+    for source, names in from_microsoft([n for n in lacking if not (kit(True) / n).is_file()], True):
+        note_origin(dest, take_out(source, names, dest, True), ms_download.MICROSOFT)
     found = {}
     for name in wanted:
         if given and (Path(given) / name).is_file():

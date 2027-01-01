@@ -61,6 +61,7 @@ import libraries64  # noqa: E402
 import geometry  # noqa: E402
 import mac_port  # noqa: E402
 import movies  # noqa: E402
+import ms_download  # noqa: E402
 import ms_runtime  # noqa: E402
 import places  # noqa: E402
 import port_config as config  # noqa: E402
@@ -115,7 +116,7 @@ def programs(folder):
     except (IndexError, ValueError):
         raise Problem(f"Could not read this folder: {err.splitlines()[-1] if err else 'no answer'}")
     if rows.get("kind") == "linux":
-        raise Problem("This is a Linux program. Use the DAISY app for it")
+        raise Problem("This is a Linux program. Transplant takes Windows and Mac games")
     rows = [{"exe": c["exe"].replace("\\", "/"), "why": c.get("why", "")} for c in rows["candidates"]]
     if not rows:
         raise Problem("No Windows program and no Mac game was found in this folder")
@@ -392,7 +393,7 @@ def scan_windows(folder, exe, launcher, dest):
         "stop": stop, "notes": notes, "preset": known[0] if known else "",
         "launcher": launcher, "launcher_files": extra, "starter_options": [] if launcher else unreal_starter.options(folder, exe),
         **({"libraries": libraries} if bits == 64 else {}),
-        "runtime": {"needs": [{k: v for k, v in n.items() if k != "path"} for n in needs],
+        "runtime": {"needs": [{**{k: v for k, v in n.items() if k != "path"}, "coming": bool(n["source"] and not n["path"])} for n in needs],
                     "missing": [{"product": "", "source": "", **n} for n in missing], "absent": [n["name"] for n in absent if n["name"] != "d3d8.dll"]},
         "steam": {"files": steam, "app_id": app_id or 0, "choices": choices},
         "suggested": {
@@ -1081,6 +1082,7 @@ class Progress:
 ERRORS = (
     (r"Needed module failed to lift/compile: (.+)", "Could not translate {0}. Switch it off if the game can do without it, then build again"),
     (r"Steam helper stopped: Steam initialization failed", "Open Steam on this Mac and sign in, then build again. Steam has to confirm that you own this game"),
+    (r"(iOS [\d.]+) is not installed", "Xcode does not have {0} yet, which an app for iPhone and iPad needs. In Xcode, choose Settings > Components and get it there, then build again"),
     (r"Steam helper stopped: (.+)", "Steam could not confirm that you own this game: {0}"),
     (r"^(?:error|ConnectionError): (.+)", "{0}"),
 )
@@ -1273,7 +1275,7 @@ def build(dest, target, no_zip=False):
     if not (dest / PORT).is_file():
         raise Problem(f"The port's settings cannot be read: there is no {PORT} in {dest}")
     try:
-        with game_place.held(dest):
+        with game_place.held(dest), ms_download.allowed(lambda product, done, total: tell_step(0.01, f"Getting {product}", done, total)):
             ready(dest)
             game_kept.settle(dest)
             p, sets = config.load(dest)
@@ -1548,6 +1550,18 @@ def other_airs(other, out):
             buildcache._copy(f, kept)
 
 
+def microsoft64(dest, port):
+    """The folder where tools/daisy64.py looks for Microsoft's libraries that the game lacks."""
+    if ms_runtime.kit(True).is_dir():
+        return ms_runtime.kit(True)
+    keep = dest / "runtime"
+    keep.mkdir(exist_ok=True)
+    libraries64.find(port["folder"], port["exe"], dest / GIVEN, keep, port.get("libraries"))       # puts them there
+    for own in (dest / GIVEN).glob("*.dll"):
+        shutil.copy2(own, keep)
+    return keep
+
+
 def build_port_mac64(dest, port, settings, started, plan=None, unpacked=None):
     """Build a 64-bit game as a desktop Mac app with tools/daisy64.py, with the game's own windows and Steam library. It
     makes its shaders as it runs. `build --for mac` makes the Mac Catalyst app, which has them. The same progress.json and log that the
@@ -1570,9 +1584,7 @@ def build_port_mac64(dest, port, settings, started, plan=None, unpacked=None):
     if (own := dest / "mac.args").is_file():        # options of daisy64.py for this game, one on a line, as in options.args
         command += [line.strip() for line in own.read_text().splitlines() if line.strip()]
     env = dict(os.environ, DAISY_ARCH="arm64", DAISY_OUT=str(out))
-    env.setdefault("DAISY_SYS", str(places.part("kit/sys")))
-    if not os.path.isdir(env["DAISY_SYS"]):
-        raise Problem("This kind of Mac app needs Microsoft's libraries, which are missing. Installing the free DAISY app adds them")
+    env.setdefault("DAISY_SYS", str(microsoft64(dest, port)))
     print("$ " + shlex.join(command), flush=True)
     note = dest / "built-mac.json"
     record = {"for": "mac", "started": now(), "transplant": transplant_version(), "settings": settings,
@@ -2185,7 +2197,7 @@ def reason(lines, port, build, words=""):
     helper = next(((dll, f) for dll, f in reversed(lacks) if ms_runtime.D3DX.match(dll.lower())), None) if crash else None
     if helper and helper[0].lower() not in build.get("added", []):
         return answer("The game needs Microsoft's DirectX files, which this build does not have", f"It asked for {helper[1]} from {helper[0]}, then crashed.",
-                      f"Add {helper[0]} on the game's page and build it again. It is part of {ms_runtime.product(helper[0].lower())}, a free download from Microsoft")
+                      f"Build it again. Transplant gets {helper[0]} from Microsoft and puts it in the app")
     if crash or any("unhandled exception" in t or "terminate() - an exception" in t for t in lines):
         inside = next((m for m in map(INSIDE.search, reversed(lines)) if m), None) if crash else None
         if inside:

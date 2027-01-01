@@ -11,6 +11,7 @@
 //       with made-up games: does what each new line of the file says, and says what syncing shows for the first game
 //   TRANSPLANT_CONTAINERS=<folder> SNAPSHOT_MODS=<app with a made-up game> SNAPSHOT_DIR=<folder with a.zip, b.zip and other.zip>: its mods, as the sheet has them
 //   TRANSPLANT_DEMO=1 SNAPSHOT_QUEUE=1: made-up builds one after another, as the queue has them (tests/ios/queue.sh)
+//   SNAPSHOT_UPDATE=<file>, in an app made with TRANSPLANT_BUILD and TRANSPLANT_FEED: updates itself as the sheet does, after a window was closed. Says each step in the file
 //   SNAPSHOT_OPEN=<port folder of a built Mac game>: opens it as the Open button does, or says what is in the way (tests/ios/mac_files.sh)
 import AppKit
 import SwiftUI
@@ -28,6 +29,7 @@ import Network
             await port.open(); print("opened \(port.playing) \(port.problem)"); exit(0)
         }
         if let to = env["SNAPSHOT_MOVE"] { await move(library, to) }
+        if let file = env["SNAPSHOT_UPDATE"] { await update(library, file) }
         if let file = env["SNAPSHOT_SYNC"] { await sync(library, file) }
         guard let dir = env["SNAPSHOT_DIR"], let game = env["SNAPSHOT_GAME"] ?? env["SNAPSHOT_OUTSIDE"] else { return }
         func shot(_ name: String) async {
@@ -360,6 +362,21 @@ import Network
         return map
     }
 
+    private static func update(_ library: Library, _ file: String) async {
+        let up = Updates.shared
+        func say(_ s: String) { let f = fopen(file, "a"); fputs(s + "\n", f); fclose(f) }          // the new one goes on in it
+        library.gettingApp = true
+        await up.look(asked: true); say("\(up.build) \(up.state) \(up.update?.version ?? "")")
+        if up.state == .newest { exit(0) }
+        up.install()
+        for _ in 0..<1200 { if up.state == .waiting { break }; if case .failed(let why) = up.state { say("failed \(why)"); exit(1) }; try? await Task.sleep(for: .milliseconds(100)) }
+        try? await Task.sleep(for: .seconds(3))
+        say("\(up.state) for \(up.inTheWay ?? "nothing")")
+        library.gettingApp = false
+        try? await Task.sleep(for: .milliseconds(100)); up.asking = true       // it closes its own sheet
+        try? await Task.sleep(for: .seconds(20)); say("still here: \(up.state)"); exit(1)
+    }
+
     private static func tour(_ library: Library, _ dir: String) async -> Never {
         try? await Task.sleep(for: .seconds(1))
         guard let window = NSApp.windows.first(where: { $0.isVisible && $0.toolbar != nil }) else { print("no window"); exit(1) }
@@ -406,8 +423,20 @@ import Network
                     library.deviceTab = .log; await shot("device-log" + end); library.show(.new); await shot("device-new" + end); library.selected = nil
                 }
                 if ProcessInfo.processInfo.environment["SNAPSHOT_TOUR"] == "devices" { await devices(); continue }
+                func updates() async {
+                    let u = Update(version: "1.0.693", build: 693, system: "14.0", url: Updates.page, size: 1, sha256: "", unpacked: 1, page: Updates.page, changes: [
+                        .init(build: 693, text: "Get Microsoft’s libraries by itself when a game needs them"), .init(build: 692, text: "Make every key work, tell games on a Mac about its mouse and gamepad, and name their apps"),
+                        .init(build: 691, text: "Open and save files with the picker of iOS in Mac, 32-bit and 64-bit games")])
+                    let up = Updates.shared
+                    up.show(u, .found); await shot("update-line" + end); up.asking = true; await shot("update" + end)
+                    up.show(u, .getting(0.4)); await shot("update-getting" + end); up.show(u, .waiting); await shot("update-waiting" + end)
+                    up.show(u, .failed(Update.Problem.damaged.localizedDescription)); await shot("update-failed" + end); up.show(nil, .newest); await shot("update-newest" + end)
+                    up.asking = false; up.show(nil, .quiet); try? await Task.sleep(for: .milliseconds(500))
+                }
+                if ProcessInfo.processInfo.environment["SNAPSHOT_TOUR"] == "updates" { await updates(); continue }
+                await updates()
                 library.ports = []; await shot("empty" + end)
-                var places = MacPlaces(); places.applications = ["/nowhere"]; places.selected = nil; places.others = []; places.steam = nil; places.steamOpen = false; places.room = 81_000_000_000; places.ownKit = false
+                var places = MacPlaces(); places.applications = ["/nowhere"]; places.selected = nil; places.others = []; places.steam = nil; places.steamOpen = false; places.room = 81_000_000_000; places.rosetta = false
                 ThisMac.shared.show(places.needs())
                 for step in 0..<4 { Self.step = step; library.welcoming = false; try? await Task.sleep(for: .milliseconds(250)); library.welcoming = true; await shot("welcome-\(step + 1)" + end) }
                 library.welcoming = false

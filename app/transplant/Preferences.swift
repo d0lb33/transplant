@@ -49,6 +49,7 @@ struct AboutTab: View {
                 Link("Project Page", destination: URL(string: "https://github.com/d0lb33/transplant")!)
             }
             .padding(.top, 8)
+            UpdateSettings().padding(.top, 14)
         }
         .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
     }

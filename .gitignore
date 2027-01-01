@@ -25,3 +25,6 @@ tests/m32smoke/work/
 *.mobileprovision
 *.p12
 .env
+
+# Apple's library, which goes in the app and not in this repository (docs/RELEASE.md, The shader converter).
+libmetalirconverter.dylib*

@@ -143,16 +143,15 @@ One app holds all your games, each with its own cover, settings and saves. Every
 - A Windows copy of a game you own, installed to a folder, or a [Mac game](docs/MAC-GAMES.md), for Apple silicon if you can choose
 - A way to sign apps, such as SideStore or Xcode with your Apple Account
 
-**1. Make the Mac app**
+**1. Get the Mac app.** Download [**Transplant.dmg**](https://github.com/d0lb33/transplant/releases/latest/download/Transplant.dmg), open it and drag Transplant to Applications.
 
-```sh
-git clone https://github.com/d0lb33/transplant.git
-cd transplant
-app/transplant/build.sh && app/transplant/make_dmg.sh
-open build/Transplant.dmg
-```
+The first time you open it, macOS says that it could not check the app, because Transplant is not notarized by Apple yet:
 
-Drag Transplant to Applications and open it. Making it takes the Python in the [DAISY app](https://github.com/nullmoth/daisy/releases/latest). The finished app has its own, so you can delete this folder afterward. It shows you around, and says what this Mac still needs. For DirectX 11 and 12 games, first add [Apple's shader converter](docs/RELEASE.md#the-shader-converter).
+1. Press **Done**.
+2. Open **System Settings > Privacy & Security** and scroll down.
+3. Press **Open Anyway** beside Transplant, and confirm.
+
+You do this once. Transplant then shows you around, says what this Mac still needs, and offers new versions by itself. It needs no other app than Xcode. If a game lacks one of Microsoft's libraries, Transplant gets it from Microsoft when you build.
 
 **2. Build a game.** Drop its folder on the window. Transplant chooses the settings. Press **Build**, then **Play**. No game at hand? Try Little Sprout, a tiny game that comes with it.
 
@@ -163,6 +162,20 @@ Your games and everything made from them are in one folder, `Transplant` in your
 **4. Send the game.** Press **+** beside **Devices** on the Mac and open **Settings > Your Devices** on the iPhone or iPad. Pair them, then press **Send**.
 
 The [porting guide](docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) explains every setting. If a game doesn't start, try it on the Mac first, where problems are quicker to find.
+
+<details>
+<summary><b>Make the Mac app from source</b></summary>
+
+```sh
+git clone https://github.com/d0lb33/transplant.git
+cd transplant
+app/transplant/build.sh && app/transplant/make_dmg.sh
+open build/Transplant.dmg
+```
+
+This needs Xcode. For games with DirectX 11 and 12, first add [Apple's shader converter](docs/RELEASE.md#the-shader-converter), a free download. A few parts come from a release of [DAISY](https://github.com/nullmoth/daisy), which the script downloads once. The finished app has everything inside, so you can delete the folder afterward. A copy made this way does not update itself. [More about releases](docs/RELEASE.md).
+
+</details>
 
 <details>
 <summary><b>Build from the command line instead</b></summary>

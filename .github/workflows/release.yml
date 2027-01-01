@@ -1,0 +1,75 @@
+# Every push to main becomes a release of the Mac app, unless someone released it from a Mac already (docs/RELEASE.md).
+name: Release
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 */3 * * *" # for a push whose run failed, as when GitHub had no Mac free
+  workflow_dispatch:
+
+# One at a time. While one runs, GitHub keeps only the newest of those that wait, and that one has the changes of the others too.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  look:
+    if: github.repository == 'd0lb33/transplant' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      needed: ${{ steps.look.outputs.needed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 app/transplant/release.py needed >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: look
+    if: needs.look.outputs.needed == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the number of commits is the version
+          persist-credentials: false
+      # Apple's license lets the app have this library, but it is not for a public repository. bundle.py checks its SHA-256
+      - name: Look for the converter's repository
+        env:
+          REPO: ${{ vars.TRANSPLANT_PARTS_REPO }}
+          KEY: ${{ secrets.TRANSPLANT_PARTS_KEY }}
+        run: |
+          if [ -z "$REPO" ] || [ -z "$KEY" ]; then
+            echo "::error::Run app/transplant/converter/share.sh once (docs/RELEASE.md)"; exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ vars.TRANSPLANT_PARTS_REPO }}
+          ssh-key: ${{ secrets.TRANSPLANT_PARTS_KEY }}
+          path: build/private-parts
+          persist-credentials: false
+      - run: mv build/private-parts/libmetalirconverter.dylib.xz app/transplant/converter/
+      - name: Build
+        run: python3 app/transplant/release.py make build/release
+      - name: Sign
+        env:
+          TRANSPLANT_UPDATE_KEY: ${{ secrets.TRANSPLANT_UPDATE_KEY }}
+        run: python3 app/transplant/release.py sign build/release
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 app/transplant/release.py publish build/release
