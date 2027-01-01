@@ -1,11 +1,12 @@
 # Games
 
-Build presets and test results for [Transplant](../README.md). The ten Windows games in the first table have started and run on an iPhone (A20 Pro). [One more](#on-a-mac) has only run on a Mac. Each entry identifies where it ran. Bring your own installed game files and build on a Mac with Xcode.
+Build presets and test results for [Transplant](../README.md). The eleven Windows games in the first table have started and run on an iPhone (A20 Pro). [One more](#on-a-mac) has only run on a Mac. Each entry identifies where it ran. Bring your own installed game files and build on a Mac with Xcode.
 
 | Game | Settings | On a device | Known limits |
 |---|---|---|---|
 | L.A. Noire (32-bit, Direct3D 9) | [la-noire.args](la-noire.args) | Plays on iPhone (A20 Pro) at the game's own limit of 30 fps, and 28 to 30 in busy streets at 720p. The engine before it fell to 12 to 25 fps in scenes that heavy. 1080p mostly holds 30 too, with the graphics chip nearly full. Tested for five minutes. That build used a modified copy with a hand-picked DLL list; **these settings, for an unmodified Steam copy, are untested** | Pauses of 0.1 to 0.2 seconds when some effects appear for the first time |
 | Lawn Mowing Simulator (64-bit, Unity 2021.1 IL2CPP, Direct3D 11) | [lawn-mowing-simulator.args](lawn-mowing-simulator.args) | Plays on iPhone (A20 Pro) at 53 to 60 fps in a level at 720p, where the engine before it ran at about 28. At 1080p, Frame Rate Auto settles on an even 30. Tested for two minutes, without the phone getting warm | Uses about 2.8 GB of memory in a level. Loading pauses for up to 0.7 seconds. Career asks for a company name: use the keyboard button beside the gear |
+| Lawn Mowing Simulator 2 (64-bit, Unity 6 IL2CPP, Direct3D 12) | Set up in the [Transplant app](../docs/WINDOWS-GAME-PORTING.md#use-the-transplant-app-instead) | Plays on iPhone (A20 Pro) at an even 30 fps at 720p and 1080p, with the limit at 30, and on iPad Pro (M5) at 49 to 55 fps at 1080p with Balanced upscaling. With a modified copy. See [Lawn Mowing Simulator 2](#lawn-mowing-simulator-2) | The iPhone does not hold 60. Short stops when new grass appears. An unmodified Steam copy is untested |
 | The Simpsons: Hit & Run (32-bit, Direct3D 8) | [simpsons-hit-and-run.args](simpsons-hit-and-run.args) | Plays on iPhone (A20 Pro) at 59 fps on average and 800x600, with a limit of 60. The lowest five seconds in play were 54. About a minute before play, probably videos, runs at 30. Two runs, seven and five minutes of play, with the faster engine and the [Xbox icons](../docs/IOS-MODS.md#controller-button-icons) mod. The phone stayed cool, and memory between 180 and 235 MB | Paired controller, iPad and later missions are untested. The tutorial shows keyboard prompts |
 | Portal 2 (32-bit, Source, Direct3D 9) | [portal-2.args](portal-2.args) | Plays on iPhone (A20 Pro) at 54 to 60 fps at 1024x768, in one session of under three minutes, with a modified copy. See [Portal 2](#portal-2) | A clean Steam copy is expected to stop at Single Player |
 | Left 4 Dead (32-bit, Source, Direct3D 9) | [left-4-dead.args](left-4-dead.args) | Plays on iPhone (A20 Pro) at 38 to 54 fps at 1024x768 after loading, in one session of two minutes, with a modified copy. The controller works. See [Left 4 Dead](#left-4-dead) | An unmodified Steam copy is untested and expected to stop before the menu. Pauses while shaders were made, up to 1.8 seconds, in the build that was measured |
@@ -57,6 +58,27 @@ A 64-bit Unity game needs its shaders converted first ([why](../docs/IOS.md#dire
 The last step needs the `learn` folder of a run on the Mac. Lawn Mowing Simulator draws its grass with those shaders.
 
 The [porting guide](../docs/WINDOWS-GAME-PORTING.md) covers installing a game to a folder, signing and problems.
+
+### Lawn Mowing Simulator 2
+
+The launch option `-force-d3d12` makes the game draw with Direct3D 12. Leave **Precompiled shaders** on. These sessions are from 1 January 2027, with the game's **Handheld** quality. Its menu calls the upscaling DLSS, but the game uses FSR 3 here.
+
+| Device | Resolution and upscaling | Limit | Frame rate while mowing | Memory |
+|---|---|---|---|---|
+| iPhone (A20 Pro) | 1280x720, Performance | 30 | 30 fps on average, never under 29, over 5 minutes | 2.3 GB |
+| iPhone (A20 Pro) | 1572x1080, Performance | 30 | 30 fps on average, never under 28, over 6 minutes | 2.3 GB |
+| iPhone (A20 Pro) | 1536x1080, Balanced, newest build | 30 | 30 fps on average, never under 28, over 5 minutes | 1.8 GB |
+| iPhone (A20 Pro) | 1280x720, Performance | 60 | 37 fps on average, 34 to 38, over 2 minutes, after iOS had slowed the processor | 2.2 GB |
+| iPad Pro 11-inch (M5) | 1568x1080, Native | none | 38 fps on average, 35 to 39, over 1 minute | 2.1 GB |
+| iPad Pro 11-inch (M5) | 1568x1080, Balanced | none | 52 fps on average, 49 to 55, over 75 seconds | 2.2 GB |
+
+Each number is an average over five seconds. The scenes and builds differ, so the table does not compare the devices exactly.
+
+Use a limit of 30 on the iPhone. With a higher one, iOS slows the processor to about half its speed within a minute or two. In the longest session, after 16 minutes and with the limit raised for a while, the phone was hot and 1080p fell to 20 to 30 fps. On the iPad, 40 should hold at 1080p with Balanced or Performance, but that limit is untested there.
+
+**Known problems:** the game builds new patches of grass in one frame, which stops the picture for 0.1 to 0.2 seconds on the iPad as you drive into them. Loading a lawn and changing the quality stopped an older build for 7 to 8 seconds on the iPad. In a newer one the longest stop while loading was 0.6 seconds. The game used 4.7 GB at the iPad's full resolution, close to what iOS allows.
+
+These builds used a modified copy with its own Steam library, which is not part of these instructions. The game with a Steam account is untested.
 
 ### The Simpsons: Hit & Run
 
