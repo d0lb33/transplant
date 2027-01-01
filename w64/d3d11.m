@@ -4,6 +4,14 @@
 #include "../runtime/refresh.h"
 #include "../runtime/modes.h"
 #include "w64.h"
+/* Most calls into Direct3D leave the processor in the program's mode (maths, a64glue.c). What makes shaders and pipelines takes the system's */
+#ifdef __aarch64__
+static inline uint64_t own_maths(void) { uint64_t v; __asm__ volatile("mrs %0, fpcr" : "=r"(v)); if (v & 2) __asm__ volatile("msr fpcr, %0" : : "r"(v & ~2ull)); return v; }
+static inline void back_maths(uint64_t v) { if (v & 2) __asm__ volatile("msr fpcr, %0" : : "r"(v)); }
+#else
+static inline uint64_t own_maths(void) { return 0; }
+static inline void back_maths(uint64_t v) {}
+#endif
 #include <TargetConditionals.h>
 #if TARGET_OS_IOS
 #import <UIKit/UIKit.h>
@@ -270,16 +278,16 @@ static id<MTLBuffer> fresh(NSUInteger n) {
 static void flush(int wait);
 /* A constant, vertex or index buffer the program discards comes back once the GPU is past everything that could read it. Making a new one
    for each Map is a call into the kernel, thousands of times a frame. */
-static struct { NSUInteger len; struct { id<MTLBuffer> b; uint64_t ser; } *q; uint32_t at, n, cap; } g_pool[256]; static uint64_t g_pooled;
+static struct { NSUInteger len; struct { id<MTLBuffer> b; uint64_t ser; uint32_t used; } *q; uint32_t at, n, cap; } g_pool[256]; static uint64_t g_pooled;
 static id<MTLBuffer> renewed(id<MTLBuffer> old, uint32_t bind, uint32_t size) {   /* takes old, gives one of the same length with undefined contents, and zeros behind its size (reach) */
     NSUInteger len = old.length; uint32_t h = (uint32_t)(len >> 8) * 2654435761u >> 24, k = 0; while (k < 256 && g_pool[(h + k) & 255].len && g_pool[(h + k) & 255].len != len) k++;
     if (k == 256 || bind & ~7u) { id<MTLBuffer> b = fresh(len); if (!b) { flush(1); return old; } [old release]; return b; }
-    typeof(&g_pool[0]) p = &g_pool[(h + k) & 255]; p->len = len; id<MTLBuffer> b = nil; if (p->n && p->q[p->at].ser <= g_done) { b = p->q[p->at].b; p->at = (p->at + 1) % p->cap; p->n--; g_pooled -= len; }
-    int made = !b; if (made && !(b = fresh(len))) { flush(1); return old; }
+    typeof(&g_pool[0]) p = &g_pool[(h + k) & 255]; p->len = len; uint32_t used = 0; id<MTLBuffer> b = nil; if (p->n && p->q[p->at].ser <= g_done) { b = p->q[p->at].b; used = p->q[p->at].used; p->at = (p->at + 1) % p->cap; p->n--; g_pooled -= len; }
+    if (!b && !(b = fresh(len))) { flush(1); return old; }
     if (g_pooled + len > 64u << 20) [old release]; else {
         if (p->n == p->cap) { uint32_t c = p->cap ? 2 * p->cap : 8; typeof(p->q) q = malloc(c * sizeof *q); for (uint32_t i = 0; i < p->n; i++) q[i] = p->q[(p->at + i) % p->cap]; free(p->q); p->q = q; p->cap = c; p->at = 0; }
-        uint32_t e = (p->at + p->n++) % p->cap; p->q[e].b = old; p->q[e].ser = g_ser; g_pooled += len; }
-    if (!made && bind & 5 && len > size) memset((char *)b.contents + size, 0, len - size);
+        uint32_t e = (p->at + p->n++) % p->cap; p->q[e].b = old; p->q[e].ser = g_ser; p->q[e].used = size; g_pooled += len; }
+    if (used > size) memset((char *)b.contents + size, 0, used - size);   /* behind what its last owner had it is zeros already */
     return b; }
 /* When the GPU fails in the middle of a job, Metal turns away everything that its queue is given afterwards: the picture stands still for good, half drawn, while the program
    runs on (Halo: Reach). Each job is therefore watched. One that failed says which pass it was in and what that drew with, and what follows goes to a new queue. */
@@ -545,7 +553,7 @@ static NSArray *made_here(const char *name, const void *code, uint64_t n, const 
     while ((m = g_made[k]) == NSNull.null) pthread_cond_wait(&g_madec, &g_madem);
     if (!m) {
         g_made[k] = NSNull.null; pthread_mutex_unlock(&g_madem);
-        m = make_here(name, code, n, gs, gn, gsname);
+        uint64_t was = own_maths(); m = make_here(name, code, n, gs, gn, gsname); back_maths(was);
         pthread_mutex_lock(&g_madem); g_made[k] = m; pthread_cond_broadcast(&g_madec);
     }
     if (!ahead && !gs && ![g_drawn containsObject:k]) { [g_drawn addObject:k]; if (g_drawnf) { fprintf(g_drawnf, "%s\n", name); fflush(g_drawnf); } }
@@ -812,12 +820,17 @@ static int may_skip(void) {
     for (int i = 0; i < 8; i++) if (C.ouav[i]) return 0;
     return 1; }
 #include "d3d11_pipes.h"
+/* The pipelines drawn with lately, in front of g_pso, whose keys and their hashes cost more than the rest of a draw. g_pso keeps what it once had. */
+enum { LATELY = 512 };
+static uint32_t key_place(const void *k, size_t n) { uint64_t h = 0, v; for (size_t i = 0; i + 8 <= n; i += 8) { memcpy(&v, (const char *)k + i, 8); h = (h ^ v) * 0x9e3779b97f4a7c15ull; h ^= h >> 32; } return (uint32_t)h % LATELY; }
 static id<MTLRenderPipelineState> pso(int later) {
     static struct { uint64_t vs, ps, il; uint32_t st[16], f[9], smp, tc; uint32_t bl[66]; } k; obj *vs = C.s[VS].sh, *ps = C.s[PS].sh, *il = C.il; k.vs = ID(vs); k.ps = ID(ps); k.il = ID(il); for (int i = 0; i < 16; i++) k.st[i] = C.vb[i] ? C.vbs[i] : 0;
     if (!g_keyed) { g_keyed = 1; memset(k.f, 0, sizeof k.f); k.smp = 1; for (int i = 0; i < 8; i++) if (C.rtv[i]) { k.f[i] = (uint32_t)viewtex(C.rtv[i]).pixelFormat; k.smp = (uint32_t)C.rtv[i]->tex.sampleCount; } if (C.dsv) { k.f[8] = (uint32_t)C.dsv->tex.pixelFormat; k.smp = (uint32_t)C.dsv->tex.sampleCount; } }
     if (C.blend) memcpy(k.bl, C.blend->st, 264); else memset(k.bl, 0, 264); k.tc = C.topo == 1 ? 1 : C.topo <= 3 ? 2 : 3;
     static typeof(k) was; static id wasp; if (wasp && !memcmp(&was, &k, sizeof k)) return wasp == [NSNull null] ? nil : wasp;   /* most draws use the pipeline of the one before (g_pso keeps it) */
-    NSData *kd = [NSData dataWithBytes:&k length:sizeof k]; id p = g_pso[kd]; if (p) { was = k; wasp = p; return p == [NSNull null] ? nil : p; }
+    _Static_assert(sizeof k % 8 == 0, "key_place reads all of it"); static struct { typeof(k) k; id p; } lately[LATELY]; typeof(&lately[0]) l8 = &lately[key_place(&k, sizeof k)];
+    if (l8->p && !memcmp(&l8->k, &k, sizeof k)) { memcpy(&was, &k, sizeof k); wasp = l8->p; return wasp == [NSNull null] ? nil : wasp; }
+    NSData *kd = [NSData dataWithBytes:&k length:sizeof k]; id p = g_pso[kd]; if (p) { memcpy(&was, &k, sizeof k); memcpy(&l8->k, &k, sizeof k); wasp = l8->p = p; return p == [NSNull null] ? nil : p; }
     pipe11 w; memset(&w, 0, sizeof w); strlcpy(w.vs, vs->name, sizeof w.vs); if (ps) strlcpy(w.ps, ps->name, sizeof w.ps);
     for (int i = 0; il && i < il->nel; i++) { pelem *e = &w.el[w.nel++]; strlcpy(e->sem, il->el[i].sem, sizeof e->sem); e->idx = il->el[i].idx; e->fmt = il->el[i].fmt; e->slot = il->el[i].slot; e->off = il->el[i].off; e->cls = il->el[i].cls; e->step = il->el[i].step; if (e->slot < 16) w.st[e->slot] = k.st[e->slot]; }
     memcpy(w.f, k.f, sizeof w.f); w.smp = k.smp; w.tc = k.tc; w.blend = C.blend != 0; memcpy(w.bl, k.bl, sizeof w.bl);

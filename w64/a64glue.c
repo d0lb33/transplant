@@ -291,11 +291,12 @@ static a64_blk block_at(uint64_t a) {
 /* The loader may leave a delay slot untouched only if dispatch can enter it. */
 int a64_has_block(uint64_t address) { return block_at(address) != NULL; }
 static const a64_thunk *g_thk; static unsigned long g_nthk;
+static uint8_t *g_told;   /* per function: what a64_next found out from its name. 0: nothing yet */
 static int thk_cmp(const void *a, const void *b) { uintptr_t x = (uintptr_t)((const a64_thunk *)a)->fn, y = (uintptr_t)((const a64_thunk *)b)->fn; return x < y ? -1 : x > y; }
 static void thk_init(void) {
     unsigned long n; const a64_thunk *t = (const void *)getsectiondata(&_mh_execute_header, "__DATA", "a64thk", &n);
     a64_thunk *s = malloc(n ? n : 1); if (n) memcpy(s, t, n); g_nthk = n / sizeof *t;
-    qsort(s, g_nthk, sizeof *s, thk_cmp); g_thk = s;
+    qsort(s, g_nthk, sizeof *s, thk_cmp); g_told = calloc(g_nthk + 1, 1); g_thk = s;
 }
 static const a64_thunk *registered_thunk(uint64_t a) {
     static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, thk_init);
@@ -503,12 +504,16 @@ QUICK(TlsGetValue) {
 }
 QUICK(GetCurrentThreadId) { QUICK_RET(*(uint32_t *)(uintptr_t)(c->fsbase + 0x48)); }
 QUICK(GetLastError) { QUICK_RET(*(uint32_t *)(uintptr_t)(c->fsbase + 0x68)); }
-static void quick(uint64_t a, const char *name) {
+static int quick(uint64_t a, const char *name) {
     static const struct { const char *name; a64_blk fn; } q[] = {{"w_KERNEL32_TlsGetValue", quick_TlsGetValue}, {"w_KERNEL32_GetCurrentThreadId", quick_GetCurrentThreadId}, {"w_KERNEL32_GetLastError", quick_GetLastError}};
-    for (int k = 0; k < 3; k++) if (!strcmp(name, q[k].name)) { if (!k) { g_tlsget = a; __atomic_thread_fence(__ATOMIC_RELEASE); } a64_way_write(a64_way_of(a), a, q[k].fn); }
+    for (int k = 0; k < 3; k++) if (!strcmp(name, q[k].name)) { if (!k) { g_tlsget = a; __atomic_thread_fence(__ATOMIC_RELEASE); } a64_way_write(a64_way_of(a), a, q[k].fn); return 1; }
+    return 0;
 }
-/* whether a function of ours may do maths of its own; these only pass numbers on, and are called the most */
-static int maths(const char *name) { return strncmp(name, "w_KERNEL32_", 11) && strncmp(name, "w_ID3D11DeviceContext_", 22); }
+/* whether a function of ours may do maths of its own. These only pass numbers on, and are called the most: changing the mode takes longer than the rest of a
+   call. What makes shaders is left out */
+static int maths(const char *name) { static const char *const plain[] = {"w_KERNEL32_", "w_ID3D11DeviceContext_", "w_ID3D12", "w_IDXGI"};
+    for (int i = 0; i < 4; i++) if (!strncmp(name, plain[i], strlen(plain[i]))) return !!strstr(name, "Pipeline");
+    return 1; }
 static inline int ended(uint64_t a) { return a == (uintptr_t)a64_end || a == (uintptr_t)w64_tramp_ret; }
 /* the block c->eip leads to, with the registers in cpu_t. 0: a function of ours, which has run; c->eip is its return address (or
    the end of a call from here, c->eip as it was) */
@@ -516,7 +521,7 @@ static a64_blk a64_next(cpu_t *c) {
     {
         uint64_t a = c->eip;
         /* functions of ours by address, per thread, in front of the searches */
-        static __thread struct { uint64_t a; const a64_thunk *t; int maths, kind; } seen[1024]; typeof(&seen[0]) e = &seen[((a >> 2) ^ (a >> 12)) & 1023];
+        static __thread struct { uint64_t a; const a64_thunk *t; int maths, kind; } seen[1024]; typeof(&seen[0]) e = &seen[(uint32_t)(a >> 2) * 0x9e3779b1u >> 22];
         const a64_thunk *t = e->a == a ? e->t : 0;
         if (!t) {                                   /* (the quick TlsGetValue comes here for the real one) */
             a64_blk f = a == g_tlsget ? 0 : a64_known(a); if (f) return a64_fpmode(a64_fpcr() | A64_AH), f;
@@ -524,7 +529,9 @@ static a64_blk a64_next(cpu_t *c) {
             if (f && a - (uint64_t)(uintptr_t)a64_cbslots >= 8 * A64_CBN) a64_way_write(a64_way_of(a), a, f);
             if (f) return a64_fpmode(a64_fpcr() | A64_AH), f;
             if (ended(a)) return 0;
-            if ((t = thunk_at(a))) { const char *nm = t->name ? t->name : ""; e->a = a; e->t = t; e->maths = maths(nm); e->kind = slow_kind(nm); quick(a, nm); }
+            if ((t = thunk_at(a))) { const char *nm = t->name ? t->name : ""; uint8_t *told = &g_told[t - g_thk], k = __atomic_load_n(told, __ATOMIC_RELAXED);
+                if (!k) __atomic_store_n(told, k = 1 | !!maths(nm) << 1 | quick(a, nm) << 2 | slow_kind(nm) << 3, __ATOMIC_RELAXED); else if (k & 4) quick(a, nm);
+                e->a = a; e->t = t; e->maths = k >> 1 & 1; e->kind = k >> 3; }
         }
         if (t) {
             static __thread int tr = -1;

@@ -31,6 +31,10 @@ int main(void) { @autoreleasepool {
     NOW_(PSSetConstantBuffers, 0, 1, &small); for (int i = 0; i < 6; i++) { fill(small, 1); fill(close, 1); fill(full, 1); shows("past the end of a dynamic buffer", 0xff0000ff); }
     float one[4] = {1, 1, 1, 1}; NOW_(UpdateSubresource, fixed, 0, 0, one, 0, 0); NOW_(PSSetConstantBuffers, 0, 1, &fixed); shows("past the end of a default buffer", 0xff0000ff);
     uint32_t at = 16, n = 16; obj *ring = cbuf(512, 2); fill(ring, 1); NOW_(PSSetConstantBuffers1, 0, 1, &ring, &at, &n); shows("past the end from an offset", 0xff00ffff);
+    /* an index buffer that had the memory in between does not hide what lay behind it */
+    obj *index = 0; uint32_t d[6] = {16, 2, 2, 0x10000}; assert(!w_ID3D11Device_CreateBuffer(0, d, 0, &index)); NOW_(PSSetConstantBuffers, 0, 1, &small);
+    for (int i = 0; i < 40; i++) { fill(close, 1); fill(index, 1); fill(small, 1); shows("after an index buffer", 0xff0000ff); }
+    NOW_(PSSetConstantBuffers1, 0, 1, &ring, &at, &n);
     /* what a program adds with NO_OVERWRITE after that still arrives */
     uint64_t m[2]; assert(!NOW_(Map, ring, 0, 5, 0, m)); ((float *)m[0])[64] = 0; NOW_(Unmap, ring, 0); shows("added later", 0xff00ff00);
     puts(bad ? "bad" : "ok"); return !!bad; } }

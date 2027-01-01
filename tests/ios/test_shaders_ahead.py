@@ -37,6 +37,8 @@ class ShadersAhead(unittest.TestCase):
     def test_two_runs(self):
         text = (HERE / "w64/d3d11.m").read_text()
         code = text[text.index("static id<MTLFunction> from_source("):text.index("/* A program may create thousands of shaders it never draws with, so one the library")]
+        maths = text[text.index("#ifdef __aarch64__\nstatic inline uint64_t own_maths"):]
+        maths = maths[:maths.index("#endif\n") + 7]
         with tempfile.TemporaryDirectory() as t:
             t = Path(t)
             (t / "Contents/Helpers").mkdir(parents=True)
@@ -46,7 +48,7 @@ class ShadersAhead(unittest.TestCase):
             helper.chmod(0o755)
             (t / "a.m").write_text(f'#include "{HERE}/runtime/small_formats.h"\n'
                                     "#import <Metal/Metal.h>\n#import <QuartzCore/QuartzCore.h>\n#include <pthread.h>\n#include <spawn.h>\n#include <signal.h>\n"
-                                   "extern char **environ;\nstatic id<MTLDevice> g_dev;\ntypedef struct { char name[64]; const void *code; uint64_t ncode; } obj;\n" + code + MAIN)
+                                   "extern char **environ;\nstatic id<MTLDevice> g_dev;\ntypedef struct { char name[64]; const void *code; uint64_t ncode; } obj;\n" + maths + code + MAIN)
             subprocess.run(["clang", "-w", "-fno-objc-arc", "-framework", "Metal", "-framework", "Foundation", "-framework", "QuartzCore", t / "a.m", "-o", t / "a"], check=True)
 
             def run():
