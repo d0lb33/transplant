@@ -47,6 +47,7 @@ static __thread obj *g_self;
 /* another thread's priority takes effect when it starts or next waits; the first thread keeps its class at normal */
 static __thread int t_prio; static void title_self(void) { if (g_self && __atomic_load_n(&g_self->title, __ATOMIC_RELAXED)) { char *s = __atomic_exchange_n(&g_self->title, 0, __ATOMIC_ACQUIRE); if (s) { pthread_setname_np(s); free(s); } } }
 static void prio_self(void) { if (g_self && g_self->prio != t_prio) thread_qos(t_prio = g_self->prio); title_self(); }
+int w64_thread_prio(void) { return g_self ? g_self->prio : 0; }   /* what the program gave this thread */
 static obj *tobj(obj *o);
 #if W64_LIFTED
 #define FIRST(o) a64_stack_size((o)->stack, (o)->exact)

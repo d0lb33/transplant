@@ -23,7 +23,7 @@ static OSStatus q_alloc(uint32_t n, AudioQueueBufferRef *b) { struct AudioQueueB
 static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t c = PTHREAD_COND_INITIALIZER; static int set, wakes;
 static H int set_event(void *e) { pthread_mutex_lock(&m); set = 1; wakes++; pthread_cond_signal(&c); pthread_mutex_unlock(&m); return 1; }   /* an event that resets itself: twice in a row is once */
 void *w64_native_fn(const char *d, const char *n) { return strcmp(n, "SetEvent") ? 0 : (void *)set_event; }
-void w64_thread_attach(void) {} int w64_trace_on(void) { return 0; }
+void w64_thread_attach(void) {} int w64_trace_on(void) { return 0; } int w64_thread_prio(void) { return 1; }
 static acl *a; static uint32_t block, size; static int one, run = 1;
 static void *program(void *u) {   /* writes 1, 2, 3 ... : a gap is seen as a zero, a loss as a step */
     float at = 0; void *p; uint32_t pad; while (run) { pthread_mutex_lock(&m); while (!set) pthread_cond_wait(&c, &m); set = 0; pthread_mutex_unlock(&m);

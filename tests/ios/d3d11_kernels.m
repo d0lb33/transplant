@@ -37,5 +37,14 @@ int main(int c, char **v) { @autoreleasepool {
     /* a while later the others are there, without anyone having asked: no wait worth the name */
     usleep((useconds_t)(1e3 * (one * N + 500))); t = now(); for (int i = 1; i < N - 1; i++) assert(kernel(o[i])); double later = now() - t;
     fprintf(stderr, "MEASURED %d later took %.1f ms\n", N - 2, later); assert(later < one); puts("later ok");
+    /* one that shares as many blocks of memory between its threads as Metal allows: every block has to work, the last ones too */
+    NSMutableString *many = [NSMutableString stringWithString:@"#include <metal_stdlib>\nusing namespace metal;\nkernel void many(device uint *o [[buffer(0)]], uint i [[thread_index_in_threadgroup]]"], *put = [NSMutableString string], *get = [NSMutableString string]; NSMutableArray *sizes = [NSMutableArray array];
+    for (int k = 0; k < 31; k++) { [many appendFormat:@", threadgroup uint *g%d [[threadgroup(%d)]]", k, k]; [put appendFormat:@"g%d[i] = %d + i; ", k, 1000 * (k + 1)]; [get appendFormat:@"o[%d + i] = g%d[3 - i]; ", 4 * k, k]; [sizes addObject:@16]; }
+    [many appendFormat:@") { %@ threadgroup_barrier(mem_flags::mem_threadgroup); %@ }\n", put, get]; id<MTLLibrary> ml = [g_dev newLibraryWithSource:many options:nil error:&e]; if (!ml) { puts(e.description.UTF8String); return 1; }
+    obj *s = mk(K_SH, "ID3D11ComputeShader", "ID3D11DeviceChild"), *u = mk(K_BUF, "ID3D11Buffer", "ID3D11Resource"), *w = mk(K_UAV, "ID3D11UnorderedAccessView", "ID3D11View");
+    s->fn = [ml newFunctionWithName:@"many"]; s->cps = [g_dev newComputePipelineStateWithFunction:s->fn error:nil]; assert(s->cps); s->bi = [@{@"cb": @[], @"srv": @[], @"uav": @[@[@0, @0, @"buf", @4, @"uint", @YES]], @"samp": @[], @"lens": @-1, @"tgsm": sizes, @"threads": @[@4, @1, @1]} retain];
+    u->buf = [g_dev newBufferWithLength:4 * 31 * 4 options:MTLResourceStorageModeShared]; w->res = u; C.s[CS].sh = s; C.uav[0] = w; u->size = (uint32_t)u->buf.length; CTX(Dispatch, 1, 1, 1); flush(1);
+    for (int k = 0; k < 31; k++) for (int i = 0; i < 4; i++) if (((uint32_t *)u->buf.contents)[4 * k + i] != 1000 * (k + 1) + 3 - i) { printf("block %d of 31 has no memory\n", k); return 1; }
+    puts("shared ok");
     /* one that Metal cannot make says so once and is not asked again */
     obj *bad = mk(K_SH, "ID3D11ComputeShader", "ID3D11DeviceChild"); assert(!kernel(bad)); puts("missing ok"); return 0; } }

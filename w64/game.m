@@ -40,6 +40,8 @@ __attribute__((used, section("__DATA,w64nat"))) static const w64_native rx4_##D 
 __attribute__((used, section("__DATA,w64nat"))) static const w64_native rx5_##D = {#D ".dll", "#5", (void *)w_##D##_XInputEnable}; \
 __attribute__((used, section("__DATA,w64nat"))) static const w64_native rex_##D = {#D ".dll", "#100", (void *)xex_##D};
 XI(XINPUT1_1) XI(XINPUT1_2) XI(XINPUT1_3) XI(XINPUT1_4) XI(XINPUT9_1_0)
+#include "../runtime/threads.h"
+int w64_thread_prio(void);
 /* ---------------------------------------------------------------- WASAPI */
 typedef struct com { void **vt; int ref; struct com *a; } com;
 static H uint32_t c_add(com *c) { return __sync_add_and_fetch(&c->ref, 1); }
@@ -49,7 +51,7 @@ static com *mk(void **vt, size_t n) { com *c = calloc(1, n); c->vt = vt; c->ref 
 #define UNK F(c_qi), F(c_add), F(c_rel)
 typedef struct { com c; com ren, clk, vol, svol; AudioQueueRef q; uint32_t al, rate, ch, frames, per; uint8_t *ring; uint32_t rd, fill; uint64_t played; void *ev; int run, shared_ev; pthread_mutex_t m; float v; int32_t mute; int held; uint8_t *tmp; int bits, silence; int cap; com capc;
     int trace, dead;
-    uint8_t *out; uint32_t ord, ofill; pthread_cond_t more; uint32_t dry; uint64_t dry_frames;   /* what the device takes next, and how often it found too little */
+    uint8_t *out; uint32_t ord, ofill; pthread_cond_t more; uint32_t dry, late; uint64_t dry_frames, asked, latest;   /* what the device takes next, and how often it found too little */
     w64_audio_stats writes;
     uint32_t pulls, short_pulls, peak_fill;
     uint64_t missing, last_pull, max_gap;
@@ -58,6 +60,8 @@ typedef struct { com c; com ren, clk, vol, svol; AudioQueueRef q; uint32_t al, r
 #define AHEAD 3   /* steps of 10 ms */
 static void wcb(void *u, AudioQueueRef q, AudioQueueBufferRef b) { acl *a = u; w64_thread_attach(); pthread_mutex_lock(&a->m); uint32_t want = a->per, got = a->run ? (a->ofill < want ? a->ofill : want) : 0; uint8_t *d = b->mAudioData;
     if (a->run && got < want && a->played) { a->dry++; a->dry_frames += want - got; }
+    uint64_t at = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), gap = at - a->asked;   /* three buffers of 10 ms: the device had nothing left. A second is a pause */
+    if (a->run && a->asked && gap > 32000000 && gap < 1000000000) { a->late++; if (gap > a->latest) a->latest = gap; } a->asked = a->run ? at : 0;
     /* Count only while running. Leave logging to the producer thread. */
     if (a->trace && a->run) {
         uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -72,15 +76,16 @@ static void wcb(void *u, AudioQueueRef q, AudioQueueBufferRef b) { acl *a = u; w
    or three of our buffers in a row. The program was then woken once for all of them, and one with a short buffer (Wwise asks for 31 ms) left
    a gap that is heard as a steady tick. So this thread takes the program's sound in even steps and has it ready for the device. */
 static void *pace(void *u) {
-    acl *a = u; pthread_setname_np("daisy.sound"); pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); w64_thread_attach(); uint64_t told = 0;
+    acl *a = u; pthread_setname_np("daisy.sound"); pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); thread_sound(); w64_thread_attach(); uint64_t told = 0;
     pthread_mutex_lock(&a->m);
     while (!a->dead) {
         uint32_t all = a->per * AHEAD; if (!a->run || a->ofill + a->per > all) { pthread_cond_wait(&a->more, &a->m); continue; }
         uint32_t n = a->fill < a->per ? a->ofill ? 0 : a->fill : a->per;   /* a part of a step only when there is nothing else to play */
         for (uint32_t k = 0; k < n;) { uint32_t m = n - k, e = a->frames - a->rd, w = (a->ord + a->ofill) % all; if (m > e) m = e; if (m > all - w) m = all - w; memcpy(a->out + w * a->al, a->ring + a->rd * a->al, m * a->al); a->rd = (a->rd + m) % a->frames; a->ofill += m; a->fill -= m; k += m; }
-        uint32_t dry = 0; uint64_t lost = 0, now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (a->dry && now - told > 10000000000ull) { told = now; dry = a->dry; lost = a->dry_frames; a->dry = 0; a->dry_frames = 0; }
+        uint32_t dry = 0; uint64_t lost = 0, now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); uint32_t late = 0; uint64_t latest = 0; if ((a->dry || a->late) && now - told > 10000000000ull) { told = now; dry = a->dry; lost = a->dry_frames; late = a->late; latest = a->latest; a->dry = a->late = 0; a->dry_frames = a->latest = 0; }
         void *ev = a->ev; pthread_mutex_unlock(&a->m); sig(ev);
         if (dry) fprintf(stderr, "wasapi: the program's sound came too late %u times, %.0f ms missing\n", dry, 1000. * lost / a->rate);
+        if (late) fprintf(stderr, "wasapi: the device asked for sound too late %u times, %.0f ms after the last time at worst\n", late, latest / 1e6);
         usleep(n ? 2500 : 5000);   /* the program's turn */
         pthread_mutex_lock(&a->m); }
     pthread_mutex_unlock(&a->m); return 0; }
@@ -118,9 +123,9 @@ static uint8_t *mixfmt(void) { uint8_t *w = cotask(40); memset(w, 0, 40); uint16
 static H uint32_t ac_supp(acl *a, uint32_t m, const uint8_t *w, void **o) { SND("ac_supp"); if (o) *o = 0; uint16_t tag; memcpy(&tag, w, 2); if (tag == 0xfffe) memcpy(&tag, w + 24, 2); return tag == 1 || tag == 3 ? 0 : 0x88890008u; }
 static H uint32_t ac_mix(acl *a, void **o) { SND("ac_mix"); *o = mixfmt(); return 0; }
 static H uint32_t ac_per(acl *a, int64_t *d, int64_t *m) { SND("ac_per"); if (d) *d = 100000; if (m) *m = 100000; return 0; }
-static H uint32_t ac_start(acl *a) { SND("ac_start"); if (!a->q) return 0x88890001u; if (a->run) return 0x88890005u; pthread_mutex_lock(&a->m); a->run = 1; if (a->out) pthread_cond_signal(&a->more); pthread_mutex_unlock(&a->m); AudioQueueStart(a->q, NULL); sig(a->ev); return 0; }
+static H uint32_t ac_start(acl *a) { SND("ac_start"); if (!a->q) return 0x88890001u; if (a->run) return 0x88890005u; pthread_mutex_lock(&a->m); a->run = 1; a->asked = 0; if (a->out) pthread_cond_signal(&a->more); pthread_mutex_unlock(&a->m); AudioQueueStart(a->q, NULL); sig(a->ev); return 0; }
 static H uint32_t ac_stop(acl *a) { SND("ac_stop"); if (a->q && a->run) AudioQueuePause(a->q); a->run = 0; return 0; }
-static H uint32_t ac_reset(acl *a) { SND("ac_reset"); pthread_mutex_lock(&a->m); a->fill = a->rd = a->ofill = a->ord = 0; a->played = 0; a->dry = 0; a->dry_frames = 0;
+static H uint32_t ac_reset(acl *a) { SND("ac_reset"); pthread_mutex_lock(&a->m); a->fill = a->rd = a->ofill = a->ord = 0; a->played = 0; a->dry = a->late = 0; a->dry_frames = a->asked = a->latest = 0;
     a->writes = (w64_audio_stats){0};
     a->pulls = a->short_pulls = a->peak_fill = 0;
     a->missing = a->last_pull = a->max_gap = 0;
@@ -134,6 +139,8 @@ static H uint32_t ac_cur(acl *a, void **f, uint32_t *p) { SND("ac_cur"); *f = mi
 static H uint32_t ac_ishared(acl *a, uint32_t fl, uint32_t p, const uint8_t *w, void *g) { SND("ac_ishared"); uint32_t r; memcpy(&r, w + 4, 4); return ac_init(a, 0, fl, (int64_t)p * 3 * 10000000 / r, 0, w, g); }
 static H uint32_t ar_get(com *c, uint32_t n, void **o) { SND("ar_get"); acl *a = OF(c, ren); pthread_mutex_lock(&a->m); int bad = n > a->frames - a->fill; pthread_mutex_unlock(&a->m); if (bad) { *o = 0; return 0x88890006u; } *o = a->tmp; a->held = n; return 0; }
 static H uint32_t ar_rel(com *c, uint32_t n, uint32_t fl) { SND("ar_rel"); acl *a = OF(c, ren);
+    /* A thread that writes the sound and that the program put above the others: Windows runs it before them (MMCSS, or the priority itself) */
+    static __thread int known; if (!known && w64_thread_prio() > 0) { known = 1; if (thread_sound()) fprintf(stderr, "wasapi: the thread that writes the sound goes before all others\n"); }
     if (a->trace) w64_audio_write_stats(&a->writes, a->tmp, n, a->al, a->bits == 8 ? 0x80 : 0, fl & 2);
     if (fl & 2) memset(a->tmp, a->bits == 8 ? 0x80 : 0, n * a->al); if (a->mute || a->v < .999f) { uint32_t k = n * a->ch; float v = a->mute ? 0 : a->v; if (a->bits == 32) for (uint32_t i = 0; i < k; i++) ((float *)a->tmp)[i] *= v; else if (a->bits == 16) for (uint32_t i = 0; i < k; i++) ((int16_t *)a->tmp)[i] *= v; }
     pthread_mutex_lock(&a->m); uint32_t wr = (a->rd + a->fill) % a->frames; for (uint32_t k = 0; k < n;) { uint32_t m = n - k, e = a->frames - wr; if (m > e) m = e; memcpy(a->ring + wr * a->al, a->tmp + k * a->al, m * a->al); wr = (wr + m) % a->frames; k += m; } a->fill += n;

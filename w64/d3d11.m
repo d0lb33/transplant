@@ -46,7 +46,7 @@ enum { K_DEV = 1, K_CTX, K_BUF, K_TEX, K_SRV, K_RTV, K_DSV, K_UAV, K_SH, K_IL, K
 typedef struct { uint32_t fmt, aspect; MTLPixelFormat pf; uint32_t bpp, blk; } fmtinfo;
 /* what a shader reads, out of its description once: constant buffers, resources, images it writes, samplers */
 typedef struct { uint8_t slot, at, tex; uint32_t unit; } bnd;
-struct binds { int n[4], lens, ntg, ncount; uint8_t count[8][2]; /* the slot of a buffer with a counter, and where the counter goes */ bnd *of[4]; uint32_t tg[16]; MTLSize threads; };
+struct binds { int n[4], lens, ntg, ncount; uint8_t count[8][2]; /* the slot of a buffer with a counter, and where the counter goes */ bnd *of[4]; uint32_t tg[31]; /* as many as Metal lets a function have */ MTLSize threads; };
 /* A program can have 100,000 of these (Halo: Reach), so what only some kinds need lies behind the object, or in its own block, and is
    NULL in the others: 5 KB for every buffer and view took half a gigabyte. */
 struct element { char sem[32]; uint32_t idx, fmt, slot, off, cls, step; };
@@ -97,8 +97,8 @@ static inline void pool_end(void **p) { objc_autoreleasePoolPop(*p); }
 #define POOL __attribute__((cleanup(pool_end), unused)) void *pool_ = objc_autoreleasePoolPush()
 static int g_keyed;   /* pso(): the formats of the bound targets are in its key */
 static int g_counted;   /* may_skip(): it has looked at the bound targets */
-static int g_rec; static void rec_late(id<MTLCommandBuffer> c); static void rec_close(void);   /* d3d11_record.h */
-static void end_enc(void) { g_keyed = g_counted = 0; if (g_re) { [g_re endEncoding]; [g_re release]; g_re = nil; if (g_rec) rec_close(); } if (g_ce) { [g_ce endEncoding]; [g_ce release]; g_ce = nil; } }
+static int g_rec; static void rec_late(id<MTLCommandBuffer> c); static void rec_close(void); static void rec_buffers(void);   /* d3d11_record.h */
+static void end_enc(void) { g_keyed = g_counted = 0; if (g_re) { [g_re endEncoding]; [g_re release]; g_re = nil; if (g_rec) rec_close(); } if (g_ce) { [g_ce endEncoding]; [g_ce release]; g_ce = nil; } if (g_rec) rec_buffers(); }
 static void tape_free(struct tape *k);
 /* Direct3D keeps what is set on the context after the program has let go of it, and lets any thread do that while another one draws. So
    the last Release of such an object only puts it on a list. The thread that uses the context goes through the list when it hands work to
@@ -835,7 +835,7 @@ static id<MTLRenderPipelineState> pso(int later) {
 static struct binds *binds(obj *o) {
     if (o->tab) return o->tab; struct binds *t = calloc(1, sizeof *t); NSDictionary *b = o->bi; static NSString *const names[4] = {@"cb", @"srv", @"uav", @"samp"};
     for (int k = 0; k < 4; k++) { NSArray *l = b[names[k]]; t->of[k] = calloc(l.count + 1, sizeof(bnd)); for (NSArray *a in l) { bnd *q = &t->of[k][t->n[k]++]; q->slot = [a[0] intValue]; q->at = [a[1] intValue]; if (!k && a.count > 2) q->unit = MIN([a[2] intValue], 4096) * 16;   /* the bytes a shader declares */ if (k == 1 || k == 2) { q->tex = [a[2] isEqual:@"tex"]; if (!q->tex) q->unit = [a[3] intValue] ?: 4; } } }
-    t->lens = [b[@"lens"] intValue]; for (NSNumber *n in b[@"tgsm"]) if (t->ntg < 16) t->tg[t->ntg++] = ([n unsignedIntValue] + 15) & ~15u; for (NSArray *a in b[@"count"]) if (t->ncount < 8) t->count[t->ncount][0] = [a[0] intValue], t->count[t->ncount++][1] = [a[1] intValue]; NSArray *g = b[@"threads"]; if (g.count == 3) t->threads = MTLSizeMake([g[0] intValue], [g[1] intValue], [g[2] intValue]);
+    t->lens = [b[@"lens"] intValue]; for (NSNumber *n in b[@"tgsm"]) if (t->ntg < 31) t->tg[t->ntg++] = ([n unsignedIntValue] + 15) & ~15u; for (NSArray *a in b[@"count"]) if (t->ncount < 8) t->count[t->ncount][0] = [a[0] intValue], t->count[t->ncount++][1] = [a[1] intValue]; NSArray *g = b[@"threads"]; if (g.count == 3) t->threads = MTLSizeMake([g[0] intValue], [g[1] intValue], [g[2] intValue]);
     return o->tab = t; }
 #define ON(s, vertex, fragment, compute) do { if (s == VS) [enc vertex]; else if (s == PS) [enc fragment]; else [enc compute]; } while (0)
 static void usebuf(int s, id enc, id<MTLBuffer> b, NSUInteger off, int ix) {

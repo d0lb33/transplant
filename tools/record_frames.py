@@ -39,7 +39,7 @@ def read(folder):
                 shown[f] = pic
             elif (f, what) in by:
                 by[(f, what)]["pics"][slot] = (pic, (slot, fmt, tw, th))
-        elif line != "done" and not line.startswith("late "):
+        elif line != "done" and not line.startswith(("late ", "b ")):
             current["lines"].append(line)
     return frames, shown
 

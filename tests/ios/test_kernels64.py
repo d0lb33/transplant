@@ -19,7 +19,7 @@ class Kernels(unittest.TestCase):
             run = subprocess.run([probe, str(random.randrange(1 << 32))], capture_output=True, text=True, timeout=60, env={"MTL_DEBUG_LAYER": "1"})
             if "no GPU" in run.stdout:
                 self.skipTest("no GPU")
-            self.assertEqual((run.returncode, run.stdout), (0, "create ok\ndispatch ok\nlater ok\nmissing ok\n"), run.stderr[-2000:])
+            self.assertEqual((run.returncode, run.stdout), (0, "create ok\ndispatch ok\nlater ok\nshared ok\nmissing ok\n"), run.stderr[-2000:])
 
 
 if __name__ == "__main__":
