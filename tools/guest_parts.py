@@ -28,7 +28,8 @@ DECLARED = re.compile(r'^__attribute__\(\(visibility\("hidden"\)\)\) A64_BLOCK v
 HEADER = re.compile(r'/\*[^\n]*\*/\n#include "([\w.]+)"\n')
 END = re.compile(r"^[ \t]*; -- End function\n", re.M)
 BEGIN = re.compile(r"; -- Begin function (\S+)")
-FIRST = "; End of file scope inline assembly\n"
+# The last lines before the functions
+FIRST = re.compile(r"^[ \t]*\.build_version[^\n]*\n(?:[ \t]*\.section[ \t]+__TEXT,__text,[^\n]*\n)?", re.M)
 LABEL = re.compile(r"\b(L[A-Za-z_]+?|l[A-Z]{3})(\d+)(_\d+)?\b")
 COMMENT = re.compile(r"[ \t]*;.*")
 DEFINED = re.compile(r"^([A-Za-z_][\w.$]*):", re.M)
@@ -65,10 +66,10 @@ def some_of(text, functions, names):
 
 def pieces(asm):
     """(what comes before the first function, {function: its text}, what comes after the last) of the compiler's text"""
-    at = asm.find(FIRST)
-    if at < 0 or asm.count(FIRST) != 1:
+    first = [m.end() for m in FIRST.finditer(asm)]
+    if len(first) != 1:
         raise Unknown("no start")
-    at += len(FIRST)
+    at = first[0]
     head, found, section = asm[:at], {}, CODE
     for m in END.finditer(asm):
         part = asm[at:m.end()]

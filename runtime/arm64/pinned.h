@@ -7,7 +7,7 @@
    In a 64-bit program a fault still finds every register: each guest access that can fault is one asm instruction with the guest registers as
    operands in the registers they were passed in, and a row in a table of the module gives the guest address of that
    instruction. Nothing is stored for it, except the flags where something still reads them.
-   xmm6 to xmm15 are not passed: they live in cpu_t, and rows after the access's own say where those are that it does not have yet. A 32-bit program does not go on
+   xmm8 to xmm15 are not passed: they live in cpu_t, and rows after the access's own say where those are that it does not have yet. A 32-bit program does not go on
    after a fault: its accesses are ordinary ones, and there is room to pass every register and the start of its memory. */
 #pragma once
 #define A64_BLOCK __attribute__((preserve_none))
@@ -16,7 +16,8 @@ typedef uint8_t a64_v __attribute__((vector_size(16)));
 #ifdef GUEST64
 #define A64_GPRS(X) X(rax, 0, 21) X(rcx, 1, 22) X(rdx, 2, 23) X(rbx, 3, 24) X(rsp, 4, 25) X(rbp, 5, 26) X(rsi, 6, 27) X(rdi, 7, 28) \
     X(r8, 8, 0) X(r9, 9, 1) X(r10, 10, 2) X(r11, 11, 3) X(r12, 12, 4) X(r13, 13, 5) X(r14, 14, 6) X(r15, 15, 7)
-#define A64_XMMS(X) X(0) X(1) X(2) X(3) X(4) X(5)
+#define A64_XMMS(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7)
+#define A64_REG "x"
 #define A64_MPARAM
 #define A64_MARG
 #define A64_MLOCAL uint8_t *const M = 0;
@@ -30,10 +31,11 @@ typedef uint8_t a64_v __attribute__((vector_size(16)));
 #define A64_RFL "x10"                   /* fres, fb and fop, where a return leaves its flags and address */
 #define A64_RTO "x12"
 #define A64_ROP "x13"
-#define A64_CALL_CHANGES "x8", "x9", "x11", "x14", "x15", "x16", "x17", "x19", "x30", "v6", "v7"
+#define A64_CALL_CHANGES "x8", "x9", "x11", "x14", "x15", "x16", "x17", "x19", "x30"
 #else
 #define A64_GPRS(X) X(eax, 0, 21) X(ecx, 1, 22) X(edx, 2, 23) X(ebx, 3, 24) X(esp, 4, 25) X(ebp, 5, 26) X(esi, 6, 27) X(edi, 7, 28)
 #define A64_XMMS(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7)
+#define A64_REG "w"                     /* (as "x" the compiler clears the upper half first) */
 #define A64_MPARAM , uint8_t *M           /* x0 */
 #define A64_MARG , M
 #define A64_MLOCAL
@@ -100,27 +102,29 @@ static inline void a64_fpmode(uint64_t v) { if (a64_fpcr() != v) __asm__ volatil
    hands on the address it goes to (in fb; the flags whole in fres where the caller reads them), and a caller that finds
    another than its own goes there (A64_CALLED). A program that leaves calls without returning (longjmp, an exception, a
    change of stacks) leaves their frames on our stack, which A64_DISPATCHER clears when they are many */
-A64_BLOCK void a64_ret(A64_PARAMS);
-__asm__(".text\n.p2align 2\n_a64_ret: ret\n");      /* every file its own: always in reach */
-#define A64_RET(to) MUSTTAIL return a64_ret(c A64_GPRS(A64_GARG) A64_MARG, A64_ANY(greg_t, A64_NFL), A64_ANY(greg_t, A64_NFA), to, A64_ANY(uint32_t, A64_NOP), A64_ANY(uint32_t, A64_NCF) A64_XMMS(A64_XARG))
-#define A64_RET_FLAGS(to, fl) MUSTTAIL return a64_ret(c A64_GPRS(A64_GARG) A64_MARG, fl, 0, to, FOP(F_RAW, 2), 0 A64_XMMS(A64_XARG))
-#define A64_PIN(n, k, h) register greg_t p_##n __asm__("x" #h) = n;
+#define A64_PIN(n, k, h) register greg_t p_##n __asm__(A64_REG #h) = n;
 #define A64_PINNED(n, k, h) , "r"(p_##n)
 #define A64_XPIN(k) register a64_v p_x##k __asm__("v" #k) = a64x##k.v;
 #define A64_XPINNED(k) , "w"(p_x##k)
+/* the end of a function: each register in its place, and nothing after that but what the function has on our stack */
+#define A64_RETURN(to, PUT, ...) { A64_GPRS(A64_PIN) A64_XMMS(A64_XPIN) A64_MPIN register cpu_t *p_c __asm__("x20") = c; register greg_t p_to __asm__(A64_RTO) = to; PUT \
+    __asm__ volatile("" : : "r"(p_c), "r"(p_to) A64_GPRS(A64_PINNED) A64_XMMS(A64_XPINNED) A64_MPINNED __VA_ARGS__); return; }
+#define A64_RET(to) A64_RETURN(to, )
+#define A64_RET_FLAGS(to, fl) A64_RETURN(to, register greg_t p_fl __asm__(A64_RFL) = fl; register uint32_t p_op __asm__(A64_ROP) = FOP(F_RAW, 2);, , "r"(p_fl), "r"(p_op))
 #define A64_PINIO(n, k, h) , "+r"(p_##n)
 #define A64_XPINIO(k) , "+w"(p_x##k)
 #define A64_BACK(n, k, h) n = p_##n;
 #define A64_XBACK(k) a64x##k.v = p_x##k;
-/* the call: every register goes with it and comes back; back_ is where the program goes on */
-#define A64_BL(insn, INIT, ...) greg_t back_; { A64_GPRS(A64_PIN) A64_XMMS(A64_XPIN) A64_MPIN register cpu_t *p_c __asm__("x20") = c; \
+/* the call: every register goes with it and comes back; back_ is where the program goes on. FLAGS says whether the flags go with it too ("+r"): no
+   function reads those of its caller, so a call of the program only brings some back ("=r") */
+#define A64_BL(insn, FLAGS, INIT, ...) greg_t back_; { A64_GPRS(A64_PIN) A64_XMMS(A64_XPIN) A64_MPIN register cpu_t *p_c __asm__("x20") = c; \
     register greg_t p_to __asm__(A64_RTO), p_fl __asm__(A64_RFL); register uint32_t p_op __asm__(A64_ROP); INIT \
-    __asm__ volatile(insn : "=r"(p_to), "+r"(p_fl), "+r"(p_op) A64_GPRS(A64_PINIO) A64_XMMS(A64_XPINIO) : "r"(p_c) A64_MPINNED, __VA_ARGS__ : A64_CALL_CHANGES, \
+    __asm__ volatile(insn : "=r"(p_to), FLAGS(p_fl), FLAGS(p_op) A64_GPRS(A64_PINIO) A64_XMMS(A64_XPINIO) : "r"(p_c) A64_MPINNED, __VA_ARGS__ : A64_CALL_CHANGES, \
         "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "cc", "memory"); \
     back_ = p_to; fres = p_fl; fop = p_op; fa = fb = 0; fcf = 0; A64_GPRS(A64_BACK) A64_XMMS(A64_XBACK) }
-#define A64_CALL(fn_) A64_BL("bl %[f]", , [f] "S"(fn_))
+#define A64_CALL(fn_) A64_BL("bl %[f]", "=r", , [f] "S"(fn_))
 #define A64_CALL_AT(to) greg_t t_ = (to); a64_way w_ = a64_way_read(a64_way_of(t_)); \
-    if (__builtin_expect(w_.a != t_, 0)) { c->eip = t_; w_.fn = a64_leave; } A64_BL("blr %[f]", , [f] "r"(w_.fn))
+    if (__builtin_expect(w_.a != t_, 0)) { c->eip = t_; w_.fn = a64_leave; } A64_BL("blr %[f]", "=r", , [f] "r"(w_.fn))
 #define A64_CALLED(ARGS, at) if (__builtin_expect(back_ != (at), 0)) { c->eip = back_; MUSTTAIL return a64_leave(ARGS); }
 extern __attribute__((visibility("hidden"))) a64_way a64_ways[A64_NWAY];
 #define A64_WAYS a64_way a64_ways[A64_NWAY] = {{~0ull, 0}}      /* the one definition; address 0 is not a match for an empty entry */
@@ -145,7 +149,7 @@ static inline a64_blk a64_known(uint64_t a) { a64_way w = a64_way_read(a64_way_o
 /* ---------------------------------------------------------------- guest accesses that can fault */
 /* a row: where the instruction is, from the row itself, and the guest address of what it does, from the module's base.
    A64_ROWS is the module's own section (lift_a64.py). Rows with an odd pc belong to the one before them
-   and name up to three of xmm6 to xmm15: 4 bits each from bit 4 on, and at is an instruction with the v registers that have them */
+   and name up to three of xmm8 to xmm15: 4 bits each from bit 4 on, and at is an instruction with the v registers that have them */
 typedef struct { int32_t pc; uint32_t at; } a64_row;
 #define A64_LATE
 #define A64_LATE_IN
@@ -156,7 +160,7 @@ static inline void a64_late(cpu_t *c, a64_row w, const void *v) {
 #define A64_FROM(n, k, h) c->r[k] = (greg_t)x[h];
 static inline int a64_faulted(cpu_t *c, const a64_row *w, const a64_row *end, uint64_t base, uint64_t pc, const uint64_t *x, const void *v) {
     for (; w && w < end; w++) if ((uint64_t)(uintptr_t)w + (int64_t)w->pc == pc) {
-        A64_GPRS(A64_FROM) memcpy(c->x, v, 6 * sizeof *c->x); c->eip = (greg_t)(base + w->at);
+        A64_GPRS(A64_FROM) memcpy(c->x, v, 8 * sizeof *c->x); c->eip = (greg_t)(base + w->at);
         while (++w < end && w->pc & 1) a64_late(c, *w, v);
         return 1; }
     return 0;

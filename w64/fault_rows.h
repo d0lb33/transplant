@@ -20,7 +20,7 @@ static uint64_t rows_away(const void *row) {
     g_rowlo = lo; g_rowhi = hi; return hi - lo; }
 /* a64_faulted (pinned.h) for a row that is known: the guest registers into c, the way a stored block leaves them. It is here because a change
    of pinned.h compiles every game again. */
-static inline void a64_fault_regs(cpu_t *c, uint64_t at, const uint64_t *x, const void *v) { A64_GPRS(A64_FROM) memcpy(c->x, v, 6 * sizeof *c->x); c->eip = (greg_t)at; }
+static inline void a64_fault_regs(cpu_t *c, uint64_t at, const uint64_t *x, const void *v) { A64_GPRS(A64_FROM) memcpy(c->x, v, 8 * sizeof *c->x); c->eip = (greg_t)at; }
 /* The row for pc between w and end, whose offset goes to *at, and the up to four rows that belong to it to late (pc 0: no more). It runs in a
    signal handler. */
 static int rows_find(const a64_row *w, const a64_row *end, uint64_t pc, uint32_t *at, a64_row late[5]) {

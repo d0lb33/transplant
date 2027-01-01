@@ -229,9 +229,9 @@ def _after():
     import guest_parts, sign_masks
     return (('file', sign_masks.__file__), ('file', guest_parts.__file__))
 
-# How translated code is linked. Each of its files has a `ret` of its own that its returns jump to (runtime/arm64/pinned.h).
-# With -O the linker keeps one of all those that are the same, and in a large game each return then gets there in up to
-# eight jumps. Merging saves 54 KB of Satisfactory's 1 GB
+# How translated code is linked. With -O the linker keeps one of all functions that are the same. In a large game that one
+# is out of reach of a jump for most who use it, and they get there through several others (up to eight in Satisfactory,
+# whose returns once went through such a function). Merging saves 54 KB of its 1 GB
 LINK_GUEST = ('-Wl,-no_deduplicate',)
 
 def compile_guest(cc, src, obj, env=None, wider=None):

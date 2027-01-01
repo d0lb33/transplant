@@ -217,7 +217,7 @@ static inline void a64_enter(cpu_t *c, a64_blk f) {
     uint8_t *M = pe2_mem;
 #endif
     A64_GPRS(A64_GLOAD) A64_XMMS(A64_XLOAD) greg_t fres, fa, fb; uint32_t fop, fcf;
-    A64_BL("blr %[f]", p_fl = f_all(c->fop, c->fres, c->fa, c->fb, c->fcf); p_op = FOP(F_RAW, 2);, [f] "r"(f))
+    A64_BL("blr %[f]", "+r", p_fl = f_all(c->fop, c->fres, c->fa, c->fb, c->fcf); p_op = FOP(F_RAW, 2);, [f] "r"(f))
     A64_SYNC c->eip = back_;
     a64_fpmode(fp);
 }

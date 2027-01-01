@@ -32,7 +32,7 @@ and Intel Mac programs on arm64 use the *pinned* form below, where registers sta
 **The pinned form** (`runtime/arm64/pinned.h`). A block has five instructions on average, so loading and storing the
 guest registers cost more than the work. Here blocks are `preserve_none` functions that take the guest registers as
 arguments and hand them on in a tail call, so each guest register has a machine register of its own for as long as
-translated code runs: all sixteen general ones, the lazy flags and xmm0 to xmm5 in a 64-bit program; all eight, the
+translated code runs: all sixteen general ones, the lazy flags and xmm0 to xmm7 in a 64-bit program; all eight, the
 flags, xmm0 to xmm7 and the start of guest memory in a 32-bit one. `cpu_t` is filled only when code of ours runs
 (`A64_SYNC`, `A64_RELOAD`). A 64-bit program must see its registers after a fault. Each access that can fault is one asm
 instruction with the guest registers held in their places, and a row in a table gives its guest address, so a fault
@@ -40,7 +40,12 @@ costs nothing until it happens. The compiler is told where a value lives (`A64_H
 any more (`A64_DEAD`), from a liveness analysis over the function.
 
 **Functions of several blocks.** `partition()` puts a block that only one function branches to into that function. What
-can be reached by address, return sites among it, and what several functions share starts a function of its own.
+can be reached by address, return sites among it, and what several functions share starts a function of its own. The
+`nop`s that a compiler puts before an aligned loop are left out (`padding`): nothing reaches them, and as one more way
+into the loop they cut it off from its function.
+
+Holding return sites in the function of their call was tried and measured too. Loops around a call got shorter, but
+others got slower, the code grew by 2% and there was no gain on average, so they stay functions of their own.
 
 **Calls and returns.** A guest call is a host `bl` and a guest return a host `ret`, so the processor predicts returns
 as it does for any other program. Host frames are a hint and never carry meaning. The guest's return address is popped
@@ -195,6 +200,11 @@ DAISY_ARCH=arm64 app/convert.sh <game>                                          
 proven on real programs. Each module's arm64 object is cached beside the x86-64 one (`<module>.a64.o`).
 
 ## 5. Checking it
+
+`tests/arm64/patterns.py <work>` shows how fast translated code is: 18 kinds of code that games are made of, each
+translated and also compiled for this Mac, with the processor cycles of both. `tests/arm64/random_code.py <work>` makes
+random programs of many functions, loops, branches and calls, and compares their results in the same way
+(`tests/ios/test_random_code.py`).
 
 `tests/arm64/build.sh <out>` builds the test programs with clang and lld-link: `con32.c` as a 32-bit console program
 twice (SSE2 floating point, and x87 only), `con32.c` as `con64.exe`, `seh64.c` (exceptions, setjmp/longjmp, threads,

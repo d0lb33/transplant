@@ -307,7 +307,7 @@ class Lifter:
         """write blocks that hand the registers on instead of storing them (runtime/arm64/pinned.h)"""
         self.pinned = True
         self.precise = self.bits == 64
-        self.xpassed = {f'xmm{k}' for k in range(6 if self.bits == 64 else 8)}
+        self.xpassed = {f'xmm{k}' for k in range(8)}
         self.PROTO, self.HEAD = 'A64_BLOCK void {}(A64_PARAMS)', 'A64_OWN({})'
         self.LOAD, self.SYNC, self.RELOAD = 'A64_LOCALS', 'A64_SYNC', 'A64_RELOAD'
         self.SYNC0, self.RELOAD0 = self.SYNC, self.RELOAD
@@ -383,16 +383,24 @@ class Lifter:
                 out.add(a + i.size + i.operands[1].mem.disp)
         return out
 
+    def padding(self, b, into):
+        """whether a block is what fills the room before an aligned loop: nothing leads to it and it does nothing"""
+        return b not in into and all(i.mnemonic == 'nop' for i in self.reach(b))
+
     def partition(self):
         """{head: the blocks of its function, the head first} for every block, each in one function. A block that can only be
         reached by a branch from the blocks of one function belongs to it: the code runs on from block to block with fewer
         jumps, what it rarely does is out of the way, and the processor fetches less. The heads are what may be reached
         by address (calls and returns among it), what several functions branch to, and loops that wait"""
-        flow = {b: self.next_blocks(b) for b in self.blocks}; into = defaultdict(set)
+        known = self.addressed(); flow = {b: self.next_blocks(b) for b in self.blocks}; into = defaultdict(set)
         for b, (to, _) in flow.items():
             for t in to: into[t].add(b)
-        todo = self.addressed() | {b for b in self.blocks if b not in into or b in self.waiting}
-        todo |= {a + i.size for a, i in self.rw.insns.items() if flow_mn(i.mnemonic) == 'call'} & set(self.blocks)
+        todo = known | {a + i.size for a, i in self.rw.insns.items() if flow_mn(i.mnemonic) == 'call'} & set(self.blocks)
+        # what nothing reaches is left out: as one more way into the loop after it, it cut the loop off from its function
+        for b in [b for b in flow if b not in todo and self.padding(b, into)]:
+            for t in flow.pop(b)[0]: into[t].discard(b)
+            self.blocks.discard(b)
+        todo |= {b for b in self.blocks if not into.get(b) or b in self.waiting}
         own, parts = {}, {}                 # the head each block goes with; the blocks of each head
         while todo:
             redo = {own[t] for t in todo if t in own}               # these functions lose something: found anew

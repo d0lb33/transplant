@@ -1,4 +1,5 @@
-"""Each file of a translated game keeps the `ret` that its returns jump to, so none of them is far away (tools/buildcache.py, LINK_GUEST)."""
+"""A translated function ends in a `ret` of its own (runtime/arm64/pinned.h, A64_RETURN), and the linker keeps functions that are the same, so
+none is far from who uses it (tools/buildcache.py, LINK_GUEST)."""
 import sandbox  # noqa: F401  first: no test uses a person's folders
 import json
 from pathlib import Path
@@ -18,20 +19,30 @@ FILES = 6
 
 
 class NearReturns(unittest.TestCase):
+    def test_a_function_returns_itself(self):
+        for guest in (["-DGUEST64=1"], []):
+            with tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp) / "f.c"
+                src.write_text('#include "x86cpu.h"\nA64_BLOCK void f(A64_PARAMS) { A64_LOCALS A64_RET(%s + 5); }\n' % ("rax" if guest else "eax"))
+                text = subprocess.run(["clang", "-arch", "arm64", "-O2", "-w", "-DA64_PINNED_REGS=1", *guest, f"-I{ROOT / 'runtime/arm64'}", f"-I{ROOT / 'runtime'}", "-S", "-o", "-", src],
+                                      check=True, capture_output=True, text=True).stdout
+            code = [ln.split(";")[0].split() for ln in text.split("_f:", 1)[1].split(".cfi_endproc")[0].splitlines()]
+            self.assertEqual([c[0] for c in code if c and c[0][0] not in ".;L"], ["add", "ret"])
+
     def test_linker_keeps_each(self):
-        line = re.search(r'^__asm__\(.*_a64_ret: ret.*\);', (ROOT / "runtime/arm64/pinned.h").read_text(), re.M)[0]
+        line = '__asm__(".text\\n.p2align 2\\n_same: ret\\n");'
         with tempfile.TemporaryDirectory() as tmp:
             objs = []
             for i in range(FILES):
                 src = Path(tmp) / f"f{i}.c"
-                src.write_text(f"{line}\nvoid a64_ret(void);\nint f{i}(int x) {{ x = x * {i + 3}; __attribute__((musttail)) return ((int (*)(int))a64_ret)(x); }}\n")
+                src.write_text(f"{line}\nvoid same(void);\nint f{i}(int x) {{ x = x * {i + 3}; __attribute__((musttail)) return ((int (*)(int))same)(x); }}\n")
                 objs.append(src.with_suffix(".o"))
                 subprocess.run(["clang", "-arch", "arm64", "-O2", "-w", "-c", src, "-o", objs[-1]], check=True)
 
             def kept(*flags):
                 lib = Path(tmp) / "lib.dylib"
                 subprocess.run(["clang", "-arch", "arm64", "-O2", "-dynamiclib", *flags, *objs, "-o", lib], check=True)
-                return len(re.findall(r" _a64_ret$", subprocess.run(["nm", lib], capture_output=True, text=True, check=True).stdout, re.M))
+                return len(re.findall(r" _same$", subprocess.run(["nm", lib], capture_output=True, text=True, check=True).stdout, re.M))
             self.assertEqual(kept(), 1, "the linker does not merge them by itself any more, so LINK_GUEST has no use")
             self.assertEqual(kept(*buildcache.LINK_GUEST), FILES)
 
