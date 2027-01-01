@@ -23,7 +23,7 @@ for f in SyncLink.m SaveSync.m Saves.m Mods.m ModPackage.m game_import.m zip_str
 done
 python3 "$here/bundle.py" "$app/Contents/Resources" ${kit[@]+"${kit[@]}"} & made+=($!)
 for p in "${made[@]}"; do wait "$p"; done
-xcrun --sdk macosx swiftc $fast -swift-version 5 -parse-as-library -target arm64-apple-macos14.0 \
+xcrun --sdk macosx swiftc -j 6 $fast -swift-version 5 -parse-as-library -target arm64-apple-macos14.0 \
     "$here"/{App,Places,Sunrise,Welcome,Preferences,Guide,LibraryView,GamePage,Cache,Storage,Queue,SendSheet,Nearby,Devices,GameSettings,Libraries,FileSets,Cover,Port,PhoneApp,ThisMac,Setup,SaveSync,Place,Mods,Demo}.swift ${test[@]+"${test[@]}"} \
     -import-objc-header "$here/Engine.h" "$parts"/*.o -lz -lcompression -o "$app/Contents/MacOS/Transplant"
 plist="$app/Contents/Info.plist"

@@ -45,6 +45,7 @@ A successful port should be reproducible from a clean checkout, a private game d
 | First run on an iPhone or iPad | `ios/LibraryUI.m` (`DaisyGuide`), `docs/IOS.md` (Many games in one app) |
 | What the Mac app holds, its icon, signing and the installer | `docs/RELEASE.md`, `app/transplant/bundle.py`, `icon.py`, `sign.sh`, `make_dmg.sh`, `installer/` |
 | The sample game | `games/sample/` |
+| Opening the Mac app as the checkout has it, built only when something changed (**Transplant Dev** in Applications) | `docs/RELEASE.md` (While you work on it), `app/transplant/latest.py`, `app/transplant/Latest.swift`, `tests/ios/test_latest.py` |
 | The name and icon of a game's app on a Mac | `tools/build_ios.py` (`mac_looks`, `shown_name`), `tools/exeicon.py` (`icon_set`), `tests/ios/test_build_ios.py` |
 | The Mac app that sets up and builds a game | `app/transplant/` (`LibraryView.swift`, `GamePage.swift`, `PhoneApp.swift`, `Cover.swift`), `tools/port_setup.py`, `tests/ios/test_port_setup.py` |
 | What a Mac needs before the app can build, and its checklist | `app/transplant/ThisMac.swift`, `app/transplant/Setup.swift`, `tests/ios/test_this_mac.py` |
