@@ -96,16 +96,18 @@ int daisy_refresh(void) {
     if (chosen <= 60) return 60;
     return TARGET_OS_MACCATALYST && chosen < DAISY_UNCAPPED ? MAX(chosen, 60) : MAX(screen, 60);
 }
+int daisy_picture_due(double now, double period, const double *next) { return now >= *next - period / 2; }
+void daisy_picture_shown(double now, double period, double *next) { *next = MAX(*next, now - period / 2) + period; }
 #if TARGET_OS_MACCATALYST
 // A Mac hands out drawables no faster than its screen shows them. A program with a higher rate leaves out the pictures the
 // screen has no time for, and draws on. Only the graphics chip may hold it up: else it would draw far ahead of what is seen.
-static struct { pthread_mutex_t lock; pthread_cond_t done; int waiting, drawing, since; double last; } ahead = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER};
+static struct { pthread_mutex_t lock; pthread_cond_t done; int waiting, drawing, since; double last, next; } ahead = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER};
 static BOOL faster(void) { return rateChosen > screenRate; }
 static BOOL noRoom(void) {
     pthread_mutex_lock(&ahead.lock);
     double since = CACurrentMediaTime() - ahead.last;
     if (since > .1) ahead.waiting = ahead.drawing = 0;      // the system never said what became of them
-    BOOL full = ahead.waiting >= 2 || since < .95 / screenRate;      // it calls a picture done when a newer one replaces it, and still keeps the drawable
+    BOOL full = ahead.waiting >= 2 || !daisy_picture_due(CACurrentMediaTime(), 1. / screenRate, &ahead.next);      // it calls a picture done when a newer one replaces it, and still keeps the drawable
     if (full && ++ahead.since > 2 && ahead.drawing) {
         struct timespec most = {0, 50000000};
         pthread_cond_timedwait_relative_np(&ahead.done, &ahead.lock, &most);
@@ -117,6 +119,7 @@ static void count(int *what) { pthread_mutex_lock(&ahead.lock); if (*what) --*wh
 static void showsAhead(id<MTLCommandBuffer> work, id<CAMetalDrawable> drawable) {
     pthread_mutex_lock(&ahead.lock);
     ahead.waiting++; ahead.drawing++; ahead.since = 0; ahead.last = CACurrentMediaTime();
+    daisy_picture_shown(ahead.last, 1. / screenRate, &ahead.next);
     pthread_mutex_unlock(&ahead.lock);
     [drawable addPresentedHandler:^(id<MTLDrawable> d) { count(&ahead.waiting); }];
     [work addCompletedHandler:^(id<MTLCommandBuffer> d) { count(&ahead.drawing); }];

@@ -21,6 +21,17 @@ static void *shows(void *p) {
     return NULL;
 }
 static turn shown(qos_class_t given, int below) { turn t = {given, below}; pthread_t h; pthread_create(&h, NULL, shows, &t); pthread_join(h, NULL); return t; }
+// pictures a second that a screen of so many shows of a program that draws so many
+static int seen(double fps, double screen) {
+    double next = 0, last = -1; int n = 0;
+    for (int i = 0; i < fps * 10; i++) {
+        double now = i / fps + (i % 3) * .0004;                  // (frames are not even)
+        if (!daisy_picture_due(now, 1 / screen, &next)) continue;
+        if (last >= 0 && now - last < .45 / screen) return -1;      // two at once
+        daisy_picture_shown(now, 1 / screen, &next); last = now; n++;
+    }
+    return (n + 5) / 10;
+}
 int main(void) {
     daisy_steps s = {0};
     want("steady", run(720, 1080, .7, 60, 2000, 50, &s), 720);
@@ -102,6 +113,12 @@ int main(void) {
     daisy_set_rate(120); want("120", daisy_refresh(), 120);
     daisy_set_rate(DAISY_UNCAPPED); want("uncapped, at least 60", daisy_refresh() >= 60, 1);
     daisy_set_rate(0); want("Auto again", daisy_refresh(), 60);
+    // Without a limit on a Mac: as many pictures as the screen shows, also where the program is only a little faster.
+    want("100 on 120", seen(100, 120), 100); want("119 on 120", seen(119, 120), 119); want("121 on 120", seen(121, 120), 120);
+    want("127 on 120", seen(127, 120), 120); want("150 on 120", seen(150, 120), 120); want("239 on 120", seen(239, 120), 120);
+    want("560 on 120", seen(560, 120), 120); want("100 on 60", seen(100, 60), 60); want("64 on 60", seen(64, 60), 60);
+    double next = 0; daisy_picture_shown(0, 1 / 120., &next); daisy_picture_shown(3, 1 / 120., &next);
+    want("no rush after a long frame", next > 3, 1);
     turn t = shown(QOS_CLASS_USER_INITIATED, 0);
     want("drawing first", t.on, QOS_CLASS_USER_INTERACTIVE); want("as it was", t.off, QOS_CLASS_USER_INITIATED);
     t = shown(QOS_CLASS_USER_INITIATED, -5); want("below normal stays", t.on, QOS_CLASS_USER_INITIATED);
