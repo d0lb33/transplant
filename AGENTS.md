@@ -87,7 +87,8 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Direct3D 12 shaders that a Mac app converts while the game runs | `docs/IOS.md` (Direct3D 12 shaders), `w64/d3d12_convert.h`, `tools/build_ios.py` (`shader_converter`), `tests/ios/test_live_shaders12.py` |
 | The processor's time stamp counter in 64-bit programs, and threads that the C runtime starts | `runtime/tsc.h`, `w64/crt.c`, `tests/ios/test_crt_threads64.py` |
 | Stacks of a 64-bit program's threads, and the log of what uses the addresses | `w64/a64glue.c` (`a64_cpu`, `a64_thread_done`), `w64/vm_free.h` (`w64_refused`), `ios/PerfMonitor.m` (`memoryKinds`), `tests/ios/test_thread_stacks64.py` |
-| Direct3D 12 pipelines made on other threads, draws left out until theirs is ready, and vertex strides kept for the next launch | `w64/d3d12_pipes.h`, `w64/d3d12.h` (`gfx12`, `draw12`), `tests/ios/test_later12.py` |
+| Direct3D 12 pipelines made on other threads, draws left out until theirs is ready (also in the first frames of a new view), and vertex strides kept for the next launch | `docs/IOS.md` (Direct3D 12 pipelines), `w64/d3d12_pipes.h` (`why12`, `screen12`), `w64/d3d12.h` (`gfx12`, `draw12`), `tests/ios/test_later12.py` |
+| Direct3D 12 compute shaders made ahead, so that a dispatch does not wait | `w64/d3d12_own.h` (`own_kernels`), `tests/ios/test_own12.py` |
 | Direct3D 11 compute shaders that do not stop the game while Metal makes them, and the memory their threads share | `docs/IOS.md` (Direct3D 11 shaders), `w64/d3d11_kernels.h`, `w64/d3d11.m` (`binds`), `tests/ios/test_kernels64.py` |
 | Copies between Direct3D 12 textures of two formats | `w64/d3d12.h` (`apart12`, `thru12`), `tests/ios/test_formats12.py` |
 | Which Direct3D 12 passes may overlap on the GPU and what each waits for, and which textures Metal may compress | `docs/IOS.md` (Direct3D 12 passes that overlap), `w64/d3d12_order.h`, `w64/d3d12.h` (`tdesc`), `tests/ios/test_order12.py`, `tests/ios/test_d3d12_device.py` |
@@ -134,6 +135,10 @@ A successful port should be reproducible from a clean checkout, a private game d
 | The mouse as pointer messages, for a program that asks for them (`EnableMouseInPointer`), as Unity 6 does | `w64/mouse_pointer.h`, `w64/win.h` (`fix`, `take`), `tests/ios/test_mouse_pointer64.py` |
 | The window that raw input goes to | `w64/user32.m` (`RAW_TO`), `tests/ios/test_raw_input64.py` |
 | How threads of a program wait for each other and are woken (events, semaphores, mutexes, `WaitOnAddress`) | `docs/IOS.md` (Threads that wait), `runtime/parking.h`, `w64/k32.c` (`wait_locked`, `signal_object`), `runtime/sys_more.c`, `tests/ios/test_waits64.py` |
+| Pausing threads of a 64-bit program, as a garbage collector does | `docs/IOS.md` (Paused threads), `w64/k32.c` (`SuspendThread`, `GetThreadContext`), `tests/ios/test_pauses64.py` |
+| Threads that call `SwitchToThread` or `Sleep(0)` in a loop | `docs/IOS.md` (Threads that give their turn away), `runtime/yield.h`, `tests/ios/test_yield.py` |
+| Packed instructions that become one or a few ARM64 ones (`pshufb`, packs, blends, `pmovmskb`) | `docs/IOS.md` (Packed instructions), `pe2mac/lift_a64.py` (`tops`, `pack`, `blendv`), `tests/ios/test_lane_ops.py`, `tests/arm64/certify.py` |
+| Math with single numbers in SSE registers: the lanes above them, comparisons, constants, and registers that a fault finds in the host's | `docs/IOS.md` (Math with single numbers), `pe2mac/lift_a64.py` (`low`, `lanes_alive`, `lanes_zero`, `cond`, `nearby`, `placed`), `runtime/arm64/pinned.h` (`a64_late`), `w64/fault_rows.h`, `tests/ios/test_scalar_math.py`, `tests/arm64/fault64.c` |
 | Slim reader/writer locks (`SRWLOCK`) of 64-bit games | `docs/IOS.md` (Slim locks), `w64/slim_lock.h`, `w64/k32.c` (`SleepConditionVariableSRW`), `tests/ios/test_slim_locks64.py` |
 | Lists that threads share through Windows (`InterlockedPushEntrySList`) and how many entries they hold | `w64/gap.c`, `runtime/sys_more.c`, `tests/ios/test_slist.py` |
 | The DirectInput mouse of a 64-bit game | `w64/dinput.c`, `w64/user32.m` (`rawpush`), `tests/ios/test_dinput_mouse64.py` |
@@ -156,6 +161,8 @@ A successful port should be reproducible from a clean checkout, a private game d
 | Opening and saving files with the picker of iOS, in Mac, 32-bit and 64-bit games | `docs/IOS.md` (Opening and saving files), `runtime/file_panel.h`, `macios/kit/Things.m` (`NSSavePanel`), `w64/menu.h` (`filepanel`, `ofn`), `ios/user32_uikit.m` (`chooseFile`), `runtime/support.c` (`win2host_raw`), `tests/ios/test_file_panel.py`, `tests/ios/files_game.sh` |
 | Leaving the app, coming back, and interrupted sound | `ios/Background.m`, `runtime/Background.h`, `tests/ios/test_background.py` |
 | Performance HUD, frame logs and their report | `ios/PerfMonitor.m`, `tools/perf_report.py` |
+| Apple's Metal HUD, on and off while a game runs, and loaded only when someone wants it | `docs/IOS.md` (Performance), `ios/PerfMonitor.m` (`daisy_metal_hud`, `hudFirst`), `tests/ios/perf_monitor.m` |
+| Which control a finger gets: a button before a stick that floated there, also while the pad is faded | `docs/IOS.md` (Touch controller), `ios/TouchController.m` (`keyAt`, `reach`, `hitTest`), `tests/ios/touch_ui.m` (`checkPad`) |
 | Functions of Windows that took long, and who had a lock, in the log | `docs/IOS.md` (Performance), `runtime/slow.h`, `ios/PerfMonitor.m` (`watchSlow`, `printSlow`), `w64/a64glue.c` (`a64_next`), `runtime/arm64/glue.c` (`call_native`), `tests/ios/test_slow_log.py`, `tests/ios/test_dispatch64.py` |
 | Frame Rate (Auto, 30, 40, 60, 120, Uncapped), and the refresh rate a game is told | `ios/PerfMonitor.m` (`daisy_show`, `pace`, `noRoom`, `daisy_refresh`), `runtime/refresh.h`, `docs/IOS.md`, `tests/ios/lines.m` |
 | Draw First: the class of the thread that shows the pictures (a test, off by default) | `docs/IOS.md` (Performance), `ios/PerfMonitor.m` (`takeTurn`), `runtime/threads.h`, `tests/ios/lines.m` |

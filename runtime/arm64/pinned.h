@@ -6,8 +6,8 @@
 
    In a 64-bit program a fault still finds every register: each guest access that can fault is one asm instruction with the guest registers as
    operands in the registers they were passed in, and a row in a table of the module gives the guest address of that
-   instruction. Nothing is stored for it, except the flags where something still reads them, and
-   xmm6 to xmm15, which are not passed: they live in cpu_t, stored before the next access. A 32-bit program does not go on
+   instruction. Nothing is stored for it, except the flags where something still reads them.
+   xmm6 to xmm15 are not passed: they live in cpu_t, and rows after the access's own say where those are that it does not have yet. A 32-bit program does not go on
    after a fault: its accesses are ordinary ones, and there is room to pass every register and the start of its memory. */
 #pragma once
 #define A64_BLOCK __attribute__((preserve_none))
@@ -144,19 +144,26 @@ static inline a64_blk a64_known(uint64_t a) { a64_way w = a64_way_read(a64_way_o
 #ifdef GUEST64
 /* ---------------------------------------------------------------- guest accesses that can fault */
 /* a row: where the instruction is, from the row itself, and the guest address of what it does, from the module's base.
-   A64_ROWS is the module's own section (lift_a64.py) */
+   A64_ROWS is the module's own section (lift_a64.py). Rows with an odd pc belong to the one before them
+   and name up to three of xmm6 to xmm15: 4 bits each from bit 4 on, and at is an instruction with the v registers that have them */
 typedef struct { int32_t pc; uint32_t at; } a64_row;
+#define A64_LATE
+#define A64_LATE_IN
+static inline void a64_late(cpu_t *c, a64_row w, const void *v) {
+    static const uint8_t at[3] = {0, 5, 16}; for (int k = 0, x; k < 3; k++) if ((x = w.pc >> (4 + 4 * k) & 15)) memcpy(&c->x[x], (const char *)v + 16 * (w.at >> at[k] & 31), sizeof *c->x); }
 /* after a fault at pc, with the host registers x and v: the guest registers into c, the way a stored block leaves them.
    0: pc is not in this table, and c has them already */
 #define A64_FROM(n, k, h) c->r[k] = (greg_t)x[h];
 static inline int a64_faulted(cpu_t *c, const a64_row *w, const a64_row *end, uint64_t base, uint64_t pc, const uint64_t *x, const void *v) {
     for (; w && w < end; w++) if ((uint64_t)(uintptr_t)w + (int64_t)w->pc == pc) {
-        A64_GPRS(A64_FROM) memcpy(c->x, v, 6 * sizeof *c->x); c->eip = (greg_t)(base + w->at); return 1; }
+        A64_GPRS(A64_FROM) memcpy(c->x, v, 6 * sizeof *c->x); c->eip = (greg_t)(base + w->at);
+        while (++w < end && w->pc & 1) a64_late(c, *w, v);
+        return 1; }
     return 0;
 }
 #define A64_AT(insn, out, at_, ...) { A64_GPRS(A64_PIN) A64_XMMS(A64_XPIN) \
-    __asm__ volatile("1: " insn "\n.pushsection " A64_ROWS "\n.p2align 2\n.long 1b - ., %c[at]\n.popsection" \
-        : out : [at] "i"(at_), "r"(c), __VA_ARGS__ A64_GPRS(A64_PINNED) A64_XMMS(A64_XPINNED) : "memory"); }
+    __asm__ volatile("1: " insn "\n.pushsection " A64_ROWS "\n.p2align 2\n.long 1b - ., %c[at]" A64_LATE "\n.popsection" \
+        : out : [at] "i"(at_), "r"(c), A64_LATE_IN __VA_ARGS__ A64_GPRS(A64_PINNED) A64_XMMS(A64_XPINNED) : "memory"); }
 #define A64_OFF(p_, o_) [p] "r"(p_), [o] "i"(o_)
 #define A64_MISO(p_, o_, n) A64_MIS((uintptr_t)(p_) + ((o_) & ((n) - 1)), n)
 #define A64_NONE
@@ -166,7 +173,7 @@ static inline int a64_faulted(cpu_t *c, const a64_row *w, const a64_row *end, ui
     else A64_AT(ord ", [%[p], #%c[o]]", [v] "=r"(v_), at, A64_OFF(p_, o_)) v_; })
 #define A64_PST(insn, C, a, o_, at, val) do { uint8_t *p_ = MEM(a); A64_AT(insn ", [%[p], #%c[o]]", A64_NONE, at, A64_OFF(p_, o_), [v] C(val)) } while (0)
 #define A64_PSTO(n, plain, ord, a, o_, at, val) do { uint8_t *p_ = MEM(a); \
-    if (A64_MISO(p_, o_, n)) { __atomic_thread_fence(__ATOMIC_RELEASE); A64_AT(plain ", [%[p], #%c[o]]", A64_NONE, at, A64_OFF(p_, o_), [v] "r"(val)) } \
+    if (A64_MISO(p_, o_, n) && A64_APART((uintptr_t)(p_) + (o_), n)) { __atomic_thread_fence(__ATOMIC_RELEASE); A64_AT(plain ", [%[p], #%c[o]]", A64_NONE, at, A64_OFF(p_, o_), [v] "r"(val)) } \
     else A64_AT(ord ", [%[p], #%c[o]]", A64_NONE, at, A64_OFF(p_, o_), [v] "r"(val)) } while (0)
 /* the helpers of x86cpu.h with a constant offset and the instruction's place added: p plain, op ordered */
 /* (the instruction clears the bits above what it loads; the compiler is told so) */

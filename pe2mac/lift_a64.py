@@ -45,6 +45,9 @@ MASK = {1: '0xffu', 2: '0xffffu', 4: '0xffffffffu', 8: '~0ull'}
 CT = {1: 'uint8_t', 2: 'uint16_t', 4: 'uint32_t', 8: 'uint64_t'}
 ST = {1: 'int8_t', 2: 'int16_t', 4: 'int32_t', 8: 'int64_t'}
 COND = 'f_cond({cc}, fop, fres, fa, fb, fcf)'
+# the same right after comiss and its like, from the two numbers (Lifter.cond): one is neither less nor greater than a NaN
+FCOND = {2: '!({a} >= {b})', 3: '{a} >= {b}', 4: '!__builtin_islessgreater({a}, {b})', 5: '__builtin_islessgreater({a}, {b})',
+         6: '!({a} > {b})', 7: '{a} > {b}', 10: '__builtin_isunordered({a}, {b})', 11: '!__builtin_isunordered({a}, {b})'}
 EFL = 'f_all(fop, fres, fa, fb, fcf)'
 CF = 'f_cf(fop, fres, fa, fb, fcf)'
 SEGS = ('cs', 'ds', 'es', 'ss', 'fs', 'gs')
@@ -163,6 +166,11 @@ class Lifter:
         self.dead = {'c': set(), 'o': set()}   # the same for the carry and for the other flags
         self.given_flags = set()         # the blocks whose return hands flags to the caller
         self.alive_in = {}               # the registers something still reads at a block's start, as bits (regs_alive)
+        self.lane_uses = {}              # (lane_use)
+        self.hi_in, self.hi, self.zero = {}, ALL_LANES, 0   # the lanes above a scalar that are still read (lanes_alive), and those that are 0
+        self.compared = None             # the last instruction that set the flags, when it compared two numbers (comis)
+        self.parts = None                # (own)
+        self.near = {}                   # addresses in the program's image that the block being written keeps in a local (nearby)
         self.alive = self.now = self.kills = 0  # those at the instruction being written; the pieces cpu_t does not have
         self.stack_in = {}               # the registers that hold stack addresses at a block's start (stack_regs)
         self.stk = set()                 # and at the instruction being written
@@ -420,7 +428,8 @@ class Lifter:
         parts = []
         insn = insn or self.cur
         if m.base == X.X86_REG_RIP:
-            return hx64(insn.address + insn.size + m.disp)
+            at = insn.address + insn.size + m.disp & ~(~0 << 64); near = self.near.get(at)
+            return f'(uint64_t)({near[0]} + {hx64(near[1])})' if near else hx64(at)
         if m.base:
             parts.append(self.areg(self.reg(m.base)))
         if m.index:
@@ -633,7 +642,7 @@ class Lifter:
             elif m == 'loop': cond = f'--{CX} != 0'
             elif m == 'loope': cond = f'--{CX} != 0 && f_zf(fop, fres)'
             elif m == 'loopne': cond = f'--{CX} != 0 && !f_zf(fop, fres)'
-            else: cond = COND.format(cc=CC[m[1:]])
+            else: cond = self.cond(CC[m[1:]])
             return [f'if ({cond}) {{'] + self.goto(t) + ['}'] + self.goto(nxt), True
         if m == 'jmp':
             if ops[0].type == X.X86_OP_IMM:
@@ -1231,13 +1240,16 @@ class Lifter:
     def i_rdtsc(self, i, o):
         return ['{ uint64_t t = a64_rdtsc();', self.wr(self.acc(4), '(uint32_t)t'), self.wr(self.acc(4, 'd'), '(uint32_t)(t >> 32)'), '}']
 
-    def setcc(self, cc): return lambda i, o: [self.wr(o[0], COND.format(cc=cc))]
+    def cond(self, cc):
+        """a condition as a C expression"""
+        return FCOND[cc].format(a=f'ca_{self.compared}', b=f'cb_{self.compared}') if self.compared and cc in FCOND else COND.format(cc=cc)
+    def setcc(self, cc): return lambda i, o: [self.wr(o[0], self.cond(cc))]
 
     def cmovcc(self, cc):
         def h(i, o):
             if self.bits == 64 and o[0].size == 4:      # a 32-bit cmov clears the upper half even when it does not move
-                return [self.wr(o[0], f'{COND.format(cc=cc)} ? {self.rd(o[1])} : {self.rd(o[0])}')]
-            return [f'if ({COND.format(cc=cc)}) {{', self.wr(o[0], self.rd(o[1])), '}']
+                return [self.wr(o[0], f'{self.cond(cc)} ? {self.rd(o[1])} : {self.rd(o[0])}')]
+            return [f'if ({self.cond(cc)}) {{', self.wr(o[0], self.rd(o[1])), '}']
         return h
 
     def __getattr__(self, name):
@@ -1563,8 +1575,21 @@ class Lifter:
 
     def xscalar(self, o, fld, expr, size):
         pre, s = self.xsrc(o[1], size)
-        d = self.xr(o[0])
-        return ['{'] + pre + [f'{d}.{fld}[0] = {expr.format(d=f"{d}.{fld}[0]", s=f"{s}.{fld}[0]")}; }}']
+        a = self.xr(o[0]); v = dict(d=f'{a}.{fld}[0]', s=f'{s}.{fld}[0]')
+        m = re.fullmatch(r'sse_(add|sub|mul|div|min|max|sqrt)f?\((?:\{d\}, )?\{s\}\)', expr)
+        whole = m and f'A64_{m[1].upper()}({"s" if fld == "f" else "d"}, {v["d"] + ", " if m[1] != "sqrt" else ""}{v["s"]})'.format(**v)
+        return ['{'] + pre + [self.low(o[0], fld, expr.format(**v), whole), '}']
+
+    def low(self, op, fld, val, whole=None):
+        """the lowest lane of an SSE register is val, and the lanes above it stay. Putting a lane into a register costs more
+        than most of what made it, and the next instruction waits for it. An arm64 instruction that gives a scalar clears
+        the lanes above, which is the same where nothing reads them any more (lanes_alive) or they are 0 already. whole is
+        such an instruction that gives the register whole; without one, val is moved there"""
+        d = self.xr(op)
+        if self.pinned and not isinstance(op, XV):
+            k = int(self.rname(op)[3:]); above = (LANE_1 | LANE_2 if fld == 'f' else LANE_2) << k
+            if not self.hi & above or self.zero & above == above: return f'{d}.v = {whole or f"A64_LOW{fld.upper()}({val})"};'
+        return f'{d}.{fld}[0] = {val};'
 
     def i_movaps(self, i, o):
         if o[0].type == X.X86_OP_MEM:
@@ -1576,26 +1601,31 @@ class Lifter:
     def i_movss(self, i, o):
         if o[0].type == X.X86_OP_MEM:
             return [f'ST32(M, {self.ea(o[0])}, {self.xr(o[1])}.d[0]);']
-        if o[1].type == X.X86_OP_MEM:
-            return [f'{{ xmm_t v = {{0}}; v.d[0] = LD32(M, {self.ea(o[1])}); {self.xr(o[0])} = v; }}']
-        return [f'{self.xr(o[0])}.f[0] = {self.xr(o[1])}.f[0];']
+        if o[1].type == X.X86_OP_MEM: return self.alone(o[0], 'f', f'LD32(M, {self.ea(o[1])})')
+        return [self.low(o[0], 'f', f'{self.xr(o[1])}.f[0]')]
+
+    def alone(self, op, fld, val):
+        """an SSE register that holds one number (val, as an integer) and zeros: a load or a move does that by itself"""
+        d, n, t = self.xr(op), 32 if fld == 'f' else 64, 'dq'[fld == 'g']
+        if not self.pinned or isinstance(op, XV): return [f'{{ xmm_t v = {{0}}; v.{t}[0] = {val}; {d} = v; }}']
+        if val.startswith(f'LD{n}(M, '): return [f'{d}.v = A64_LOAD({"LDF" if n == 32 else "LDD"}{val[4:]});']
+        return [f'{d}.v = A64_SET{n}({val});']
 
     def i_movsd(self, i, o):
         if o[0].type == X.X86_OP_REG and self.rname(o[0]).startswith('xmm') or o[1].type == X.X86_OP_REG and self.rname(o[1]).startswith('xmm'):
             if o[0].type == X.X86_OP_MEM:
                 return [f'ST64(M, {self.ea(o[0])}, {self.xr(o[1])}.q[0]);']
-            if o[1].type == X.X86_OP_MEM:
-                return [f'{{ xmm_t v = {{0}}; v.q[0] = LD64(M, {self.ea(o[1])}); {self.xr(o[0])} = v; }}']
-            return [f'{self.xr(o[0])}.g[0] = {self.xr(o[1])}.g[0];']
+            if o[1].type == X.X86_OP_MEM: return self.alone(o[0], 'g', f'LD64(M, {self.ea(o[1])})')
+            return [self.low(o[0], 'g', f'{self.xr(o[1])}.g[0]')]
         return self.string(i, o)
 
     def i_movd(self, i, o):
         if o[0].type == X.X86_OP_REG and self.rname(o[0]).startswith('xmm') and o[1].size == 8:
-            return [f'{{ xmm_t v = {{0}}; v.q[0] = {self.rd(o[1])}; {self.xr(o[0])} = v; }}']
+            return self.alone(o[0], 'g', self.rd(o[1]))
         if o[1].type == X.X86_OP_REG and self.rname(o[1]).startswith('xmm') and o[0].size == 8:
             return [self.wr(o[0], f'{self.xr(o[1])}.q[0]')]
         if o[0].type == X.X86_OP_REG and self.rname(o[0]).startswith('xmm'):
-            return [f'{{ xmm_t v = {{0}}; v.d[0] = {self.rd(o[1])}; {self.xr(o[0])} = v; }}']
+            return self.alone(o[0], 'f', self.rd(o[1]))
         if o[0].type == X.X86_OP_REG and self.rname(o[0]).startswith('mm') or o[1].type == X.X86_OP_REG and self.rname(o[1]).startswith('mm'):
             return None
         return [self.wr(o[0], f'{self.xr(o[1])}.d[0]')]
@@ -1607,8 +1637,9 @@ class Lifter:
             return self.i_movd(i, o)           # movq between a 64-bit register and an xmm register
         if o[0].type == X.X86_OP_MEM:
             return [f'ST64(M, {self.ea(o[0])}, {self.xr(o[1])}.q[0]);']
-        pre, s = self.xsrc(o[1], 8)
-        return ['{'] + pre + [f'xmm_t v = {{0}}; v.q[0] = {s}.q[0]; {self.xr(o[0])} = v; }}']
+        if o[1].type == X.X86_OP_MEM: return self.alone(o[0], 'g', f'LD64(M, {self.ea(o[1])})')
+        if self.pinned and not isinstance(o[0], XV): return [f'{self.xr(o[0])}.v = A64_LOWG({self.xr(o[1])}.g[0]);']
+        return [f'{{ xmm_t v = {{0}}; v.q[0] = {self.xr(o[1])}.q[0]; {self.xr(o[0])} = v; }}']
 
     def i_movlps(self, i, o):
         if o[0].type == X.X86_OP_MEM:
@@ -1625,17 +1656,17 @@ class Lifter:
     def i_movhlps(self, i, o): return self.xshuf(o, 'q', (3, 1), [], self.xr(o[1]))
     def i_movlhps(self, i, o): return self.xshuf(o, 'q', (0, 2), [], self.xr(o[1]))
 
-    def i_movmskps(self, i, o):
-        x = self.xr(o[1])
-        return [self.wr(o[0], f'({x}.d[0] >> 31) | ({x}.d[1] >> 31) << 1 | ({x}.d[2] >> 31) << 2 | ({x}.d[3] >> 31) << 3')]
-
-    def i_movmskpd(self, i, o):
-        x = self.xr(o[1])
-        return [self.wr(o[0], f'(uint32_t)({x}.q[0] >> 63) | (uint32_t)({x}.q[1] >> 63) << 1')]
-
-    def i_pmovmskb(self, i, o):
-        x = self.xr(o[1])
-        return [f'{{ uint32_t r = 0; for (int k = 0; k < 16; k++) r |= (uint32_t)({x}.b[k] >> 7) << k;', self.wr(o[0], 'r'), '}']
+    # The top bits of the lanes, side by side. Each step adds the upper half of every pair to the lower one, moved to its
+    # place: Apple's chips have one instruction for that, and the compiler does not find it in a loop over the lanes.
+    TOPS = {'b': ('m_.vb >>= 7; m_.vw += m_.vw >> 7; m_.vd += m_.vd >> 14; m_.vq += m_.vq >> 28;', 8),
+            'd': ('m_.vd >>= 31; m_.vq += m_.vq >> 31;', 2), 'q': ('m_.vq >>= 63;', 1)}
+    def tops(self, fld, *xs):
+        """code that puts the top bits of all lanes of xs in r_"""
+        steps, n = self.TOPS[fld]
+        return ['uint32_t r_ = 0;'] + [f'{{ xmm_t m_ = {x}; {steps} r_ |= ((uint32_t)m_.b[0] | (uint32_t)m_.b[8] << {n}) << {2 * n * k}; }}' for k, x in enumerate(xs)]
+    def i_movmskps(self, i, o): return ['{'] + self.tops('d', self.xr(o[1])) + [self.wr(o[0], 'r_'), '}']
+    def i_movmskpd(self, i, o): return ['{'] + self.tops('q', self.xr(o[1])) + [self.wr(o[0], 'r_'), '}']
+    def i_pmovmskb(self, i, o): return ['{'] + self.tops('b', self.xr(o[1])) + [self.wr(o[0], 'r_'), '}']
 
     def i_sqrtss(self, i, o): return self.xscalar(o, 'f', 'sse_sqrtf({s})', 4)
     def i_sqrtsd(self, i, o): return self.xscalar(o, 'g', 'sse_sqrt({s})', 8)
@@ -1661,7 +1692,9 @@ class Lifter:
     def comis(self, i, o, dbl):
         pre, s = self.xsrc(o[1], 8 if dbl else 4)
         f = 'g' if dbl else 'f'
-        return ['{'] + pre + [self.raw(f'fcomi_flags({self.xr(o[0])}.{f}[0], {s}.{f}[0])'), '}']
+        self.compared = n = f'{i.address:x}'                # (the numbers themselves, for what reads the flags next)
+        return [f'{"double" if dbl else "float"} ca_{n}, cb_{n};', '{'] + pre + [f'ca_{n} = {self.xr(o[0])}.{f}[0]; cb_{n} = {s}.{f}[0];',
+                self.raw(f'fcomi_flags(ca_{n}, cb_{n})'), '}']
 
     def i_comiss(self, i, o): return self.comis(i, o, False)
     def i_ucomiss(self, i, o): return self.comis(i, o, False)
@@ -1679,14 +1712,18 @@ class Lifter:
         return ['{'] + pre + [f'xmm_t d_ = {d}; for (int k = 0; k < {n}; k++) d_.{w}[k] = sse_cmp({pred}, {d}.{f}[k], {s}.{f}[k]) ? {ones} : 0; {d} = d_; }}']
 
     # conversions
-    def i_cvtsi2ss(self, i, o): return [f'{self.xr(o[0])}.f[0] = (float)({ST[o[1].size]}){self.rd(o[1])};']
-    def i_cvtsi2sd(self, i, o): return [f'{self.xr(o[0])}.g[0] = (double)({ST[o[1].size]}){self.rd(o[1])};']
+    def int2fp(self, o, fld, to):
+        v = f'({ST[o[1].size]}){self.rd(o[1])}'
+        return [self.low(o[0], fld, f'({to}){v}', f'A64_FROM{8 * o[1].size}({"sd"[fld == "g"]}, {v})')]
+    def i_cvtsi2ss(self, i, o): return self.int2fp(o, 'f', 'float')
+    def i_cvtsi2sd(self, i, o): return self.int2fp(o, 'g', 'double')
     def i_cvtss2sd(self, i, o):
         pre, s = self.xsrc(o[1], 4)
-        return ['{'] + pre + [f'{self.xr(o[0])}.g[0] = (double){s}.f[0]; }}']
+        return ['{'] + pre + [self.low(o[0], 'g', f'(double){s}.f[0]', f'A64_FCVT(d, s, {s}.f[0])'), '}']
     def i_cvtsd2ss(self, i, o):
         pre, s = self.xsrc(o[1], 8)
-        return ['{'] + pre + [f'{self.xr(o[0])}.f[0] = (float){s}.g[0]; }}']
+        whole = f'A64_FCVT(s, d, {s}.g[0])'        # (a cast right after cvtss2sd's is none to clang, which leaves a signalling NaN)
+        return ['{'] + pre + [self.low(o[0], 'f', f'((a64_f4){whole})[0]' if self.pinned and not isinstance(o[0], XV) else f'(float){s}.g[0]', whole), '}']
     def cvt2si(self, o, dbl, tr):
         pre, s = self.xsrc(o[1], 8 if dbl else 4)
         return ['{'] + pre + [self.wr(o[0], f'cvt_i{64 if o[0].size == 8 else 32}({s}.{"g" if dbl else "f"}[0], {int(tr)}, c->mxcsr)'), '}']
@@ -1748,13 +1785,15 @@ class Lifter:
     def i_punpckhdq(self, i, o): return self.unpck(o, 'd', 2, True)
     i_punpcklqdq, i_punpckhqdq = i_unpcklpd, i_unpckhpd
 
-    def pack(self, o, sfld, n, dfld, sat):
+    def pack(self, o, op, wide):
+        """both operands with every lane made half as wide and held to what fits: one instruction for each"""
         pre, s = self.xsrc(o[1]); d = self.xr(o[0])
-        return ['{'] + pre + [f'xmm_t d_; for (int k = 0; k < {n}; k++) {{ d_.{dfld}[k] = {sat}({d}.{sfld}[k]); d_.{dfld}[{n} + k] = {sat}({s}.{sfld}[k]); }} {d} = d_; }}']
-    def i_packuswb(self, i, o): return self.pack(o, 'sw', 8, 'b', 'sat_u8')
-    def i_packsswb(self, i, o): return self.pack(o, 'sw', 8, 'sb', 'sat_s8')
-    def i_packssdw(self, i, o): return self.pack(o, 'sd', 4, 'sw', 'sat_s16')
-    def i_packusdw(self, i, o): return self.pack(o, 'sd', 4, 'w', 'sat_u16')
+        half, full = ('4h', '8h') if wide == '4s' else ('8b', '16b')
+        return ['{'] + pre + [f'xmm_t d_; __asm__("{op} %0.{half}, %1.{wide}\\n\\t{op}2 %0.{full}, %2.{wide}" : "=&w"(d_.v) : "w"({d}.v), "w"({s}.v)); {d} = d_; }}']
+    def i_packuswb(self, i, o): return self.pack(o, 'sqxtun', '8h')
+    def i_packsswb(self, i, o): return self.pack(o, 'sqxtn', '8h')
+    def i_packssdw(self, i, o): return self.pack(o, 'sqxtn', '4s')
+    def i_packusdw(self, i, o): return self.pack(o, 'sqxtun', '4s')
 
     def pshift(self, i, o, fld, n, bits, kind):
         d = self.xr(o[0])
@@ -1800,7 +1839,7 @@ class Lifter:
         return ['{'] + pre + [f'xmm_t d_; for (int k = 0; k < 4; k++) d_.sd[k] = (int32_t){d}.sw[2 * k] * {s}.sw[2 * k] + (int32_t){d}.sw[2 * k + 1] * {s}.sw[2 * k + 1]; {d} = d_; }}']
     def i_psadbw(self, i, o):
         pre, s = self.xsrc(o[1]); d = self.xr(o[0])
-        return ['{'] + pre + [f'xmm_t d_ = {{0}}; for (int h = 0; h < 2; h++) {{ uint32_t t = 0; for (int k = 0; k < 8; k++) {{ int v = (int){d}.b[8 * h + k] - {s}.b[8 * h + k]; t += (uint32_t)(v < 0 ? -v : v); }} d_.q[h] = t; }} {d} = d_; }}']
+        return ['{'] + pre + [f'xmm_t d_; __asm__("uabd %0.16b, %1.16b, %2.16b\\n\\tuaddlp %0.8h, %0.16b\\n\\tuaddlp %0.4s, %0.8h\\n\\tuaddlp %0.2d, %0.4s" : "=w"(d_.v) : "w"({d}.v), "w"({s}.v)); {d} = d_; }}']
 
     def i_ldmxcsr(self, i, o): return [f'c->mxcsr = LD32(M, {self.ea(o[0])});']
     def i_stmxcsr(self, i, o): return [f'ST32(M, {self.ea(o[0])}, c->mxcsr);']
@@ -1840,7 +1879,7 @@ class Lifter:
     def i_addsubps(self, i, o): return self.addsub(o, 'f', 4)
     def i_addsubpd(self, i, o): return self.addsub(o, 'g', 2)
     # SSSE3
-    def i_pshufb(self, i, o): return self.xop(o, 16, 'for (int k = 0; k < 16; k++) d_.b[k] = ({s}.b[k] & 0x80) ? 0 : {d}.b[{s}.b[k] & 15];')
+    def i_pshufb(self, i, o): return self.xop(o, 16, 'd_.vb = {s}.vb & 0x8f; __asm__("tbl %0.16b, {%1.16b}, %0.16b" : "+w"(d_.v) : "w"({d}.v));')   # an index past the end gives 0
     def i_palignr(self, i, o):
         n = o[2].imm & 0xff
         return self.xop(o, 16, f'uint8_t t_[32]; memcpy(t_, &{{s}}, 16); memcpy(t_ + 16, &{{d}}, 16); for (int k = 0; k < 16; k++) d_.b[k] = k + {n} < 32 ? t_[k + {n}] : 0;')
@@ -1901,7 +1940,7 @@ class Lifter:
         return self.xop(o, 16, ' '.join(f'd_.q[{j}] = {{s}}.q[{j}];' for j in range(2) if k >> j & 1))
     def blendv(self, o, f, n, top):
         m = self.xn(0)   # the mask is xmm0, whether or not the disassembler lists it
-        return self.xop(o, 16, f'for (int k = 0; k < {n}; k++) if ({m}.{f}[k] >> {top}) d_.{f}[k] = {{s}}.{f}[k];')
+        return self.xop(o, 16, f'{{ xmm_t m_; m_.vs{f} = {m}.vs{f} >> {top}; d_.v = (m_.v & {{s}}.v) | (~m_.v & d_.v); }}')
     def i_pblendvb(self, i, o): return self.blendv(o, 'b', 16, 7)
     def i_blendvps(self, i, o): return self.blendv(o, 'd', 4, 31)
     def i_blendvpd(self, i, o): return self.blendv(o, 'q', 2, 63)
@@ -1990,7 +2029,8 @@ class Lifter:
         order = sorted(self.loops if self.pinned and not split else self.blocks)
         if self.pinned:
             flags = [self.beside(lambda k=k: self.flags_dead(k)) for k in 'co']      # none of the three needs another
-            self.alive_in = self.regs_alive()
+            lanes = self.beside(self.lanes_alive)
+            self.alive_in = self.regs_alive(); self.hi_in = lanes()
             (c, gc), (o, go) = (f() for f in flags)
             self.dead, self.dead_flags, self.given_flags = {'c': c, 'o': o}, c & o, gc | go
         if self.order == 'light': self.stack_in = self.stack_regs()
@@ -2188,13 +2228,22 @@ class Lifter:
     NO_ACCESS = ('lea', 'nop', 'prefetch', 'prefetchw', 'prefetcht0', 'prefetcht1', 'prefetcht2', 'prefetchnta')
 
     def faults(self, i):
-        """an instruction that reads or writes memory other than through rsp (the stack is always mapped)"""
+        """an instruction that reads or writes memory other than through rsp (the stack is always mapped), or reads other
+        than a constant or variable of the program's own image (which is too)"""
         if i.mnemonic in self.NO_ACCESS:
             return False
-        for op in i.operands:
+        for k, op in enumerate(i.operands):
             if op.type == X.X86_OP_MEM and not (op.mem.base and self.reg(op.mem.base) == 'rsp'):
-                return True
+                return not (op.mem.base == X.X86_REG_RIP and (k and i.mnemonic not in ('xchg', 'xadd') or i.mnemonic in ('cmp', 'test', 'call', 'jmp', 'push', 'mul', 'div', 'idiv'))
+                            and self.own(i.address + i.size + op.mem.disp - self.pe.base, op.size))
         return False
+
+    def own(self, rva, size):
+        """whether these bytes are in a part of the image that can be read"""
+        if self.parts is None:
+            self.parts = sorted((s[1], s[1] + s[2]) for s in getattr(self.pe, 'secs', ()) if len(s) == 6 and s[5] & 0x40000000)
+        k = bisect.bisect_right(self.parts, (rva, 1 << 64)) - 1
+        return k >= 0 and rva + size <= self.parts[k][1]
 
     def written(self, i):
         """the register-file pieces an instruction changes: base register names, and 'flags'"""
@@ -2303,6 +2352,10 @@ class Lifter:
         self.SYNC, self.RELOAD, self.xloc, self.top = self.SYNC0, self.RELOAD0, (), None
         return '\n'.join(out) + '\n'
 
+    def unstored(self, dirty):
+        """those of the changed registers that an access leaves where they are: it says which host register has them (placed)"""
+        return {x for x in dirty if x in self.xloc and x not in self.xpassed} if self.pinned else set()
+
     def unsynced(self, parts):
         """{block: the register-file pieces cpu_t may not have at its start} for the blocks of one function. An access that
         can fault puts them there first; the flags come in registers, so a function starts without them"""
@@ -2312,7 +2365,7 @@ class Lifter:
         todo = list(parts)
         while todo:
             b = todo.pop(); d = late[b]
-            for i in self.reach(b): d = (set() if self.faults(i) else d) | self.written(i)
+            for i in self.reach(b): d = (self.unstored(d) if self.faults(i) else d) | self.written(i)
             if self.apart: d = d & {'flags'}
             for t in self.next_blocks(b)[0]:
                 if t in late and d - late[t]: late[t] = late[t] | d; todo.append(t)
@@ -2405,6 +2458,113 @@ class Lifter:
             else: rd, wr = self.reg_use(i); a = a & ~wr | rd
             out.append(a)
         return out[::-1]
+
+    # ---------- the lanes above a scalar ----------
+    # Two bits for an SSE register: lane 1 (bits 32 to 63) and lanes 2 and 3. Whether something reads them goes backwards
+    # through the program like regs_alive: a return, a jump by address and an instruction not known here read them all
+    def lane_use(self, i):
+        """(the lanes i reads in any case, {a lane it changes: the lanes it is made of}). Lane 0 is not kept: always read. But
+        what it is made of counts: half of a double needs both halves of the numbers it came from"""
+        key = bytes(i.bytes); got = self.lane_uses.get(key)
+        if got is None: got = self.lane_uses[key] = self.lane_use_(i.mnemonic, i)
+        return got
+
+    def lane_use_(self, m, i):
+        ops = list(i.operands); regs = [self.reg(op.reg) if op.type == X.X86_OP_REG else '' for op in ops]
+        if not any(r[:3] in ('xmm', 'ymm', 'zmm') for r in regs):
+            return (0, {}) if m in PLAIN_INT or m in JCC or m[:4] == 'cmov' or m[:3] == 'set' or m in ('cdq', 'cqo', 'cdqe', 'cwde', 'div', 'idiv', 'mul', 'leave') else (ALL_LANES, {})
+        if len(ops) < 2 or any(r[:1] in 'yz' for r in regs if r) or not PLAIN_SSE.match(m): return ALL_LANES, {}
+        bits = [[b << int(r[3:]) for b in (LANE_1, LANE_2)] if r[:3] == 'xmm' else [0, 0] for r in regs]
+        (d1, d2), (s1, s2) = bits[:2]; every = sum(sum(b) for b in bits if b != bits[0]) | d1 | d2
+        load, k = ops[1].type == X.X86_OP_MEM, m[-2:]
+        if ops[0].type == X.X86_OP_MEM:
+            return {'movss': 0, 'movd': 0, 'movsd': s1, 'movq': s1, 'movlps': s1, 'movlpd': s1, 'movhps': s2, 'movhpd': s2}.get(m, every), {}
+        if not regs[0][:3] == 'xmm':                                 # to a general register
+            return {'cvttss2si': 0, 'cvtss2si': 0, 'movd': s1 * (ops[0].size == 8), 'movq': s1, 'cvttsd2si': s1, 'cvtsd2si': s1}.get(m, every), {}
+        if m in ('comiss', 'ucomiss'): return 0, {}
+        if m in ('comisd', 'ucomisd'): return d1 | s1, {}
+        if regs[0] == regs[1] and m in ('xorps', 'xorpd', 'pxor'): return 0, {d1: 0, d2: 0}
+        if m in ('movd', 'movq') or load and m in ('movss', 'movsd'): return 0, {d1: s1 if m == 'movq' else 0, d2: 0}
+        if m in ('cvtsi2ss', 'cvtsi2sd'): return 0, {d1: 0} if k == 'sd' else {}
+        if m in ('movss', 'cvtsd2ss'): return s1 if m == 'cvtsd2ss' else 0, {}
+        if m in ('movsd', 'cvtss2sd'): return 0, {d1: s1 if m == 'movsd' else 0}
+        if m == 'sqrtsd': return 0, {0: s1, d1: s1}
+        if re.match(r'(add|sub|mul|div|min|max|sqrt|rcp|rsqrt|cmp\w*)s[sd]$', m): return 0, {0: d1 | s1, d1: d1 | s1} if k == 'sd' else {}
+        if m in MOVES_16 or m in ('cvtdq2ps', 'cvtps2dq', 'cvttps2dq', 'sqrtps', 'sqrtpd', 'rcpps', 'rsqrtps'): return 0, {0: s1 * (m == 'sqrtpd'), d1: s1, d2: s2}
+        if re.match(r'(add|sub|mul|div|min|max|andn?|x?or|cmp\w*)p[sd]$|p(andn?|x?or|(add|sub|cmpeq|cmpgt)[dq])$', m):
+            return 0, {0: (d1 | s1) * (m in ('pcmpeqq', 'pcmpgtq') or k == 'pd' and not re.match('andn?|x?or', m)), d1: d1 | s1, d2: d2 | s2}
+        if m == 'unpcklps': return 0, {d1: 0, d2: d1 | s1}
+        if m in ('unpcklpd', 'movlhps'): return 0, {d1: d1, d2: s1}
+        if m == 'movhps' or m == 'movhpd': return 0, {d2: 0}
+        if m in ('shufps', 'pshufd') and ops[2].type == X.X86_OP_IMM:
+            at = lambda a, b, n: (0, a, b, b)[ops[2].imm >> 2 * n & 3]   # noqa: E731
+            lo = (d1, d2) if m == 'shufps' else (s1, s2)
+            return 0, {0: at(*lo, 0), d1: at(*lo, 1), d2: at(s1, s2, 2) | at(s1, s2, 3)}
+        return every, {}
+
+    def lanes_alive(self):
+        """{block: the lanes it or what follows may read before replacing them}"""
+        step, back, alive, base = {}, defaultdict(list), {}, self.pe.base
+        for b in self.blocks:
+            read, of = 0, {}                                          # the lanes at the block's end by those at its start
+            for i in self.reach(b):
+                if self.flow(i): break
+                gen, made = self.lane_use(i)
+                if not gen and not made: continue
+                if of: gen = self.lanes_from(of, gen)
+                read |= gen
+                if made:
+                    read |= self.lanes_from(of, made.get(0, 0))
+                    of = {**of, **{d: self.lanes_from(of, s) for d, s in made.items() if d}}
+            m = flow_mn(i.mnemonic); nxt = i.address - base + i.size; out = []
+            if not self.flow(i): out = [nxt]
+            elif (m in JCC or m in ('jmp', 'call')) and i.operands[0].type == X.X86_OP_IMM: out = [i.operands[0].imm - base] + [nxt] * (m in JCC)
+            else: out = [None]
+            if any(t not in self.blocks for t in out): read |= self.lanes_from(of, ALL_LANES)
+            for t in out: back[t].append(b)
+            alive[b] = read
+            if of: step[b] = of
+        todo = [b for b in self.blocks if alive[b]]
+        while todo:
+            t = todo.pop(); a = alive[t]
+            for b in back[t]:
+                n = alive[b] | (self.lanes_from(step[b], a) if b in step else a)
+                if n != alive[b]: alive[b] = n; todo.append(b)
+        return alive
+
+    @staticmethod
+    def lanes_from(of, lanes):
+        """the lanes that these are made of"""
+        out = lanes
+        for d in of:
+            if lanes & d: out &= ~d
+        for d, s in of.items():
+            if lanes & d: out |= s
+        return out
+
+    def lanes_after(self, b):
+        """[the lanes still read after each instruction of a block]"""
+        ins = list(self.reach(b)); i = ins[-1]; nxt = i.address - self.pe.base + i.size; m = flow_mn(i.mnemonic); a = ALL_LANES
+        if not self.flow(i): a = self.hi_in.get(nxt, ALL_LANES)
+        elif (m in JCC or m in ('jmp', 'call')) and i.operands[0].type == X.X86_OP_IMM:
+            a = self.hi_in.get(i.operands[0].imm - self.pe.base, ALL_LANES) | (self.hi_in.get(nxt, ALL_LANES) if m in JCC else 0)
+        out = [a]
+        for i in reversed(ins[1:]):
+            if not self.flow(i): gen, made = self.lane_use(i); a = self.lanes_from(made, a) | gen | made.get(0, 0) if gen or made else a
+            out.append(a)
+        return out[::-1]
+
+    def lanes_zero(self, i, zero):
+        """the lanes that are 0 after i, when these were before"""
+        m = i.mnemonic; gen, made = self.lane_use(i)
+        if gen: return zero if gen != ALL_LANES and i.operands[0].type != X.X86_OP_REG else 0
+        was, load = zero, len(i.operands) > 1 and i.operands[1].type == X.X86_OP_MEM
+        half = len(i.operands) > 1 and i.operands[1].size == 4          # (what moves 64 bits fills lane 1)
+        for d, s in made.items():
+            if s: clear = not d & s and was & s == s and (m in MOVES_16 or m in ('movsd', 'movq'))
+            else: clear = m in ('xorps', 'xorpd', 'pxor') or (m in ('movd', 'movq') or load and m in ('movss', 'movsd')) and (half or d >= LANE_2)
+            zero = zero | d if clear else zero & ~d
+        return zero
 
     def dead_regs(self, bits):
         if bits: self.kills += 1
@@ -2532,8 +2692,7 @@ class Lifter:
         """pinned registers: an instruction's accesses with their place (pinned.h), so a fault finds every register. One that
         reaches memory another way (locked, string, 80-bit) gets the registers stored in front of it instead"""
         sync = self.SYNC + f' c->eip = {hx64(i.address)}; __asm__ volatile("" : : "r"(c) : "memory");'
-        out = [' '.join([f'c->x[{x[3:]}] = a64x{x[3:]};' for x in sorted(dirty) if x in self.xloc and x not in self.xpassed] +
-                        ['A64_FSYNC'] * ('flags' in dirty and self.flags_kept(i)))]
+        out = ['A64_FSYNC'] * ('flags' in dirty and self.flags_kept(i))
         # a locked instruction is one of arm64's; on a misaligned address it is done under a lock, with the registers stored first
         cut = next((k + 1 for k, ln in enumerate(lines) if ln == 'a64_uunlock(); } else {'), 0)
         lines = [ln.replace('a64_ulock();', 'a64_ulock(); ' + sync) for ln in lines[:cut]] + [ATOMIC.sub(lambda m: self.atomic(m, i), ln) for ln in lines[cut:]]
@@ -2552,12 +2711,36 @@ class Lifter:
                     if -256 <= v <= 240 or n and 0 <= v < 4096 * n and v % n == 0: a, off = f'(uint64_t)({d[1]})', v
                 s += ln[end:m.start()] + f'{m[1]}p({a}, {off}, {i.address - self.pe.base:#x}'; end = k
             out.append(s + ln[end:])
+        late = sorted(int(x[3:]) for x in self.unstored(dirty))
+        if late and out:
+            # cpu_t does not have these registers: rows after the access's own say which three, and as an instruction never
+            # run, in whose bits the assembler puts their numbers, where they are (pinned.h a64_late)
+            rows = ''
+            for k in range(0, len(late), 3):
+                some = late[k:k + 3]; mark = 1 | sum(n << 4 + 4 * j for j, n in enumerate(some)); some += some[:1] * (3 - len(some))
+                rows += f'\\n.long {mark:#x}\\nbsl ' + ', '.join(f'%[x{n}].16b' for n in some)
+            out = ['#undef A64_LATE', '#undef A64_LATE_IN', f'#define A64_LATE "{rows}"', '#define A64_LATE_IN ' + ' '.join(f'[x{n}] "w"(a64x{n}.v),' for n in late)] + \
+                out + ['#undef A64_LATE', '#undef A64_LATE_IN', '#define A64_LATE', '#define A64_LATE_IN']
         return out
 
     def atomic(self, m, i):
         at = f'{i.address - self.pe.base:#x}'
         if m['cas']: return f'A64_CAS({m["ct"]}, ea, {at}, exp, {m["new"]});'
         return f'A64_{m["op"]}({m["t"]}, ea, {at}, {m["v"]})'
+
+    def nearby(self, rva):
+        """an address in the program's image takes three instructions, and its constants lie side by side: a block that names
+        several within reach of one load keeps the page before them in a local. The declarations of these"""
+        at = sorted({i.address + i.size + op.mem.disp & ~(~0 << 64) for i in self.reach(rva) for op in i.operands if op.type == X.X86_OP_MEM and op.mem.base == X.X86_REG_RIP})
+        self.near, out, k = {}, [], 0
+        while k < len(at):
+            page = at[k] & ~0xfff; n = k
+            while n < len(at) and at[n] < page + 0x4000: n += 1
+            if n - k > 1:
+                out.append(f'    const uint64_t k{page:x} = A64_PAGE({hx64(page)});')
+                self.near.update({a: (f'k{page:x}', a - page) for a in at[k:n]})
+            k = n
+        return out
 
     def straight(self, rva, dirty):
         """the instructions of one block, up to and with the branch that ends it"""
@@ -2566,6 +2749,9 @@ class Lifter:
         after = self.alive_after(rva) if self.pinned and self.precise else None
         home = iter(self.settled(rva, after)) if after else None; after = iter(after) if after else None
         self.alive = self.alive_in.get(rva, ALIVE) if after else ALIVE
+        lanes = iter(self.lanes_after(rva)) if self.pinned else None; self.zero = 0
+        self.compared = None
+        if self.pinned and self.bits == 64: out += self.nearby(rva)
         while True:
             i = ins[rva]
             out.append(f'    /* {i.address:08x} {i.mnemonic} {i.op_str} */')
@@ -2575,10 +2761,11 @@ class Lifter:
                 if self.faults(i):
                     if self.pinned: hit = dirty
                     else: out.append('    ' + self.sync_dirty(dirty, i.address))
-                    dirty = set()
+                    dirty = self.unstored(dirty)
                 dirty = dirty | w
             self.now = dirty
             if after: was = self.alive | self.reg_use(i)[1]; self.alive = next(after)
+            if lanes: self.hi = next(lanes)
             stop = [self.SYNC, f'a64_unimpl(c, {hx64(i.address)}, "{i.mnemonic} {i.op_str}");']
             try:
                 lines, ends = self.insn(rva, i)
@@ -2597,6 +2784,12 @@ class Lifter:
             if ends:
                 return out
             if after: out += ['    ' + ln for ln in self.homes(next(home), i) + self.dead_regs(was & ~self.alive)]
+            if self.pinned and i.mnemonic == 'lea' and i.operands[1].mem.base == X.X86_REG_RIP and i.operands[0].size == self.W:
+                # where a table starts, which tells an ordered access to it that it is aligned
+                low = (i.address + i.size + i.operands[1].mem.disp | 16) & -(i.address + i.size + i.operands[1].mem.disp | 16)
+                if low > 1: out.append(f'    __builtin_assume(!({self.reg(i.operands[0].reg)} & {low - 1}));')
+            if lanes: self.zero = self.lanes_zero(i, self.zero)
+            if self.compared and self.compared != f'{i.address:x}' and 'flags' in self.written(i): self.compared = None
             if self.stack_in: self.stk = self.stack_step(i, self.stk)
             nxt = rva + i.size
             if nxt in self.blocks or nxt not in ins:
@@ -2714,7 +2907,7 @@ class Lifter:
     def i_vpblendd(self, i, o):
         return self.vex(i, o, 'pblendd', lambda i, o: self.xop(o, 16, f'for (int k = 0; k < 4; k++) if ({o[2].imm} >> k & 1) d_.d[k] = {{s}}.d[k];'))
     def vblendv(self, i, o, f, n, top):
-        return self.vex(i, o, 'blendv', lambda i, o: self.xop(o, 16, f'for (int k = 0; k < {n}; k++) if ({self.xr(o[2])}.{f}[k] >> {top}) d_.{f}[k] = {{s}}.{f}[k];'))
+        return self.vex(i, o, 'blendv', lambda i, o: self.xop(o, 16, f'{{ xmm_t m_; m_.vs{f} = {self.xr(o[2])}.vs{f} >> {top}; d_.v = (m_.v & {{s}}.v) | (~m_.v & d_.v); }}'))
     def i_vblendvps(self, i, o): return self.vblendv(i, o, 'd', 4, 31)
     def i_vblendvpd(self, i, o): return self.vblendv(i, o, 'q', 2, 63)
     def i_vpblendvb(self, i, o): return self.vblendv(i, o, 'b', 16, 7)
@@ -2775,8 +2968,7 @@ class Lifter:
         if not self.vwide(o):
             return self.vex(i, o, leg)
         p, S = self.v256(o[1], 'vs')
-        return ['{'] + p + [f'uint32_t m_ = 0; for (int k = 0; k < {n}; k++) m_ |= ({S[0]}.{f}[k] >> {top} & 1) << k | ({S[1]}.{f}[k] >> {top} & 1) << (k + {n});',
-                            self.wr(o[0], 'm_'), '}']
+        return ['{'] + p + self.tops(f, *S) + [self.wr(o[0], 'r_'), '}']
     def i_vmovmskps(self, i, o): return self.vmask(i, o, 'movmskps', 'd', 4, 31)
     def i_vmovmskpd(self, i, o): return self.vmask(i, o, 'movmskpd', 'q', 2, 63)
     def i_vpmovmskb(self, i, o): return self.vmask(i, o, 'pmovmskb', 'b', 16, 7)
@@ -3408,7 +3600,42 @@ class Disc64:
 # A block is defined under a name of its own that has the block's symbol. To the compiler it is then not the function that
 # others in the file go on to, so nothing it finds out about one gets into another: each can be compiled alone, and kept
 # (tools/guest_parts.py)
-OWN = """#define A64_OWN(b) __attribute__((visibility("hidden"))) A64_BLOCK void b##_own(A64_PARAMS) __asm__("_" #b); A64_BLOCK void b##_own(A64_PARAMS)
+# (the program's registers are unions, which the compiler takes for buffers that want a stack guard)
+OWN = """#define A64_OWN(b) __attribute__((visibility("hidden"))) A64_BLOCK void b##_own(A64_PARAMS) __asm__("_" #b); __attribute__((no_stack_protector)) A64_BLOCK void b##_own(A64_PARAMS)
+/* instructions that give a whole SSE register: a scalar, and zeros above it (lift_a64.py low, alone) */
+typedef a64_v a64_vu __attribute__((aligned(1), may_alias));
+#define A64_V(insn, ...) ({ a64_v r_; __asm__(insn : "=w"(r_) : __VA_ARGS__); r_; })
+#define A64_V2(insn, k, a, b) A64_V(insn " %" #k "0, %" #k "1, %" #k "2", "w"(a), "w"(b))
+#define A64_ADD(k, a, b) A64_V2("fadd", k, a, b)
+#define A64_SUB(k, a, b) A64_V2("fsub", k, a, b)
+#define A64_MUL(k, a, b) A64_V2("fmul", k, a, b)
+#define A64_DIV(k, a, b) A64_V2("fdiv", k, a, b)
+#define A64_SEL(k, a, b, cc) ({ a64_v r_; __asm__("fcmp %" #k "1, %" #k "2\\n\\tfcsel %" #k "0, %" #k "1, %" #k "2, " cc : "=w"(r_) : "w"(a), "w"(b) : "cc"); r_; })
+#define A64_MIN(k, a, b) A64_SEL(k, a, b, "mi")
+#define A64_MAX(k, a, b) A64_SEL(k, a, b, "gt")
+#define A64_SQRT(k, a) A64_V("fsqrt %" #k "0, %" #k "1", "w"(a))
+#define A64_FCVT(to, from, a) A64_V("fcvt %" #to "0, %" #from "1", "w"(a))
+#define A64_FROM32(k, a) A64_V("scvtf %" #k "0, %w1", "r"(a))
+#define A64_FROM64(k, a) A64_V("scvtf %" #k "0, %x1", "r"(a))
+#define A64_SET32(a) A64_V("fmov %s0, %w1", "r"((uint32_t)(a)))
+#define A64_SET64(a) A64_V("fmov %d0, %x1", "r"((uint64_t)(a)))
+#define A64_LOWF(a) A64_V("fmov %s0, %s1", "w"((float)(a)))
+#define A64_LOWG(a) A64_V("fmov %d0, %d1", "w"((double)(a)))
+#define A64_LOAD(x) A64_LOAD_##x
+typedef float a64_f4 __attribute__((vector_size(16))); typedef double a64_g2 __attribute__((vector_size(16)));
+typedef float a64_fu __attribute__((aligned(1), may_alias)); typedef double a64_gu __attribute__((aligned(1), may_alias));
+#define A64_LOAD_LDF(M, a) (a64_v)(a64_f4){*(const a64_fu *)MEM(a)}
+#define A64_LOAD_LDD(M, a) (a64_v)(a64_g2){*(const a64_gu *)MEM(a)}
+#define A64_LOAD_LDFo(M, a) A64_LOWF(LDFo(M, a))
+#define A64_LOAD_LDDo(M, a) A64_LOWG(LDDo(M, a))
+#define A64_LOAD_LDFp(a, o, at) A64_PLDV("ldr %s[v]", a64_v, a, o, at)
+#define A64_LOAD_LDDp(a, o, at) A64_PLDV("ldr %d[v]", a64_v, a, o, at)
+#define A64_LOAD_LDFop(a, o, at) A64_LOWF(LDFop(a, o, at))
+#define A64_LOAD_LDDop(a, o, at) A64_LOWG(LDDop(a, o, at))
+/* an address at a multiple of 4096 that the compiler keeps, and does not make again for each use */
+#define A64_PAGE(a) ({ uint64_t k_ = (a); __asm__("" : "+r"(k_)); __builtin_assume(!(k_ & 4095)); k_; })
+#define LDX(M, a, x) ((x)->v = *(const a64_vu *)MEM(a))
+#define STX(M, a, x) (*(a64_vu *)MEM(a) = (x)->v)
 """
 
 
@@ -3467,6 +3694,8 @@ SCALAR = [(re.compile(a), b) for a, b in ((r'\.q\[0\] = LD64\(M', '.g[0] = LDD(M
           (r'\bST64(\(M, .*, )(a64x\d+)\.q\[(\d)\]\)', r'STD_\1\2.g[\3])'), (r'\bST32(\(M, .*, )(a64x\d+)\.d\[(\d)\]\)', r'STF\1\2.f[\3])'))]
 ATOMIC = re.compile(r'(?P<cas>^__atomic_compare_exchange_n\(\((?P<ct>\w+) \*\)MEM\(ea\), &exp, (?P<new>.+), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST\);)|'
                     r'__atomic_(?P<op>fetch_\w+|add_fetch|sub_fetch|exchange_n)\(\((?P<t>\w+) \*\)MEM\(ea\), (?P<v>.+?), __ATOMIC_SEQ_CST\)')
+ALL_LANES = (1 << 32) - 1; LANE_1, LANE_2 = 1, 1 << 16   # (lanes_alive)
+MOVES_16 = {'movaps', 'movups', 'movapd', 'movupd', 'movdqa', 'movdqu', 'lddqu'}
 ALIVE = (1 << 24) - 1                    # every register that is passed on, for regs_alive
 PLAIN_INT = {'mov', 'movabs', 'movzx', 'movsx', 'movsxd', 'lea', 'add', 'sub', 'and', 'or', 'xor', 'cmp', 'test', 'inc', 'dec', 'neg', 'not', 'shl', 'sal',
              'shr', 'sar', 'imul', 'push', 'pop', 'nop', 'bt', 'bts', 'btr', 'btc', 'prefetchw', 'prefetcht0', 'prefetcht1', 'prefetcht2', 'prefetchnta'}

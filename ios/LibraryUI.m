@@ -2484,7 +2484,7 @@ static void reopen(DaisyGame *next) {
         [DaisyRow named:@"Close Game" detail:nil symbol:@"xmark.circle" does:^{ [weak closeGame]; }]],
         [NSString stringWithFormat:@"%@ is open and waits for you. What has a lock can be changed after you close it.", g.name]]];
     {
-        DaisyRow *rate = [DaisyRow named:@"Frame Rate" detail:nil symbol:@"speedometer" does:nil], *lines = [DaisyRow named:@"Resolution" detail:nil symbol:@"aspectratio" does:nil];
+        DaisyRow *rate = [DaisyRow named:@"Frame Rate" detail:nil symbol:@"speedometer" does:nil], *lines = [DaisyRow named:@"Highest Resolution" detail:nil symbol:@"aspectratio" does:nil];
         NSArray<NSNumber *> *sizes;
         NSInteger size;
         NSArray<NSString *> *names = daisy_line_names(&sizes, g.settings, &size);
@@ -2497,7 +2497,7 @@ static void reopen(DaisyGame *next) {
             lines.control = [self choice:names values:sizes at:size key:@"DaisyResolution"];
         }
         [groups addObject:@[@"Picture", g.macGame || (live && !daisy_lines_used()) ? @[rate] : @[rate, lines], live ? @"While you play, change this from inside the game: resume it and tap the gear, or hold View and Menu on a controller." :
-            g.macGame ? @"Auto keeps the picture smooth and the device cool. Set the resolution in the game." : @"Auto keeps the picture smooth and the device cool. A higher resolution needs more graphics power and memory. It is the most that the game offers in its own settings, where you may have to choose it."]];
+            g.macGame ? @"Auto keeps the picture smooth and the device cool. Set the resolution in the game." : @"Auto keeps the picture smooth and the device cool. Many games have a resolution of their own. If one draws less than the highest you allow here, raise it in the game’s settings. A higher resolution needs more graphics power and memory."]];
         [groups addObject:@[@"Performance", @[[self shown:@"FPS Counter" symbol:@"number" key:@"DaisyPadFPS" live:live], [self shown:@"Performance Details" symbol:@"chart.xyaxis.line" key:@"DaisyPerfDetails" live:live],
             [self shown:@"Metal HUD" symbol:@"cpu" key:DaisyMetalHUDKey live:live]],
             @"Shown over the picture, in every game. Details say what limits the frame rate. The Metal HUD is Apple’s own and covers what the graphics chip does."]];

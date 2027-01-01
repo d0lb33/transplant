@@ -21,14 +21,19 @@ static uint64_t rows_away(const void *row) {
 /* a64_faulted (pinned.h) for a row that is known: the guest registers into c, the way a stored block leaves them. It is here because a change
    of pinned.h compiles every game again. */
 static inline void a64_fault_regs(cpu_t *c, uint64_t at, const uint64_t *x, const void *v) { A64_GPRS(A64_FROM) memcpy(c->x, v, 6 * sizeof *c->x); c->eip = (greg_t)at; }
-/* The row for pc between w and end, whose offset goes to *at. It runs in a signal handler. */
-static int rows_find(const a64_row *w, const a64_row *end, uint64_t pc, uint32_t *at) {
+/* The row for pc between w and end, whose offset goes to *at, and the up to four rows that belong to it to late (pc 0: no more). It runs in a
+   signal handler. */
+static int rows_find(const a64_row *w, const a64_row *end, uint64_t pc, uint32_t *at, a64_row late[5]) {
     static a64_row part[32768]; static _Atomic int busy; int yes = 0;
     if (!w || w >= end) return 0;
     while (atomic_exchange(&busy, 1)) sched_yield();
     for (uint64_t a = (uint64_t)w, e = (uint64_t)end; a < e && !yes; ) {
         const a64_row *from = (const a64_row *)a; uint64_t n = e - a;
         if (g_rowfd >= 0 && a < g_rowhi && e > g_rowlo) { if (n > sizeof part) n = sizeof part; if (!rows_read(part, n, a)) break; from = part; }
-        for (uint64_t k = 0; k < n / sizeof *from; k++) if (a + k * sizeof *from + (int64_t)from[k].pc == pc) { *at = from[k].at; yes = 1; break; }
+        for (uint64_t k = 0; k < n / sizeof *from; k++) if (a + k * sizeof *from + (int64_t)from[k].pc == pc) { *at = from[k].at; yes = 1;
+            int m = 0; for (a64_row r; m < 4; m++) { uint64_t to = a + (k + 1 + m) * sizeof r; if (to >= e) break;
+                if (g_rowfd >= 0 && to < g_rowhi && to + sizeof r > g_rowlo) { if (!rows_read(&r, sizeof r, to)) break; } else r = *(const a64_row *)to;
+                if (!(r.pc & 1)) break; late[m] = r; }
+            late[m].pc = 0; break; }
         a += n; }
     busy = 0; return yes; }

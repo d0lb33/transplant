@@ -272,7 +272,8 @@ if UNITY:   # the bridge to the Mac runtime and the scripts' thunks, made from t
     if _r.returncode: sys.exit('daisy64: unity_gen: ' + (_r.stderr or _r.stdout).strip()[-800:])
     print('unity:', (_r.stdout.strip().splitlines() or ['?'])[-1], flush=True)
 os.makedirs(B + '/src/runtime', exist_ok=True)
-for f in ('Background.h', 'ModFS.h', 'ZipFS.h', 'threads.h', 'parking.h', 'com_self.h', 'tsc.h', 'slow.h'): shutil.copy(H + '/runtime/' + f, B + '/src/runtime/' + f)
+for f in os.listdir(H + '/runtime'):
+    if f.endswith('.h'): shutil.copy(H + '/runtime/' + f, B + '/src/runtime/' + f)
 if ARCH == 'arm64':
     for f in ('x86cpu.h', 'pinned.h'): shutil.copy(H + '/runtime/arm64/' + f, B + '/src/w64/' + f)
     # a64glue.c includes the optional wait-loop helper relative to w64/.
@@ -431,7 +432,7 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
         objs = fault_rows.link_inputs('obj', zip(srcs, objs))
     lk = ['-Wl,-no_pie', '-Wl,-no_fixup_chains', '-Wl,-w', '-Wl,-no_compact_unwind', '-Wl,-pagezero_size,0x10000', '-Wl,-image_base,0x100000000'] if ARCH == 'x86_64' else ['-Wl,-w']
     r = subprocess.run(['clang', '-arch', ARCH, '-g', '-Xlinker', '-oso_prefix', '-Xlinker', L + '/'] + lk + [
-                        '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'IOSurface', '-framework', 'OpenGL', '-framework', 'AudioToolbox', '-framework', 'CoreAudio', '-framework', 'GameController', '-framework', 'Security', '-o', 'bin'] + objs + open('src/flags').read().split(), capture_output=True, text=True)
+                        '-Wl,-U,_daisy_needs_build', '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'IOSurface', '-framework', 'OpenGL', '-framework', 'AudioToolbox', '-framework', 'CoreAudio', '-framework', 'GameController', '-framework', 'Security', '-o', 'bin'] + objs + open('src/flags').read().split(), capture_output=True, text=True)
     if r.returncode: print('\n'.join([l for l in (r.stdout + r.stderr).splitlines() if 'error' in l or 'Undefined' in l or '"_' in l or 'referenced from' in l][:20])); sys.exit('link failed')
     progress('compile', 1, 1); shutil.rmtree('obj', ignore_errors=True)
     subprocess.run(['bash', '-s'], input=f'cd {_shlex.quote(L)} && ' + script.split('\n', 1)[1], text=True, check=True)

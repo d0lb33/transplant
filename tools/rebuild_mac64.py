@@ -123,8 +123,8 @@ def stage(root, images):
     for f in ABI:
         shutil.copyfile(REPO / 'runtime/arm64' / f, src / 'w64' / f)
     (src / 'runtime/arm64').mkdir(parents=True)
-    for f in ('Background.h', 'ModFS.h', 'ZipFS.h', 'threads.h', 'parking.h', 'com_self.h', 'tsc.h', 'slow.h', 'arm64/spin.h'):
-        shutil.copyfile(REPO / 'runtime' / f, src / 'runtime' / f)
+    for f in (*(REPO / 'runtime').glob('*.h'), REPO / 'runtime/arm64/spin.h'):
+        shutil.copyfile(f, src / f.relative_to(REPO))
     shutil.copytree(REPO / 'm32/shim', src / 'm32/shim')
     shutil.copyfile(cached / 'mods.c', src / 'mods.c')
     # Preserve the four generated launch settings, then use the current Mac entry point.
@@ -171,7 +171,7 @@ def build(root, guest, images, jobs):
     inputs = fault_rows.link_inputs('obj', ((f, root / 'Objects' / obj(f)) for f in guest))
     link = compiled[:-1] + inputs + compiled[-1:]
     run('clang', '-arch', 'arm64', '-g', '-Wl,-w', f'-Wl,-oso_prefix,{wd}/',
-        *[s for fw in FRAMEWORKS for s in ('-framework', fw)], '-o', 'bin', *link,
+        *[s for fw in FRAMEWORKS for s in ('-framework', fw)], '-Wl,-U,_daisy_needs_build', '-o', 'bin', *link,
         *(root / 'Cache/src/flags').read_text().split())
 
 

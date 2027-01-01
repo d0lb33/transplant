@@ -17,7 +17,11 @@ _code: .space 2400000
 _rows:
 .set i, 0
 .rept 600000
+.if i % 1000 == 7 || i % 1000 == 8
+.long 1, i
+.else
 .long _code + 4 * i - ., i
+.endif
 .set i, i + 1
 .endr
 _rows_end:

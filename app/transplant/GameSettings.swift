@@ -92,7 +92,7 @@ struct Picture {
     static let native = 100_000                     // more than any screen has is its own (daisy_line_names). macOS takes an argument of -1 for a name
     static let onOff = [(name: "On", value: 1), (name: "Off", value: 0)]
     static let rate = Picture(key: "DaisyFrameRate", name: "Frame rate", choices: [("Auto", 0), ("30 fps", 30), ("40 fps", 40), ("60 fps", 60), ("120 fps", 120), ("Uncapped", uncapped)])
-    static let lines = Picture(key: "DaisyResolution", name: "Resolution", choices: [("Auto", 0)] + [540, 720, 900, 1080, 1440, 2160].map { ("\($0)p", $0) } + [("Native", native)])
+    static let lines = Picture(key: "DaisyResolution", name: "Highest resolution", choices: [("Auto", 0)] + [540, 720, 900, 1080, 1440, 2160].map { ("\($0)p", $0) } + [("Native", native)])
     static let counter = Picture(key: "DaisyPadFPS", name: "FPS counter", choices: onOff)
     static let details = Picture(key: "DaisyPerfDetails", name: "Performance details", choices: onOff)
     static let hud = Picture(key: "DaisyMetalHUD", name: "Metal HUD", choices: onOff)
@@ -113,7 +113,7 @@ struct PictureSection: View {
         } header: {
             Text("Picture on This Mac")
         } footer: {
-            Text("Used each time the game starts from here. “As in the game” keeps what you last chose in the game’s own settings. A resolution above the screen’s own counts as Native, and a game may also need it chosen in its menus.")
+            Text("Used each time the game starts from here. “As in the game” keeps what you last chose in the game’s own settings. Many games have a resolution of their own: if one draws less than the highest you allow here, raise it in the game’s settings. One above the screen’s own counts as Native.")
                 .foregroundStyle(.secondary)
         }
         .onAppear { port.readPicture() }

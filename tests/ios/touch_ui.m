@@ -229,6 +229,8 @@ static void checkTwoFingers(DaisyTouchPad *hud) {
     assert([hud hitTest:CGPointMake(300,330) withEvent:(id)sample(5000,0)] == left && ![hud hitTest:CGPointMake(300,330) withEvent:(id)sample(5000,UIEventButtonMaskSecondary)]);
 }
 
+static int pointer;                         // whether the game shows one
+int daisy_deck_pointer(UIWindow *to, CGPoint *at) { return pointer; }
 // Floating sticks, forgiving buttons, the mode that shows only what is pressed, and the layout editor. 951 x 669.
 static void checkPad(DaisyTouchPad *hud) {
     NSArray<DaisyKey *> *keys = [[hud valueForKey:@"_controls"] subviews];
@@ -279,11 +281,27 @@ static void checkPad(DaisyTouchPad *hud) {
     move(hud,a,touch,a.center); assert(readPad().b == 4096 && a.down && !b.down);
     move(hud,a,touch,x.center); assert(readPad().b == 16384);
     end(hud,a,touch); assert(!readPad().b && !a.down && !x.down);
-    // Faded: a floating stick still answers and brings the pad back; the buttons wait for that
+    // Faded: a floating stick still answers and brings the pad back
     [hud sleepPad];
     UIView *group = [hud valueForKey:@"_controls"];
-    assert(group.alpha == 0 && [hud hitTest:land withEvent:nil] == left && [hud hitTest:a.center withEvent:nil] != a);
+    assert(group.alpha == 0 && [hud hitTest:land withEvent:nil] == left);
     begin(hud,left,touch,260,land); assert(group.alpha > 0); end(hud,left,touch);
+    // A faded button answers a thumb that lands on it, unless the game shows its pointer: then a menu may be there
+    [hud sleepPad];
+    pointer = 1; assert([hud hitTest:a.center withEvent:nil] == right);
+    pointer = 0; assert([hud hitTest:a.center withEvent:nil] == a && [hud hitTest:keys[Cross].center withEvent:nil] == keys[Cross]);
+    begin(hud,a,touch,262,a.center); assert(readPad().b == 4096 && group.alpha > 0); end(hud,a,touch);
+    // No hole between A, B, X and Y, where the stick would lie above A
+    for (int dx=-3; dx<=3; dx++) for (int dy=-3; dy<=3; dy++) {
+        CGPoint in = CGPointMake(a.center.x+dx*6,b.center.y+dy*6);
+        assert(((DaisyKey *)[hud hitTest:in withEvent:nil]).part >= AKey && ((DaisyKey *)[hud hitTest:in withEvent:nil]).part <= YKey);
+    }
+    // A stick that was just let go, or that rests there, does not take a button's finger
+    right.center = CGPointMake(a.center.x-4,a.center.y-10);
+    assert(!right.held && [hud hitTest:a.center withEvent:nil] == a && [hud hitTest:CGPointMake(a.center.x,a.center.y+a.bounds.size.height/2+9) withEvent:nil] == a);
+    CGPoint rest = right.home; right.home = right.center;
+    assert([hud hitTest:a.center withEvent:nil] == a);
+    right.home = right.center = rest;
     // A stick in use floats onto the buttons and the D-pad: they stay above it and take the other finger
     for (int side=0; side<2; side++) {
         DaisyKey *stick = side ? right : left, *under = side ? x : keys[Cross];
@@ -841,7 +859,7 @@ int main(void) {
         daisy_launch_home = nil;
         [hud sleepPad];
         assert(![hud hitTest:gap withEvent:nil]);
-        assert([hud hitTest:group.subviews[AKey].center withEvent:nil] == group.subviews[Right]);   // faded: the stick floats there
+        assert([hud hitTest:group.subviews[AKey].center withEvent:nil] == group.subviews[AKey]);
         [hud wake];
         assert([hud hitTest:a.center withEvent:nil] == a);
         // Keyboard mode shares a key between the stick and the trigger. Only the

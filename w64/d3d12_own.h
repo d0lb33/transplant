@@ -28,13 +28,16 @@ static const own_head *own_file(void) {
         if (!ok) { fprintf(stderr, "d3d12: the shaders of the game's files (dx12.own) are damaged or from another version\n"); free(m); close(fd); return; }
         g12ownfd = fd; g12ownf = m; fprintf(stderr, "d3d12: %u shaders from the game's files are ready for any root signature\n", h->n); });
     return (const own_head *)g12ownf; }
-static NSData *own_block(uint32_t i) {   /* unpacked; the last few are kept, because shaders used together lie together */
-    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; static struct { uint32_t i; NSData *d; } kept[8]; static int turn; const own_head *h = own_file(); if (i >= h->blocks) return nil;
-    NSData *d = nil; pthread_mutex_lock(&m); for (int k = 0; k < 8; k++) if (kept[k].d && kept[k].i == i) d = [[kept[k].d retain] autorelease]; pthread_mutex_unlock(&m); if (d) return d;
+static NSData *own_unpack(uint32_t i) {
+    const own_head *h = own_file(); if (i >= h->blocks) return nil;
     const own_place *b = (const own_place *)(g12ownf + h->start - h->blocks * sizeof *b) + i; uint8_t *out = malloc(b->size ? b->size : 1); if (!out) return nil;
     uint8_t *in = b->packed == b->size ? out : malloc(b->packed ? b->packed : 1); int ok = in && own_read(g12ownfd, in, b->packed, b->at); if (ok && in != out) ok = compression_decode_buffer(out, b->size, in, b->packed, 0, COMPRESSION_LZFSE) == b->size; if (in != out) free(in);
     if (!ok) { free(out); once12("a block of the game's shaders is damaged"); return nil; }
-    d = [NSData dataWithBytesNoCopy:out length:b->size freeWhenDone:YES]; pthread_mutex_lock(&m); [kept[turn].d release]; kept[turn].d = [d retain]; kept[turn].i = i; turn = (turn + 1) % 8; pthread_mutex_unlock(&m); return d; }
+    return [NSData dataWithBytesNoCopy:out length:b->size freeWhenDone:YES]; }
+static NSData *own_block(uint32_t i) {   /* the last few are kept, because shaders used together lie together */
+    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; static struct { uint32_t i; NSData *d; } kept[8]; static int turn;
+    NSData *d = nil; pthread_mutex_lock(&m); for (int k = 0; k < 8; k++) if (kept[k].d && kept[k].i == i) d = [[kept[k].d retain] autorelease]; pthread_mutex_unlock(&m); if (d) return d;
+    if (!(d = own_unpack(i))) return nil; pthread_mutex_lock(&m); [kept[turn].d release]; kept[turn].d = [d retain]; kept[turn].i = i; turn = (turn + 1) % 8; pthread_mutex_unlock(&m); return d; }
 /* A shader is missing, and the build prepared none of the game's. So it was made before the program could draw with Direct3D 12, and every picture will
    lack something. The player is told once, after a few of them (ios/TouchController.m), and tools/port_setup.py reads the line in the log. */
 extern void daisy_needs_build(const char *title, const char *text) __attribute__((weak_import));
@@ -68,6 +71,26 @@ static NSDictionary *own_load(const char *k, uint64_t key, const t12 *rs, id<MTL
     dispatch_data_t code = dispatch_data_create((const char *)d.bytes + e->off, e->lib, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT); id<MTLLibrary> lib = [g_dev newLibraryWithData:code error:&error]; dispatch_release(code); NSString *entry = info[@"EntryPoint"];
     id<MTLFunction> f = [entry isKindOfClass:NSString.class] ? [lib newFunctionWithName:entry] : nil; [lib release]; if (!f) { static _Atomic int said; if (said++ < 20) fprintf(stderr, "d3d12: cannot load %s_%016llx of the game's files: %s\n", k, key, error.localizedDescription.UTF8String ?: "no entry point"); free(o); return nil; }
     g12owned++; *fn = f; *map = o; return [info retain]; } }
+/* A dispatch cannot be left out, and the program makes many of its compute shaders only when it needs them: one after another, 130 ms each
+   on an iPad. So all in the game's files are made on two other threads from its first pipeline on, only for Metal to keep, as d3d11_kernels.h
+   does for Direct3D 11. Not those of an engine that has many thousands: that takes longer than it helps. */
+enum { OWN_KERNELS = 3000 };
+static void own_kernels(void) {
+    static dispatch_once_t once; dispatch_once(&once, ^{
+        const own_head *h = own_file(); if (!h) return; const own_entry *e = own_index(); uint32_t n = 0, *todo = malloc(4ull * h->n + 4); if (!todo) return;
+        for (uint32_t i = 0; i < h->n; i++) if (!strncmp(e[i].kind, "cs", 4)) todo[n++] = i;
+        if (!n || n > OWN_KERNELS) { free(todo); return; }
+        qsort_b(todo, n, 4, ^(const void *a, const void *b) { const own_entry *x = e + *(uint32_t *)a, *y = e + *(uint32_t *)b; return x->block != y->block ? x->block < y->block ? -1 : 1 : x->off < y->off ? -1 : x->off > y->off; });
+        double t0 = CACurrentMediaTime(); static _Atomic uint32_t next, made; dispatch_group_t grp = dispatch_group_create(); dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
+        for (int w = 0; w < 2; w++) dispatch_group_async(grp, q, ^{ uint32_t have = ~0u; NSData *d = nil;      /* few and of low priority: the program loads at the same time */
+            for (uint32_t i; (i = next++) < n;) @autoreleasepool { const own_entry *x = e + todo[i];
+                if (x->block != have) { [d release]; d = [own_unpack(have = x->block) retain]; } if (!d || (uint64_t)x->off + x->lib + x->note > d.length) continue;
+                NSDictionary *info = [NSJSONSerialization JSONObjectWithData:[d subdataWithRange:NSMakeRange(x->off + x->lib, x->note)] options:0 error:nil]; NSString *name = [info isKindOfClass:NSDictionary.class] ? info[@"EntryPoint"] : nil; if (![name isKindOfClass:NSString.class]) continue;
+                dispatch_data_t code = dispatch_data_create((const char *)d.bytes + x->off, x->lib, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT); id<MTLLibrary> lib = [g_dev newLibraryWithData:code error:nil]; dispatch_release(code);
+                id<MTLFunction> f = [lib newFunctionWithName:name]; id p = f ? [g_dev newComputePipelineStateWithFunction:f error:nil] : nil; made += p != nil; [p release]; [f release]; [lib release]; }
+            [d release]; });
+        dispatch_group_notify(grp, q, ^{ fprintf(stderr, "d3d12: %u of %u compute shaders ready after %.1f s\n", (uint32_t)made, n, CACurrentMediaTime() - t0); free(todo); });
+        dispatch_release(grp); }); }
 /* a vertex and a geometry shader of the game's files as one, for any vertex layout */
 static NSDictionary *own_pair(uint64_t h, const t12 *rs, id<MTLFunction> *fn, struct own12 **map) { NSDictionary *info = load12([g12sc stringByAppendingFormat:@"/own_%016llx", h], fn); if (!info) return nil; if ((*map = own_map(info[@"own"], "v", rs))) return info; [*fn release]; *fn = nil; return nil; }
 /* memory of the list for what a root argument has to point at. It goes when the list is reset, some frames later */

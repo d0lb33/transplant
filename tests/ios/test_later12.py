@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-COLORS = {"r": "1, 0, 0", "g": "0, 1, 0", "a": "1, 0, 0", "b": "0, 0, 1", "c": "1, 0, 0", "d": "0, 1, 0", "e": "0, 0, 1", "f": "1, 0, 0", "v": "0, 1, 0", **{k: "0, 1, 0" for k in "hijklmn"},
+COLORS = {"r": "1, 0, 0", "g": "0, 1, 0", "a": "1, 0, 0", "b": "0, 0, 1", "c": "1, 0, 0", "d": "0, 1, 0", "e": "0, 0, 1", "f": "1, 0, 0", "v": "0, 1, 0", **{k: "0, 1, 0" for k in "hijklmno"},
           **{str(i): "1, 0, 0" for i in range(1, 7)}}
 METAL = """#include <metal_stdlib>
 using namespace metal;
@@ -37,7 +37,7 @@ class Later(unittest.TestCase):
                     self.skipTest("no GPU")
                 return r
             r = run()
-            self.assertEqual((r.returncode, r.stdout), (0, "first ok\nlater ok\nkept ok\nown ok\nturns ok\nstride ok\nblended ok\nonce ok\ndeep ok\nparts ok\nfull ok\n"), r.stderr[-3000:])
+            self.assertEqual((r.returncode, r.stdout), (0, "first ok\nlater ok\nkept ok\nown ok\nturns ok\nscreen ok\nstride ok\nblended ok\nonce ok\ndeep ok\nparts ok\nfull ok\n"), r.stderr[-3000:])
             self.assertRegex(r.stderr, r"the program waited \d+ ms for the pipeline vs_\S+ ps_\S+ rs_\S+ \(no depth test\)")
             self.assertIn("(may cover the picture)", r.stderr)
             self.assertIn("(target may keep its picture)", r.stderr)

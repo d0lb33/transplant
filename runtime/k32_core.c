@@ -411,6 +411,7 @@ NATIVE(kernel32, WaitForMultipleObjects, 4) { return wait_many(a[0], P(a[1]), a[
 /* another thread's priority takes effect when it starts or next waits */
 static __thread wobj *t_self; static __thread int t_prio, t_applied;
 #include "threads.h"
+#include "yield.h"
 static void prio_apply(int p) { t_applied = p; thread_qos(p); }
 static void prio_self(void) { if (t_self && t_self->prio != t_applied) prio_apply(t_self->prio); }
 static pe2_ts *ts_adopt(pe2_ts *ts);
@@ -562,7 +563,7 @@ NATIVE(kernel32, GetCurrentThreadId, 0) { return *teb32(TEB_TID); }
 NATIVE(kernel32, GetThreadId, 1) { if (a[0] == 0xfffffffeu) return *teb32(TEB_TID); wobj *o = h_get(a[0], H_THREAD); return o && o->teb ? ((uint32_t *)o->teb)[TEB_TID / 4] : 0; }
 NATIVE(kernel32, GetCurrentProcess, 0) { return 0xffffffff; }
 NATIVE(kernel32, GetCurrentProcessId, 0) { return own_pid(); }
-NATIVE(kernel32, Sleep, 1) { if (a[0] == 0) sched_yield(); else { double t0 = secs(); prio_self(); usleep(a[0] * 1000); t_idle += secs() - t0; } return 0; }
+NATIVE(kernel32, Sleep, 1) { if (a[0] == 0) yield_turn(); else { double t0 = secs(); prio_self(); usleep(a[0] * 1000); t_idle += secs() - t0; } return 0; }
 /* APCs: a routine queued for this thread (ReadFileEx/WriteFileEx completions, QueueUserAPC on itself) runs when the
    thread next waits alertably, as on Windows. TrackMania Nations Forever reads its packs with ReadFileEx and waits in
    SleepEx; without these its completion never came and it logged "ReadAll failed" forever. */
@@ -583,7 +584,7 @@ int pe2_apc_run(void) {          /* runs every queued routine; 1 when any ran (t
 }
 NATIVE(kernel32, SleepEx, 2) {
     if (a[1] && pe2_apc_run()) return 0xc0;
-    if (a[0] == 0) sched_yield(); else if (a[0] != 0xffffffffu || !a[1]) usleep(a[0] == 0xffffffffu ? 1000000 : a[0] * 1000);
+    if (a[0] == 0) yield_turn(); else if (a[0] != 0xffffffffu || !a[1]) usleep(a[0] == 0xffffffffu ? 1000000 : a[0] * 1000);
     else while (!pe2_apc_run()) usleep(1000);   /* INFINITE and alertable: until a routine runs */
     return a[1] && pe2_apc_run() ? 0xc0 : 0;
 }
@@ -591,7 +592,7 @@ NATIVE(kernel32, QueueUserAPC, 3) {   /* (fn, thread, data): this thread only; a
     if (a[1] != 0xfffffffeu && n_kernel32_GetThreadId((uint32_t[]){a[1]}) != *teb32(TEB_TID)) { set_last_error(50); return 0; }
     return pe2_apc_queue(a[0], &a[2], 1);
 }
-NATIVE(kernel32, SwitchToThread, 0) { sched_yield(); return 1; }
+NATIVE(kernel32, SwitchToThread, 0) { yield_turn(); return 1; }
 NATIVE(kernel32, DuplicateHandle, 7) {
     uint32_t src = a[1];
     if (src == 0xffffffffu || h_type(src) == H_PROCESS) {

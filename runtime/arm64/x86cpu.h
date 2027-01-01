@@ -116,11 +116,20 @@ static inline void STX(uint8_t *M, greg_t a, const xmm_t *x) { memcpy(MEM(a), x,
    wider than 8 bytes, is a plain access with a fence on the side that keeps the order (dmb ishld after a load, dmb ish
    before a store). x86 gives a misaligned or 16-byte access no single-copy atomicity either, only the order. */
 #define A64_MIS(p, n) __builtin_expect((uintptr_t)(p) & ((n) - 1), 0)
+/* An ordered store may be at any address inside 16 aligned bytes from the A13 and the M1 on. The fence before a store is the
+   dearest instruction here, and a pair of 32-bit numbers is often at a multiple of 4 only, so of the stores of 8 bytes that are not
+   aligned, only one that crosses such a boundary gets it, which bit 3 of its address says. (The fence after a load costs next to
+   nothing, and smaller stores that are not aligned are rare.) */
+#if defined(__ARM_FEATURE_DOTPROD) && defined(__APPLE__)
+#define A64_APART(p, n) ((n) < 8 || (uintptr_t)(p) & 8)
+#else
+#define A64_APART(p, n) 1
+#endif
 #define A64_LDO(name, T, n) static inline T name(uint8_t *M, greg_t a) { uint8_t *p = MEM(a); T v; \
     if (A64_MIS(p, n)) { memcpy(&v, p, n); __atomic_thread_fence(__ATOMIC_ACQUIRE); return v; } \
     return __atomic_load_n((T *)p, __ATOMIC_ACQUIRE); }
 #define A64_STO(name, T, n) static inline void name(uint8_t *M, greg_t a, T v) { uint8_t *p = MEM(a); \
-    if (A64_MIS(p, n)) { __atomic_thread_fence(__ATOMIC_RELEASE); memcpy(p, &v, n); return; } \
+    if (A64_MIS(p, n) && A64_APART(p, n)) { __atomic_thread_fence(__ATOMIC_RELEASE); memcpy(p, &v, n); return; } \
     __atomic_store_n((T *)p, v, __ATOMIC_RELEASE); }
 static inline uint8_t LD8o(uint8_t *M, greg_t a) { return __atomic_load_n(MEM(a), __ATOMIC_ACQUIRE); }
 static inline void ST8o(uint8_t *M, greg_t a, uint8_t v) { __atomic_store_n(MEM(a), v, __ATOMIC_RELEASE); }
@@ -325,10 +334,10 @@ static inline void a64_ulock_drop_mine(void) {
 /* ---------------------------------------------------------------- SSE */
 static inline double x87_neg(double x) { uint64_t a; memcpy(&a, &x, 8); __asm__("" : "+r"(a)); a ^= 1ull << 63; __asm__("" : "+r"(a)); memcpy(&x, &a, 8); return x; }
 static inline float sse_signed(float x, float sign) { uint32_t a, b; memcpy(&a, &x, 4); memcpy(&b, &sign, 4); a = (a & ~(1u << 31)) | (b & 1u << 31); __asm__("" : "+r"(a)); memcpy(&x, &a, 4); return x; }
-static inline float  sse_minf(float a, float b)   { return a < b ? a : b; }     /* x86: the second operand unless a < b */
-static inline float  sse_maxf(float a, float b)   { return a > b ? a : b; }
-static inline double sse_min(double a, double b)  { return a < b ? a : b; }
-static inline double sse_max(double a, double b)  { return a > b ? a : b; }
+/* x86: the second operand unless a < b, also for two zeros and with a NaN. Where it is a constant, clang makes fminnm and fmaxnm of this, which
+   give -0 for -0 and 0, and a signalling NaN back: so it is not told what b is */
+#define SSE_PICK(t, n, op) static inline t n(t a, t b) { __asm__("" : "+w"(b)); return a op b ? a : b; }
+SSE_PICK(float, sse_minf, <) SSE_PICK(float, sse_maxf, >) SSE_PICK(double, sse_min, <) SSE_PICK(double, sse_max, >)
 /* NaN results as x86 makes them: a NaN operand comes back quieted (the first operand's when both are NaN; arm64 would
    prefer a signalling one), and an invalid operation with no NaN operand (inf - inf, 0 * inf, 0 / 0, the root of a
    negative number) gives the "indefinite" NaN with the sign set, where arm64 gives it with the sign clear. The check
@@ -424,7 +433,7 @@ static inline xmm_t  sse_v##n##f(xmm_t a, xmm_t b) { xmm_t r; r.vf = a.vf op b.v
 static inline xmm_t  sse_v##n##g(xmm_t a, xmm_t b) { xmm_t r; r.vg = a.vg op b.vg; return sse_fixvg(r, a, b); }
 #endif
 SSE_OP(add, "fadd", +) SSE_OP(sub, "fsub", -) SSE_OP(mul, "fmul", *) SSE_OP(div, "fdiv", /)
-static inline xmm_t sse_pick(xmm_t m, xmm_t a, xmm_t b) { xmm_t r; r.vq = (a.vq & m.vq) | (b.vq & ~m.vq); return r; }
+static inline xmm_t sse_pick(xmm_t m, xmm_t a, xmm_t b) { xmm_t r; __asm__("" : "+w"(m.vq)); r.vq = (a.vq & m.vq) | (b.vq & ~m.vq); return r; }
 static inline float  sse_sqrtf(float a)  { return sse_fixf(sqrtf(a), a, 0.0f); }
 static inline double sse_sqrt(double a)  { return sse_fix(sqrt(a), a, 0.0); }
 /* rcp/rsqrt: an input at or below the smallest normal counts as 0 (an infinity of its sign comes back), and a result

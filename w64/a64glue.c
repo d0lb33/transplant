@@ -725,11 +725,13 @@ static const a64_mod64 *a64_code_at(uint64_t a) { const a64_reg *r = reg_at(a); 
 /* a memory fault in lifted code: the row of the instruction (runtime/arm64/pinned.h) gives its guest address, and the guest
    registers are in the registers they are passed in. An instruction with no row stored them all in cpu_t first. */
 static void fault_state(cpu_t *c, const ucontext_t *uc) {
-    const _STRUCT_MCONTEXT64 *m = uc->uc_mcontext; uint32_t at;
+    const _STRUCT_MCONTEXT64 *m = uc->uc_mcontext; uint32_t at; a64_row late[5];
     static _Atomic uint64_t last[2];   /* a program that uses faults has them at the same place */
     uint64_t pc = m->__ss.__pc, to = last[1]; if (last[0] == pc && last[1] == to && to) { a64_fault_regs(c, to, m->__ss.__x, m->__ns.__v); return; }
-    for (const a64_reg *r = app_a64; r && r->m; r++) if (rows_find(r->code->rows, r->code->rows_end, pc, &at)) {
-        a64_fault_regs(c, to = r->m->base + at, m->__ss.__x, m->__ns.__v); last[0] = 0; last[1] = to; last[0] = pc; return; }
+    for (const a64_reg *r = app_a64; r && r->m; r++) if (rows_find(r->code->rows, r->code->rows_end, pc, &at, late)) {
+        a64_fault_regs(c, to = r->m->base + at, m->__ss.__x, m->__ns.__v);
+        if (late[0].pc) for (int k = 0; late[k].pc; k++) a64_late(c, late[k], m->__ns.__v); else { last[0] = 0; last[1] = to; last[0] = pc; }
+        return; }
 }
 static __thread uint64_t t_av[2];
 #ifdef DAISY_LIBRARY_HOST      /* what the loaded game says of itself (ios/AppHost64.m) */

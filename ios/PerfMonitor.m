@@ -52,7 +52,7 @@ static daisy_frame_parts detail;
 static uint32_t width, height;
 static NSHashTable<CAMetalLayer *> *layers;
 NSString *const DaisyMetalHUDKey = @"DaisyMetalHUD";
-static BOOL metalHUD, hudAsked, hudReady;       // hudReady: Metal was told of it before its first use
+static BOOL metalHUD, hudReady, hudThere;       // hudReady: Metal was told of it. hudThere: Apple's library for it is loaded, or Metal loads it at its first use
 static daisy_perf_stats stats;
 static _Atomic uint64_t framesShown;
 static _Atomic int away;
@@ -67,16 +67,21 @@ uint64_t daisy_frames(void) { return atomic_load_explicit(&framesShown, memory_o
 static void applyHUD(CAMetalLayer *layer, BOOL on) {
     dispatch_async(dispatch_get_main_queue(), ^{ layer.developerHUDProperties = on ? @{@"mode": @"default"} : hudReady ? @{@"mode": @"disabled"} : nil; });
 }
-// On a Mac the layer's property alone shows nothing: Metal loads the HUD at its first use, and only if this variable is set by then.
-void daisy_metal_hud(int on) {
-    if (!hudAsked && on) {
-        setenv("MTL_HUD_ENABLED", "1", 1);
+static void tellMetal(void) {
+    setenv("MTL_HUD_ENABLED", "1", 1);
 #if TARGET_OS_MACCATALYST
-        setenv("MTL_HUD_SCALE", "0.12", 0);     // a third of its usual area (0.2), which covers much of a window
+    setenv("MTL_HUD_SCALE", "0.12", 0);     // a third of its usual area (0.2), which covers much of a window
 #endif
-        hudReady = YES;
+    hudReady = YES;
+}
+// On a Mac the layer's property alone shows nothing: Metal loads the HUD at its first use, and only if this variable is set by then. Later
+// we load it, with the variable set. Not before someone wants it: hidden it still takes about a tenth of the processor time that Metal does.
+void daisy_metal_hud(int on) {
+    if (on && !hudReady) {
+        tellMetal();
+        hudThere = dlopen("/usr/lib/libMTLHud.dylib", RTLD_NOW | RTLD_GLOBAL) != NULL;
+        if (!hudThere) fprintf(stderr, "perf: no Metal HUD before the next start: %s\n", dlerror());
     }
-    hudAsked = YES;
     os_unfair_lock_lock(&lock);
     BOOL changed = metalHUD != (on != 0);
     metalHUD = on != 0;
@@ -119,9 +124,9 @@ static void showsAhead(id<MTLCommandBuffer> work, id<CAMetalDrawable> drawable) 
 #endif
 // Before anything else: macOS uses Metal itself for a window, and makes the one of a game that was in full screen before any code of the app runs.
 __attribute__((constructor)) static void hudFirst(void) {
-    @autoreleasepool { if ([NSUserDefaults.standardUserDefaults boolForKey:DaisyMetalHUDKey]) daisy_metal_hud(1); }
+    @autoreleasepool { if ([NSUserDefaults.standardUserDefaults boolForKey:DaisyMetalHUDKey]) { tellMetal(); hudThere = metalHUD = YES; } }
 }
-int daisy_metal_hud_waits(void) { return TARGET_OS_MACCATALYST && metalHUD && !hudReady; }
+int daisy_metal_hud_waits(void) { return TARGET_OS_MACCATALYST && metalHUD && !hudThere; }
 id<CAMetalDrawable> daisy_next_drawable(CAMetalLayer *layer) {
 #if TARGET_OS_MACCATALYST
     if (layer && layer.displaySyncEnabled == faster()) layer.displaySyncEnabled = !faster();
@@ -578,13 +583,30 @@ static const char *limitOf(double fps, double gpuShare, double threadShare, int 
 // The next size for a program that draws `lines` and kept the graphics chip busy for this share of the last five seconds.
 // Down at once when it cannot keep up or memory runs out; up only after a calm quarter of a minute, because each change
 // makes the program build its pictures again. A step up that had to be taken back is tried again later and later.
+// Steps down are only worth it if a frame then takes less. An iPhone or iPad that runs out of power slows its graphics
+// chip, and a game that is not held back by its picture does not gain either: after two steps for nothing the size from
+// before them is back, and stays for two minutes, then for longer.
 int daisy_next_lines(int lines, int most, double busy, double fps, uint32_t free_mb, daisy_steps *s) {
     static const int step[] = {480, 540, 600, 660, 720, 810, 900, 1080};
     enum { N = sizeof step / sizeof *step };
     int at = 0;
     while (at < N - 1 && step[at + 1] <= lines) at++;
     if (s->hold > 0) { s->hold--; return lines; }
-    if (busy > .88 || (free_mb && free_mb < 200)) {
+    int full = free_mb && free_mb < 200;
+    double took = fps > 0 ? busy / fps : 0;
+    if (s->before > 0) {
+        s->vain = took > .95 * s->before ? s->vain + 1 : 0;
+        s->before = 0;
+        if (s->vain == 2 && !full) {
+            s->vain = 0; s->calm = 0; s->hold = 1;
+            s->rest = s->again = s->again ? MIN(s->again * 2, 240) : 24;
+            return s->from;
+        }
+    }
+    if (s->rest > 0 && s->rest-- && busy > .88 && !full) { s->calm = MIN(s->calm, 0); return lines; }
+    if (busy <= .88 || full) s->vain = 0;
+    if (busy > .88 || full) {
+        if (!full) { if (!s->vain) s->from = lines; if (at) s->before = took; }
         if (s->wait) s->calm = -(s->wait = MIN(s->wait * 2, 60)); else s->calm = 0;
         s->hold = 1;
         return at ? step[at - 1] : lines;

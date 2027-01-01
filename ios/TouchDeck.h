@@ -32,6 +32,7 @@
 - (BOOL)clear:(CGRect)rect;                                              /* no control of the deck is there */
 - (void)giveWay;                                                        /* after a layout: what was arranged on another screen moves off what is taken on this one */
 - (CGPoint)roomFor:(CGSize)size near:(CGPoint)want;                     /* the center of the nearest free place, or want if there is none */
+- (int)mode;                          // the game's pointer: 0 it shows none, 1 it shows it, 2 it holds it
 - (CGFloat)gapAt:(CGPoint)point;                                        /* how far that is from the control that would take it. 0: on it; large: none would */
 - (void)releaseAll;                                     /* lets go of every key and button: a menu opened, the app went away */
 /* hitTest: gives nil where there is no control, so those touches go on to the game or the touch pad. */

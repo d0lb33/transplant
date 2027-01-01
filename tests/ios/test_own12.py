@@ -168,6 +168,7 @@ class Own(unittest.TestCase):
             for r in (run("exact"), run("any", "any")):
                 self.assertEqual((r.returncode, r.stdout), (0, "".join(f"{k} ok\n" for k in ("compute", "indirect", "graphics", "indirect draw", "mesh"))), r.stderr[-3000:])
             self.assertIn("5 from the library", r.stderr)
+            self.assertRegex(r.stderr, r"d3d12: 1 of 1 compute shaders ready after")      # Metal has them before the program asks
             r = run("bad", "any")
             self.assertIn("dx12.own) are damaged", r.stderr)
 

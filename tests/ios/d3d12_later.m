@@ -37,7 +37,8 @@ static t12 *pipeline(const char *ps, int how) {
     uint32_t r[] = {3, 1, 0, 0, 0, 0, 1}, z[] = {!(how & NODEPTH), 1, how & ALWAYS ? 8 : 2}, il_n = how & INPUT ? 1 : 0, w[] = {3, 1, RGBA}, dsv = how & NOBUFFER ? 0 : DEPTH, one = 1, st[] = {1, 0xffff, 1, 1, 3, 8, 1, 1, 3, 8};
     memcpy(d + 452, r, sizeof r); memcpy(d + 496, z, sizeof z); if (how & STENCIL) memcpy(d + 508, st, sizeof st); memcpy(d + 552, &ip, 8); memcpy(d + 560, &il_n, 4); memcpy(d + 572, w, 12); memcpy(d + 612, &dsv, 4); memcpy(d + 616, &one, 4);
     double t = CACurrentMediaTime(); t12 *o = 0; assert(!w_ID3D12Device_CreateGraphicsPipelineState(0, d, 0, &o) && o); assert(CACurrentMediaTime() - t < .1); memset(d, 0xee, sizeof d); memset(&v, 0xee, sizeof v); memset(&p, 0xee, sizeof p); return o; }   /* what it was made from is the program's again */
-static t12 *tex(uint32_t fmt, uint32_t flags) { uint8_t d[56] = {0}; uint32_t heap[5] = {1}; uint64_t w = N; uint32_t h = N, f[] = {fmt, 1}; d[0] = 3; memcpy(d + 16, &w, 8); memcpy(d + 24, &h, 4); d[28] = d[30] = 1; memcpy(d + 32, f, 8); memcpy(d + 48, &flags, 4); t12 *o = 0; assert(!w_ID3D12Device_CreateCommittedResource(0, heap, 0, d, 0, 0, 0, &o) && o && o->tex); return o; }
+static uint32_t high = N;
+static t12 *tex(uint32_t fmt, uint32_t flags) { uint8_t d[56] = {0}; uint32_t heap[5] = {1}; uint64_t w = N; uint32_t h = high, f[] = {fmt, 1}; d[0] = 3; memcpy(d + 16, &w, 8); memcpy(d + 24, &h, 4); d[28] = d[30] = 1; memcpy(d + 32, f, 8); memcpy(d + 48, &flags, 4); t12 *o = 0; assert(!w_ID3D12Device_CreateCommittedResource(0, heap, 0, d, 0, 0, 0, &o) && o && o->tex); return o; }
 
 static t12 *list, *queue, *color, *vb; static slot rtv, dsv; static uint32_t stride; static int counting, keeps; static uint32_t copies = 1; static t12 *indirect, *args; static id<MTLBuffer> seen;
 static void targets(void) { color = tex(RGBA, 1); memset(&rtv, 0, sizeof rtv); memset(&dsv, 0, sizeof dsv); w_ID3D12Device_CreateRenderTargetView(0, color, 0, &rtv); w_ID3D12Device_CreateDepthStencilView(0, tex(DEPTH, 2), 0, &dsv); }
@@ -55,7 +56,7 @@ static uint32_t frame(t12 *p) { @autoreleasepool {
     if (indirect) w_ID3D12GraphicsCommandList_ExecuteIndirect(list, indirect, 1, args, 0, 0, 0); else w_ID3D12GraphicsCommandList_DrawInstanced(list, 3, copies, 0, 0); w_ID3D12GraphicsCommandList_Close(list); w_ID3D12CommandQueue_ExecuteCommandLists(queue, 1, &list); g12frame++;
     assert(g_did.draws <= draws + 1 && g_did.passes <= passes + 1);      /* (a draw whose pipeline is not ready is left out) */
     id<MTLBuffer> b = [[g_dev newBufferWithLength:N * N * 4 options:0] autorelease]; id<MTLCommandBuffer> c = [g12q[0] commandBuffer]; id<MTLBlitCommandEncoder> e = [c blitCommandEncoder]; [e waitForFence:g12f[0]];
-    [e copyFromTexture:color->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(N, N, 1) toBuffer:b destinationOffset:0 destinationBytesPerRow:N * 4 destinationBytesPerImage:N * N * 4]; [e endEncoding]; [c commit]; [c waitUntilCompleted]; return ((uint32_t *)b.contents)[N * N / 2 + N / 2]; } }
+    [e copyFromTexture:color->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(N, high, 1) toBuffer:b destinationOffset:0 destinationBytesPerRow:N * 4 destinationBytesPerImage:N * N * 4]; [e endEncoding]; [c commit]; [c waitUntilCompleted]; return ((uint32_t *)b.contents)[N * (high / 2) + N / 2]; } }
 static int descriptors(void) {
     int count = 0;
     for (int i = 0; i < 1024; i++) if (fcntl(i, F_GETFD) >= 0) count++;
@@ -115,6 +116,12 @@ int main(int c, char **v) { @autoreleasepool {
     placed(h); assert(turns12(color)); gate("ps_4", 0); t_release(late); late = pipeline("ps_4", 0); g12left = 0; assert(frame(late) == BLACK && g12left == 1);
     targets(); waits("ps_c", 0, RED);      /* one with memory of its own can keep what is drawn into it */
     g12frame += 10; placed(h); waits("ps_a", 0, RED); gate("ps_4", 1); soon(late, RED); targets(); puts("turns ok"); }
+
+    /* new targets of the shape of the screen are the view itself: the first draws wait, and after half a second of that they are left out. Others still wait */
+    { g12screen[0] = 2 * N; g12screen[1] = N; high = N / 2; targets(); waits("ps_a", 0, RED); gate("ps_o", 0); t12 *o = pipeline("ps_o", 0); usleep(600000); g12left = 0; targets(); assert(frame(o) == BLACK && g12left == 1);
+      high = N; targets(); waits("ps_c", 0, RED); high = N / 2; g12screen[0] = 8 * N; g12screen[1] = 4 * N; targets(); waits("ps_f", 0, RED);      /* square, as a shadow map; an eighth of the screen's height, as a small picture kept for later */
+      g12screen[0] = 2 * N; g12screen[1] = N; g12left = 0; targets(); assert(frame(o) == BLACK && g12left == 1); usleep(2100000); targets(); waits("ps_a", 0, RED);      /* nothing for two seconds: patient again */
+      gate("ps_o", 1); soon(o, GREEN); g12screen[0] = g12screen[1] = 0; high = N; targets(); puts("screen ok"); }
 
     /* a stride other than the packed one is another pipeline */
     often(red, RED); t12 *p = pipeline("ps_v", INPUT); await12(p); stride = 32; gate("ps_v", 0); g12left = 0; often(p, BLACK); assert(g12left == 5); gate("ps_v", 1); soon(p, GREEN); int n = made; often(p, GREEN); assert(made == n); puts("stride ok");

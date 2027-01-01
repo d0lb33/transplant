@@ -83,13 +83,25 @@ static int often12(t12 *t) {
     if (kinds[at].key != key) { kinds[at].key = key; kinds[at].drawn = 0; } row12(&kinds[at].drawn, &kinds[at].run, f); int k = kinds[at].run; pthread_mutex_unlock(&m);
     if (r) return 1; int turns = turns12(t); if (turns && k >= 10) return 1;
     snprintf(g12rare, sizeof g12rare, ": %llux%u, format %u, %s, %d and %d frames", (unsigned long long)RD64(t->desc, 16), RD32(t->desc, 24), RD32(t->desc, 32), turns ? "takes turns" : "alone", t->run, k); return 0; }
+/* When a level or a new graphics setting begins, every target is new, and the first frame asks for hundreds of pipelines at once. To
+   wait for all stops the game for seconds. But a picture of the shape of the screen, with a depth buffer, is the view itself and is drawn
+   every frame; one kept for later, such as a shadow map or a reflection, is square or small. So such a draw waits only for the first half
+   second of it, in which a few pipelines are made without a trace, and is left out after that. */
+static _Atomic uint32_t g12screen[2];      /* the swap chain's size */
+static int screen12(t12 *t) {
+    int64_t w = RD64(t->desc, 16), h = RD32(t->desc, 24), W = g12screen[0], H = g12screen[1]; if (!w || !h || !W || !H || W == H || t->desc[28] != 1 || t->desc[29]) return 0;
+    return 3 * h >= H && llabs(w * H - h * W) <= 2 * MAX(W, H); }
+static int patient12(void) {      /* 1: in the first half second since draws began to ask, after two seconds in which none did */
+    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; static uint64_t from, last; uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); pthread_mutex_lock(&m);
+    if (!last || now - last > 2000000000) from = now; last = now; int r = now - from < 500000000; pthread_mutex_unlock(&m); return r; }
 static int fresh12(t12 *t) { return t && (t->shown || (t->cleared && g12frame + 1 - t->cleared <= 2) || turns12(t)); }
 static void count12(lst *L) {      /* every target, whatever the first one says */
-    if (L->counted) return; L->counted = 1; L->often = L->hasds && L->ds.tex; for (int i = 0; i < L->nrt; i++) if (L->rt[i].tex) L->often &= often12(L->rt[i].res); if (L->often) L->often = often12(L->ds.res); else if (L->hasds) often12(L->ds.res); }
+    if (L->counted) return; L->counted = 1; L->often = L->hasds && L->ds.tex; for (int i = 0; i < L->nrt; i++) if (L->rt[i].tex) L->often &= often12(L->rt[i].res); if (L->often) L->often = often12(L->ds.res); else if (L->hasds) often12(L->ds.res);
+    L->screen = L->hasds && L->ds.tex && screen12(L->ds.res); for (int i = 0; i < L->nrt; i++) if (L->rt[i].tex) L->screen &= screen12(L->rt[i].res); }
 static int why12(t12 *l) {         /* W12_NO: it may */
     static int wait = -1; if (wait < 0) wait = getenv("W64_WAIT_SHADERS") && atoi(getenv("W64_WAIT_SHADERS"));
     lst *L = l->L; count12(L); struct pso12 *p = L->pso->P; if (wait) return W12_ALL; if (!p->tested && !p->over) return W12_UNTESTED; if (p->writes) return W12_WRITES;
-    if (L->vis && L->vismode) return W12_COUNTED; if (!L->often) return W12_TARGETS; if (p->tested) return W12_NO; if (L->few) return W12_COVERS;
+    if (L->vis && L->vismode) return W12_COUNTED; if (!L->often && (!L->screen || patient12())) return W12_TARGETS; if (p->tested) return W12_NO; if (L->few) return W12_COVERS;
     for (int i = 0; i < L->nrt; i++) if (L->rt[i].tex && !fresh12(L->rt[i].res)) return W12_KEEPS; return W12_NO; }
 static void strides_of(lst *L, uint32_t slots, uint32_t *st) { for (int i = 0; i < 32; i++) st[i] = slots >> i & 1 ? L->vb[i].stride : 0; }
 static int need12(t12 *l) {        /* 1: the list's pipeline is there. 0: leave the draw out */

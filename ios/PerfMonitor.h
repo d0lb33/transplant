@@ -37,7 +37,7 @@ int daisy_lines_used(void);                                      // whether the 
 int daisy_lines_fixed(void);                                     // the program takes a new size only when it starts
 enum { DAISY_LINE_CHOICES = 8 };
 int daisy_line_choices(int screen, int *o);                      // what the menu offers on a screen of so many lines; 0: Auto
-typedef struct { int calm, hold, wait; } daisy_steps;
+typedef struct { int calm, hold, wait; int from, vain, rest, again; double before; } daisy_steps;
 int daisy_next_lines(int lines, int most, double busy, double fps, uint32_t free_mb, daisy_steps *s);
 // The most frames a second a program gets to draw. 0 chooses the highest of 30, 40 and 60 that the device holds: an even
 // rate looks smoother than a higher one that keeps changing, and leaves the device cooler. Above 60 only when the player
@@ -50,6 +50,6 @@ void daisy_draw_first(int on);                                   // the thread t
 double daisy_steady_fps(const double *took, uint32_t n);          // seconds a frame, shortest first; the rate without the slowest tenth
 uint64_t daisy_frames(void);
 void daisy_perf_read(daisy_perf_stats *stats);
-void daisy_metal_hud(int on);                                    // Apple's own HUD on every layer the program draws to. The first call comes before the program uses Metal
+void daisy_metal_hud(int on);                                    // Apple's own HUD on every layer the program draws to, at any time
 extern NSString *const DaisyMetalHUDKey;                         // the setting, read as the app is loaded
-int daisy_metal_hud_waits(void);                                 // it was turned on too late, and shows when the program starts again
+int daisy_metal_hud_waits(void);                                 // it could not be loaded while the program runs, and shows when it starts again

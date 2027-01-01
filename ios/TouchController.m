@@ -1266,13 +1266,25 @@ static const CGFloat smallest = .6, largest = 1.6;
     }
 #endif
     NSString *even = @"Frame rate Auto holds the highest rate that stays even, which looks smoother and keeps the device cooler. It goes up to 60. 40 and 120 need a 120 Hz screen. " DAISY_UNCAPPED_SAYS;
-    if (daisy_lines_used()) [groups addObject:@[@"Picture", @[[self row:@"Frame Rate" with:daisy_menu_of(_rate)], [self row:@"Resolution" with:daisy_menu_of(_lines)]],
-        [NSString stringWithFormat:@"%@\n\n%@", even, [self aboutLines]]]];
+    if (daisy_lines_used()) {
+        NSMutableArray *rows = [NSMutableArray arrayWithObjects:[self row:@"Frame Rate" with:daisy_menu_of(_rate)], [self row:@"Highest Resolution" with:daisy_menu_of(_lines)], nil];
+        daisy_perf_stats now;
+        daisy_perf_read(&now);
+        if (now.width && now.height) {
+            UITableViewCell *drawn = [self row:@"The Game Draws" with:nil];
+            UIListContentConfiguration *size = UIListContentConfiguration.valueCellConfiguration;
+            size.text = @"The Game Draws";
+            size.secondaryText = [NSString stringWithFormat:@"%u × %u",now.width,now.height];
+            drawn.contentConfiguration = size;
+            [rows addObject:drawn];
+        }
+        [groups addObject:@[@"Picture", rows, [NSString stringWithFormat:@"%@\n\n%@", even, [self aboutLines]]]];
+    }
     else [groups addObject:@[@"Picture", @[[self row:@"Frame Rate" with:daisy_menu_of(_rate)]], even]];
     [groups addObject:@[@"Performance", @[[self row:@"FPS Counter" with:_counter], [self row:@"Performance Details" with:_stats],
         [self row:@"Metal HUD" with:_metal], [self row:@"Draw First" with:_first]],
         [[@"Details show what limits the frame rate. The Metal HUD is Apple's own and covers what the graphics chip does." stringByAppendingString:
-            !TARGET_OS_MACCATALYST ? @"" : daisy_metal_hud_waits() ? @" It appears the next time the game starts." : @" When you turn it on, it appears the next time the game starts."]
+            daisy_metal_hud_waits() ? @" It appears the next time the game starts." : @""]
             stringByAppendingString:@"\n\nDraw First is a test: the part of the game that draws gets its turn before the rest. Turn it off if the game feels less even."]]];
     NSMutableArray *rests = [NSMutableArray array];
     if (_rest) [rests addObject:[self row:@"Rest Between Frames" with:_rest]];
@@ -1635,13 +1647,10 @@ static const CGFloat smallest = .6, largest = 1.6;
     if (most > 0) daisy_set_lines(_lineValues[MAX(0, _lines.selectedSegmentIndex)].intValue, most);
 }
 - (NSString *)aboutLines {
-    daisy_perf_stats now;
-    daisy_perf_read(&now);
-    NSString *size = now.width && now.height ? [NSString stringWithFormat:@"The game draws %u × %u now. ", now.width, now.height] : @"";
-    NSString *takes = daisy_lines_fixed() ? @"This game takes a new resolution when it starts: close it and open it again." :
-        @"Some games follow a new resolution at once, with a short pause. Others need a restart: close the game and open it again.";
-    return [NSString stringWithFormat:@"%@%@ It is also the most that a game offers in its own settings, where you may have to choose it. A higher one needs more graphics power and memory. %@",
-        size, takes, daisy_lines_fixed() ? @"Auto leaves it to the game." : @"Auto lowers it when the graphics chip can't keep up and raises it when there is room."];
+    NSString *takes = daisy_lines_fixed() ? @"This game takes a new one when it starts: close it and open it again." :
+        @"Some games follow a new one at once, with a short pause. Others need a restart: close the game and open it again.";
+    return [NSString stringWithFormat:@"Many games have a resolution of their own. If this one draws less than the highest you allow here, raise it in the game's settings. %@ A higher resolution needs more graphics power and memory. %@",
+        takes, daisy_lines_fixed() ? @"Auto leaves it to the game." : @"Auto lowers it when the graphics chip can't keep up and raises it when there is room."];
 }
 - (void)changed {
     NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
@@ -1886,14 +1895,22 @@ static const CGFloat smallest = .6, largest = 1.6;
 - (void)padConnected {               // a real controller: the drawn one leaves the picture
     if (_pad && _mode.selectedSegmentIndex == Fades) dispatch_async(dispatch_get_main_queue(), ^{ [self sleepPad]; });
 }
-// The nearest control a finger is on, or close to: a thumb is not precise. A stick in use has its thumb, so a button
-// that it floated onto comes first.
+// How close to a control still counts. A, B, X and Y leave no hole in their middle: a third of a button from each of them,
+// it was the stick's, which then lay above A instead of pressing it.
+- (CGFloat)reach:(DaisyKey *)key {
+    if (key.part >= AKey && key.part <= YKey) return MAX(12,key.bounds.size.width*.38);
+    return key.part <= Cross ? 12 : 8;
+}
+// The nearest control a finger is on, or close to: a thumb is not precise. A finger on a button means the button, whatever
+// stick lies there. One close to it does too if the stick only floated there, also while that one is on its way home.
 - (DaisyKey *)keyAt:(CGPoint)point {
     DaisyKey *best = nil;
     CGFloat least = 0;
     for (int i=0; i<Count; i++) {
         CGFloat gap = [_keys[i] gap:point];
-        if (_keys[i].hidden || gap > (i <= YKey ? 12 : 8) || (best && gap >= least && !(best.part <= Right && best.held))) continue;
+        if (_keys[i].hidden || gap > [self reach:_keys[i]]) continue;
+        BOOL over = i > Right && best && best.part <= Right && (gap <= 0 || !CGPointEqualToPoint(best.center,best.home));
+        if (best && gap >= least && !over) continue;
         best = _keys[i]; least = gap;
     }
     return best;
@@ -1933,8 +1950,11 @@ static const CGFloat smallest = .6, largest = 1.6;
     if (!ours && [target isDescendantOfView:_deck] && event.type == UIEventTypeTouches) dispatch_async(dispatch_get_main_queue(), ^{ if (!self->_open) [self wake]; });
     if (target && !ours) return target;
     if (self.drawn && _mode.selectedSegmentIndex != Hidden && !_keyboard.isFirstResponder) {
-        DaisyKey *key = _asleep ? nil : [self keyAt:point];     // faded buttons take nothing; a floating stick shows itself
-        key = key ?: [self stickAt:point event:event];
+        DaisyKey *key = _asleep ? nil : [self keyAt:point];
+        if (!key && (key = [self stickAt:point event:event]) && _asleep && _deck.mode != 1) {
+            DaisyKey *button = [self keyAt:point];      // faded, but the thumb knows where it is. Where the game shows a pointer, a menu may be there
+            if (button.part > Right) key = button;
+        }
         if (key) {
             if (key.part <= Right) [self touched:point event:event];
             return key;

@@ -32,7 +32,8 @@ static void err(uint32_t e) { *(uint32_t *)(w64_teb() + 0x68) = e; }
 static int event_id(uint64_t h) { return h >= 0x40000000 && h < 0x80000000; }
 static int close_event(uint64_t h);
 static void directory_closed(int fd);
-typedef struct { int kind; pthread_t t; int done; uint32_t code; int susp, nsusp; uint32_t tid; pthread_mutex_t m; pthread_cond_t c; void *f, *arg; int fd; uint64_t size;
+typedef struct { int kind; pthread_t t; _Atomic uint32_t port;   /* kept: to ask for it takes a lock of the system, and a paused thread may hold that */
+    int done; uint32_t code; int susp, nsusp; uint32_t tid; pthread_mutex_t m; pthread_cond_t c; void *f, *arg; int fd; uint64_t size;
 #if W64_LIFTED
     cpu_t *guest_cpu;                /* gone when the thread is done */
 #endif
@@ -43,6 +44,7 @@ void w64_wake(void);
 static __thread obj *g_self;
 #include "../runtime/threads.h"
 #include "../runtime/parking.h"
+#include "../runtime/yield.h"
 #include "slim_lock.h"
 /* another thread's priority takes effect when it starts or next waits; the first thread keeps its class at normal */
 static __thread int t_prio; static void title_self(void) { if (g_self && __atomic_load_n(&g_self->title, __ATOMIC_RELAXED)) { char *s = __atomic_exchange_n(&g_self->title, 0, __ATOMIC_ACQUIRE); if (s) { pthread_setname_np(s); free(s); } } }
@@ -61,6 +63,7 @@ K(ExitThread, void, uint32_t r) { w64_tend(r); pthread_exit(0); }
 K(FreeLibraryAndExitThread, void, void *h, uint32_t r) { w64_tend(r); pthread_exit(0); }
 static obj *g_th[1024]; static pthread_mutex_t g_thm = PTHREAD_MUTEX_INITIALIZER;
 static void reg(obj *o) {
+    o->port = pthread_mach_thread_np(pthread_self());
 #if W64_LIFTED
     o->guest_cpu = a64_cpu();
 #endif
@@ -70,7 +73,7 @@ static uint64_t thr(void *f, void *arg, uint32_t *id, uint64_t stk, int susp, in
     obj *o = calloc(1, sizeof *o); o->stack = stk; o->exact = exact; o->susp = susp; o->kind = 1; o->f = f; o->arg = arg; pthread_mutex_init(&o->m, 0); pthread_cond_init(&o->c, 0);
     pthread_attr_t a; pthread_attr_init(&a); thread_stack(&a, stk); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
     if (pthread_create(&o->t, &a, trun, o)) { if (getenv("W64_NTRACE")) fprintf(stderr, "w64: CreateThread: pthread_create failed (%s)\n", strerror(errno)); free(o); return 0; }
-    uint64_t t; pthread_threadid_np(o->t, &t); if (id) *id = (uint32_t)t;
+    o->port = pthread_mach_thread_np(o->t); uint64_t t; pthread_threadid_np(o->t, &t); if (id) *id = (uint32_t)t;
     { const char *e = getenv("W64_NTRACE"); if (e && atoi(e) >= 2) fprintf(stderr, "w64: CreateThread(start %p%s) = %p\n", f, susp ? ", suspended" : "", (void *)o); }
     return (uint64_t)o; }
 uint64_t w64_thread(void *f, void *arg, uint32_t *id, uint64_t stk) { return thr(f, arg, id, stk, 0, 0); }
@@ -1071,7 +1074,7 @@ K(AcquireSRWLockExclusive, void, uint64_t *l) { slim_lock(l, 1); }
 K(ReleaseSRWLockExclusive, void, uint64_t *l) { slim_unlock(l, 1); }
 K(AcquireSRWLockShared, void, uint64_t *l) { slim_lock(l, 0); }
 K(ReleaseSRWLockShared, void, uint64_t *l) { slim_unlock(l, 0); }
-K(SwitchToThread, int, void) { sched_yield(); return 1; }
+K(SwitchToThread, int, void) { yield_turn(); return 1; }
 K(SetThreadPriority, int, void *t, int p) { obj *o = tobj(t); if (p == 0x10000 || p == 0x20000) return 1; if (!o) { err(6); return 0; } o->prio = p; if (o == g_self) prio_self(); return 1; }   /* (background mode is no priority) */
 K(GetCurrentThread, void *, void) { return (void *)-2; }
 /* the log and a profiler tell threads by their names. "game " in front: it is the program's own */
@@ -1505,8 +1508,8 @@ K(GetThreadPriority, int, void *t) { obj *o = tobj(t); return o ? o->prio : 0; }
 #include <mach/mach.h>
 static obj *cur(void) { if (!g_self) { obj *o = calloc(1, sizeof *o); o->kind = 1; o->t = pthread_self(); pthread_mutex_init(&o->m, 0); pthread_cond_init(&o->c, 0); g_self = o; reg(o); } return g_self; }
 static obj *tobj(obj *o) { return (uint64_t)o == (uint64_t)-2 ? cur() : (intptr_t)o > UINT32_MAX && o->kind == 1 ? o : 0; }
-K(ResumeThread, uint32_t, obj *h) { obj *o = tobj(h); if (!o) { if (getenv("W64_NTRACE")) fprintf(stderr, "w64: ResumeThread(%p): not a thread handle\n", (void *)h); err(6); return ~0u; } pthread_mutex_lock(&o->m); int s = o->susp; if (s) { o->susp = 0; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); return 1; } pthread_mutex_unlock(&o->m); if (o->done) return ~0u; int p = o->nsusp; if (p) { o->nsusp--; thread_resume(pthread_mach_thread_np(o->t)); } return p; }
-K(SuspendThread, uint32_t, obj *h) { obj *o = tobj(h); if (!o || o->done) { err(6); return ~0u; } int p = o->nsusp; if (thread_suspend(pthread_mach_thread_np(o->t))) { err(5); return ~0u; } o->nsusp++; return p; }
+K(ResumeThread, uint32_t, obj *h) { obj *o = tobj(h); if (!o) { if (getenv("W64_NTRACE")) fprintf(stderr, "w64: ResumeThread(%p): not a thread handle\n", (void *)h); err(6); return ~0u; } /* its mutex only if it has not begun: a paused one may hold it */ if (__atomic_load_n(&o->susp, __ATOMIC_ACQUIRE)) { pthread_mutex_lock(&o->m); int s = o->susp; if (s) { o->susp = 0; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); return 1; } pthread_mutex_unlock(&o->m); } if (o->done) return ~0u; int p = o->nsusp; if (p) { o->nsusp--; thread_resume(o->port); } return p; }
+K(SuspendThread, uint32_t, obj *h) { obj *o = tobj(h); if (!o || o->done) { err(6); return ~0u; } int p = o->nsusp; if (thread_suspend(o->port)) { err(5); return ~0u; } o->nsusp++; return p; }
 #ifdef __aarch64__
 /* Read a suspended Windows thread's translated register file, not the host registers. */
 K(GetThreadContext, int, obj *h, uint8_t *c) {
@@ -1515,7 +1518,7 @@ K(GetThreadContext, int, obj *h, uint8_t *c) {
     obj *o = tobj(h);
     if (!o || o->done || o == g_self) { err(6); return 0; }
     if (!c || !o->guest_cpu || !o->nsusp) { err(87); return 0; }
-    a64_thread_context(o->guest_cpu, c, pthread_mach_thread_np(o->t));
+    a64_thread_context(o->guest_cpu, c, o->port);
     return 1;
 #else
     err(50); return 0;
@@ -1523,10 +1526,10 @@ K(GetThreadContext, int, obj *h, uint8_t *c) {
 }
 K(SetThreadContext, int, obj *h, const uint8_t *c) { err(50); return 0; }
 #else
-K(GetThreadContext, int, obj *h, uint8_t *c) { obj *o = tobj(h); if (!o || o->done || o == g_self) { err(6); return 0; } x86_thread_state64_t t; mach_msg_type_number_t n = x86_THREAD_STATE64_COUNT; if (thread_get_state(pthread_mach_thread_np(o->t), x86_THREAD_STATE64, (thread_state_t)&t, &n)) { err(5); return 0; }
+K(GetThreadContext, int, obj *h, uint8_t *c) { obj *o = tobj(h); if (!o || o->done || o == g_self) { err(6); return 0; } x86_thread_state64_t t; mach_msg_type_number_t n = x86_THREAD_STATE64_COUNT; if (thread_get_state(o->port, x86_THREAD_STATE64, (thread_state_t)&t, &n)) { err(5); return 0; }
     uint64_t v[17] = {t.__rax, t.__rcx, t.__rdx, t.__rbx, t.__rsp, t.__rbp, t.__rsi, t.__rdi, t.__r8, t.__r9, t.__r10, t.__r11, t.__r12, t.__r13, t.__r14, t.__r15, t.__rip}; memcpy(c + 0x78, v, 136); uint32_t f = (uint32_t)t.__rflags; memcpy(c + 0x44, &f, 4); return 1; }
-K(SetThreadContext, int, obj *h, const uint8_t *c) { obj *o = tobj(h); if (!o || o->done || o == g_self) { err(6); return 0; } x86_thread_state64_t t; mach_msg_type_number_t n = x86_THREAD_STATE64_COUNT; if (thread_get_state(pthread_mach_thread_np(o->t), x86_THREAD_STATE64, (thread_state_t)&t, &n)) return 0; uint64_t v[17]; memcpy(v, c + 0x78, 136);
-    t.__rax = v[0]; t.__rcx = v[1]; t.__rdx = v[2]; t.__rbx = v[3]; t.__rsp = v[4]; t.__rbp = v[5]; t.__rsi = v[6]; t.__rdi = v[7]; t.__r8 = v[8]; t.__r9 = v[9]; t.__r10 = v[10]; t.__r11 = v[11]; t.__r12 = v[12]; t.__r13 = v[13]; t.__r14 = v[14]; t.__r15 = v[15]; t.__rip = v[16]; return !thread_set_state(pthread_mach_thread_np(o->t), x86_THREAD_STATE64, (thread_state_t)&t, n); }
+K(SetThreadContext, int, obj *h, const uint8_t *c) { obj *o = tobj(h); if (!o || o->done || o == g_self) { err(6); return 0; } x86_thread_state64_t t; mach_msg_type_number_t n = x86_THREAD_STATE64_COUNT; if (thread_get_state(o->port, x86_THREAD_STATE64, (thread_state_t)&t, &n)) return 0; uint64_t v[17]; memcpy(v, c + 0x78, 136);
+    t.__rax = v[0]; t.__rcx = v[1]; t.__rdx = v[2]; t.__rbx = v[3]; t.__rsp = v[4]; t.__rbp = v[5]; t.__rsi = v[6]; t.__rdi = v[7]; t.__r8 = v[8]; t.__r9 = v[9]; t.__r10 = v[10]; t.__r11 = v[11]; t.__r12 = v[12]; t.__r13 = v[13]; t.__r14 = v[14]; t.__r15 = v[15]; t.__rip = v[16]; return !thread_set_state(o->port, x86_THREAD_STATE64, (thread_state_t)&t, n); }
 #endif
 K(OpenThread, void *, uint32_t a, int i, uint32_t t) { obj *r = 0; if (t == *(uint32_t *)(w64_teb() + 0x48)) return cur(); pthread_mutex_lock(&g_thm); for (int k = 0; k < 1024; k++) if (g_th[k] && !g_th[k]->done && g_th[k]->tid == t) r = g_th[k]; pthread_mutex_unlock(&g_thm); if (!r) err(87); return r; }
 /* DUPLICATE_CLOSE_SOURCE (1): the source handle is closed, in every case (also when the copy fails, as on Windows).

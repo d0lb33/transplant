@@ -26,7 +26,16 @@ int main(void) {
     want("steady", run(720, 1080, .7, 60, 2000, 50, &s), 720);
     want("too busy", run(720, 1080, .95, 40, 2000, 1, &s), 660);
     s = (daisy_steps){0};
-    want("busy for long stops at the smallest", run(720, 1080, .95, 20, 2000, 40, &s), 480);
+    int lines = 720; for (int i = 0; i < 40; i++) lines = daisy_next_lines(lines, 1080, .95, 20. * 720 / lines, 2000, &s);          // each step helps
+    want("busy for long stops at the smallest", lines, 480);
+    s = (daisy_steps){0};
+    want("steps that do not help", run(900, 1080, .95, 57, 2000, 3, &s), 720);
+    want("the size from before them", run(720, 1080, .95, 57, 2000, 2, &s), 900);
+    want("and it stays", run(900, 1080, .95, 57, 2000, 24, &s), 900);
+    int moves = 0; for (int i = 0, l = 900; i < 720; i++) { int next = daisy_next_lines(l, 1080, .95, 57, 2000, &s); moves += next != l; l = next; }     // an hour
+    if (moves > 20) { fprintf(stderr, "%d changes for nothing in an hour\n", moves); return 1; }
+    s = (daisy_steps){0};
+    want("no memory: down without a look back", run(720, 1080, .95, 20, 100, 40, &s), 480);
     s = (daisy_steps){0};
     want("no memory left", run(720, 1080, .3, 60, 100, 1, &s), 660);
     s = (daisy_steps){0};
@@ -38,7 +47,7 @@ int main(void) {
     want("the screen's own size is the most", run(720, 750, .3, 60, 2000, 50, &(daisy_steps){0}), 720);
     // a step up that is too much is taken back, and tried less and less often
     s = (daisy_steps){0};
-    int lines = 720, changes = 0;
+    int changes = 0; lines = 720;
     for (int i = 0; i < 720; i++) { int next = daisy_next_lines(lines, 1080, lines > 720 ? .95 : .5, 60, 2000, &s); changes += next != lines; lines = next; }   // an hour
     if (changes > 40) { fprintf(stderr, "%d changes in an hour\n", changes); return 1; }
     want("holds 60", hold(60, 1, 60, 12, 50, &(daisy_pace){0}), 60);
