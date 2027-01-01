@@ -12,6 +12,10 @@ from contextlib import contextmanager, ExitStack
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import places
 
+# macOS' /usr/bin/python3 sets these for what it starts, also for an app that it opens. Then a compiler looks for headers and
+# libraries of this Mac in /usr/local too, also in a build for an iPhone, and nothing that was kept without them would fit
+for _n in ('CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'OBJC_INCLUDE_PATH', 'OBJCPLUS_INCLUDE_PATH', 'LIBRARY_PATH'): os.environ.pop(_n, None)
+
 _clone = getattr(ctypes.CDLL(None), 'clonefile', None)
 
 def root():

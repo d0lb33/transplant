@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -236,6 +237,18 @@ class Real(unittest.TestCase):
         self.assertEqual(one, pieces.made_with(64))
         self.assertEqual(one["translator"], two["translator"])
         self.assertNotEqual(one["compiler"], "")
+
+    def test_folders_that_the_environment_adds_for_a_compiler_do_not_count(self):
+        """macOS' python3 sets them for what it starts, such as the app that Transplant Dev opens. All was compiled again there."""
+        places_ = {"CPATH": "/usr/local/include", "LIBRARY_PATH": "/usr/local/lib", "C_INCLUDE_PATH": "/usr/local/include"}
+        ask = ("import json, os, sys; sys.path.insert(0, sys.argv[1]); import pieces; "
+               "print(json.dumps([pieces.made_with(64), pieces.made_with(32), sorted(set(os.environ) & set(sys.argv[2:]))]))")
+        clean = {k: v for k, v in os.environ.items() if k not in places_}
+
+        def made(env):
+            return json.loads(subprocess.run([sys.executable, "-B", "-c", ask, str(ROOT / "tools"), *places_], env=env, check=True, capture_output=True, text=True).stdout)
+        self.assertEqual(made({**clean, **places_}), made(clean))
+        self.assertEqual(made({**clean, **places_})[2], [])
 
 
 if __name__ == "__main__":
