@@ -416,15 +416,13 @@ void a64_trap(cpu_t *c, greg_t addr, int kind) {
     fprintf(stderr, "m64: the program stopped itself (%s) at %#llx\n", kind == 0 ? "int3" : "ud2", (unsigned long long)addr);
     fflush(0); signal(kind == 0 ? SIGTRAP : SIGILL, SIG_DFL); raise(kind == 0 ? SIGTRAP : SIGILL); _exit(134);
 }
-/* AVX, AVX2, FMA, BMI1 and BMI2 are offered only when every image of the program lifted every VEX instruction it
-   holds (the lifter marks an image that did not: a64_mod64.novex), as the 64-bit Windows route does (w64/a64glue.c):
-   a program would otherwise take its AVX path into an instruction that stops it */
+/* as the 64-bit Windows route (w64/a64glue.c): M64_AVX=1 offers AVX to any program that was lifted whole, and M64_AVX=0 to none (a64_avx_of) */
 int m64_avx(void) {
     static int v = -1;
     if (v < 0) {
-        int ok = 1;
-        for (uint32_t i = 0; i < m64_prog.nimage; i++) { const a64_mod64 *m = m64_prog.images[i]->code; if (m && m->novex) ok = 0; }
-        v = ok && !getenv("M64_NO_AVX");
+        uint32_t any = 0;
+        for (uint32_t i = 0; i < m64_prog.nimage; i++) { const a64_mod64 *m = m64_prog.images[i]->code; if (m) any |= m->avx; }
+        v = a64_avx_of(any, getenv("M64_AVX"));
     }
     return v;
 }

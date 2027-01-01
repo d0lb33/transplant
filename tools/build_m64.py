@@ -235,7 +235,7 @@ def build(src, out, jobs=None, log=print, extras=(), library=False, env=(), redi
             json.dump(meta, open(metap, 'w')); buildcache.put('lift', lk, {'lift.tar': tarp, 'meta.json': metap})
             del d, lf; gc.enable()
         os.remove(tarp); os.remove(metap)
-        files += [(os.path.join(ld, f), ['-I', ld]) for f in meta['files']]
+        files += [(os.path.join(ld, f), [*buildcache.GUEST_CC, '-I', ld]) for f in meta['files']]
         unl = meta['unl']
         log(f'build_m64: {os.path.basename(p)}{" (loaded by dlopen)" if dynamic else ""}: {meta["instructions"]} instructions from '
             f'{meta["seeds"]} entries, {meta["blocks"]} blocks at {base:#x}, {sum(unl.values())} not lifted'

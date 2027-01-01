@@ -9,7 +9,7 @@
 enum { N = 400, STEP = 1 << 20, SIZE = 0x5000 };     /* not whole pages of 16 KB */
 #define AT 0x7160000000ull
 uint32_t w64_tlsgen[1088];
-const void *daisy64_code[2]; void (*daisy64_drop_lock)(void); int w64_images_from(const char *path);
+const void *daisy64_code[2]; void (*daisy64_drop_lock)(const void *cpu); int w64_images_from(const char *path);
 static w64_mod mod[N]; static a64_mod64 code[N]; static a64_reg reg[N + 1]; static uint64_t where[N];
 const a64_reg (*daisy64_a64_at)[] = (void *)reg;
 static A64_BLOCK void block(A64_PARAMS) { A64_LOCALS A64_SYNC A64_RET(0); }

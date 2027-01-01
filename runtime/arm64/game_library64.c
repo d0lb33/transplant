@@ -16,7 +16,7 @@ extern const char *daisy64_ios_app_name, *daisy64_ios_sub, *daisy64_ios_args;
 extern int w64_offline;
 extern const unsigned pe2_ios_steam_appid;
 extern void a64lift_begin(void), a64lift_end(void);
-static void drop_lock(void) { a64_ulock_drop_mine(); }
+static void drop_lock(const void *cpu) { a64_ulock_drop_mine(cpu); }
 
 __attribute__((visibility("default"))) const daisy_game64 *daisy_game64_entry(const daisy_engine *engine, uint32_t size) {
     static daisy_game64 g;

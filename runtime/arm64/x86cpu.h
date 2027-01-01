@@ -76,7 +76,12 @@ typedef struct { uint64_t orig; a64_blk fn; } a64_entry64;
    bits 0-7 = argument k is floating point, bits 8-15 = argument k's kind was seen. Only functions with a floating point
    argument are listed, sorted by address */
 typedef struct { uint64_t orig; uint32_t kinds; } a64_sig64;
-typedef struct { uint64_t base; uint32_t count, novex; const a64_entry64 *map;   /* novex: a VEX instruction was not lifted */
+enum { A64_NOVEX = 1, A64_MADE_FOR_AVX = 2 };            /* a VEX instruction was not lifted; nearly all its vector code is VEX */
+/* whether a program is offered AVX, AVX2, FMA, BMI1 and BMI2, by what its images say together. Its SSE code is faster here: an instruction of
+   AVX is two of ARM64's, and more where it clears the upper half of a register. So only a program that was made for AVX as a
+   whole gets it, which may not start otherwise, and only when every instruction of it was lifted */
+static inline int a64_avx_of(uint32_t any, const char *set) { return !(any & A64_NOVEX) && (set ? *set != '0' : (any & A64_MADE_FOR_AVX) != 0); }
+typedef struct { uint64_t base; uint32_t count, avx; const a64_entry64 *map;     /* avx: A64_NOVEX, A64_MADE_FOR_AVX */
                  uint32_t nsig; const a64_sig64 *sig;
                  const void *rows, *rows_end; } a64_mod64;                      /* pinned.h a64_row: where its accesses are */
 #endif
@@ -115,6 +120,7 @@ static inline void STX(uint8_t *M, greg_t a, const xmm_t *x) { memcpy(MEM(a), x,
    aligned address (an unaligned one faults across 16 bytes, and without LSE2 anywhere): such an access, and anything
    wider than 8 bytes, is a plain access with a fence on the side that keeps the order (dmb ishld after a load, dmb ish
    before a store). x86 gives a misaligned or 16-byte access no single-copy atomicity either, only the order. */
+/* (asked of the address in the program, whose memory starts at a multiple of 4 GB in ours: what is known of a register holds for its next use) */
 #define A64_MIS(p, n) __builtin_expect((uintptr_t)(p) & ((n) - 1), 0)
 /* An ordered store may be at any address inside 16 aligned bytes from the A13 and the M1 on. The fence before a store is the
    dearest instruction here, and a pair of 32-bit numbers is often at a multiple of 4 only, so of the stores of 8 bytes that are not
@@ -126,10 +132,10 @@ static inline void STX(uint8_t *M, greg_t a, const xmm_t *x) { memcpy(MEM(a), x,
 #define A64_APART(p, n) 1
 #endif
 #define A64_LDO(name, T, n) static inline T name(uint8_t *M, greg_t a) { uint8_t *p = MEM(a); T v; \
-    if (A64_MIS(p, n)) { memcpy(&v, p, n); __atomic_thread_fence(__ATOMIC_ACQUIRE); return v; } \
+    if (A64_MIS(a, n)) { memcpy(&v, p, n); __atomic_thread_fence(__ATOMIC_ACQUIRE); return v; } \
     return __atomic_load_n((T *)p, __ATOMIC_ACQUIRE); }
 #define A64_STO(name, T, n) static inline void name(uint8_t *M, greg_t a, T v) { uint8_t *p = MEM(a); \
-    if (A64_MIS(p, n) && A64_APART(p, n)) { __atomic_thread_fence(__ATOMIC_RELEASE); memcpy(p, &v, n); return; } \
+    if (A64_MIS(a, n) && A64_APART(a, n)) { __atomic_thread_fence(__ATOMIC_RELEASE); memcpy(p, &v, n); return; } \
     __atomic_store_n((T *)p, v, __ATOMIC_RELEASE); }
 static inline uint8_t LD8o(uint8_t *M, greg_t a) { return __atomic_load_n(MEM(a), __ATOMIC_ACQUIRE); }
 static inline void ST8o(uint8_t *M, greg_t a, uint8_t v) { __atomic_store_n(MEM(a), v, __ATOMIC_RELEASE); }
@@ -216,7 +222,7 @@ static inline void a64_enter(cpu_t *c, a64_blk f) {
 #ifndef GUEST64
     uint8_t *M = pe2_mem;
 #endif
-    A64_GPRS(A64_GLOAD) A64_XMMS(A64_XLOAD) greg_t fres, fa, fb; uint32_t fop, fcf;
+    A64_GPRS(A64_GLOAD) A64_XMMS(A64_XLOAD) greg_t fres, fa, fb, ra_ = 0; uint32_t fop, fcf;
     A64_BL("blr %[f]", "+r", p_fl = f_all(c->fop, c->fres, c->fa, c->fb, c->fcf); p_op = FOP(F_RAW, 2);, [f] "r"(f))
     A64_SYNC c->eip = back_;
     a64_fpmode(fp);
@@ -269,9 +275,8 @@ static inline void fpush(cpu_t *c, double v) { c->top = (c->top - 1) & 7; c->st[
 static inline double fpop(cpu_t *c) { double v = c->st[c->top]; c->ftag[c->top] = 1; c->top = (c->top + 1) & 7; return v; }
 static inline uint16_t fsw_read(cpu_t *c) { return (uint16_t)((c->fsw & 0xc7ffu) | (c->top & 7) << 11); }
 /* fcom: C3 C2 C0 = 000 greater, 001 less, 100 equal, 111 unordered */
-static inline void fcom_set(cpu_t *c, double a, double b) {
-    uint16_t cc = isnan(a) || isnan(b) ? 0x4500 : a < b ? 0x0100 : a == b ? 0x4000 : 0;
-    c->fsw = (uint16_t)((c->fsw & ~0x4700u) | cc);
+static inline uint16_t fcom_cc(uint16_t sw, double a, double b) {
+    return (uint16_t)((sw & ~0x4700u) | (isunordered(a, b) ? 0x4500 : a < b ? 0x0100 : a == b ? 0x4000 : 0));
 }
 /* fcomi / comiss: ZF PF CF = 000 greater, 001 less, 100 equal, 111 unordered */
 static inline uint32_t fcomi_flags(double a, double b) {
@@ -312,11 +317,9 @@ static inline void f80_store(uint8_t *p, double v) {
    x86 makes a locked access atomic at any address; an arm64 atomic that crosses a 16-byte boundary faults. The lifted
    code does a misaligned locked operation plainly while holding this one lock (lift_a64.py insn). Weak: every file
    that includes this defines it, and the linker keeps one. */
-__attribute__((weak)) volatile uintptr_t a64_ulock_v;   /* 0, or the holder's a64_ulock_me address */
-__attribute__((weak)) __thread char a64_ulock_me;
-static inline void a64_ulock(void) {
-    uintptr_t me = (uintptr_t)&a64_ulock_me;
-    while (__atomic_exchange_n(&a64_ulock_v, me, __ATOMIC_ACQUIRE))
+__attribute__((weak)) volatile uintptr_t a64_ulock_v;   /* 0, or the cpu_t of the thread that holds it */
+static inline void a64_ulock(const cpu_t *c) {
+    while (__atomic_exchange_n(&a64_ulock_v, (uintptr_t)c, __ATOMIC_ACQUIRE))
 #if defined(__aarch64__)
         while (__atomic_load_n(&a64_ulock_v, __ATOMIC_RELAXED)) __builtin_arm_yield();
 #else   /* the same lifted C compiled for an Intel Mac (Linux programs on x86-64) */
@@ -326,8 +329,8 @@ static inline void a64_ulock(void) {
 static inline void a64_uunlock(void) { __atomic_store_n(&a64_ulock_v, 0, __ATOMIC_RELEASE); }
 /* a memory fault inside the plain operation leaves the lock held by this thread: the fault path drops it, or the
    next misaligned locked instruction anywhere would wait for ever */
-static inline void a64_ulock_drop_mine(void) {
-    uintptr_t me = (uintptr_t)&a64_ulock_me;
+static inline void a64_ulock_drop_mine(const cpu_t *c) {
+    uintptr_t me = (uintptr_t)c;
     __atomic_compare_exchange_n(&a64_ulock_v, &me, 0, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
 }
 
@@ -365,7 +368,7 @@ static inline double sse_fix(double r, double a, double b)  { return !A64_NANS &
    significand wins (the positive one when only the signs differ), quieted. An invalid operation with no NaN operand
    gives the negative indefinite 0xfff8000000000000, where arm64 makes a positive default NaN. The rule is symmetric,
    so callers need not care which operand is the destination. */
-static inline double x87_nan(double a, double b) {
+static __attribute__((noinline, cold, const, preserve_most)) double x87_nan(double a, double b) {
     uint64_t ua, ub, u; memcpy(&ua, &a, 8); memcpy(&ub, &b, 8);
     if (a != a && b != b) {
         uint64_t qa = ua >> 51 & 1, qb = ub >> 51 & 1, fa = ua & 0x000fffffffffffffull, fb = ub & 0x000fffffffffffffull;
@@ -394,21 +397,20 @@ static inline double x87_scale(double x, double y) {
         if (y > 0 ? x == 0 : isinf(x)) return x87_nan(0.0, 0.0);
         return y > 0 ? x87_signed(INFINITY, x) : x87_signed(0.0, x);
     }
-    double t = trunc(y); return ldexp(x, t > 100000 ? 100000 : t < -100000 ? -100000 : (int)t);
+    double t = trunc(y); return x87_signed(ldexp(x, t > 100000 ? 100000 : t < -100000 ? -100000 : (int)t), x);   /* (a result of 0 comes back without its sign in A64_AH) */
 }
 /* x87 multiply and divide with a denormal result: at 53-bit precision (precision control 2, what Windows programs set)
    the x87 rounds the significand with its own wide exponent, and the store to a double rounds again into the denormal
    range. A double operation rounds once, which can differ by one unit in the last place; scaling the operation into
-   the normal range and back rounds twice, as the x87 does. Only a denormal result takes the slow path. */
+   the normal range and back rounds twice, as the x87 does. Only a denormal result and a NaN (x87_nan) take the slow path,
+   which one comparison finds. */
+static __attribute__((noinline, cold, const, preserve_most)) double x87_mul_low(uint16_t fcw, double a, double b, double r) { return r != r ? x87_nan(a, b) : (fcw >> 8 & 3) != 2 ? r : ((a * 0x1p600) * b) * 0x1p-600; }
+static __attribute__((noinline, cold, const, preserve_most)) double x87_div_low(uint16_t fcw, double a, double b, double r) { return r != r ? x87_nan(a, b) : (fcw >> 8 & 3) != 2 ? r : ((a * 0x1p600) / b) * 0x1p-600; }
 static inline double x87_mul(uint16_t fcw, double a, double b) {
-    double r = a * b;
-    if (__builtin_expect(r != 0 && fabs(r) < 0x1p-1022, 0) && (fcw >> 8 & 3) == 2) r = ((a * 0x1p600) * b) * 0x1p-600;
-    return r;
+    double r = a * b; return __builtin_expect(!(fabs(r) >= 0x1p-1022), 0) && r != 0 ? x87_mul_low(fcw, a, b, r) : r;
 }
 static inline double x87_div(uint16_t fcw, double a, double b) {
-    double r = a / b;
-    if (__builtin_expect(r != 0 && fabs(r) < 0x1p-1022, 0) && (fcw >> 8 & 3) == 2) r = ((a * 0x1p600) / b) * 0x1p-600;
-    return r;
+    double r = a / b; return __builtin_expect(!(fabs(r) >= 0x1p-1022), 0) && r != 0 ? x87_div_low(fcw, a, b, r) : r;
 }
 /* packed: one check for all lanes, and only a result with a NaN in it goes lane by lane */
 #define SSE_ALL(m) (__builtin_reduce_and((m).vd) != 0)
@@ -433,7 +435,7 @@ static inline xmm_t  sse_v##n##f(xmm_t a, xmm_t b) { xmm_t r; r.vf = a.vf op b.v
 static inline xmm_t  sse_v##n##g(xmm_t a, xmm_t b) { xmm_t r; r.vg = a.vg op b.vg; return sse_fixvg(r, a, b); }
 #endif
 SSE_OP(add, "fadd", +) SSE_OP(sub, "fsub", -) SSE_OP(mul, "fmul", *) SSE_OP(div, "fdiv", /)
-static inline xmm_t sse_pick(xmm_t m, xmm_t a, xmm_t b) { xmm_t r; __asm__("" : "+w"(m.vq)); r.vq = (a.vq & m.vq) | (b.vq & ~m.vq); return r; }
+static inline xmm_t sse_pick(xmm_t m, xmm_t a, xmm_t b) { __asm__("bsl %0.16b, %1.16b, %2.16b" : "+w"(m.vq) : "w"(a.vq), "w"(b.vq)); return m; }
 static inline float  sse_sqrtf(float a)  { return sse_fixf(sqrtf(a), a, 0.0f); }
 static inline double sse_sqrt(double a)  { return sse_fix(sqrt(a), a, 0.0); }
 /* rcp/rsqrt: an input at or below the smallest normal counts as 0 (an infinity of its sign comes back), and a result

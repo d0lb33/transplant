@@ -1,2 +1,7 @@
 access loop 103 10 11 12 0
 registers 300 675 975 312 -375
+stop 0: 80000003 r10 77 xmm15 5 at its address 1
+stop 1: c000001d r10 77 xmm15 5 at its address 1
+stop 2: c0000094 r10 77 xmm15 5 at its address 1
+stop 3: c0000094 r10 77 xmm15 5 at its address 1
+lock 105 10 0

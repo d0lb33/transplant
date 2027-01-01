@@ -674,12 +674,11 @@ void a64_trap(cpu_t *c, greg_t a, int kind) {
     uint8_t *x = aligned_alloc(16, 0x500); to_ctx(c, x, a, c->r[4]);
     w64_raise(x, k, 0, 0, 0);
 }
-/* AVX, AVX2, FMA, BMI1 and BMI2 are offered only when every lifted image lifted every VEX instruction it holds: the
-   lifter marks one that did not, and a program would take its AVX path into an instruction that traps */
+/* W64_AVX=1 offers AVX to any program that was lifted whole, and W64_AVX=0 to none (a64_avx_of) */
 static int a64_avx(void) {
     if (!app_a64) return 0;
-    for (const a64_reg *r = app_a64; r->m; r++) if (r->code && r->code->novex) return 0;
-    return 1;
+    uint32_t any = 0; for (const a64_reg *r = app_a64; r->m; r++) if (r->code) any |= r->code->avx;
+    return a64_avx_of(any, getenv("W64_AVX"));
 }
 void a64_cpuid(cpu_t *c) {
     /* what the lifter implements: SSE to SSE4.2 (with cmpxchg16b, popcnt and lzcnt, which it lifts too) */
@@ -735,14 +734,14 @@ static void fault_state(cpu_t *c, const ucontext_t *uc) {
 }
 static __thread uint64_t t_av[2];
 #ifdef DAISY_LIBRARY_HOST      /* what the loaded game says of itself (ios/AppHost64.m) */
-extern const void *daisy64_code[2]; extern void (*daisy64_drop_lock)(void);
+extern const void *daisy64_code[2]; extern void (*daisy64_drop_lock)(const void *cpu);
 #endif
 static __attribute__((noreturn)) void a64_fault_av(cpu_t *c) {
     uint64_t info[2] = {t_av[0], t_av[1]};
 #ifdef DAISY_LIBRARY_HOST
-    daisy64_drop_lock();
+    daisy64_drop_lock(c);
 #else
-    a64_ulock_drop_mine();
+    a64_ulock_drop_mine(c);
 #endif
     uint8_t *x = aligned_alloc(16, 0x500); to_ctx(c, x, c->eip, c->r[4]);
     w64_raise(x, 0xc0000005, 0, 2, info);

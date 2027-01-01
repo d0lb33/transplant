@@ -31,7 +31,7 @@ typedef uint8_t a64_v __attribute__((vector_size(16)));
 #define A64_RFL "x10"                   /* fres, fb and fop, where a return leaves its flags and address */
 #define A64_RTO "x12"
 #define A64_ROP "x13"
-#define A64_CALL_CHANGES "x8", "x9", "x11", "x14", "x15", "x16", "x17", "x19", "x30"
+#define A64_CALL_CHANGES "x9", "x11", "x14", "x15", "x16", "x17", "x19"
 #else
 #define A64_GPRS(X) X(eax, 0, 21) X(ecx, 1, 22) X(edx, 2, 23) X(ebx, 3, 24) X(esp, 4, 25) X(ebp, 5, 26) X(esi, 6, 27) X(edi, 7, 28)
 #define A64_XMMS(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7)
@@ -49,7 +49,7 @@ typedef uint8_t a64_v __attribute__((vector_size(16)));
 #define A64_RFL "x1"
 #define A64_RTO "x3"
 #define A64_ROP "x4"
-#define A64_CALL_CHANGES "x2", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x30"
+#define A64_CALL_CHANGES "x2", "x5", "x6", "x7", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19"
 #endif
 
 #define A64_GPARAM(n, k, h) , greg_t n
@@ -115,19 +115,29 @@ static inline void a64_fpmode(uint64_t v) { if (a64_fpcr() != v) __asm__ volatil
 #define A64_XPINIO(k) , "+w"(p_x##k)
 #define A64_BACK(n, k, h) n = p_##n;
 #define A64_XBACK(k) a64x##k.v = p_x##k;
-/* the call: every register goes with it and comes back; back_ is where the program goes on. FLAGS says whether the flags go with it too ("+r"): no
-   function reads those of its caller, so a call of the program only brings some back ("=r") */
-#define A64_BL(insn, FLAGS, INIT, ...) greg_t back_; { A64_GPRS(A64_PIN) A64_XMMS(A64_XPIN) A64_MPIN register cpu_t *p_c __asm__("x20") = c; \
+/* where the program goes on after a call, made once (the compiler would make it again behind the call) */
+#define A64_FROM_HERE(at) greg_t ra_ = (at); __asm__("" : "+r"(ra_));
+/* the call: every register goes with it and comes back; back_ is where the program goes on. The asm keeps the return address of the processor on
+   our stack, and ra_ beside it, so the compiler makes no frame for a call. (It keeps nothing below the stack pointer: GUEST_CC in
+   tools/buildcache.py says so.) FLAGS says whether the flags go with it too ("+r"): no function reads those of its caller, so a call of the
+   program only brings some back ("=r") */
+#define A64_BL(insn, FLAGS, INIT, ...) greg_t back_; { register greg_t p_ra __asm__("x8") = ra_; A64_GPRS(A64_PIN) A64_XMMS(A64_XPIN) A64_MPIN register cpu_t *p_c __asm__("x20") = c; \
     register greg_t p_to __asm__(A64_RTO), p_fl __asm__(A64_RFL); register uint32_t p_op __asm__(A64_ROP); INIT \
-    __asm__ volatile(insn : "=r"(p_to), FLAGS(p_fl), FLAGS(p_op) A64_GPRS(A64_PINIO) A64_XMMS(A64_XPINIO) : "r"(p_c) A64_MPINNED, __VA_ARGS__ : A64_CALL_CHANGES, \
+    __asm__ volatile("stp x8, x30, [sp, #-16]!\n\t" insn "\n\tldp x8, x30, [sp], #16" : "+r"(p_ra), "=r"(p_to), FLAGS(p_fl), FLAGS(p_op) A64_GPRS(A64_PINIO) A64_XMMS(A64_XPINIO) : "r"(p_c) A64_MPINNED, __VA_ARGS__ : A64_CALL_CHANGES, \
         "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "cc", "memory"); \
-    back_ = p_to; fres = p_fl; fop = p_op; fa = fb = 0; fcf = 0; A64_GPRS(A64_BACK) A64_XMMS(A64_XBACK) }
+    ra_ = p_ra; back_ = p_to; fres = p_fl; fop = p_op; fa = fb = 0; fcf = 0; A64_GPRS(A64_BACK) A64_XMMS(A64_XBACK) }
 #define A64_CALL(fn_) A64_BL("bl %[f]", "=r", , [f] "S"(fn_))
 #define A64_CALL_AT(to) greg_t t_ = (to); a64_way w_ = a64_way_read(a64_way_of(t_)); \
     if (__builtin_expect(w_.a != t_, 0)) { c->eip = t_; w_.fn = a64_leave; } A64_BL("blr %[f]", "=r", , [f] "r"(w_.fn))
-#define A64_CALLED(ARGS, at) if (__builtin_expect(back_ != (at), 0)) { c->eip = back_; MUSTTAIL return a64_leave(ARGS); }
+#define A64_CALLED(ARGS) if (__builtin_expect(back_ != ra_, 0)) { c->eip = back_; MUSTTAIL return a64_leave(ARGS); }
 extern __attribute__((visibility("hidden"))) a64_way a64_ways[A64_NWAY];
-#define A64_WAYS a64_way a64_ways[A64_NWAY] = {{~0ull, 0}}      /* the one definition; address 0 is not a match for an empty entry */
+#define A64_WAYS A64_STOPS a64_way a64_ways[A64_NWAY] = {{~0ull, 0}}      /* the one definition; address 0 is not a match for an empty entry */
+/* an error of the program at an address (a64_trap). Compilers put an int3 behind every call that does not return, so there are many */
+#define A64_STOP(at, kind) { c->eip = (at); MUSTTAIL return a64_stop##kind(A64_ARGS); }
+#define A64_STOP_FN(kind) __attribute__((visibility("hidden"), noinline)) A64_BLOCK void a64_stop##kind(A64_PARAMS)
+A64_STOP_FN(0); A64_STOP_FN(1); A64_STOP_FN(2); A64_STOP_FN(3);
+#define A64_STOP_IS(kind) A64_STOP_FN(kind) { A64_LOCALS A64_SYNC a64_trap(c, c->eip, kind); }
+#define A64_STOPS A64_STOP_IS(0) A64_STOP_IS(1) A64_STOP_IS(2) A64_STOP_IS(3)
 static inline a64_way *a64_way_of(uint64_t a) { return (a64_way *)((char *)a64_ways + ((a ^ a >> 16) & 2 * (A64_NWAY - 1)) * (sizeof(a64_way) / 2)); }
 static inline a64_way a64_way_read(const a64_way *w) { a64_way v; __asm__("ldp %0, %1, [%2]" : "=r"(v.a), "=r"(v.fn) : "r"(w), "m"(*w)); return v; }
 static inline void a64_way_write(a64_way *w, uint64_t a, a64_blk fn) { __asm__("stp %1, %2, [%3]" : "=m"(*w) : "r"(a), "r"(fn), "r"(w)); }

@@ -233,12 +233,17 @@ def _after():
 # is out of reach of a jump for most who use it, and they get there through several others (up to eight in Satisfactory,
 # whose returns once went through such a function). Merging saves 54 KB of its 1 GB
 LINK_GUEST = ('-Wl,-no_deduplicate',)
+# How it is compiled, for every system. The threshold is how large a part the compiler copies to go on where a check has
+# already been made: its usual 6 is too small for the checks of an address, so each field of a structure was checked again.
+# The second keeps it from using the stack below its pointer, where a call of the program puts two addresses (pinned.h, A64_BL)
+GUEST_CC = ('-mllvm', '-jump-threading-threshold=20', '-mno-red-zone')
 
 def compile_guest(cc, src, obj, env=None, wider=None):
     """compiles one C file of a translated program (tools/sign_masks.py), or takes the object of an earlier build that was
     made from exactly the same. For the Mac and for iOS alike: a change of what may be reused belongs here, not in a builder.
     wider: a key for a file whose text does not show all it uses. Returns the CompletedProcess"""
     import guest_slices
+    cc = [*cc, *GUEST_CC]
     k, same = _guest_input(cc, src, _after(), env) if root() else (None, None)
     k = k or (wider if root() else None)
     reused = bool(k) and get('guest-obj', k, {'o': obj})
@@ -272,7 +277,7 @@ def _pin_parts(k):
 
 def ready(cc, src, env=None):
     """whether compile_guest would find this part"""
-    k, same = _guest_input(cc, src, _after(), env) if root() else (None, None)
+    k, same = _guest_input([*cc, *GUEST_CC], src, _after(), env) if root() else (None, None)
     return has('guest-obj', k) or has('guest-obj', _named(same))
 
 class BuildStats:

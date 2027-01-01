@@ -108,8 +108,8 @@ python3 pe2mac/macho64.py <program>           what the front end reads from a pr
 - **operator new**: a program that replaces it gets this executable's own `operator new`/`delete`
   (`runtime/m64/m64new.cpp`), forwarding to the program's: the library's allocations go through them as on an Intel
   Mac. What the Mac's libraries allocate before the program is ready comes from a zone of its own and goes back there.
-- **AVX, AVX2, FMA, BMI1, BMI2** are offered by cpuid when every image lifted every VEX instruction it holds (as the
-  64-bit Windows route does); `sysctlbyname("hw.optional.*")` and compiler-rt's `__cpu_model` answer the same.
+- **AVX, AVX2, FMA, BMI1, BMI2** are offered by cpuid only to a program that was made for AVX as a whole, when every
+  image lifted every VEX instruction it holds (as the 64-bit Windows route does, docs/IOS.md; `M64_AVX=1` and `M64_AVX=0` choose); `sysctlbyname("hw.optional.*")` and compiler-rt's `__cpu_model` answer the same.
 - **Metal and OpenGL**: through the same typed calls and messages as any framework (MTLSize and kin by value, blocks
   with signatures, the program's memory shared with the GPU through `contents`); a precompiled `.metallib` is AIR,
   which Apple silicon's Metal compiles as it does for any app. `mt1` (compute) and `gl1` (an offscreen framebuffer)

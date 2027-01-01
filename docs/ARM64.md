@@ -49,8 +49,8 @@ others got slower, the code grew by 2% and there was no gain on average, so they
 
 **Calls and returns.** A guest call is a host `bl` and a guest return a host `ret`, so the processor predicts returns
 as it does for any other program. Host frames are a hint and never carry meaning. The guest's return address is popped
-from the guest stack and handed back in a register; the caller compares it with its own and otherwise jumps to where the
-program wanted to go. Calls that never return leave frames behind: when the host stack is over half used, the dispatcher
+from the guest stack and handed back in a register; the caller compares it with its own, which it kept beside the
+host's return address, and otherwise jumps to where the program wanted to go. Calls that never return leave frames behind: when the host stack is over half used, the dispatcher
 drops them all (`a64_shed`) and goes on. A thread's host stack is three times what Windows would give it and 1 MB
 (`runtime/threads.h`), since a host frame may be larger than the guest's. `tests/arm64/calls.c` makes millions of both,
 and covers deep recursion on a second thread, a caught exception whose thread then returns, and a fiber run by a thread
@@ -108,7 +108,11 @@ meaning.
 **x87** is a stack of 8 doubles with `top`, tags, control and status words. arm64 has no 80-bit type, so precision is
 double (as MSVC itself uses with its default 53-bit precision control); `fld`/`fstp tbyte` convert to and from the 80-bit
 memory format. Rounding follows the control word's RC field for `fistp` and `frndint`. Float compares set C0/C2/C3 for
-`fnstsw ax; sahf`, and `fcomi` writes ZF/PF/CF directly. **SSE/SSE2** registers are 16-byte unions in `cpu_t`; scalar
+`fnstsw ax; sahf`, and `fcomi` writes ZF/PF/CF directly. Where the top of the stack is known at every block of a function
+(`Lifter.x87_plan`), the registers, tags and status word are locals of the function and go into `cpu_t` at its calls, its
+ends and its safepoints. A function that sees the state whole (`fninit`, `fnsave`, `fxrstor` and the like) or meets with
+the top at two places keeps them in `cpu_t` all the way. This is for 32-bit programs: an access of theirs that faults ends
+the program, so nothing sees the registers in between, and 64-bit ones do their math in SSE. **SSE/SSE2** registers are 16-byte unions in `cpu_t`; scalar
 and packed float, integer, shuffle, pack/unpack and conversion instructions are plain C on the lanes, which clang turns
 into NEON where it can. Out-of-range float to int conversion gives 0x80000000 as on x86, not arm64's saturation.
 
@@ -204,7 +208,9 @@ proven on real programs. Each module's arm64 object is cached beside the x86-64 
 `tests/arm64/patterns.py <work>` shows how fast translated code is: 18 kinds of code that games are made of, each
 translated and also compiled for this Mac, with the processor cycles of both. `tests/arm64/random_code.py <work>` makes
 random programs of many functions, loops, branches and calls, and compares their results in the same way
-(`tests/ios/test_random_code.py`).
+(`tests/ios/test_random_code.py`). `tests/arm64/random_x87.py <work>` does this for x87 code, against x86 (Rosetta) and
+against the translation that keeps nothing in locals (`tests/ios/test_random_x87.py`). `X87=1` makes `patterns.py` build its
+32-bit program with x87 math: `csharp` and `noise` then differ from native code in the last digits, as they do on x86.
 
 `tests/arm64/build.sh <out>` builds the test programs with clang and lld-link: `con32.c` as a 32-bit console program
 twice (SSE2 floating point, and x87 only), `con32.c` as `con64.exe`, `seh64.c` (exceptions, setjmp/longjmp, threads,
@@ -235,7 +241,7 @@ that read their lengths from rax/rdx) are certified at every imm8 element format
 both ways, against states built to match (a small alphabet, terminators at chosen elements, a needle copied into the
 haystack, explicit lengths around 0, 8 and 16 of both signs). They are lifted through `s42_*` in
 `runtime/arm64/x86cpu.h`, written from the manual's definition, so `a64_cpuid` offers SSE4.2 and an image that uses
-them keeps AVX.
+them can be offered AVX.
 
 `tests/arm64/cbcall.py <work>` checks entries into the program from native code: three Windows x64 callbacks (int
 and double arguments, two of them on the stack, an integer and a double result) are lifted and called by native arm64

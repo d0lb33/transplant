@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 os.environ.setdefault("DAISY_A64_ORDER", "light")           # as tools/build_ios.py
 CLANG = Path(os.environ.get("LLVM_WIN", "/opt/homebrew/opt/llvm/bin")) / "clang"
+import buildcache  # noqa: E402
+CPU = ["-arch", "arm64", "-mcpu=apple-a14", "-O2", "-fno-strict-aliasing", "-w"]
 BASE = {64: 0x7200000000, 32: 0x400000}
 TIMED = r"""
 #include <stdio.h>
@@ -84,7 +86,8 @@ static uint32_t call(uint64_t at, uint32_t n) {
 #else
     uint32_t a[2] = {0, n}; memcpy(M_ + (uint32_t)c.r[4], a, 8);
 #endif
-    a64_enter(&c, find(at)); return (uint32_t)c.r[0]; }
+    /* (a call of a function that reads its caller's flags comes back here, as in the runtime: a64_go) */
+    do a64_enter(&c, find(at)); while ((at = c.eip)); return (uint32_t)c.r[0]; }
 CALLS
 int main(int argc, char **argv) {
 #ifndef GUEST64
@@ -109,7 +112,7 @@ def run(*command):
 def translated(work, bits, source, level="-O2"):
     from pe2mac import lift_a64
     target = "x86_64-pc-windows-msvc" if bits == 64 else "i686-pc-windows-msvc"
-    run(CLANG, "-target", target, level, "-fno-stack-protector", "-fno-vectorize", "-fno-slp-vectorize", "-msse2", "-fno-math-errno",
+    run(CLANG, "-target", target, level, "-fno-stack-protector", "-fno-vectorize", "-fno-slp-vectorize", *(["-mno-sse", "-march=i686"] if bits == 32 and os.environ.get("X87") else ["-msse2"]), "-fno-math-errno",
         "-fno-builtin", "-ffp-contract=off", "-w", "-c", source, "-o", work / "p.obj")
     run(os.environ.get("LLD_LINK", "lld-link"), "/nodefaultlib", "/subsystem:console", "/entry:start", "/opt:noref", "/opt:noicf", f"/base:{BASE[bits]:#x}", "/fixed:no",
         f"/out:{work / 'p.exe'}", work / "p.obj")
@@ -143,22 +146,33 @@ def exports(b):
     return out
 
 
-def both(here, bits, source, only=(), level="-O2"):
-    """{name: (result, time)} of the program made for this Mac, and of the translated one"""
+def said(program, *only):
+    """{name: (result, time)}"""
+    return {n: (told, float(t)) for n, told, t in (ln.split() for ln in run(program, *only).splitlines())}
+
+
+def guest(here, bits, source, only=(), level="-O2"):
+    """what the translated program says"""
     names = re.findall(r"X\((\w+)\)", source.read_text().rsplit("#define KERNELS(X)", 1)[1])
     here.mkdir(parents=True, exist_ok=True)
     (here / "timed.h").write_text("#include <stdint.h>\n" + TIMED)
-    (here / "native.c").write_text(NATIVE.replace("patterns.c", source.name))
-    cpu = ["-arch", "arm64", "-mcpu=apple-a14", "-O2", "-fno-strict-aliasing", "-w"]
-    run("clang", *cpu, "-ffp-contract=off", "-fno-math-errno", "-fno-vectorize", "-fno-slp-vectorize", "-fno-builtin", f"-I{source.parent}", f"-I{here}", here / "native.c", "-o", here / "native")
     base, image, files = translated(here, bits, source, level)
     at = exports(image)
     calls = "".join(f"static uint32_t run_{n}(uint32_t n) {{ return call({base + at[n]:#x}ull, n); }}\n" for n in ["setup", *names])
     (here / "guest.c").write_text(GUEST.replace("CALLS", calls + "static const one all[] = {" + "".join(f'{{"{n}", run_{n}}},' for n in names) + "};"))
     size = (len(image) + 0xffff & ~0xffff) + 0x40000
-    run("clang", *cpu, f"-DBASE={base:#x}ull", f"-DSIZE={size:#x}", f"-DSTACK={base + size - 4096:#x}ull", f'-DIMAGE="{here / "p.img"}"',
+    run("clang", *CPU, *buildcache.GUEST_CC, f"-DBASE={base:#x}ull", f"-DSIZE={size:#x}", f"-DSTACK={base + size - 4096:#x}ull", f'-DIMAGE="{here / "p.img"}"',
         f"-I{here}", f"-I{here / 'out'}", f"-I{ROOT / 'runtime/arm64'}", f"-I{ROOT / 'runtime'}", here / "guest.c", *files, "-o", here / "guest")
-    return [{n: (said, float(t)) for n, said, t in (ln.split() for ln in run(here / exe, *only).splitlines())} for exe in ("native", "guest")]
+    return said(here / "guest", *only)
+
+
+def both(here, bits, source, only=(), level="-O2"):
+    """what the program says made for this Mac, and translated"""
+    here.mkdir(parents=True, exist_ok=True)
+    (here / "timed.h").write_text("#include <stdint.h>\n" + TIMED)
+    (here / "native.c").write_text(NATIVE.replace("patterns.c", source.name))
+    run("clang", *CPU, "-ffp-contract=off", "-fno-math-errno", "-fno-vectorize", "-fno-slp-vectorize", "-fno-builtin", f"-I{source.parent}", f"-I{here}", here / "native.c", "-o", here / "native")
+    return said(here / "native", *only), guest(here, bits, source, only, level)
 
 
 def main():

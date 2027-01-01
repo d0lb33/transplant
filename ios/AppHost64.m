@@ -50,7 +50,7 @@ const void *daisy64_a64_at = nothing, *daisy64_standins_at = nothing, *daisy64_l
 const char **daisy64_sub_at = &noText;
 const int *daisy64_offline_at = &online;
 const void *daisy64_code[2];
-void (*daisy64_drop_lock)(void);
+void (*daisy64_drop_lock)(const void *cpu);
 extern const char *daisy64_ios_app_name, *daisy64_ios_args;
 extern NSString *const DaisyIOSStatusNotification;
 #define Daisy64StatusNotification DaisyIOSStatusNotification

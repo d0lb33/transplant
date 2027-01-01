@@ -70,7 +70,7 @@ typedef struct {
     const int *offline;
     void *ways;
     const void *code, *code_end;        /* its translated code, for a fault in it */
-    void (*drop_lock)(void);            /* x86cpu.h a64_ulock_drop_mine: the lock is the library's own */
+    void (*drop_lock)(const void *cpu); /* x86cpu.h a64_ulock_drop_mine: the lock is the library's own */
 } daisy_game64;
 typedef const daisy_game64 *(*daisy_game64_entry_fn)(const daisy_engine *engine, uint32_t size);
 #define DAISY_GAME64_ENTRY "daisy_game64_entry"

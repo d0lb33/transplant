@@ -35,6 +35,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, HERE)
 import capstone  # noqa: E402
 from pe2mac.lift_a64 import Lifter  # noqa: E402
+from tools.buildcache import GUEST_CC  # noqa: E402
 
 NST = 16
 MEM = 512
@@ -842,7 +843,7 @@ def main():
                 f'{base + 64 * k + (max(o + rw.insns[64 * k + o].size for o in offs[k]) if k < len(offs) - len(brs) else rw.insns[64 * k].size):#x}ull' for k in range(len(texts))) + '};\n')
             f.write('static const uint64_t cert_taken[] = {' + ', '.join(f'{t:#x}ull' for t in takens) + '};\n')
         rt = os.path.join(HERE, 'runtime', 'arm64')
-        cmd = ['clang', '-arch', 'arm64', '-O1', '-w', '-fno-strict-aliasing', '-I', out, '-I', rt,
+        cmd = ['clang', '-arch', 'arm64', '-O1', '-w', '-fno-strict-aliasing', *GUEST_CC, '-I', out, '-I', rt,
                os.path.join(HERE, 'tests', 'arm64', 'cert_a64.c')] + [p for p in files if p.endswith('.c') and not p.endswith('_map.c')] + \
               ['-o', os.path.join(work, f'cert_a64_{mode}')]
         r = subprocess.run(cmd, capture_output=True, text=True)
