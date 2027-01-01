@@ -907,12 +907,10 @@ static uint32_t present12(obj *s, uint32_t sync, uint32_t fl) { @autoreleasepool
     }
     if (shown) discard_presented12(cb, b->tex, g12f[qi], s->st[15]);
     if (dr) SHOW(cb, dr);
-    commit12(w->q, cb); if (sb) { [cb waitUntilCompleted]; fprintf(stderr, "d3d12: shot format %u\n", s->st[4]); FILE *f = fopen(sd, "wb"); if (f) { fwrite(sb.contents, 1, sb.length, f); fclose(f); } [sb release]; } w->cur = (w->cur + 1) % w->n; uint32_t made = atomic_exchange(&g12waitn, 0); uint64_t slept = atomic_exchange(&g12waitf, 0); frame_parts(slept / 1e9, made); FRAME_SHOWN(); return 0; } }
+    latency_shown(s, cb); commit12(w->q, cb); if (sb) { [cb waitUntilCompleted]; fprintf(stderr, "d3d12: shot format %u\n", s->st[4]); FILE *f = fopen(sd, "wb"); if (f) { fwrite(sb.contents, 1, sb.length, f); fclose(f); } [sb release]; } w->cur = (w->cur + 1) % w->n; uint32_t made = atomic_exchange(&g12waitn, 0); uint64_t slept = atomic_exchange(&g12waitf, 0); frame_parts(slept / 1e9, made); FRAME_SHOWN(); return 0; } }
 M(IDXGISwapChain3, GetCurrentBackBufferIndex, uint32_t, obj *s) { return s->priv ? ((sw12 *)s->priv)->cur : 0; }
 M(IDXGISwapChain3, CheckColorSpaceSupport, uint32_t, obj *s, uint32_t c, uint32_t *f) { *f = c == 0; return 0; }
 M(IDXGISwapChain3, SetColorSpace1, uint32_t, obj *s, uint32_t c) { return 0; }
-M(IDXGISwapChain2, SetMaximumFrameLatency, uint32_t, obj *s, uint32_t n) { return 0; } M(IDXGISwapChain2, GetMaximumFrameLatency, uint32_t, obj *s, uint32_t *n) { *n = 3; return 0; }
-M(IDXGISwapChain2, GetFrameLatencyWaitableObject, void *, obj *s) { WINAPI64 void *(*f)(void *, int, int, void *) = w64_native_fn("kernel32.dll", "CreateEventA"); return f ? f(0, 1, 1, 0) : 0; }
 M(IDXGISwapChain2, SetSourceSize, uint32_t, obj *s, uint32_t w, uint32_t h) { return 0; } M(IDXGISwapChain2, GetSourceSize, uint32_t, obj *s, uint32_t *w, uint32_t *h) { *w = s->st[0]; *h = s->st[1]; return 0; }
 M(IDXGISwapChain4, SetHDRMetaData, uint32_t, obj *s, uint32_t t, uint32_t n, void *d) { return 0; }
 M(IDXGISwapChain3, ResizeBuffers1, uint32_t, obj *s, uint32_t n, uint32_t w, uint32_t h, uint32_t f, uint32_t fl, const uint32_t *m, void **q) { WINAPI64 uint32_t (*r)(obj *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) = (void *)s->vt[13]; return r(s, n, w, h, f, fl); }
