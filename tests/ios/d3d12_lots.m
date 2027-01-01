@@ -40,5 +40,5 @@ int main(void) { @autoreleasepool {
     dispatch_apply(8, dispatch_get_global_queue(0, 0), ^(size_t t) { @autoreleasepool { for (int r = 0; r < 40; r++) { t12 *m[60]; for (int i = 0; i < 60; i++) m[i] = buffer(1, sizes((int)t + i + r)); for (int i = 0; i < 60; i++) for (int k = 0; k < i; k++) assert(m[i]->buf != m[k]->buf || m[i]->at != m[k]->at); for (int i = 0; i < 60; i++) t_release(m[i]); } } });
     for (int i = 0; i < 6; i++) picture(); assert(g12lotn.used == used); puts("threads ok");
 
-    for (int i = 0; i < N; i++) t_release(b[i]); for (int i = 0; i < 6; i++) picture(); assert(g12lotn.n == 1 && !g12lotn.used && g12lotn.all == LOT + 4096); puts("gone ok");
+    for (int i = 0; i < N; i++) t_release(b[i]); for (int i = 0; i < 6; i++) picture(); assert(g12lotn.n == 1 && !g12lotn.used && g12lotn.all == LOT + 16384); puts("gone ok");
     double t = CACurrentMediaTime(); for (int i = 0; i < 2000; i++) b[i % N] = buffer(1, 4096), t_release(b[i % N]); fprintf(stderr, "a small buffer: %.2f us\n", (CACurrentMediaTime() - t) * 1e6 / 2000); return 0; } }

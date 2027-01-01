@@ -313,11 +313,10 @@ static uint32_t mipd(uint32_t v, uint32_t m) { v >>= m; return v ? v : 1; }
 static void pitch(const obj *t, uint32_t m, uint32_t *row, uint32_t *rows) { fmtinfo f = fi(t->fmt, t->bind & 0x40); *row = (mipd(t->w, m) + f.blk - 1) / f.blk * f.bpp; *rows = (mipd(t->h, m) + f.blk - 1) / f.blk; }
 /* ---- creation */
 /* A large buffer that only the GPU writes is in a file (disk_memory.h), so that iOS does not count it. The rest behind its size is zero, as for others. */
-static id<MTLBuffer> filed(uint32_t size, uint32_t usage, uint32_t bind, uint32_t cpu) {
-    if (size < 65536 || usage > 1 || cpu || bind & 4) return nil;
-    NSUInteger n = ((NSUInteger)size + 65535) & ~(NSUInteger)65535; int small = n < W64_BIG; void *p = small ? w64_pages_take(n) : w64_disk_memory(0, n); if (!p) return nil;
-    id<MTLBuffer> b = [g_dev newBufferWithBytesNoCopy:p length:n options:MTLResourceStorageModeShared deallocator:^(void *q, NSUInteger l) { if (small) w64_pages_give(q, l); else munmap(q, l); }];
+static id<MTLBuffer> in_file(NSUInteger n, MTLResourceOptions how) { n = (n + 65535) & ~(NSUInteger)65535; int small = n < W64_BIG; void *p = small ? w64_pages_take(n) : w64_disk_memory(0, n); if (!p) return nil;
+    id<MTLBuffer> b = [g_dev newBufferWithBytesNoCopy:p length:n options:how deallocator:^(void *q, NSUInteger l) { if (small) w64_pages_give(q, l); else munmap(q, l); }];
     if (!b) { if (small) w64_pages_give(p, n); else munmap(p, n); } return b; }
+static id<MTLBuffer> filed(uint32_t size, uint32_t usage, uint32_t bind, uint32_t cpu) { return size < 65536 || usage > 1 || cpu || bind & 4 ? nil : in_file(size, MTLResourceStorageModeShared); }
 static uint32_t mkbuffer(const uint32_t *d, void **init, obj **out) { POOL;
     if (!out) return 1; obj *o = mk(K_BUF, "ID3D11Buffer", "ID3D11DeviceChild ID3D11Resource"); o->size = d[0]; o->usage = d[1]; o->bind = d[2]; o->cpu = d[3]; o->misc = d[4]; o->stride = d[5];
     o->buf = filed(d[0], d[1], d[2], d[3]); if (!o->buf) o->buf = [g_dev newBufferWithLength:(d[0] + 255) & ~255u options:MTLResourceStorageModeShared]; for (int i = 0; !o->buf && i < 4 && w64_make_room(d[0]); i++) o->buf = [g_dev newBufferWithLength:(d[0] + 255) & ~255u options:MTLResourceStorageModeShared]; if (init && init[0]) memcpy(o->buf.contents, init[0], d[0]);
@@ -1152,7 +1151,7 @@ M(IDXGISwapChain, Present, uint32_t, obj *s, uint32_t sync, uint32_t fl) { WAIT_
         } else present_draw(src, dr.texture);   /* another format or size (Retina, a resized window): drawn, not copied; nothing was shown before */
         SHOW(cb(), dr); }
     const char *sd = getenv("W64_SHOT"); static uint64_t at; if (!at) at = getenv("W64_SHOT_AT") ? strtoull(getenv("W64_SHOT_AT"), 0, 0) : 30; if (sd && n % at == 0) { id<MTLBuffer> b = [g_dev newBufferWithLength:s->st[0] * s->st[1] * 4 options:MTLResourceStorageModeShared]; id<MTLBlitCommandEncoder> e = [cb() blitCommandEncoder]; [e copyFromTexture:s->back->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(s->st[0], s->st[1], 1) toBuffer:b destinationOffset:0 destinationBytesPerRow:s->st[0] * 4 destinationBytesPerImage:s->st[0] * s->st[1] * 4]; [e endEncoding]; flush(1); FILE *f = fopen(sd, "wb"); if (f) { fwrite(b.contents, 1, b.length, f); fclose(f); } }
-    rec_present(s->back->tex); latency_shown(s, cb()); flush(0); park(); tiles_say(); list_say(); frame_parts(0, 0); FRAME_SHOWN(); return 0; } }
+    rec_present(s->back->tex); latency_shown(s, cb()); flush(0); park(); tiles_say("d3d11"); list_say(); frame_parts(0, 0); FRAME_SHOWN(); return 0; } }
 
 /* 11.1 and DXGI 1.2 */
 M(IDXGIFactory2, CreateSwapChainForHwnd, uint32_t, obj *t, void *dev, void *hwnd, const uint32_t *d, void *fs, void *out, obj **o) { @autoreleasepool { init(); uint32_t k[18] = {d[0], d[1], 0, 1, d[2], 0, 0, d[4] ? d[4] : 1, d[5], d[6], d[7]}; memcpy(k + 12, &hwnd, 8); k[14] = 1; k[15] = d[9]; k[16] = d[11]; *o = mkswap(k); if (is12(dev)) sw12_make(*o, dev, d[7]); return 0; } }

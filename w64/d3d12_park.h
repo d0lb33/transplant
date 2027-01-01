@@ -40,7 +40,9 @@ static void drop_held12(lst *L) { full_room12(L); spare_all(L->rooms, L->nrooms)
 static void ran12(lst *L, id<MTLCommandBuffer> cb) { full_room12(L); if (L->nrooms) { id<MTLBuffer> *r = L->rooms; uint32_t m = L->nrooms; L->rooms = 0; L->nrooms = 0; [cb addCompletedHandler:^(id<MTLCommandBuffer> b) { spare_all(r, m); }]; }
     uint32_t *h = L->held, n = L->nheld; if (!h) return; L->held = 0; L->nheld = L->maxheld = 0; [cb addCompletedHandler:^(id<MTLCommandBuffer> b) { letall12(h, n); }]; }
 /* before a job is handed to queue k: what comes back is handed over first, and the queue waits for it */
-static void before12(int k) { if (!g_wakecb && g12waited[k] == g_wakeval) return; pthread_mutex_lock(&g_parkm); woken();
+static _Atomic uint64_t g12tiled[3];   /* and for the memory of the parts that its lists write (written12) */
+static void before12(int k) { uint64_t v = g_tilev; if (g12tiled[k] != v) { id<MTLCommandBuffer> c = [g12q[k] commandBuffer]; [c encodeWaitForEvent:g_tileev value:v]; [c commit]; g12tiled[k] = v; }
+    if (!g_wakecb && g12waited[k] == g_wakeval) return; pthread_mutex_lock(&g_parkm); woken();
     if (g12waited[k] != g_wakeval) { id<MTLCommandBuffer> c = [g12q[k] commandBuffer]; [c encodeWaitForEvent:g_wakeev value:g_wakeval]; [c commit]; g12waited[k] = g_wakeval; } pthread_mutex_unlock(&g_parkm); }
 
 static struct { uint32_t n, idle; uint64_t b, idleb; } g12pks;   /* for the log */
