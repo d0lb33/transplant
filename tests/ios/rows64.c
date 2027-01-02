@@ -4,6 +4,7 @@
 #include "../../w64/a64glue.c"
 #undef NDEBUG
 #include <assert.h>
+const w64_mod *w64_main;   // of the loader
 uint32_t w64_tlsgen[1088]; const void *daisy64_code[2]; void (*daisy64_drop_lock)(const void *cpu);
 static a64_reg reg[1]; const a64_reg (*daisy64_a64_at)[] = (void *)reg;
 static int mapped(uint64_t at) { vm_address_t a = at; vm_size_t n; vm_region_basic_info_data_64_t i; mach_msg_type_number_t c = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t o;

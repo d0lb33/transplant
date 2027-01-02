@@ -70,7 +70,7 @@ static void give_place(struct shelf *s, uint32_t place, uint64_t n) { uint32_t n
 static void unshelve(obj *o) { struct shelf *s = o->shelf; o->shelf = 0; give_place(s, o->place, each_level(o, nil, 0, nil)); }
 
 /* Called with the lock. What brings textures back is a job of its own, handed over before the one that draws with them. */
-static void woken(void) { if (!g_wakecb) return; shelf_done(g_wakee); [g_wakee release]; if (g_wakeev) [g_wakecb encodeSignalEvent:g_wakeev value:g_wakeval + 1]; [g_wakecb commit]; if (g_wakeev) g_wakeval++; [g_wokecb release]; g_wokecb = g_wakecb; g_wakee = nil; g_wakecb = nil; }
+static void woken(void) { if (!g_wakecb) return; static _Atomic uint64_t had; tiles_wait(g_q, &had); /* of what has pages (d3d12_lots.h) */ shelf_done(g_wakee); [g_wakee release]; if (g_wakeev) [g_wakecb encodeSignalEvent:g_wakeev value:g_wakeval + 1]; [g_wakecb commit]; if (g_wakeev) g_wakeval++; [g_wokecb release]; g_wokecb = g_wakecb; g_wakee = nil; g_wakecb = nil; }
 enum { Drawn, Written, Copied }; static uint32_t g_why[3];   /* what brought them back */
 static void wake_locked(obj *r, int why) { r->seen = g_sec; if (!r->shelf) return;
     @autoreleasepool { id<MTLBuffer> b = shelf_part(r->shelf, r->place, each_level(r, nil, 0, nil)); if (!b) return; r->tex = newtex(r, 0); if (!r->tex) { static int said; if (!said++) fprintf(stderr, "d3d11: no memory to bring a texture back\n"); return; }
@@ -128,7 +128,7 @@ static int park_tick(uint32_t *after, const char *who) {
     static uint32_t wait, looked; if (!wait) { const char *a = getenv("W64_PARK_AFTER"); wait = a ? (uint32_t)atoi(a) : 10; if (!wait) wait = 1; }
     *after = wait; uint32_t real = (uint32_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000000); if (looked == real) return 0; looked = real; g_sec++; pthread_mutex_lock(&g_parkm); put_away(3, 0, 0); pthread_mutex_unlock(&g_parkm);
     short_of_memory(1);
-    static uint32_t told, last; if (g_sec >= told && g_nparked + g_nwoken != last) { told = g_sec + 10; last = g_nparked + g_nwoken; fprintf(stderr, "%s: %llu MB of textures that nothing uses are in files (%u); %u came back so far; %u of %u files have addresses", who, (unsigned long long)(g_parked >> 20), g_nparked, g_nwoken, g_onhand, g_nshelf); if (g_nmov) fprintf(stderr, " (%u to be drawn with, %u to be written, %u to be copied)", g_why[Drawn], g_why[Written], g_why[Copied]); fputc('\n', stderr); }
+    static uint32_t told, last; if (g_sec >= told && g_nparked + g_nwoken != last) { told = g_sec + 10; last = g_nparked + g_nwoken; fprintf(stderr, "%s: %llu MB of textures and buffers that nothing uses are in files (%u); %u came back so far; %u of %u files have addresses", who, (unsigned long long)(g_parked >> 20), g_nparked, g_nwoken, g_onhand, g_nshelf); if (g_nmov) fprintf(stderr, " (%u to be drawn with, %u to be written, %u to be copied)", g_why[Drawn], g_why[Written], g_why[Copied]); fputc('\n', stderr); }
     return 1; }
 /* after a frame was handed over, so nothing that is not yet handed over uses what leaves */
 static void park(void) { uint32_t after; park_tick(&after, "d3d11");

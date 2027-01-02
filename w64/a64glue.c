@@ -245,7 +245,7 @@ int w64_map_images(char *err, size_t errcap) {
     const void *row = 0; for (const a64_reg *r = app_a64; r->m && !row; r++) if (r->code && r->code->rows != r->code->rows_end) row = r->code->rows;
     uint64_t away = rows_away(row); if (away) fprintf(stderr, "vm: %llu MB of tables stay in the game's file\n", (unsigned long long)away >> 20);
 #endif
-    return 0;
+    w64_find_gaps(); return 0;
 }
 #ifndef DAISY_EXTERNAL_W64_IMAGES
 __attribute__((constructor(101))) static void map_images(void) {
@@ -324,13 +324,28 @@ __attribute__((noreturn)) void w64_unwind_ex(void *c0, uint64_t target, uint64_t
 typedef struct level { struct level *up; jmp_buf jb; uint64_t entry_rsp; } level;
 static __thread cpu_t *t_cpu; static __thread level *t_lv; static __thread xmm_t t_x0;
 /* the program's own stack. Windows' default reserve is 1 MB; here 8 MB on iOS, 64 MB on macOS */
-#if TARGET_OS_IOS
+#if defined(STACK_USUAL)   /* a test says it */
+#elif TARGET_OS_IOS
 #define STACK_USUAL (8ull << 20)
 #else
 #define STACK_USUAL (64ull << 20)
 #endif
 #define STACK_END 0x4000ull
+#define STACK_LEAST (2ull << 20)
+#define STACK_WHOLE (STACK_LEAST + (1 << 20))   /* one that is smaller gives nothing back */
 static __thread uint64_t t_want;
+/* What a thread gets that names no size. On Windows that is in the header of the program, mostly 1 MB, and more is never there. Where addresses
+   are few it is that and 1 MB more, 2 MB at least and never more than STACK_USUAL: a level of Lawn Mowing Simulator 2 loaded, and then one more
+   thread was refused 8 MB, although the others had given back most of theirs. What they give back lies in parts that are too small for much. */
+uint64_t a64_stack_of(const uint8_t *h, uint64_t size) {   /* the start of a module's image */
+    uint32_t pe; if (size < 0x1000 || h[0] != 'M' || h[1] != 'Z' || (memcpy(&pe, h + 0x3c, 4), pe > 0xf00 || memcmp(h + pe, "PE\0\0", 4)) || h[pe + 24] != 0x0b || h[pe + 25] != 2) return STACK_USUAL;
+    uint64_t n; memcpy(&n, h + pe + 24 + 72, 8); if (!n || n > 256ull << 20) return STACK_USUAL;
+    n = (n + (1 << 20) + 0xffff) & ~0xffffull; return n < STACK_LEAST ? STACK_LEAST : n < STACK_USUAL ? n : STACK_USUAL; }
+static uint64_t usual(void) {
+    static _Atomic uint64_t known; extern const w64_mod *w64_main; uint64_t n = known; if (n) return n; if (!w64_main || !w64_few()) return STACK_USUAL;   /* the first thread comes before it */
+    const a64_reg *r = app_a64; while (r && r->m && r->m != w64_main) r++;
+    n = r && r->m ? a64_stack_of((const uint8_t *)(uintptr_t)w64_main->base, w64_main->size) : STACK_USUAL; known = n;
+    fprintf(stderr, "vm: a thread of the program has a stack of %llu KB\n", (unsigned long long)n >> 10); return n; }
 /* What a thread has, in its thread block after the part that Windows defines. A thread's own variables here are gone before the block's
    destructor runs the program's code for the end of the thread (loader.c, thread_gone). */
 typedef void *(*roots_lock)(void *(*)(void *), void *);
@@ -342,9 +357,9 @@ typedef struct has { cpu_t *cpu; uint8_t *stack; uint64_t size; void *alt; uint8
    it is the size of the stack, else only of its first part. Unreal starts 80 threads with 128 KB to 1 MB each, and addresses are few on iOS. */
 void a64_stack_size(uint64_t bytes, int exact) {
     uint64_t n = ((bytes < 256 << 10 ? 256 << 10 : bytes) + (64 << 10) + 0xffff) & ~0xffffull;
-    t_want = bytes && bytes < 1ull << 30 && (exact || n > STACK_USUAL) ? n : 0;
+    t_want = bytes && bytes < 1ull << 30 && (exact || n > usual()) ? n : 0;
 }
-/* A thread that names no size gets 8 MB, and Satisfactory has 54 of them: 430 MB of addresses, nearly all untouched. When addresses are few the
+/* Satisfactory has 54 threads that name no size, with 8 MB each: 430 MB of addresses, nearly all untouched. When addresses are few the
    untouched part is given back, but for as much again as was used and 2 MB at least. A thread that gets there later takes it again (stack_back).
    The first thread keeps all of its stack. Answers the bytes. */
 static has *g_stacks; static pthread_mutex_t g_stackm = PTHREAD_MUTEX_INITIALIZER;
@@ -376,13 +391,12 @@ void a64_push_roots(void (*push)(void *, void *)) {
         if (sp < top) push((void *)sp, (void *)top);
     }
 }
-#define STACK_LEAST (2ull << 20)
 static void stack_moved(has *h, uint64_t was) { uint64_t *limit = (uint64_t *)((uint8_t *)h - 0x1f00 + 0x10); if (*limit == was) *limit = (uint64_t)h->stack + STACK_END; }
 uint64_t a64_stacks_lend(void) {
     uint64_t sum = 0, p = (uint64_t)getpagesize(); static char in[8192]; pthread_mutex_lock(&g_stackm);
     for (has *h = g_stacks; h && h->next; h = h->next) {   /* the last one is the first thread's */
-        if (h->gc_lock) continue;
-        uint64_t n = h->size / p, k = 1; if (h->size < STACK_LEAST + (1 << 20) || n > sizeof in || mincore(h->stack, h->size, in)) continue;
+        if (h->gc_lock || w64_spare_in(h->stack)) continue;
+        uint64_t n = h->size / p, k = 1; if (h->size < STACK_WHOLE || n > sizeof in || mincore(h->stack, h->size, in)) continue;
         while (k < n && !((uint8_t)in[k] & ~MINCORE_ANONYMOUS)) k++;   /* in memory, or compressed */
         uint64_t used = h->size - k * p, keep = ((2 * used > STACK_LEAST ? 2 * used : STACK_LEAST) + STACK_END + 0xffff) & ~0xffffull; if (keep + (1 << 20) > h->size) continue;
         uint64_t cut = h->size - keep, was = (uint64_t)h->stack + STACK_END; uint8_t *low = h->stack + cut;
@@ -406,17 +420,31 @@ void a64_thread_done(void) {
     if (h->alt && !sigaltstack(0, &now) && now.ss_sp == h->alt && !sigaltstack(&off, 0)) free(h->alt);
     h->alt = 0;
     if (h->gc_lock) h->gc_lock(root_drop, h);
-    if (h->cpu) { pthread_mutex_lock(&g_stackm); for (has **p = &g_stacks; *p; p = &(*p)->next) if (*p == h) { *p = h->next; break; } pthread_mutex_unlock(&g_stackm); munmap(h->stack, h->size); free(h->cpu); }
+    if (h->cpu) { pthread_mutex_lock(&g_stackm); for (has **p = &g_stacks; *p; p = &(*p)->next) if (*p == h) { *p = h->next; break; } pthread_mutex_unlock(&g_stackm); w64_unmap(h->stack, h->size); free(h->cpu); }
     h->gc_lock = 0; h->root_next = 0;
     h->full = 0; h->next = 0; h->cpu = t_cpu = 0; t_lv = 0;
 }
+/* Where addresses are few, stacks go into the gaps between modules (disk_memory.h): those that stay whole, or, where a usual one gives a part
+   back, those that are as large. Others would land in what was given back. */
+static int g_gapped;
+void w64_find_gaps(void) {
+    if (!w64_few()) return; static vmf_map m; vmf_scan(&m, 0x100000000ull, STACK_LEAST + STACK_END, 0); uint64_t sum = 0;
+    for (int i = 0; i < m.n; i++) if (m.r[i].e - m.r[i].a < W64_GAP_MOST) sum += m.r[i].e - m.r[i].a, g_gapped++, w64_gap_add(m.r[i].a, m.r[i].e);
+    if (g_gapped) fprintf(stderr, "vm: %d gaps of %llu MB in all are for the threads' stacks and for blocks that fit\n", g_gapped, (unsigned long long)sum >> 20); }
+static uint8_t *stack_take(uint64_t n) {
+    int prot = PROT_READ | PROT_WRITE, how = MAP_PRIVATE | MAP_ANON, tag = VM_MAKE_TAG(241);
+    uint8_t *p; if (g_gapped && (usual() < STACK_WHOLE ? n < STACK_WHOLE : n >= usual()) && (p = w64_gap_take(n, prot, tag, 1))) return p;
+    p = mmap(0, n, prot, how, tag, 0); if (p != MAP_FAILED) return p;   /* without one the program ends */
+    if ((p = w64_spare_take(n))) { if (!mprotect(p, n, prot)) return p; w64_unmap(p, n); }
+    p = MAP_FAILED; for (int i = 0; i < 4 && p == MAP_FAILED && w64_make_room(n); i++) p = mmap(0, n, prot, how, tag, 0);
+    return p; }
 cpu_t *a64_cpu(void) {
     if (t_cpu) return t_cpu;
     w64_thread_attach();
     has *h = HAS; if (h->cpu) return t_cpu = h->cpu;
     cpu_t *c; if (posix_memalign((void **)&c, 64, sizeof *c)) abort(); memset(c, 0, sizeof *c);
-    uint64_t n = t_want ? t_want : STACK_USUAL;
-    uint8_t *s = mmap(0, n + STACK_END, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, VM_MAKE_TAG(241), 0);
+    uint64_t n = t_want ? t_want : usual();
+    uint8_t *s = stack_take(n + STACK_END);
     if (s == MAP_FAILED) { w64_refused("a thread's stack", n); _exit(1); }
     h->stack = s; h->size = n + STACK_END; h->cpu = c; mprotect(s, STACK_END, PROT_NONE); s += STACK_END;   /* what runs past its end stops there */
     uint8_t *teb = w64_teb();
@@ -565,7 +593,8 @@ static void to_ctx(const cpu_t *c, uint8_t *x, uint64_t rip, uint64_t rsp) {
     memset(x, 0, 0x4d0);
     *(uint32_t *)(x + 0x30) = 0x10000f; *(uint32_t *)(x + 0x34) = c->mxcsr;
     *(uint16_t *)(x + 0x38) = 0x33; *(uint16_t *)(x + 0x42) = 0x2b;
-    *(uint32_t *)(x + 0x44) = f_all(c->fop, c->fres, c->fa, c->fb, c->fcf) | 0x202 | c->df << 10;
+    /* (a call brings no flags of its caller, so the operands may be anything: no bit of them may become the direction flag) */
+    *(uint32_t *)(x + 0x44) = (f_all(c->fop, c->fres, c->fa, c->fb, c->fcf) & FL_ARITH) | 0x202 | c->df << 10;
     for (int k = 0; k < 16; k++) CTX_REG(x, k) = c->r[k];
     CTX_REG(x, 4) = rsp; CTX_RIP(x) = rip;
     *(uint16_t *)(x + 0x100) = c->fcw; *(uint32_t *)(x + 0x100 + 24) = c->mxcsr;

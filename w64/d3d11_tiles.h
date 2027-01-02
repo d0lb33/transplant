@@ -50,10 +50,35 @@ static void tiles_end(struct tiles *s) { if (!s) return; pthread_mutex_lock(&g_t
 static void tiles_drop(obj *o) { if (o->kind == K_TEX) { tiles_end(o->tiles); o->tiles = 0; } }
 static void tiles_free(id<MTLCommandBuffer> c) { if (!g_tilegone) return; pthread_mutex_lock(&g_tilem); struct tiles *l = g_tilegone; g_tilegone = 0; pthread_mutex_unlock(&g_tilem);
     [c addCompletedHandler:^(id<MTLCommandBuffer> b) { @autoreleasepool { if (TILES_OK) { pthread_mutex_lock(&g_tilem); for (struct tiles *s = l, *n; s; s = n) { n = s->next; for (id<MTLHeap> p in s->heaps) [g_tileset removeAllocation:p]; [s->heaps release]; free(s); } [g_tileset commit]; pthread_mutex_unlock(&g_tilem); } } }]; }
+/* The same for buffers (d3d12_lots.h): one of these has addresses for the GPU and no memory, and takes none of the process's. Each part of it that is
+   in use has a heap of its own, which is zero when it is new and goes back to the system as a whole. Parts are counted in pages of 16 KB. */
+#define PAGE ((uint64_t)16 << 10)
+static id<MTLBuffer> pages_new(uint64_t n) { if (TILES_OK) { pthread_mutex_lock(&g_tilem); id<MTLBuffer> b = tiles_ready() ? [g_dev newBufferWithLength:n options:MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked placementSparsePageSize:MTLSparsePageSize16] : nil;
+        if (b) { [g_tileset addAllocation:b]; [g_tileset commit]; } pthread_mutex_unlock(&g_tilem); return b; } return nil; }
+/* memory for n pages from `at`. What the GPU runs next has to wait for it (tiles_wait). nil: there is none */
+static id pages_give(id<MTLBuffer> b, uint64_t at, uint64_t n) { if (TILES_OK) { MTLHeapDescriptor *d = [MTLHeapDescriptor new]; d.type = MTLHeapTypePlacement; d.storageMode = MTLStorageModePrivate; d.size = n * PAGE; d.maxCompatiblePlacementSparsePageSize = MTLSparsePageSize16; id<MTLHeap> h = [g_dev newHeapWithDescriptor:d]; [d release]; if (!h) return nil;
+        MTL4UpdateSparseBufferMappingOperation op = {.mode = MTLSparseTextureMappingModeMap, .bufferRange = NSMakeRange(at, n)}; pthread_mutex_lock(&g_tilem); [g_tileset addAllocation:h]; [g_tileset commit]; [g_tileq updateBufferMappings:b heap:h operations:&op count:1]; [g_tileq signalEvent:g_tileev value:g_tilev + 1]; g_tilev++; pthread_mutex_unlock(&g_tilem); return h; }
+    return nil; }
+/* Nothing on the GPU uses these pages any more. Their memory goes when the GPU no longer has them at this place, and the place can have other memory at once */
+static struct { id h; uint64_t v; } *g_pageout; static uint32_t g_npageout, g_maxpageout;
+static void pages_leave(id<MTLBuffer> b, uint64_t at, uint64_t n, id h) { if (TILES_OK) { MTL4UpdateSparseBufferMappingOperation op = {.mode = MTLSparseTextureMappingModeUnmap, .bufferRange = NSMakeRange(at, n)}; pthread_mutex_lock(&g_tilem); [g_tileq updateBufferMappings:b heap:nil operations:&op count:1]; [g_tileq signalEvent:g_tileev value:g_tilev + 1]; g_tilev++;
+        if (g_npageout == g_maxpageout && !(g_pageout = realloc(g_pageout, sizeof *g_pageout * (g_maxpageout = g_maxpageout ? 2 * g_maxpageout : 256)))) abort(); g_pageout[g_npageout].h = h; g_pageout[g_npageout++].v = g_tilev; pthread_mutex_unlock(&g_tilem); } }
+static void pages_sweep(void) { if (TILES_OK) { if (!g_npageout) return; pthread_mutex_lock(&g_tilem); uint64_t v = [g_tileev signaledValue]; uint32_t n = 0; while (n < g_npageout && g_pageout[n].v <= v) n++;
+        if (n) { for (uint32_t i = 0; i < n; i++) [g_tileset removeAllocation:g_pageout[i].h]; [g_tileset commit]; for (uint32_t i = 0; i < n; i++) [g_pageout[i].h release]; memmove(g_pageout, g_pageout + n, sizeof *g_pageout * (g_npageout -= n)); } pthread_mutex_unlock(&g_tilem); } }
+static void pages_seen(MTLTextureDescriptor *d) { if (TILES_OK) d.placementSparsePageSize = MTLSparsePageSize16; }   /* of a typed view of such a buffer */
+/* what is handed to q from now on waits until all memory given so far is in its place */
+static void tiles_wait(id<MTLCommandQueue> q, _Atomic uint64_t *had) { uint64_t v = g_tilev; if (*had == v) return; if ([g_tileev signaledValue] < v) { id<MTLCommandBuffer> c = [q commandBuffer]; [c encodeWaitForEvent:g_tileev value:v]; [c commit]; } *had = v; }
 /* once a frame: the log says how much of them has memory, when that changed, every ten seconds at most */
 static void tiles_say(const char *who) { static uint64_t said, at; if (g_tileused == said) return; uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (t - at < 10000000000ull) return; at = t; said = g_tileused; fprintf(stderr, "%s: %llu MB of %llu MB of very large textures were written and have memory\n", who, (unsigned long long)(g_tileused >> 6), (unsigned long long)(g_tileall >> 6)); }
 #else
-struct tiles; static uint64_t g_tilev; static id g_tileev;
+struct tiles;
+#define PAGE ((uint64_t)16 << 10)
+static id<MTLBuffer> pages_new(uint64_t n) { return nil; }
+static id pages_give(id<MTLBuffer> b, uint64_t at, uint64_t n) { return nil; }
+static void pages_leave(id<MTLBuffer> b, uint64_t at, uint64_t n, id h) {}
+static void pages_sweep(void) {}
+static void pages_seen(MTLTextureDescriptor *d) {}
+static void tiles_wait(id<MTLCommandQueue> q, _Atomic uint64_t *had) {}
 static void tiles_queue(id<MTLCommandQueue> q) {}
 static id<MTLTexture> tiles_new(MTLTextureDescriptor *d, fmtinfo f, struct tiles **out) { return nil; }
 static int tiles_give(struct tiles *s, id<MTLTexture> t, uint32_t m, uint32_t a, uint32_t x, uint32_t y, uint32_t w, uint32_t h) { return 0; }

@@ -37,6 +37,14 @@ void w64_disk_use(uint64_t *all, uint64_t *left, uint64_t *big);
 int w64_lend(uint64_t from, uint64_t to);
 uint64_t w64_lent(const void *p, uint64_t n);
 void *w64_map(uint64_t hint, uint64_t n, int tag);
+/* A build puts the modules of a game 48 MB apart, so that they can grow, and most are small: Lawn Mowing Simulator 2 has ten gaps of 47 MB between
+   them. The system fills its lowest addresses first, and no large block fits there, so what fits goes there as long as they have room.
+   w64_gap_add: a..e is such a gap. w64_gap: the i-th, or 0. w64_gap_take: n bytes in one, mapped as mmap's arguments say, or 0. all: also in
+   one that has room for 32 MB on a boundary of 32, which an engine's allocator wants most often (k32.c, va_home). */
+#define W64_GAP_MOST (64ull << 20)
+void w64_gap_add(uint64_t a, uint64_t e);
+int w64_gap(int i, uint64_t *a, uint64_t *e);
+void *w64_gap_take(uint64_t n, int prot, int tag, int all);
 extern uint64_t w64_addresses_end;   /* 0, or a program gets nothing from there on (like_phone.h) */
 void *w64_elsewhere(uint64_t n);
 static inline void *w64_alloc(uint64_t n, int zero) {
@@ -47,7 +55,8 @@ void *w64_realloc(void *p, uint64_t n);
 /* Free addresses fall apart into small pieces while a program runs: Satisfactory had 2.4 GB of them, none larger than 92 MB, and stopped when it
    asked for 153 MB. So one large piece is kept aside for a block that has no room anywhere else.
    w64_spare_keep: takes it, once; the bytes. w64_spare_take: n bytes of it on a 64 KB boundary, not accessible, or 0. w64_spare_in: p is in it.
-   w64_unmap: munmap for a whole block that can be from it. w64_spare_drop: lets go of it if nothing is in it. */
+   w64_unmap: munmap for a block that can be from it, or for a part of one that starts on 64 KB and reaches its end or 64 KB too. w64_spare_drop:
+   lets go of it if nothing is in it. */
 uint64_t w64_spare_keep(uint64_t n);
 void *w64_spare_take(uint64_t n);
 int w64_spare_in(const void *p);
@@ -56,5 +65,7 @@ uint64_t w64_spare_drop(void);
 /* The system refused n bytes of its own, such as a texture: 1 if there is more room now, and it is worth another try. What the program never used
    of its reservations and stacks goes first, then the end of what is kept aside (w64_spare_lend, 0 if that is in use). Ask at most 4 times. */
 int w64_make_room(uint64_t n);
+int w64_few(void);   /* whether addresses are few here: an app on iOS */
 int w64_spare_lend(uint64_t n);
+uint64_t w64_spare_back(uint32_t s);   /* what the system got of it, s seconds ago or more, is kept aside again if it is free by now: the bytes */
 #endif

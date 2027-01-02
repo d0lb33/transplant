@@ -4,6 +4,7 @@
 #include "../../w64/a64glue.c"
 #undef NDEBUG
 #include <assert.h>
+const w64_mod *w64_main;   // of the loader
 enum { BASE = 0x10000000, SIZE = 0x300000 };
 static __thread uint64_t got; static __thread int ours;
 static A64_BLOCK void block(A64_PARAMS) { A64_LOCALS A64_SYNC got = c->eip; A64_RET((uint64_t)(uintptr_t)a64_end); }

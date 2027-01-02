@@ -141,7 +141,7 @@ class Geometry(unittest.TestCase):
                 dx12_library.build(tmp / "game", tmp / "library/sc/dx12.own", "macosx", tmp / "library/dxil", report=lambda t: None, jobs=2)
                 geometry.find12(tmp / "game", tmp / "library", lambda t: None)
                 geometry.prepare(tmp / "library", "macosx", lambda t: None)
-                return subprocess.run([self.full, tmp / "library/sc", tmp / "in"], capture_output=True, text=True, timeout=300, env={**os.environ, "MTL_DEBUG_LAYER": "1"})
+                return subprocess.run([self.full, tmp / "library/sc", tmp / "in"], capture_output=True, text=True, timeout=300, env={**os.environ, "MTL_DEBUG_LAYER": "1", "NSZombieEnabled": "YES"})
         with tempfile.TemporaryDirectory() as tmp:
             self.full = Path(tmp) / "probe"
             probe("tessellate12.m", self.full)
@@ -267,7 +267,7 @@ print(len(at), [tuple(map(int, x)) for x in re.findall(r"storeVertexOutput.f32\\
             probe("geometry12.m", tmp / "probe")
 
             def run(sc, out, how, **env):
-                r = subprocess.run([tmp / "probe", sc, tmp / "in", tmp / out, how], capture_output=True, text=True, timeout=300, env={**os.environ, "MTL_DEBUG_LAYER": "1", **env})
+                r = subprocess.run([tmp / "probe", sc, tmp / "in", tmp / out, how], capture_output=True, text=True, timeout=300, env={**os.environ, "MTL_DEBUG_LAYER": "1", "NSZombieEnabled": "YES", **env})
                 if "no GPU" in r.stdout:
                     self.skipTest("no GPU")
                 return r

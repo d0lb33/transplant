@@ -13,6 +13,7 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
+#include <time.h>
 #include <unistd.h>
 
 /* What was given back of the program's reservations. The one thread that changes it holds the lock of k32.c's list; others only read. */
@@ -25,11 +26,22 @@ int w64_lend(uint64_t from, uint64_t to) {
     g_lent[i].from = ~0ull; g_lent[i].to = to; g_lent[i].from = from; if (i == n) g_nlent = n + 1; return 1; }
 uint64_t w64_lent(const void *p, uint64_t n) {
     uint64_t a = (uint64_t)p; for (int i = 0, k = g_nlent; i < k; i++) { uint64_t to = g_lent[i].to; if (a < to && a + n > g_lent[i].from) return to; } return 0; }
+static struct { uint64_t a, e; int wide; } g_gap[48]; static _Atomic int g_ngap;   /* before the program runs */
+void w64_gap_add(uint64_t a, uint64_t e) { int i = g_ngap; if (i == 48) return; g_gap[i].a = a; g_gap[i].e = e; g_gap[i].wide = ((a + (32 << 20) - 1) & ~((32ull << 20) - 1)) + (32 << 20) <= e; g_ngap = i + 1; }
+int w64_gap(int i, uint64_t *a, uint64_t *e) { if (i >= g_ngap) return 0; *a = g_gap[i].a; *e = g_gap[i].e; return 1; }
+void *w64_gap_take(uint64_t n, int prot, int tag, int all) {
+    for (int wide = 0; wide <= all; wide++) for (int i = 0, k = g_ngap; i < k; i++) {
+        if (g_gap[i].wide != wide || g_gap[i].e - g_gap[i].a < n) continue;
+        uint8_t *p = mmap((void *)g_gap[i].a, n, prot, MAP_ANON | MAP_PRIVATE, tag, 0); if (p == MAP_FAILED) continue;   /* the first that is free from there on */
+        if ((uint64_t)p >= g_gap[i].a && (uint64_t)p + n <= g_gap[i].e && !w64_lent(p, n)) return p;
+        munmap(p, n); }
+    return 0; }
 uint64_t w64_addresses_end;
 void *w64_map(uint64_t hint, uint64_t n, int tag) {
 #ifdef W64_TEST_LIST
     extern uint64_t w64_nomap; if (w64_nomap && n >= w64_nomap) { errno = ENOMEM; return MAP_FAILED; }
 #endif
+    void *in; if (g_ngap && n >= 1 << 20 && n < W64_GAP_MOST && (in = w64_gap_take(n, PROT_NONE, tag, 0))) return in;
     if (w64_addresses_end && hint >= w64_addresses_end) hint = 0;
     int low = 0;   /* the system looks upward from the hint, then from the lowest address: each part that was given back is stepped over */
     for (int i = 2 * g_nlent + 3; i; i--) {
@@ -63,12 +75,17 @@ int w64_unmap(void *p, uint64_t n) {
     if (!w64_spare_in(p)) return munmap(p, n);
     uint64_t k = (n + 65535) >> 16; if (mmap(p, k << 16, PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0) == MAP_FAILED) return -1;   /* then it stays taken */
     pthread_mutex_lock(&g_sparemu); memset(g_spared + (((uint64_t)p - g_spare) >> 16), 0, k); g_spareused -= (int)k; pthread_mutex_unlock(&g_sparemu); return 0; }
+static uint64_t g_sparelost, g_sparewhen;   /* what the system got of its end, and when it did last */
 int w64_spare_lend(uint64_t n) {
     uint64_t k = ((n + 65535) >> 16) + 32, all, i; int yes = 0;   /* 2 MB more: the system has boundaries of its own */
     pthread_mutex_lock(&g_sparemu); all = g_spare ? (g_spareend - g_spare) >> 16 : 0; for (i = all; i && !g_spared[i - 1]; i--) ;
     if (all - i < k && all - i >= k - 32) k = all - i;
-    if (k && all - i >= k) { g_spareend -= k << 16; munmap((void *)(uint64_t)g_spareend, k << 16); if (g_spareend == g_spare) g_spare = 0; yes = 1; }
+    if (k && all - i >= k) { g_spareend -= k << 16; g_sparelost += k << 16; g_sparewhen = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); munmap((void *)(uint64_t)g_spareend, k << 16); if (g_spareend == g_spare) g_spare = 0; yes = 1; }
     pthread_mutex_unlock(&g_sparemu); return yes; }
+uint64_t w64_spare_back(uint32_t s) {   /* all of it at once, or it waits for the next time */
+    pthread_mutex_lock(&g_sparemu); uint64_t at = g_spareend, n = g_spare && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - g_sparewhen >= s * 1000000000ull ? g_sparelost : 0;
+    if (n) { void *p = mmap((void *)at, n, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0); if (p == (void *)at) { g_spareend += n; g_sparelost = 0; } else { if (p != MAP_FAILED) munmap(p, n); n = 0; } }
+    pthread_mutex_unlock(&g_sparemu); return n; }
 uint64_t w64_spare_drop(void) {
     pthread_mutex_lock(&g_sparemu); uint64_t a = g_spare, n = a && !g_spareused ? g_spareend - a : 0; if (n) { g_spare = 0; munmap((void *)a, n); } pthread_mutex_unlock(&g_sparemu); return n; }
 
@@ -135,8 +152,8 @@ void *w64_pages_take(uint64_t n) {
     for (int i = 0; i < g_ncut && at < 0; i++) { int j = (g_last + i) % g_ncut; c = g_cut[j]; if ((at = cut(c, k)) >= 0) g_last = j; }
     if (at < 0 && g_wait) g_wait--;      /* the disk was full a moment ago */
     else if (at < 0 && g_ncut < 1024 && (c = calloc(1, sizeof *c))) { more_files();
-        uint64_t size = CUT * CUTS; uint8_t *room;   /* files are mapped on 16 KB, programs want 64 */
-        while ((room = w64_map(0x20000000000ull, size + CUT, -1)) == MAP_FAILED && size > CUT * CUTS_LEAST) size /= 2;
+        uint64_t size = CUT * CUTS / 2; uint8_t *room = g_ngap ? w64_gap_take(size + CUT, PROT_NONE, -1, 0) : 0;   /* files are mapped on 16 KB, programs want 64 */
+        if (!room) for (size *= 2; (room = w64_map(0x20000000000ull, size + CUT, -1)) == MAP_FAILED && size > CUT * CUTS_LEAST; ) size /= 2;
         uint8_t *q = room == MAP_FAILED ? 0 : (uint8_t *)(((uint64_t)room + CUT - 1) & ~(CUT - 1));
         if (q && file_memory(q, size, PROT_NONE, &c->fd)) { if (q > room) munmap(room, (size_t)(q - room)); if (room + CUT > q) munmap(q + size, (size_t)(room + CUT - q)); c->p = q; c->left = c->cuts = (int)(size / CUT); g_last = g_ncut; g_cut[g_ncut++] = c; at = 0; }
         else { if (q) munmap(room, size + CUT); free(c); g_wait = 4096; }

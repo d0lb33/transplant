@@ -93,6 +93,7 @@ static inline uint64_t a64_frame(cpu_t *c, uint64_t fn, int n, const uint64_t *a
 /* calls into the program's code (or to a function of ours by its address: the dispatcher runs its thunk) */
 uint64_t a64_call64(uint64_t fn, int n, const uint64_t *args);
 cpu_t *a64_cpu(void);                            /* this thread's register file */
+void w64_find_gaps(void);   /* between the modules, for stacks: once these are mapped */
 uint64_t a64_stacks_lend(void);   /* addresses are few (k32.c, va_few) */
 void a64_stack_size(uint64_t bytes, int exact); void a64_thread_done(void);   /* as a thread of the program starts, and after its end */
 #define A64_A(x) (uint64_t)(uintptr_t)(x)

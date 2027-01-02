@@ -4,6 +4,7 @@
 #include "../../w64/vm_free.h"
 #undef NDEBUG
 #include <assert.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,7 +68,42 @@ static void lend(uint64_t usual) {
     /* something else is there by then: it stays whole, and the thread ends without taking it along */
     h = begin((void *)2); assert(a64_stacks_lend()); step = 2; turn(3); vm_address_t at = low1 - 0x4000 - 0x10000;
     assert(!vm_allocate(mach_task_self(), &at, 0x10000, VM_FLAGS_FIXED)); *(int *)at = 77; step = 4; assert(!w64_wait1((void *)h, 20000) && gone(low1) && *(int *)at == 77); }
-int main(void) {
+static _Atomic int held, free_now; static uint64_t at[3];
+static WINAPI64 uint32_t stay(void *p) { uint8_t *t = w64_teb(); uint64_t low = *(uint64_t *)(t + 16); memset((void *)low, 3, *(uint64_t *)(t + 8) - low); at[(intptr_t)p] = low; held++; while (!free_now) usleep(200); return 5; }
+/* whole stacks go into the gaps between modules, and elsewhere when these are full. A gap that is emptied takes the next one. */
+static void gaps(void) {
+    w64_init(); a64_cpu(); uint8_t *all = mmap(0, 300 << 20, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0); assert(all != MAP_FAILED);
+    uint64_t a = (uint64_t)all + (20 << 20), b = (uint64_t)all + (100 << 20), c = (uint64_t)all + (150 << 20);   /* room for two, for none, and too large */
+    munmap((void *)a, 17 << 20); munmap((void *)b, 8 << 20); munmap((void *)c, 100 << 20); w64_find_gaps();
+    munmap(all + (4 << 20), 4 << 20);   /* the system takes the first place that fits: here one for small stacks, below the gaps */
+    uint64_t h[3]; for (int i = 0; i < 3; i++) { uint32_t id; h[i] = w64_thread_fl((void *)stay, (void *)(intptr_t)i, &id, 0, 0); while (held <= i) usleep(200); }
+    for (int i = 0; i < 2; i++) assert(at[i] >= a && at[i] + (8 << 20) <= a + (17 << 20)); assert(at[0] != at[1] && !(at[2] >= a && at[2] < a + (17 << 20)) && !(at[2] >= b && at[2] < b + (8 << 20)));
+    free_now = 1; for (int i = 0; i < 3; i++) assert(!w64_wait1((void *)h[i], 20000)); assert(gone(at[0]) && gone(at[1]));
+    uint64_t again = start(0, 0); assert(again == 8 << 20 && lo >= a && lo < a + (17 << 20) && gone(lo));
+    start(1 << 20, RESERVE); assert(!(lo >= a && lo < a + (17 << 20))); }
+/* a thread that names no size gets what the program's header says, and a little more */
+uint64_t a64_stack_of(const uint8_t *h, uint64_t size);
+static uint64_t says(uint64_t reserve, int magic) {
+    static uint8_t h[4096]; memset(h, 0, sizeof h); h[0] = 'M'; h[1] = 'Z'; *(uint32_t *)(h + 0x3c) = 0x80; memcpy(h + 0x80, "PE\0\0", 4);
+    *(uint16_t *)(h + 0x80 + 24) = magic; memcpy(h + 0x80 + 24 + 72, &reserve, 8); return a64_stack_of(h, sizeof h); }
+static void sizes(void) {
+    assert(says(1 << 20, 0x20b) == 2 << 20 && says(64 << 10, 0x20b) == 2 << 20 && says(4 << 20, 0x20b) == 5 << 20 && says(4000000, 0x20b) % 65536 == 0);
+    assert(says(12 << 20, 0x20b) == 8 << 20 && says(0, 0x20b) == 8 << 20 && says(~0ull, 0x20b) == 8 << 20 && says(1 << 20, 0x10b) == 8 << 20);   /* never more than the usual */
+    static uint8_t none[4096]; assert(a64_stack_of(none, 4096) == 8 << 20 && a64_stack_of(none, 64) == 8 << 20); }
+/* no room anywhere: a stack comes out of what is kept aside for large blocks, and goes back there */
+int w64_spare_in(const void *); uint64_t w64_spare_keep(uint64_t);
+#undef mmap   /* the files below this test call mmap_or_full */
+void *mmap(void *, size_t, int, int, int, off_t);
+static int full; void *mmap_or_full(void *at, size_t n, int prot, int how, int fd, off_t off) { if (full && !(how & MAP_FIXED)) { errno = ENOMEM; return MAP_FAILED; } return mmap(at, n, prot, how, fd, off); }
+static void aside(void) {
+    assert(w64_spare_keep(64ull << 20)); full = 1; uint64_t n = start(0, 0); assert(n == 8 << 20 && w64_spare_in((void *)lo));
+    for (int k = 0; k < 40; k++) {   /* five would fill it */
+        for (int i = 0;; i++) { vm_address_t a = lo; vm_size_t size; vm_region_basic_info_data_64_t v; mach_msg_type_number_t c = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t o;
+            assert(i < 2000 && !vm_region_64(mach_task_self(), &a, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&v, &c, &o)); if (!v.protection) break; usleep(1000); }
+        start(0, 0); assert(w64_spare_in((void *)lo)); }
+    full = 0; }
+int main(int argc, char **argv) {
+    if (argc > 1) { gaps(); sizes(); aside(); puts("passed"); return 0; }
     w64_init(); a64_cpu();                                          // the first thread's own stack stays
     uint64_t usual = start(0, 0); assert(gone(lo)); assert(usual >= 8 << 20);
     assert(start(128 << 10, 0) == usual && gone(lo));               // only the first part of a stack: the whole keeps its size

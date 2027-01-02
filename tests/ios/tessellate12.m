@@ -33,4 +33,5 @@ int main(int argc, char **argv) { @autoreleasepool {
         c = [g12q[0] commandBuffer]; id<MTLBlitCommandEncoder> e = [c blitCommandEncoder]; [e waitForFence:g12f[0]]; [e copyFromTexture:rt->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(N, N, 1) toBuffer:to destinationOffset:0 destinationBytesPerRow:N * 4 destinationBytesPerImage:N * N * 4]; [e endEncoding]; [c commit]; [c waitUntilCompleted];
         const float *q = to.contents; int gaps = 0, twice = 0, at = -1; for (int i = 0; i < N * N; i++) { gaps += q[i] < 1; twice += q[i] > 1; if (q[i] != 1 && at < 0) at = i; }
         if (gaps || twice) { printf("draw %d, factors to %.0f: %d pixels missing, %d drawn more than once, the first at %d, %d: %.0f\n", how, big, gaps, twice, at % N, at / N, q[at]); bad = 1; } }
+    assert(!t_release(g));      /* NSZombieEnabled stops at anything that is let go of twice */
     if (!bad) puts("every pixel once"); return bad; } }

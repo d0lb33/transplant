@@ -42,6 +42,19 @@ static void aside(void) {   /* no room for a large block but in what is kept asi
     assert(!w64_make_room(all) && in[20 * MB - 1] == 3 && VF((uint64_t)in, 0, 0x8000) && VF(r, 0, 0x8000)); all -= 42 * MB;
     void *most = w64_spare_take(all); assert(most && !w64_spare_take(65536) && !w64_unmap(most, all)); w64_nomap = 0;
     assert(w64_spare_drop() == all && !w64_spare_in(most) && is_free((uint64_t)most, all) && !w64_spare_drop()); assert(VF(first, 0, 0x8000)); }
+/* a reservation that has no room elsewhere gets a part of what is kept aside, and what the program does not keep of it goes back there. What the
+   system got of the end comes back when it is free. */
+static void reserved(void) {
+    uint64_t first = (uint64_t)VA(0, 65536, 0x2000, 1); assert(first && w64_spare_size() == 512 * MB);
+    w64_nomap = 1; g_nofit = 1;   /* no part of the addresses has room on a boundary either */
+    uint64_t other = (uint64_t)VA(0, 98 * MB, 0x3000, 4), r = (uint64_t)VA(0, 128 * MB - 4096, 0x2000, 1); assert(other && w64_spare_in((void *)other) && w64_spare_in((void *)r));   /* as Lawn Mowing Simulator 2 asked */
+    uint64_t a = (r + 32 * MB - 1) & ~(32 * MB - 1); assert(VF(a, 96 * MB, 0x4000));
+    uint8_t *p = VA(a, 96 * MB, 0x1000, 4); assert(p == (void *)a && !p[0] && !p[96 * MB - 1]); memset(p, 5, 96 * MB);
+    uint64_t more[8]; int k = 0; for (; k < 8 && (more[k] = (uint64_t)VA(0, 64 * MB - 4096, 0x2000, 1)); k++) { uint64_t b = (more[k] + 32 * MB - 1) & ~(32 * MB - 1); assert(VF(b, 32 * MB, 0x4000)); more[k] = b; assert(VA(b, MB, 0x1000, 4) == (void *)b); memset((void *)b, 6, MB); }
+    assert(k >= 7); for (int i = 0; i < k; i++) assert(w64_spare_in((void *)more[i]) && *(uint8_t *)more[i] == 6 && VF(more[i], 0, 0x8000)); assert(p[0] == 5 && p[96 * MB - 1] == 5);
+    assert(VF(a, 0, 0x8000) && VF(other, 0, 0x8000)); void *whole = w64_spare_take(512 * MB); assert(whole && !w64_unmap(whole, 512 * MB));
+    w64_nomap = 0; g_nofit = 0; assert(w64_spare_lend(100 * MB) && w64_spare_size() == 410 * MB); void *low = w64_spare_take(65536); uint64_t end = (uint64_t)low + 410 * MB; assert(!w64_unmap(low, 65536)); uint8_t *x = mmap((void *)(end + MB), MB, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0); assert(x == (void *)(end + MB)); *x = 9;
+    assert(!w64_spare_back(10) && !w64_spare_back(0) && w64_spare_size() == 410 * MB && *x == 9); munmap(x, MB); assert(!w64_spare_back(10) && w64_spare_back(0) == 102 * MB && w64_spare_size() == 512 * MB && !w64_spare_back(0) && !is_free(end, MB)); assert(VF(first, 0, 0x8000)); }
 /* small blocks stay in files when no part of what is free is large enough for the usual ones */
 static void *turns(void *seed) {
     enum { N = 60 }; uint8_t *p[N] = {0}; uint64_t n[N]; uint32_t x = (uint32_t)(uint64_t)seed;
@@ -101,9 +114,33 @@ static void phone(void) {
     r = (uint64_t)VA(0, 384 * MB - 4096, 0x2000, 1); assert(r == 0x7100000000 && VF(r, 320 * MB, 0x4000) && VA(r, 256 * MB, 0x1000, 4) && !VA(r + 300 * MB, 65536, 0x1000, 4) && mine[5] == 7 && VF(r, 0, 0x8000) && is_free(hole, 300 * MB));
     assert(!VA(0, 400 * MB, 0x2000, 1) && !VA(0, 512 * MB - 4096, 0x3000, 4));   /* another size, or all of it at once */
     assert(VF((uint64_t)mine, 0, 0x8000)); }
+/* a program that always keeps the part of a reservation that is on a boundary, as Unity does: a block goes where the last one of its size was, or between
+   two modules, and the large free part stays whole */
+static uint8_t *keeps(uint64_t n) {
+    uint64_t A = 32 * MB, r = (uint64_t)VA(0, n + A - 4096, 0x2000, 1), b = (r + A - 1) & ~(A - 1); assert(r && VF(b, n, 0x4000)); uint8_t *p = VA(b, n, 0x1000, 4); assert(p == (void *)b && !p[0] && !p[n - 1]); memset(p, 5, 4096); p[n - 1] = 6; return p; }
+static void habits(void) {
+    uint8_t *all = mmap(0, 400 * MB, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0); uint64_t at = ((uint64_t)all + 96 * MB - 1) / (96 * MB) * (96 * MB);   /* modules at each 48 MB */
+    uint64_t wide = at + 49 * MB, tight = at + MB;   /* only the first has 32 MB on a boundary of 32 */ munmap((void *)wide, 47 * MB); munmap((void *)tight, 47 * MB);
+    w64_gap_add(tight, tight + 47 * MB); w64_gap_add(wide, wide + 47 * MB); uint64_t a, e; int n = 0; while (w64_gap(n, &a, &e)) n++; assert(n == 2);
+    uint8_t *p[40]; for (int i = 0; i < SURE; i++) { p[i] = keeps(32 * MB); assert(!inside(p[i], 32 * MB, at, 96 * MB)); }
+    assert(g_habit.times == SURE && g_habit.A == 32 * MB && g_nhome == 1); p[SURE] = keeps(32 * MB); assert((uint64_t)p[SURE] == at + 64 * MB && !g_nhome);
+    uint8_t *old = p[3]; assert(VF((uint64_t)old, 0, 0x8000) && g_nhome == 1); p[3] = keeps(32 * MB); assert(p[3] == old && p[2][0] == 5 && p[4][32 * MB - 1] == 6);
+    /* three in a row are one large place, and a small one leaves it alone */
+    uint8_t *big = keeps(96 * MB); assert(VF((uint64_t)big, 0, 0x8000) && VF((uint64_t)old, 0, 0x8000)); assert(keeps(32 * MB) == old && keeps(96 * MB) == big);
+    /* something else is in the middle of it by now */
+    assert(VF((uint64_t)big, 0, 0x8000)); uint8_t *own = mmap(big + 40 * MB, MB, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0); assert(own == big + 40 * MB); *own = 9;
+    uint8_t *other = keeps(96 * MB); assert(!inside(other, 96 * MB, (uint64_t)own, MB) && *own == 9 && g_nhome == 2); uint8_t *one = keeps(32 * MB), *two = keeps(32 * MB); assert(one == big && two == big + 64 * MB && !g_nhome && *own == 9);
+    /* other blocks that fit go between modules too, but not where 32 MB on a boundary would */
+    assert(VF((uint64_t)p[SURE], 0, 0x8000)); uint8_t *some = VA(0, 20 * MB, 0x3000, 4), *more = VA(0, 40 * MB, 0x3000, 4); assert(inside(some, 20 * MB, tight, 47 * MB) && !inside(more, 40 * MB, at, 96 * MB) && !some[0] && !some[20 * MB - 1] && VF((uint64_t)some, 0, 0x8000) && VF((uint64_t)more, 0, 0x8000));
+    p[SURE] = keeps(32 * MB); assert((uint64_t)p[SURE] == at + 64 * MB);
+    /* a reservation that is used as a whole gets all of it, and nothing is taken for granted any more */
+    assert(VF((uint64_t)other, 0, 0x8000)); uint64_t r = (uint64_t)VA(0, 64 * MB - 4096, 0x2000, 1); uint8_t *far = VA(r + 40 * MB, MB, 0x1000, 4); assert(far == (void *)(r + 40 * MB) && !*far); *far = 1; assert(VA(r, MB, 0x1000, 4) && g_habit.times < 0 && VF(r, 0, 0x8000));
+    for (int i = 0; i < 2 * SURE; i++) assert(VF((uint64_t)keeps(32 * MB), 0, 0x8000)); assert(g_habit.times < 0); }
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "habits")) { habits(); puts("ok"); return 0; }
     if (argc > 1 && !strcmp(argv[1], "phone")) { phone(); puts("ok"); return 0; }
     if (argc > 1 && !strcmp(argv[1], "behind")) { behind(); puts("ok"); return 0; }
+    if (argc > 1 && !strcmp(argv[1], "reserved")) { reserved(); puts("ok"); return 0; }
     if (argc > 1 && !strcmp(argv[1], "gaps")) { gaps(); puts("ok"); return 0; }
     if (argc > 1 && !strcmp(argv[1], "aside")) { aside(); puts("ok"); return 0; }
     if (argc > 1) {   /* the list is full and there is no page for a longer one */

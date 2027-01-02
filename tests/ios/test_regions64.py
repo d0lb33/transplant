@@ -74,6 +74,9 @@ class Regions(unittest.TestCase):
 struct vae { uint64_t a, n, only, top, full; };
 static int va_back(struct vae *v, uint64_t end) { return 0; }
 static int w64_lend(uint64_t from, uint64_t to) { return 1; }
+static int w64_spare_in(const void *p) { return 0; }
+static int w64_unmap(void *p, uint64_t n) { return munmap(p, n); }
+static void habit(uint64_t A) {}
 """ + body + """
 static int used(uint64_t a) { vm_address_t p = a; vm_size_t n; natural_t d = 0; struct vm_region_submap_info_64 i; mach_msg_type_number_t c = VM_REGION_SUBMAP_INFO_COUNT_64;
     return vm_region_recurse_64(mach_task_self(), &p, &n, &d, (void *)&i, &c) == 0 && p <= a; }

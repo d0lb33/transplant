@@ -6,6 +6,8 @@
 #include "../../w64/a64glue.c"
 #undef NDEBUG
 #include <assert.h>
+const w64_mod *w64_main;   // of the loader
+int w64_few(void) { return 0; }   // of k32.c
 enum { N = 400, STEP = 1 << 20, SIZE = 0x5000 };     /* not whole pages of 16 KB */
 #define AT 0x7160000000ull
 uint32_t w64_tlsgen[1088];
