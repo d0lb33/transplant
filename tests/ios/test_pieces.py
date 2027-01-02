@@ -142,6 +142,17 @@ class Pieces(unittest.TestCase):
         pieces.end(path, {"workers": [{"phase": "compile", "tasks": 4}]}, False)
         self.assertEqual(self.forecast(dest)["state"], "ready")
 
+    def test_a_later_build_for_the_other_system_has_it_all(self):
+        """An update changes the translator, and only the build for a Mac is made again: the next one for an iPhone finds that."""
+        for what in NOW:
+            dest = self.game(what)
+            self.build(dest, ["a", "b"], target="library")
+            with mock.patch.object(pieces, "made_with", lambda bits: {**NOW, what: "new"}):
+                self.build(dest, ["n1"], finished=False, stop=True)
+                self.assertNotEqual(self.forecast(dest, "library", **{what: "new"})["state"], "ready")
+                self.build(dest, ["n1", "n2"])
+                self.assertEqual(self.forecast(dest, "library", **{what: "new"})["state"], "ready")
+
     # ---- what stays ----
 
     def test_a_build_with_a_new_translator_that_was_stopped(self):

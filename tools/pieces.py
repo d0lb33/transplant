@@ -205,6 +205,9 @@ def forecast(dest, target, settings, variant="", mark=None, now=None):
     found = look(near[0])
     if found["state"] == "all" and found["why"] == "cache":
         return next((f for f in map(look, near[1:]) if f["state"] not in ("all", "first")), found)
+    if found["why"] in ("compiler", "translator"):      # older than the last build of the same files for the other system, which has it all
+        same = [p for p in near[1:] if p.stem.partition("-")[2] == near[0].stem.partition("-")[2] and read(p).get("finished")]
+        return next((f for f in map(look, same) if f["state"] == "ready"), found)
     return found
 
 
