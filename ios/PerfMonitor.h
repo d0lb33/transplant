@@ -43,6 +43,7 @@ int daisy_next_lines(int lines, int most, double busy, double fps, uint32_t free
 // rate looks smoother than a higher one that keeps changing, and leaves the device cooler. Above 60 only when the player
 // chose it, because an older program may run too fast there. The program is then told the screen's own rate (runtime/refresh.h).
 enum { DAISY_UNCAPPED = 1000 };                                  // as fast as it can. An iPhone or iPad still waits for its screen, a Mac does not
+double daisy_step(void);                                         // seconds a frame at the rate that holds now, a sixtieth at least
 void daisy_set_rate(int rate);                                   // main thread
 typedef struct { int calm, hold, wait, low, since, rose; } daisy_pace;
 int daisy_next_rate(int rate, int forty, double fps, double work, daisy_pace *s);   // work: ms a frame of whatever is busiest; forty: the screen can show 40

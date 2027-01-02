@@ -12,6 +12,7 @@
 #import "Launcher.h"
 #import "ControlsUI.h"
 #import "TouchDeck.h"
+#import "Ease.h"
 #include "../runtime/Background.h"
 #include "../w64/pointer_state.h"
 #ifdef DAISY_IOS_DIAGNOSTICS
@@ -286,7 +287,7 @@ static double played;                      // when a control last did something 
     _moved = _two = _second = _joined = NO;
     _pair = nil;
     _held = YES;
-    if (_floats) { [self.layer removeAllAnimations]; self.center = at; }
+    if (_part <= Right) { daisy_ease_stop(self); self.center = _floats ? at : _home; }        // it may still be on its way home
     [self push:touch.timestamp];
     if (_part <= Right && !again) _bits = 0;
     if (_part > Cross || _bits) tap(.7);       // a button, or a stick's L3 or R3
@@ -377,9 +378,7 @@ static double played;                      // when a control last did something 
 }
 - (void)press:(BOOL)in {
     if (_part <= Cross) return;
-    [UIView animateWithDuration:in ? .05 : .16 delay:0
-                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                     animations:^{ self.transform = in ? CGAffineTransformMakeScale(.92,.92) : CGAffineTransformIdentity; } completion:nil];
+    daisy_ease(@[self],in ? 0 : .16,0,^{ self.transform = in ? CGAffineTransformMakeScale(.92,.92) : CGAffineTransformIdentity; },nil);
 }
 - (void)releaseKey {
     BOOL was = _down;
@@ -1107,7 +1106,7 @@ static const CGFloat smallest = .6, largest = 1.6;
     [self addSubview:card];
     UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,name);
     __weak UIView *shown = card;
-    [UIView animateWithDuration:.35 delay:1.3 options:UIViewAnimationOptionAllowUserInteraction animations:^{ shown.alpha = 0; } completion:^(BOOL done) { [shown removeFromSuperview]; }];
+    daisy_ease(@[card],.35,1.3,^{ shown.alpha = 0; },^{ [shown removeFromSuperview]; });
 }
 - (NSArray<DaisyProfile *> *)everyProfile {
     DaisyControls *all = daisy_controls();
@@ -1427,6 +1426,7 @@ static const CGFloat smallest = .6, largest = 1.6;
     if (CGRectEqualToRect(_safe, area)) return;
     _safe = area;
     [self reset];
+    for (int i=0; i<Count; i++) { daisy_ease_stop(_keys[i]); _keys[i].transform = CGAffineTransformIdentity; }     // a frame means nothing to a view of another size
     _controls.frame = _deck.frame = self.bounds;
     _deck.safe = area;
     CGFloat w=area.size.width, h=area.size.height;
@@ -1755,22 +1755,27 @@ static const CGFloat smallest = .6, largest = 1.6;
         typeof(self) me = weak;
         if (!me || me->_preview != turn) return;
         me->_previewing = NO;
-        [UIView animateWithDuration:.4 animations:^{ [me present]; }];
+        daisy_ease(me.faders,.4,0,^{ [me present]; },nil);
     });
+}
+- (NSArray<UIView *> *)faders {
+    NSMutableArray *all = [NSMutableArray arrayWithObjects:_controls,_deck,_gear,_type,_quick,nil];
+    for (int i=0; i<Count; i++) [all addObject:_keys[i]];
+    return all;
 }
 // After a touch: what is up fades if it should, and a stick that floated goes home.
 - (void)settle:(DaisyKey *)key {
     if (_editing) return;
     CGFloat shows = [self shows:key];
-    if (key.down) { if (key.alpha != shows) { [key.layer removeAnimationForKey:@"opacity"]; key.alpha = shows; } return; }
+    if (key.down) { if (fabs(key.alpha-shows) > .001) { daisy_ease_stop(key); key.alpha = shows; } return; }
     BOOL fades = shows == 0;
     BOOL away = key.part <= Right && !CGPointEqualToPoint(key.center,key.home);
-    if (key.alpha != shows)
-        [UIView animateWithDuration:.3 delay:.08 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                         animations:^{ key.alpha = shows; } completion:^(BOOL done) { if (fades && !key.down) key.center = key.home; }];
-    if (away && !fades)
-        [UIView animateWithDuration:.18 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                         animations:^{ key.center = key.home; } completion:nil];
+    BOOL changes = fabs(key.alpha-shows) > .001;
+    if (!changes && !(away && !fades)) return;
+    daisy_ease(@[key],changes ? .3 : .18,changes ? .08 : 0,^{
+        if (changes) key.alpha = shows;
+        if (away && !fades) key.center = key.home;
+    },^{ if (fades && !key.down) key.center = key.home; });
 }
 - (void)dealloc { [_timer invalidate]; [_fpsTimer invalidate]; }
 
@@ -1876,10 +1881,10 @@ static const CGFloat smallest = .6, largest = 1.6;
     _asleep = _mode.selectedSegmentIndex != Touched;
     if (_asleep) [self reset];
     _dim = YES;
-    [UIView animateWithDuration:.32 animations:^{
+    daisy_ease(self.faders,.32,0,^{
         [self present];
         self->_gear.alpha = self->_type.alpha = self->_quick.alpha = MIN(quiet ? .2 : .48,[self buttons]);
-    }];
+    },nil);
 }
 // The gear and the keyboard button are as faint as the pad, but never lost.
 - (CGFloat)buttons { return self.any && _mode.selectedSegmentIndex != Hidden ? MAX(.2,_opacity.value) : 1; }
@@ -1907,7 +1912,9 @@ static const CGFloat smallest = .6, largest = 1.6;
     DaisyKey *best = nil;
     CGFloat least = 0;
     for (int i=0; i<Count; i++) {
-        CGFloat gap = [_keys[i] gap:point];
+        DaisyKey *key = _keys[i];       // a stick on its way home is there already
+        CGPoint off = key.part <= Right && !key.down ? CGPointMake(key.center.x-key.home.x,key.center.y-key.home.y) : CGPointZero;
+        CGFloat gap = [key gap:CGPointMake(point.x+off.x,point.y+off.y)];
         if (_keys[i].hidden || gap > [self reach:_keys[i]]) continue;
         BOOL over = i > Right && best && best.part <= Right && (gap <= 0 || !CGPointEqualToPoint(best.center,best.home));
         if (best && gap >= least && !over) continue;

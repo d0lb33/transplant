@@ -232,6 +232,29 @@ static void checkTwoFingers(DaisyTouchPad *hud) {
 static int pointer;                         // whether the game shows one
 int daisy_deck_pointer(UIWindow *to, CGPoint *at) { return pointer; }
 // Floating sticks, forgiving buttons, the mode that shows only what is pressed, and the layout editor. 951 x 669.
+// Fades and moves over a game (ios/Ease.h): in steps, without an animation of iOS, and whatever sets the view meanwhile wins
+static void checkEases(void) {
+    UIView *a = [[UIView alloc] initWithFrame:CGRectMake(0,0,40,40)], *b = [[UIView alloc] initWithFrame:CGRectMake(0,0,40,40)];
+    __block int ended = 0;
+    daisy_ease(@[a,b],.3,0,^{ a.alpha = 0; b.alpha = .5; },^{ ended++; });
+    daisy_ease(@[a],.1,0,^{ a.transform = CGAffineTransformMakeScale(.5,.5); },nil);           // does not stop the fade
+    double least = 1; int steps = 0;
+    for (double t=CACurrentMediaTime(), was=a.alpha; CACurrentMediaTime()-t < .25;) {
+        settle(.005); assert(!a.layer.animationKeys.count && !b.layer.animationKeys.count && a.alpha <= was);
+        steps += a.alpha < was; was = a.alpha; least = MIN(least,b.alpha);
+    }
+    assert(steps > 4 && a.alpha > 0 && least > .5 && a.transform.a == .5);
+    settle(.3); assert(a.alpha == 0 && b.alpha == .5 && ended == 1);
+    // the same again, while on the way, does not begin anew; something else wins at once, also before the next step
+    double t = CACurrentMediaTime();
+    while (CACurrentMediaTime()-t < .5) { daisy_ease(@[a],.3,0,^{ a.alpha = 1; },nil); settle(.01); }
+    assert(a.alpha == 1);
+    daisy_ease(@[a],.3,0,^{ a.alpha = 0; },nil); a.alpha = 1; settle(.5); assert(a.alpha == 1);
+    daisy_ease(@[a],.3,0,^{ a.alpha = 0; },nil); settle(.1); daisy_ease(@[a],.1,0,^{ a.alpha = 1; },nil); settle(.4); assert(a.alpha == 1);
+    daisy_ease(@[a],.2,.2,^{ a.alpha = 0; },^{ ended++; }); settle(.1); assert(a.alpha == 1); settle(.6); assert(a.alpha == 0 && ended == 2);
+    daisy_ease(@[a],.2,0,^{},^{ ended++; }); assert(ended == 3);                                 // nothing to do
+    puts("fades ok");
+}
 static void checkPad(DaisyTouchPad *hud) {
     NSArray<DaisyKey *> *keys = [[hud valueForKey:@"_controls"] subviews];
     DaisyKey *left = keys[Left], *right = keys[Right], *a = keys[AKey], *b = keys[BKey], *x = keys[XKey];
@@ -254,7 +277,7 @@ static void checkPad(DaisyTouchPad *hud) {
     move(hud,left,touch,CGPointMake(land.x+r*2,land.y));                // and turns at once
     assert(readPad().lx < -20000);
     end(hud,left,touch);
-    assert(!readPad().lx && near(left.center,home));
+    assert(!readPad().lx); settle(.4); assert(near(left.center,home));
     // Double-tap anywhere for L3, but not two taps far apart
     begin(hud,left,touch,210,land); end(hud,left,touch);
     begin(hud,left,touch,210.2,CGPointMake(land.x+20,land.y)); assert(readPad().b == 64); end(hud,left,touch);
@@ -284,7 +307,7 @@ static void checkPad(DaisyTouchPad *hud) {
     // Faded: a floating stick still answers and brings the pad back
     [hud sleepPad];
     UIView *group = [hud valueForKey:@"_controls"];
-    assert(group.alpha == 0 && [hud hitTest:land withEvent:nil] == left);
+    assert([hud hitTest:land withEvent:nil] == left); settle(.5); assert(group.alpha == 0 && [hud hitTest:land withEvent:nil] == left);
     begin(hud,left,touch,260,land); assert(group.alpha > 0); end(hud,left,touch);
     // A faded button answers a thumb that lands on it, unless the game shows its pointer: then a menu may be there
     [hud sleepPad];
@@ -322,7 +345,7 @@ static void checkPad(DaisyTouchPad *hud) {
     UIView *gear = [hud valueForKey:@"_gear"];
     assert(gear.alpha > .15 && gear.alpha < .25);
     begin(hud,a,touch,268,a.center); assert(a.alpha > .4 && b.alpha < .1); end(hud,a,touch);
-    assert(a.alpha < .1);
+    settle(.6); assert(a.alpha < .1);
     opacity.value = before; [hud changed];
     // Minimal: the D-pad and A, B, X and Y stay, the rest shows while it is pressed
     mode.selectedSegmentIndex = Touched; [hud changed];
@@ -333,9 +356,9 @@ static void checkPad(DaisyTouchPad *hud) {
     }
     begin(hud,rt,touch,270,rt.center); assert(rt.alpha > 0 && keys[LT].alpha == 0);
     begin(hud,left,other,270,land); assert(left.alpha > 0 && rt.alpha > 0);
-    end(hud,left,other); end(hud,rt,touch); assert(rt.alpha == 0 && left.alpha == 0 && a.alpha > 0);
+    end(hud,left,other); end(hud,rt,touch); settle(.6); assert(rt.alpha == 0 && left.alpha == 0 && a.alpha > 0);
     [hud sleepPad]; assert(a.alpha > 0 && [hud hitTest:a.center withEvent:nil] == a);
-    [hud preview:.2]; assert(rt.alpha > 0); settle(.5); assert(rt.alpha == 0 && b.alpha > 0);
+    [hud preview:.2]; assert(rt.alpha > 0); settle(.9); assert(rt.alpha == 0 && b.alpha > 0);
     mode.selectedSegmentIndex = Hidden; [hud changed];
     assert(daisy_touch_poll((xpad){0}, NULL, NULL) == (TARGET_OS_MACCATALYST ? 1167 : 0));      // off during a game: gone on a Mac
     assert(![hud hitTest:a.center withEvent:nil] && ![hud hitTest:land withEvent:nil]);
@@ -440,7 +463,7 @@ static void checkProfiles(void) {
     // Off hides it, Auto fades it but it still works, and it survives a new pad
     UISegmentedControl *mode = [pad valueForKey:@"_mode"];
     mode.selectedSegmentIndex = Hidden; [pad changed]; assert(deck.hidden);
-    mode.selectedSegmentIndex = Fades; [pad changed]; [pad sleepPad]; assert(!deck.hidden && deck.alpha > .01 && deck.alpha < .05);
+    mode.selectedSegmentIndex = Fades; [pad changed]; settle(.1); [pad sleepPad]; settle(.5); assert(!deck.hidden && deck.alpha > .01 && deck.alpha < .05);
     [pad wake]; assert(deck.alpha == 1);
     DaisyTouchPad *again = [[DaisyTouchPad alloc] initWithFrame:pad.bounds];
     assert([[[again valueForKey:@"_deck"] layout] isEqual:was] && [[again valueForKey:@"_mode"] selectedSegmentIndex] == Fades);
@@ -674,7 +697,7 @@ int main(void) {
         [a cancelTrackingWithEvent:nil];
         dispatchInput(hud, a, UIControlEventTouchCancel);
         assert(readPad().b == 0 && readPad().rt == 255);
-        checkPad(hud);
+        checkEases(); checkPad(hud);
         checkTwoFingers(hud);
         checkProfiles();
         checkMixed();

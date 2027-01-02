@@ -6,6 +6,7 @@
 static NSMutableString *sent;                             // "+57 -57": virtual keys in hex, "w1": the wheel
 static double wentX, wentY; static int mode = 1; static CGPoint pointer = {100,100}; static int doubles; static uint64_t frames;
 uint64_t daisy_frames(void) { return frames; }
+double daisy_step(void) { return 1./60; }
 static void sink_key(int vk, int down, int twice) { [sent appendFormat:@"%s%s%x",sent.length ? " " : "",down ? "+" : "-",vk]; doubles += twice; }
 static void sink_move(double dx, double dy) { wentX += dx; wentY += dy; }
 static void sink_wheel(int n) { [sent appendFormat:@"%sw%d",sent.length ? " " : "",n]; }

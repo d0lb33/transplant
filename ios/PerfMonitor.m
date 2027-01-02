@@ -45,6 +45,11 @@ static uint64_t frameCount;
 static double lastFrame, usual;                     // usual: the median frame of the last second, 0 before there is one
 static double shown[SHOWN], lastShown;
 static uint32_t shownCount, neverShown;
+#if !TARGET_OS_SIMULATOR
+static struct { uint64_t number; double given, ready; } pictures[16];       // when the program handed each over, and when the graphics chip was done with it
+#endif
+static double lateGiven, lateDone;                  // of the others: how long before their turn they were handed over, and how long after it they were done
+static uint32_t lateCount, lateReady;               // pictures that came more than a quarter of their time late, and how many of those had been ready
 static double gpuBusy, gpuUntil, gpuAtFrame;        // seconds the GPU ran, overlapping work counted once
 static hitch hitches[HITCHES];
 static uint32_t hitchCount;
@@ -96,6 +101,7 @@ int daisy_refresh(void) {
     if (chosen <= 60) return 60;
     return TARGET_OS_MACCATALYST && chosen < DAISY_UNCAPPED ? MAX(chosen, 60) : MAX(screen, 60);
 }
+double daisy_step(void) { return 1. / MIN(60, MAX(rateNow, 20)); }
 int daisy_picture_due(double now, double period, const double *next) { return now >= *next - period / 2; }
 void daisy_picture_shown(double now, double period, double *next) { *next = MAX(*next, now - period / 2) + period; }
 #if TARGET_OS_MACCATALYST
@@ -148,11 +154,19 @@ id<CAMetalDrawable> daisy_next_drawable(CAMetalLayer *layer) {
     os_unfair_lock_unlock(&lock);
     if (first && (hud || hudReady)) applyHUD(layer, hud);
 #if !TARGET_OS_SIMULATOR
+    NSUInteger number = drawable.drawableID;
+    double each = rateNow < DAISY_UNCAPPED ? 1. / rateNow : 0;
     [drawable addPresentedHandler:^(id<MTLDrawable> done) {
         double at = done.presentedTime;
         os_unfair_lock_lock(&lock);
         if (at <= 0) neverShown++;
         else {
+            if (each && lastShown && at - lastShown > each + .003 && at - lastShown < .1) {
+                lateCount++;
+                double turn = lastShown + each, given = pictures[number % 16].given, ready = pictures[number % 16].ready ?: at;      // not told yet: only just done
+                if (ready < turn - .004) lateReady++;
+                else { lateGiven += turn - given; lateDone += ready - turn; }
+            }
             if (lastShown && at > lastShown && shownCount < SHOWN) shown[shownCount++] = at - lastShown;
             lastShown = at;
         }
@@ -170,6 +184,15 @@ void daisy_show(id<MTLCommandBuffer> work, id<CAMetalDrawable> drawable) {
 #if TARGET_OS_SIMULATOR
     [work presentDrawable:drawable];
 #else
+    NSUInteger number = drawable.drawableID;
+    os_unfair_lock_lock(&lock);
+    pictures[number % 16].number = number; pictures[number % 16].given = CACurrentMediaTime(); pictures[number % 16].ready = 0;
+    os_unfair_lock_unlock(&lock);
+    [work addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        os_unfair_lock_lock(&lock);
+        if (pictures[number % 16].number == number) pictures[number % 16].ready = done.GPUEndTime;
+        os_unfair_lock_unlock(&lock);
+    }];
     if (rateNow >= DAISY_UNCAPPED) [work presentDrawable:drawable];
     else [work presentDrawable:drawable afterMinimumDuration:1. / rateNow - .001];      // the screen rounds it up to its next picture
 #endif
@@ -798,7 +821,9 @@ static void report(mark *m, double now, uint32_t hitchesNow) {
     static int left = 300, windows;
     span s = since(m, now, times);
     os_unfair_lock_lock(&lock);
-    uint32_t n = shownCount, lost = neverShown, w = width, h = height;
+    uint32_t n = shownCount, lost = neverShown, w = width, h = height, late = lateCount, ready = lateReady;
+    double given = lateGiven, ended = lateDone;
+    lateCount = lateReady = 0; lateGiven = lateDone = 0;
     memcpy(screen, shown, n * sizeof *shown);
     shownCount = neverShown = 0;
     os_unfair_lock_unlock(&lock);
@@ -815,6 +840,9 @@ static void report(mark *m, double now, uint32_t hitchesNow) {
     fprintf(stderr, "perf: +%.1fs %.1f fps, limited by: %s | frame ms p50 %.1f p95 %.1f p99 %.1f worst %.0f | on screen p50 %.1f p95 %.1f p99 %.1f, %u never shown | GPU %.1f | %ux%u | %u hitches\n",
             logTime(now), fps, s.n ? limitOf(fps, s.gpu / s.seconds, most / s.seconds, thermal) : "no frames", 1e3 * median, 1e3 * part(times, s.n, .95), 1e3 * part(times, s.n, .99),
             1e3 * part(times, s.n, 1), 1e3 * part(screen, n, .5), 1e3 * part(screen, n, .95), 1e3 * part(screen, n, .99), lost, s.n ? 1e3 * s.gpu / s.n : 0, w, h, hitchesNow);
+    if (late > ready) fprintf(stderr, "perf: pictures: %u came late, %u of them were ready in time; the others were handed over %.1f ms before their turn and done %.1f ms after it\n",
+                              late, ready, given * 1e3 / (late - ready), ended * 1e3 / (late - ready));
+    else if (late) fprintf(stderr, "perf: pictures: %u came late, %u of them were ready in time\n", late, ready);
     double each = 1e3 / MAX(s.n, 1);
     fprintf(stderr, "perf: processor: %.2f GHz on average (fast cores %.2f for %.0f%% of the time, others %.2f); %.1f cores busy, %.1f ms/frame queued for one; %.0f M instructions/frame\n",
             s.ghz, s.fastGHz, s.busy > 0 ? 100 * s.fast / s.busy : 0, s.slowGHz, s.busy / s.seconds, each * s.queued, s.instructions / 1e6 / MAX(s.n, 1));

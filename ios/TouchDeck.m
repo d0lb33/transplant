@@ -3,6 +3,7 @@
 // from the fingers and the keys that stay down, all of it each time: nothing can be left behind.
 #import "TouchDeck.h"
 #import "PerfMonitor.h"
+#import "Ease.h"
 #import <GameController/GameController.h>
 
 // The runtime's own replace these: w64/user32.m and ios/user32_uikit.m.
@@ -75,6 +76,80 @@ typedef struct { BOOL known, edges, right, bottom; CGFloat x, y, w, h; } Spot;
 static const CGFloat least = .7, most = 14;
 static const double slowest = .3, fastest = 4, usual = 1.6;
 enum { MostItems = 80 };
+
+// ---------------------------------------------------------------- fades and moves (Ease.h)
+
+enum { Alpha, Center, Form, Looks };                     // each goes its own way: a button that is let go grows back and fades
+typedef struct { CGFloat n[6]; } Look;
+static Look lookOf(UIView *v, int what) {
+    CGPoint c = v.center; CGAffineTransform t = v.transform;
+    return what == Alpha ? (Look){{v.alpha}} : what == Center ? (Look){{c.x,c.y}} : (Look){{t.a,t.b,t.c,t.d,t.tx,t.ty}};
+}
+static BOOL sameLook(Look a, Look b) { for (int i=0; i<6; i++) if (fabs(a.n[i]-b.n[i]) > .0005) return NO; return YES; }
+static void setLook(UIView *v, int what, Look l) {
+    if (what == Alpha) v.alpha = l.n[0];
+    else if (what == Center) v.center = CGPointMake(l.n[0],l.n[1]);
+    else v.transform = CGAffineTransformMake(l.n[0],l.n[1],l.n[2],l.n[3],l.n[4],l.n[5]);
+}
+@interface DaisyEase : NSObject { @public __weak UIView *view; int what; Look from, to, last; double start, length; void (^done)(void); }
+@end
+@implementation DaisyEase @end
+static NSMutableArray<DaisyEase *> *eases;              // main thread
+static NSTimer *easing;
+
+// The next step of one. NO: it is over, or something else set the view
+static BOOL easeOn(DaisyEase *e, double now) {
+    UIView *v = e->view;
+    if (!v || !sameLook(lookOf(v,e->what),e->last)) return NO;
+    if (now < e->start) return YES;
+    double p = MIN(1,(now-e->start)/e->length), q = p*p*(3-2*p);
+    Look l = e->to;
+    if (p < 1) for (int i=0; i<6; i++) l.n[i] = (1-q)*e->from.n[i]+q*e->to.n[i];
+    setLook(v,e->what,l);
+    e->last = lookOf(v,e->what);
+    return p < 1;
+}
+static void easeAll(void) {
+    double now = CACurrentMediaTime();
+    for (DaisyEase *e in eases.copy) {
+        if ([eases indexOfObjectIdenticalTo:e] == NSNotFound || easeOn(e,now)) continue;
+        [eases removeObjectIdenticalTo:e];
+        if (e->done) e->done();
+    }
+    if (!eases.count) { [easing invalidate]; easing = nil; }
+}
+static DaisyEase *easeOf(UIView *v, int what) { for (DaisyEase *e in eases) if (e->view == v && e->what == what) return e; return nil; }
+void daisy_ease_stop(UIView *view) { for (DaisyEase *e in eases.copy) if (e->view == view) [eases removeObjectIdenticalTo:e]; }
+void daisy_ease(NSArray<UIView *> *views, double seconds, double delay, void (^changes)(void), void (^done)(void)) {
+    NSUInteger count = views.count;
+    Look from[(count ?: 1)*Looks];
+    for (NSUInteger i=0; i<count; i++) for (int w=0; w<Looks; w++) from[i*Looks+w] = lookOf(views[i],w);
+    changes();
+    double now = CACurrentMediaTime(), step = daisy_step();
+    BOOL going = NO;
+    for (NSUInteger i=0; i<count; i++) for (int w=0; w<Looks; w++) {
+        UIView *v = views[i];
+        Look was = from[i*Looks+w], to = lookOf(v,w);
+        DaisyEase *old = easeOf(v,w);
+        if (old && !sameLook(old->last,was)) { [eases removeObjectIdenticalTo:old]; old = nil; }
+        if (old && sameLook(old->to,to)) { setLook(v,w,was); going = YES; continue; }
+        if (sameLook(was,to)) continue;                 // not changed here: what moves it goes on
+        if (old) [eases removeObjectIdenticalTo:old];
+        if (seconds <= 0) continue;
+        setLook(v,w,was);
+        DaisyEase *e = [DaisyEase new];
+        e->view = v; e->what = w; e->from = was; e->to = to; e->last = lookOf(v,w); e->length = seconds; e->done = done;
+        e->start = now+delay-(delay > 0 ? 0 : step);    // the first step is now: whoever sets the view after this is seen to have done it
+        done = nil;                                     // with the first that moves
+        if (!eases) eases = [NSMutableArray array];
+        [eases addObject:e];
+        easeOn(e,now);
+    }
+    if (done && !going) done();                         // nothing moves
+    if (!eases.count || easing) return;
+    easing = [NSTimer timerWithTimeInterval:step repeats:YES block:^(NSTimer *t) { easeAll(); }];
+    [NSRunLoop.mainRunLoop addTimer:easing forMode:NSRunLoopCommonModes];
+}
 
 @interface DeckItem : UIView {
 @public
@@ -600,8 +675,7 @@ static CGFloat unitOf(CGSize s) {               // a thumb's size, less only whe
         if (in == i->pressed && lit == i->lit) continue;
         i->pressed = in; i->lit = lit;
         [i setNeedsDisplay];
-        if (i->kind != DeckPad) [UIView animateWithDuration:in ? .05 : .16 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-            animations:^{ i.transform = in ? CGAffineTransformMakeScale(.94,.94) : CGAffineTransformIdentity; } completion:nil];
+        if (i->kind != DeckPad) daisy_ease(@[i],in ? 0 : .16,0,^{ i.transform = in ? CGAffineTransformMakeScale(.94,.94) : CGAffineTransformIdentity; },nil);
     }
     [self show];
 }
